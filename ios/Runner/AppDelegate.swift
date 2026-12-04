@@ -1,6 +1,7 @@
 import ActivityKit
 import Flutter
 import EventKit
+import Security
 import UIKit
 import WebKit
 import UserNotifications
@@ -299,7 +300,7 @@ final class SchoolViewFactory: NSObject, FlutterPlatformViewFactory {
     }
 }
 
-final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
+final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate, WKUIDelegate {
     let web: WKWebView
     let channel: FlutterMethodChannel
     var origins: Set<String>
@@ -318,6 +319,10 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
         prepare = args["prepareUrl"] as? String
         entry = URL(string:args["url"] as? String ?? "")
         let config = WKWebViewConfiguration()
+        // WKWebView 默认标识没有 Safari 和 Version，青果等教务按标识认浏览器时会判成「未知类型浏览器」拦下；
+        // 补成和 iPhone Safari 相同的结尾。
+        let os = UIDevice.current.systemVersion.split(separator: ".").prefix(2).joined(separator: ".")
+        config.applicationNameForUserAgent = "Version/\(os) Mobile/15E148 Safari/604.1"
         if #available(iOS 17.0, *), let id = UUID(uuidString:args["profile"] as? String ?? "") {
             config.websiteDataStore = WKWebsiteDataStore(forIdentifier:id)
         } else { config.websiteDataStore = .nonPersistent() }
@@ -325,6 +330,7 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
         channel = FlutterMethodChannel(name:"guga/school/\(id)",binaryMessenger:messenger)
         super.init()
         web.navigationDelegate=self
+        web.uiDelegate=self
         progressWatch = web.observe(\.estimatedProgress) { [weak self] web, _ in
             self?.channel.invokeMethod("progress", arguments: Int(web.estimatedProgress * 100))
         }
@@ -367,6 +373,12 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
     }
     func allowed(_ url:URL?) -> Bool { origin(url).map { origins.contains($0) } ?? false }
     func load() { if allowed(entry), let url = entry { web.load(URLRequest(url:url)) } }
+    // 和 Android 关掉多窗口一致：window.open 和 target=_blank 在当前页打开，不另开页面。
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        webView.load(action.request)
+        return nil
+    }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let url = action.request.url
@@ -374,7 +386,8 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
             (url?.absoluteString == "about:blank" || url?.absoluteString == "about:srcdoc")
         let ok = inlineFrame || allowed(url)
         decisionHandler(ok ? .allow : .cancel)
-        if !ok && action.targetFrame?.isMainFrame == true {
+        // 没有目标框架的是要开新窗口的链接，会在当前页打开，按主框架处理。
+        if !ok && action.targetFrame?.isMainFrame != false {
             guard askOrigins else {
                 channel.invokeMethod("error", arguments: "当前链接超出此学校登记的认证域名")
                 return
@@ -411,8 +424,9 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
     func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
         reportPageLoadFailure(error)
     }
-    // 沈阳理工教务只下发叶证书，系统补不出通向受信任根的链，WebView 报握手失败。只对这个域补上
-    // 沈理校园同款的中间证书，仍由系统根证书、有效期和主机名校验；不通过照旧交给系统默认处理。
+    // 沈阳理工教务只下发叶证书，链要靠系统按 AIA 联网补，补不到就建不出通向受信任根的链。只对这个域
+    // 补上沈理校园同款的中间证书，仍由系统根证书、有效期和主机名校验；不通过照旧交给系统默认处理。
+    // 它只支持无前向保密的套件，另在 Info.plist 给 sylu.edu.cn 放宽了 ATS 的前向保密要求。
     func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                  completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let space = challenge.protectionSpace, host = space.host.lowercased()
@@ -421,9 +435,12 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
               let trust = space.serverTrust, let leaf = SecTrustGetCertificateAtIndex(trust, 0) else {
             completionHandler(.performDefaultHandling, nil); return
         }
-        SecTrustSetCertificates(trust, ([leaf] + SyluTrustChain.certificates) as CFArray)
-        if SecTrustEvaluateWithError(trust, nil) {
-            completionHandler(.useCredential, URLCredential(trust: trust))
+        // iOS 没有往已有信任对象里加证书的接口，用叶证书加补链证书新建一份，按同一主机名的 SSL 策略校验。
+        var fixed: SecTrust?
+        let chain = ([leaf] + SyluTrustChain.certificates) as CFArray
+        if SecTrustCreateWithCertificates(chain, SecPolicyCreateSSL(true, space.host as CFString), &fixed) == errSecSuccess,
+           let fixed = fixed, SecTrustEvaluateWithError(fixed, nil) {
+            completionHandler(.useCredential, URLCredential(trust: fixed))
         } else {
             completionHandler(.performDefaultHandling, nil)
         }
