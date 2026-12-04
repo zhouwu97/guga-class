@@ -50,6 +50,7 @@ with ZipFile(apk) as z:
         "assets/schools.json", "assets/adapters/bridge.js",
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",
+        "assets/branding/app-icon.jpg", "assets/branding/github-mark.png",
         *("assets/adapters/" + s["script"] for s in schools if "script" in s),
     }
     if actual != expected:
