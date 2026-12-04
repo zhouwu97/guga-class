@@ -41,7 +41,7 @@
 
 - 脚本全部随包装载，Android 和 iOS 不从网络下发代码。拾光的课程、作息与按日期生效的组合作息，以及南哪的课程与校历，在预览确认后一次写入本机。教务没有返回开学日期时，预览要求核对日期。
 - 打开学校页面时顶部显示加载进度；8 秒还没加载完提示已等待的秒数，30 秒仍未完成就停止加载并显示超时页。连接失败或 DNS 失败时提示连接校园网或学校 VPN；学校域名的证书过期、与网址不符、不受信任或握手失败时不放行，错误页写明证书问题；学校服务器返回错误码时显示状态码。错误页都有重试按钮。部分学校只允许校内或国内网络访问，各入口在校外网络的可达性见 [docs/school-reachability.md](docs/school-reachability.md)。
-- 103 个登记的 HTTP 主机按精确域名放行明文，其他主机沿用系统的加密传输默认值。沈阳理工、北京交通、河北经贸三所的教务只下发叶证书，Android 仅对这三个域补信签发它们的中间 CA（TrustAsia OV TLS RSA CA 2024、GeoTrust G2 TLS CN RSA4096 SHA256 2022 CA1），根证书、有效期和主机名照常校验。
+- 103 个登记的 HTTP 主机按精确域名放行明文，其他主机沿用系统的加密传输默认值。沈阳理工、北京交通、河北经贸三所的教务只下发叶证书，Android 仅对这三个域补信签发它们的中间 CA（TrustAsia OV TLS RSA CA 2024、GeoTrust G2 TLS CN RSA4096 SHA256 2022 CA1），根证书、有效期和主机名照常校验。iOS 对 `sylu.edu.cn` 及其子域在证书校验时补入与沈理校园相同的两张中间证书（TrustAsia OV TLS RSA CA 2024，及 Certum Trusted Network CA 交叉签名的 TrustAsia TLS RSA Root CA），仍由系统根证书校验，校验不通过照常报错；学校换证书时与沈理校园 `python-edu-service/certs/` 同步更新。
 - 菏泽学院入口为 IP 地址，学校证书只覆盖 `*.hezeu.edu.cn`，WebView 会因证书不匹配拒绝打开，需等学校改用域名入口。
 - 采集期间，若教务页面改写了 Array、Object 等内置方法，桥接会临时换回浏览器原生实现，结束后还原。
 
