@@ -282,6 +282,74 @@ class GugaDock extends StatelessWidget {
   );
 }
 
+/// 按住底栏上下拖来收展，不必滚页面：底栏带 iOS 橡皮筋阻尼跟手，往下拖过一小段或往下甩就收起、
+/// 往上同理展开，跨过门槛当下就切并轻震；松手后底栏弹回原位。
+class DockSwipe extends StatefulWidget {
+  const DockSwipe({
+    super.key,
+    required this.collapsed,
+    required this.onChanged,
+    this.enabled = true,
+    required this.child,
+  });
+  final bool collapsed, enabled;
+  final ValueChanged<bool> onChanged;
+  final Widget child;
+
+  @override
+  State<DockSwipe> createState() => _DockSwipeState();
+}
+
+class _DockSwipeState extends State<DockSwipe>
+    with SingleTickerProviderStateMixin {
+  late final offset = AnimationController.unbounded(vsync: this);
+  double drag = 0;
+
+  @override
+  void dispose() {
+    offset.dispose();
+    super.dispose();
+  }
+
+  /// UIScrollView 的橡皮筋公式：拖得越远越拖不动，最多挪出 [limit]。
+  static double rubber(double x) {
+    const limit = 40.0;
+    final r = (1 - 1 / (x.abs() * .55 / limit + 1)) * limit;
+    return x < 0 ? -r : r;
+  }
+
+  void toggle(bool collapse) {
+    if (collapse == widget.collapsed) return;
+    HapticFeedback.selectionClick();
+    widget.onChanged(collapse);
+  }
+
+  void update(DragUpdateDetails d) {
+    drag += d.delta.dy;
+    if (!MediaQuery.disableAnimationsOf(context)) offset.value = rubber(drag);
+    if (drag.abs() > 24) toggle(drag > 0);
+  }
+
+  void end(DragEndDetails d) {
+    final v = d.primaryVelocity ?? 0;
+    if (v.abs() > 500) toggle(v > 0);
+    drag = 0;
+    offset.animateWith(IosSpring.smooth.simulation(offset.value, 0));
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onVerticalDragUpdate: widget.enabled ? update : null,
+    onVerticalDragEnd: widget.enabled ? end : null,
+    child: AnimatedBuilder(
+      animation: offset,
+      builder: (_, child) =>
+          Transform.translate(offset: Offset(0, offset.value), child: child),
+      child: widget.child,
+    ),
+  );
+}
+
 /// 按下时整条胶囊轻轻胀大并轻震，松手带一点过冲弹回；只改缩放，不抢玻璃透镜的手势。
 class _PressBounce extends StatefulWidget {
   const _PressBounce({super.key, required this.child});

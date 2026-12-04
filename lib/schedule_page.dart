@@ -1634,53 +1634,58 @@ class _SchedulePageState extends State<SchedulePage>
             },
             child: ValueListenableBuilder(
               valueListenable: selectedDay,
-              builder: (_, day, _) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AnimatedSwitcher(
-                    duration: IosSpring.smooth.settle,
-                    switchInCurve: IosSpring.smooth.curve,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, a) => FadeTransition(
-                      opacity: a,
-                      child: SlideTransition(
-                        position: Tween(
-                          begin: const Offset(0, .25),
-                          end: Offset.zero,
-                        ).animate(a),
-                        child: child,
+              builder: (_, day, _) => DockSwipe(
+                collapsed: collapsed,
+                enabled: !searchOpen,
+                onChanged: (c) => setState(() => dockCollapsed = c),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedSwitcher(
+                      duration: IosSpring.smooth.settle,
+                      switchInCurve: IosSpring.smooth.curve,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, a) => FadeTransition(
+                        opacity: a,
+                        child: SlideTransition(
+                          position: Tween(
+                            begin: const Offset(0, .25),
+                            end: Offset.zero,
+                          ).animate(a),
+                          child: child,
+                        ),
                       ),
+                      child: next == null || collapsed
+                          ? const SizedBox(width: double.infinity)
+                          : Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: NextClassBar(
+                                term,
+                                next,
+                                onTap: () => openDay(schoolToday()),
+                              ),
+                            ),
                     ),
-                    child: next == null || collapsed
-                        ? const SizedBox(width: double.infinity)
-                        : Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: NextClassBar(
+                    GugaDock(
+                      tab: tab,
+                      onTab: select,
+                      action: dockAction(day),
+                      search: searchOpen ? schoolQuery : null,
+                      searchFocus: searchFocus,
+                      onSearchEnd: endSearch,
+                      collapsed: collapsed,
+                      onExpand: () => setState(() => dockCollapsed = false),
+                      accessory: next == null
+                          ? null
+                          : NextClassBar(
                               term,
                               next,
+                              compact: true,
                               onTap: () => openDay(schoolToday()),
                             ),
-                          ),
-                  ),
-                  GugaDock(
-                    tab: tab,
-                    onTab: select,
-                    action: dockAction(day),
-                    search: searchOpen ? schoolQuery : null,
-                    searchFocus: searchFocus,
-                    onSearchEnd: endSearch,
-                    collapsed: collapsed,
-                    onExpand: () => setState(() => dockCollapsed = false),
-                    accessory: next == null
-                        ? null
-                        : NextClassBar(
-                            term,
-                            next,
-                            compact: true,
-                            onTap: () => openDay(schoolToday()),
-                          ),
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

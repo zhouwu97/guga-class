@@ -70,6 +70,10 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   int? _pointer;
   double _itemWidth = 1;
   double _startY = 0;
+  Offset _start = Offset.zero;
+
+  /// 按住后明显竖着拖：那是在拖底栏收展，松手不触发入口。
+  bool _swiped = false;
   Offset _light = const Offset(40, 0);
 
   int get _count => widget.items.length;
@@ -125,6 +129,8 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     final p = box.globalToLocal(event.position);
     _pointer = event.pointer;
     _startY = p.dy;
+    _start = p;
+    _swiped = false;
     _light = p;
     if (_show.value < .05) {
       _fluid.snapTo(_position(p.dx).clamp(0, _count - 1).toDouble());
@@ -139,6 +145,8 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     if (event.pointer != _pointer || box == null) return;
     final p = box.globalToLocal(event.position);
     _light = p;
+    final d = p - _start;
+    if (d.dy.abs() > kTouchSlop && d.dy.abs() > d.dx.abs()) _swiped = true;
     _fluid.dragTo(_position(p.dx), pullY: (p.dy - _startY) * .25);
   }
 
@@ -150,7 +158,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
     final target = _index(p.dx);
     final inside = (Offset.zero & box.size).inflate(24).contains(p);
     _settle(target);
-    if (inside) widget.onTap(target);
+    if (inside && !_swiped) widget.onTap(target);
   }
 
   void _cancel(PointerCancelEvent event) {

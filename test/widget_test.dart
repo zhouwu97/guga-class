@@ -1781,6 +1781,19 @@ void main() {
     await tester.tap(expand);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('guga-dock-settings')), findsOneWidget);
+    // 不滚页面：按住底栏往下拖收起，往上拖展开，拖完不算点了标签，底栏弹回原位。
+    final rest = tester.getCenter(bar);
+    await tester.drag(
+      find.byKey(const ValueKey('guga-dock-schedule')),
+      const Offset(0, 60),
+    );
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    await tester.drag(expand, const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('guga-dock-settings')), findsOneWidget);
+    expect(find.byType(SettingsTab).hitTestable(), findsOneWidget);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
 
     await tester.tap(bar);
     await tester.pumpAndSettle();
