@@ -332,6 +332,7 @@ class _SchedulePageState extends State<SchedulePage>
         '${t.minute.toString().padLeft(2, '0')}';
     final action = await showModalBottomSheet<Object>(
       context: context,
+      sheetAnimationStyle: iosSheetAnimation,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: ios.page,
@@ -800,6 +801,7 @@ class _SchedulePageState extends State<SchedulePage>
         '来源已移除';
     final id = await showModalBottomSheet<String>(
       context: context,
+      sheetAnimationStyle: iosSheetAnimation,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: IosColors.of(context).page,
@@ -1167,8 +1169,8 @@ class _SchedulePageState extends State<SchedulePage>
     if (pages.hasClients) {
       pages.animateToPage(
         currentWeek - 1,
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
+        duration: IosSpring.smooth.settle,
+        curve: IosSpring.smooth.curve,
       );
     } else {
       setState(() => week = currentWeek);
@@ -1328,10 +1330,21 @@ class _SchedulePageState extends State<SchedulePage>
                       ),
                       Flexible(
                         child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 180),
+                          duration: IosSpring.snappy.settle,
                           transitionBuilder: (child, a) => FadeTransition(
-                            opacity: a,
-                            child: ScaleTransition(scale: a, child: child),
+                            opacity: CurvedAnimation(
+                              parent: a,
+                              curve: const Interval(0, .5),
+                            ),
+                            child: ScaleTransition(
+                              scale: Tween(begin: .85, end: 1.0).animate(
+                                CurvedAnimation(
+                                  parent: a,
+                                  curve: IosSpring.snappy.curve,
+                                ),
+                              ),
+                              child: child,
+                            ),
                           ),
                           child: week == currentWeek
                               ? const SizedBox.shrink()
@@ -1515,8 +1528,9 @@ class _SchedulePageState extends State<SchedulePage>
                 index: tab,
                 children:
                     [
-                          ColoredBox(
-                            color: ios.page,
+                          TodayBackdrop(
+                            store: widget.store,
+                            term: term,
                             child: SafeArea(
                               bottom: false,
                               child: TodayPage(
@@ -1624,7 +1638,9 @@ class _SchedulePageState extends State<SchedulePage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 250),
+                    duration: IosSpring.smooth.settle,
+                    switchInCurve: IosSpring.smooth.curve,
+                    switchOutCurve: Curves.easeInCubic,
                     transitionBuilder: (child, a) => FadeTransition(
                       opacity: a,
                       child: SlideTransition(

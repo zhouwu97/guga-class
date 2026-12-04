@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -83,6 +84,32 @@ Color readableText(Color card, double opacity, Color backdrop, Color dark) {
   }
 
   return contrast(Colors.white) >= contrast(dark) ? Colors.white : dark;
+}
+
+/// 背景图缩到刚好盖满竖屏的尺寸，编成 PNG。原图常有几千像素，
+/// 按原尺寸每次启动都要多解码几倍的像素；只读文件头就能判断，已经不比屏幕大多少时返回空。
+Future<Uint8List?> shrinkWallpaper(File file) async {
+  final screen = ui.PlatformDispatcher.instance.implicitView?.physicalSize;
+  if (screen == null || screen.isEmpty) return null;
+  final buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+  final descriptor = await ui.ImageDescriptor.encoded(buffer);
+  try {
+    final w = descriptor.width, h = descriptor.height;
+    final scale = math.max(screen.shortestSide / w, screen.longestSide / h);
+    if (scale > .9) return null;
+    final codec = await descriptor.instantiateCodec(
+      targetWidth: (w * scale).ceil(),
+      targetHeight: (h * scale).ceil(),
+    );
+    final image = (await codec.getNextFrame()).image;
+    codec.dispose();
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return png!.buffer.asUint8List();
+  } finally {
+    descriptor.dispose();
+    buffer.dispose();
+  }
 }
 
 /// 缩到 48px 宽后按 12 段色相分桶：低饱和像素只计入平均色，

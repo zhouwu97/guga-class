@@ -25,13 +25,21 @@ Directory backgroundDir(WorkspaceStore store) =>
 /// 取色前（老版本选的图）没有平均色时的遮罩。
 const defaultMask = .35;
 
-/// 当前课表有背景图却还没取过色（取色上线前选的图）时补算一次。
+/// 当前课表的背景图补两件老版本没做的事：比屏幕大很多的原图换成缩小图
+/// （原地覆盖，课表和存档里记的文件名不变），还没取过色的补算一次。
 Future<void> ensureWallpaperTint(WorkspaceStore store) async {
   final a = store.book.active.appearance, image = a['image'];
-  if (image is! String || a['average'] != null) return;
-  final tint = await extractWallpaper(
-    File('${backgroundDir(store).path}/$image'),
-  );
+  if (image is! String) return;
+  final file = File('${backgroundDir(store).path}/$image');
+  if (await shrinkWallpaper(file) case final small?) {
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsBytes(small, flush: true);
+    await temp.rename(file.path);
+    // 同一路径的旧解码结果还在缓存里，清掉让课表和今天页读新文件。
+    await FileImage(file).evict();
+  }
+  if (a['average'] != null) return;
+  final tint = await extractWallpaper(file);
   await store.change((b) {
     // 取色期间换了课表或图片就不写，免得把旧图的颜色记到新图上。
     if (b.active.appearance['image'] != image) return;
@@ -109,21 +117,92 @@ class ScheduleBackdrop extends StatelessWidget {
         child: child,
       );
     }
-    final veil =
-        mask ?? WallpaperTint.of(term, Brightness.light)?.mask ?? defaultMask;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: base,
-        image: DecorationImage(
-          image: FileImage(File('${backgroundDir(store).path}/$image')),
-          fit: BoxFit.cover,
-          colorFilter: ColorFilter.mode(
-            Colors.white.withValues(alpha: veil),
-            BlendMode.srcATop,
+    final tint = WallpaperTint.of(term, Brightness.light);
+    final veil = mask ?? tint?.mask ?? defaultMask;
+    // 图解码出来之前先垫壁纸平均色叠遮罩，图再淡入，出现时只是从同色调的底上浮出细节。
+    return ColoredBox(
+      color: tint == null
+          ? base
+          : Color.lerp(tint.average, Colors.white, veil)!,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Image.file(
+              File('${backgroundDir(store).path}/$image'),
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              color: Colors.white.withValues(alpha: veil),
+              colorBlendMode: BlendMode.srcATop,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              frameBuilder: (context, child, frame, sync) => sync
+                  ? child
+                  : AnimatedOpacity(
+                      opacity: frame == null ? 0 : 1,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      child: child,
+                    ),
+            ),
           ),
-          onError: (_, _) {},
-        ),
+          child,
+        ],
       ),
+    );
+  }
+}
+
+/// 今天页的遮罩：比课表页多压一档，标题和日期条直接压在图上，卡片也更多。
+double _todayVeil(LocalTerm term) =>
+    ((WallpaperTint.of(term, Brightness.light)?.mask ?? defaultMask) + .15)
+        .clamp(.4, .85);
+
+/// 今天页的底色：深色维持分组页黑底；浅色跟随课表外观，
+/// 图片背景取壁纸平均色叠上今天页遮罩后的颜色，页面文字按它挑深字还是白字。
+({Color color, bool wallpaper}) todayPageTone(
+  BuildContext context,
+  LocalTerm term,
+) {
+  final theme = Theme.of(context);
+  if (theme.brightness == Brightness.dark) {
+    return (color: IosColors.of(context).page, wallpaper: false);
+  }
+  final a = term.appearance, base = theme.scaffoldBackgroundColor;
+  if (a['background'] == '图片' && a['image'] is String) {
+    final tint = WallpaperTint.of(term, Brightness.light);
+    return (
+      color: tint == null
+          ? base
+          : Color.lerp(tint.average, Colors.white, _todayVeil(term))!,
+      wallpaper: true,
+    );
+  }
+  return (
+    color: scheduleBackgrounds[a['background']] ?? base,
+    wallpaper: false,
+  );
+}
+
+/// 今天页背后的底：和课表页同一张图或同一种纯色，图片的遮罩更重一档；深色模式维持黑底。
+class TodayBackdrop extends StatelessWidget {
+  const TodayBackdrop({
+    super.key,
+    required this.store,
+    required this.term,
+    required this.child,
+  });
+  final WorkspaceStore store;
+  final LocalTerm term;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (Theme.of(context).brightness == Brightness.dark) {
+      return ColoredBox(color: IosColors.of(context).page, child: child);
+    }
+    return ScheduleBackdrop(
+      store: store,
+      term: term,
+      mask: _todayVeil(term),
       child: child,
     );
   }
@@ -186,9 +265,13 @@ class _AppearancePageState extends State<AppearancePage> {
     final path = pick?.files.single.path;
     if (path == null || !mounted) return;
     final dir = await backgroundDir(store).create(recursive: true);
+    final small = await shrinkWallpaper(File(path));
     final dot = path.lastIndexOf('.');
-    final name = '${localId()}${dot < 0 ? '' : path.substring(dot)}';
-    final copy = await File(path).copy('${dir.path}/$name');
+    final name =
+        '${localId()}${small != null ? '.png' : (dot < 0 ? '' : path.substring(dot))}';
+    final copy = small != null
+        ? await File('${dir.path}/$name').writeAsBytes(small, flush: true)
+        : await File(path).copy('${dir.path}/$name');
     final tint = await extractWallpaper(copy);
     final old = term.appearance['image'] as String?;
     // 换图后遮罩和文字颜色回到跟随新图，旧图下手选的字色在新图上不一定读得清；
@@ -650,6 +733,7 @@ class _Choice extends StatelessWidget {
             children: [
               AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
                 width: 44,
                 height: 44,
                 padding: const EdgeInsets.all(2.5),

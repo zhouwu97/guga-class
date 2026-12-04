@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timetable/timetable.dart';
 
+import 'appearance_page.dart' show todayPageTone;
+import 'wallpaper_tint.dart' show readableText;
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
@@ -313,8 +315,8 @@ class _TodayPageState extends State<TodayPage> {
     if ((target - current).abs() <= 7) {
       c.animateToPage(
         target,
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
+        duration: IosSpring.smooth.settle,
+        curve: IosSpring.smooth.curve,
       );
     } else {
       c.jumpToPage(target);
@@ -353,98 +355,138 @@ class _TodayPageState extends State<TodayPage> {
           _ => _weekday(day),
         };
         final controller = pages();
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text.rich(
-                          TextSpan(
-                            children: [
-                              TextSpan(
-                                text: week == null ? '不在教学周内' : '第 $week 周',
-                                style: TextStyle(color: scheme.primary),
-                              ),
-                              TextSpan(
-                                text:
-                                    ' · ${day.month}月${day.day}日 ${_weekday(day)}',
-                              ),
-                            ],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: ios.secondary,
-                          ),
-                        ),
-                        Text(
-                          title,
-                          style: TextStyle(
-                            fontSize: 32,
-                            fontWeight: FontWeight.w800,
-                            height: 1.2,
-                            color: scheme.onSurface,
-                          ),
-                        ),
-                      ],
-                    ),
+        final tone = todayPageTone(context, term);
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        // 直接压在壁纸上的文字跟底色走：底色暗用白字、亮用深字，再加一圈反色光晕压住图里的细节。
+        final light =
+            tone.wallpaper &&
+            readableText(tone.color, 0, tone.color, scheme.onSurface) ==
+                Colors.white;
+        final ink = light ? Colors.white : scheme.onSurface;
+        final inkSoft = light
+            ? Colors.white.withValues(alpha: .82)
+            : tone.wallpaper
+            ? Color.lerp(scheme.onSurface, ios.secondary, .55)!
+            : ios.secondary;
+        final glow = tone.wallpaper
+            ? [
+                Shadow(
+                  color: (light ? Colors.black : Colors.white).withValues(
+                    alpha: .85,
                   ),
-                  if (offset != 0)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: IosPressable(
-                        key: const ValueKey('guga-today-back'),
-                        pressedScale: .92,
-                        onTap: () => widget.day.value = today,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: scheme.primary.withValues(alpha: .12),
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Text(
-                            '回到今天',
+                  blurRadius: 10,
+                ),
+              ]
+            : null;
+        return _Tones(
+          ink: ink,
+          inkSoft: inkSoft,
+          glow: glow,
+          cell: tone.wallpaper ? Colors.white.withValues(alpha: .9) : ios.cell,
+          // 卡内小块：纯色背景取页面底色的浅一档；壁纸背景只叠一层淡灰，不跟着图的平均色发脏。
+          tile: dark
+              ? ios.page
+              : tone.wallpaper
+              ? Colors.black.withValues(alpha: .05)
+              : Color.alphaBlend(
+                  Colors.black.withValues(alpha: .04),
+                  Color.lerp(tone.color, Colors.white, .4)!,
+                ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: week == null ? '不在教学周内' : '第 $week 周',
+                                  style: TextStyle(color: scheme.primary),
+                                ),
+                                TextSpan(
+                                  text:
+                                      ' · ${day.month}月${day.day}日 ${_weekday(day)}',
+                                ),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 14,
+                              fontSize: 13,
                               fontWeight: FontWeight.w600,
-                              color: scheme.primary,
+                              color: inkSoft,
+                              shadows: glow,
+                            ),
+                          ),
+                          Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                              color: ink,
+                              shadows: glow,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (offset != 0)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: IosPressable(
+                          key: const ValueKey('guga-today-back'),
+                          pressedScale: .92,
+                          onTap: () => widget.day.value = today,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primary.withValues(alpha: .12),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '回到今天',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.primary,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            _WeekStrip(
-              term: term,
-              selected: day,
-              today: today,
-              onSelect: (d) => widget.day.value = d,
-            ),
-            Expanded(
-              child: PageView.builder(
-                key: ValueKey(controllerTerm),
-                controller: controller,
-                itemCount: term.weeks * 7 + 2 * _adjacentDays,
-                onPageChanged: (page) => widget.day.value = dayAt(page),
-                itemBuilder: (context, page) =>
-                    _dayBody(context, dayAt(page), now),
+              _WeekStrip(
+                term: term,
+                selected: day,
+                today: today,
+                onSelect: (d) => widget.day.value = d,
               ),
-            ),
-          ],
+              Expanded(
+                child: PageView.builder(
+                  key: ValueKey(controllerTerm),
+                  controller: controller,
+                  itemCount: term.weeks * 7 + 2 * _adjacentDays,
+                  onPageChanged: (page) => widget.day.value = dayAt(page),
+                  itemBuilder: (context, page) =>
+                      _dayBody(context, dayAt(page), now),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -538,11 +580,33 @@ class _TodayPageState extends State<TodayPage> {
               subtitle: upcoming.isEmpty
                   ? '辛苦了，明天没课'
                   : '明天 ${upcoming.length} 节课，第一节 ${upcoming.first.start ?? '第 ${upcoming.first.course.startSection} 节'}',
-              child: _Stats([
-                ('${courses.length}', '节课'),
-                (_duration(total), '上课时长'),
-                (last.end ?? '—', '放学'),
-              ]),
+              child: Column(
+                children: [
+                  // 今天每节课一段，用课程色排满，课上完了也留着颜色。
+                  Row(
+                    children: [
+                      for (final (i, c) in courses.indexed) ...[
+                        if (i > 0) const SizedBox(width: 4),
+                        Expanded(
+                          child: Container(
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: _courseColor(context, c.course),
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  _Stats([
+                    ('${courses.length}', '节课'),
+                    (_duration(total), '上课时长'),
+                    (last.end ?? '—', '放学'),
+                  ]),
+                ],
+              ),
             ),
           );
       }
@@ -622,7 +686,33 @@ Color _colorOf(BuildContext context, LocalTerm term, CourseBlock course) =>
       location: course.location,
     ).withValues(alpha: 1);
 
-/// 日期条：选中填实心圆，今天用主色字，圆点数是当天课数（最多 3 个）。
+/// 今天页跟着页面底色走的颜色：卡片和卡内小块的底（壁纸背景下卡片微透），
+/// 以及直接压在页面上的文字色 [ink]/[inkSoft] 和壁纸背景下的光晕 [glow]。
+class _Tones extends InheritedWidget {
+  const _Tones({
+    required this.cell,
+    required this.tile,
+    required this.ink,
+    required this.inkSoft,
+    required this.glow,
+    required super.child,
+  });
+  final Color cell, tile, ink, inkSoft;
+  final List<Shadow>? glow;
+
+  static _Tones of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Tones>()!;
+
+  @override
+  bool updateShouldNotify(_Tones old) =>
+      old.cell != cell ||
+      old.tile != tile ||
+      old.ink != ink ||
+      old.inkSoft != inkSoft ||
+      old.glow?.firstOrNull != glow?.firstOrNull;
+}
+
+/// 日期条：选中填实心圆，今天用主色字，圆点是当天前 3 节课的课程色，过去的日子淡一些。
 class _WeekStrip extends StatelessWidget {
   const _WeekStrip({
     required this.term,
@@ -636,9 +726,8 @@ class _WeekStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ios = IosColors.of(context);
+    final tones = _Tones.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final monday = _dayOnly(
       selected,
     ).subtract(Duration(days: selected.weekday - 1));
@@ -656,18 +745,22 @@ class _WeekStrip extends StatelessWidget {
                   final isSelected = calendarDate(d) == calendarDate(selected);
                   final isToday = calendarDate(d) == todayKey;
                   final past = calendarDate(d).compareTo(todayKey) < 0;
-                  final count = _coursesOn(term, d).length;
+                  final courses = _coursesOn(term, d), count = courses.length;
                   // 没选中时圆仍按这一格的颜色画着，只是透明，淡出时不会先变色。
-                  final ring = isToday ? scheme.primary : scheme.onSurface;
+                  final ring = isToday ? scheme.primary : tones.ink;
                   final text = isSelected
                       ? isToday
                             ? scheme.onPrimary
-                            : (dark ? Colors.black : Colors.white)
+                            : ThemeData.estimateBrightnessForColor(ring) ==
+                                  Brightness.dark
+                            ? Colors.white
+                            : Colors.black
                       : isToday
                       ? scheme.primary
+                      // 过去的日子用次要字色，比箭头灰深，压在壁纸上也读得清。
                       : past
-                      ? ios.chevron
-                      : scheme.onSurface;
+                      ? tones.inkSoft
+                      : tones.ink;
                   return Semantics(
                     button: true,
                     selected: isSelected,
@@ -688,7 +781,8 @@ class _WeekStrip extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
-                                color: ios.secondary,
+                                color: tones.inkSoft,
+                                shadows: tones.glow,
                               ),
                             ),
                             const SizedBox(height: 5),
@@ -726,6 +820,7 @@ class _WeekStrip extends StatelessWidget {
                                       fontSize: 17,
                                       fontWeight: FontWeight.w600,
                                       color: text,
+                                      shadows: isSelected ? null : tones.glow,
                                     ),
                                     child: Text('${d.day}'),
                                   ),
@@ -738,7 +833,7 @@ class _WeekStrip extends StatelessWidget {
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  for (var k = 0; k < count.clamp(0, 3); k++)
+                                  for (final c in courses.take(3))
                                     Container(
                                       width: 4,
                                       height: 4,
@@ -746,7 +841,11 @@ class _WeekStrip extends StatelessWidget {
                                         horizontal: 1,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: ios.chevron,
+                                        color: _colorOf(
+                                          context,
+                                          term,
+                                          c.course,
+                                        ).withValues(alpha: past ? .5 : 1),
                                         shape: BoxShape.circle,
                                       ),
                                     ),
@@ -772,33 +871,38 @@ class _Section extends StatelessWidget {
   final String title;
   final String? subtitle;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w800,
-            color: Theme.of(context).colorScheme.onSurface,
-          ),
-        ),
-        if (subtitle != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              subtitle!,
-              style: TextStyle(
-                fontSize: 13.5,
-                color: IosColors.of(context).secondary,
-              ),
+  Widget build(BuildContext context) {
+    final tones = _Tones.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              color: tones.ink,
+              shadows: tones.glow,
             ),
           ),
-      ],
-    ),
-  );
+          if (subtitle != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                subtitle!,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: tones.inkSoft,
+                  shadows: tones.glow,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 白底卡片：课程色只用在左侧细条、状态标签和进度条上。
@@ -816,7 +920,7 @@ class _Card extends StatelessWidget {
       child: Container(
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: IosColors.of(context).cell,
+          color: _Tones.of(context).cell,
           borderRadius: BorderRadius.circular(24),
         ),
         child: Stack(
@@ -1137,7 +1241,7 @@ class _Stats extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               decoration: BoxDecoration(
-                color: ios.page,
+                color: _Tones.of(context).tile,
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Column(
@@ -1193,7 +1297,7 @@ class _NextUp extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: ios.page,
+          color: _Tones.of(context).tile,
           borderRadius: BorderRadius.circular(18),
         ),
         child: IntrinsicHeight(
@@ -1264,7 +1368,7 @@ class _NextUp extends StatelessWidget {
   }
 }
 
-/// 竖向时间轴：节点表示状态（实心＝上课中，灰＝已结束），
+/// 竖向时间轴：节点表示状态（实心＝上课中，淡课程色＝已结束），
 /// 今天在当前时刻插一条「现在」线，空档超过半小时标出来。
 class _Timeline extends StatelessWidget {
   const _Timeline({
@@ -1318,6 +1422,9 @@ class _Timeline extends StatelessWidget {
           tag = wait < 60 ? '$wait 分钟后' : '${wait ~/ 60} 小时后';
           tagColor = scheme.primary;
         }
+      } else if (done && minute != null) {
+        tag = '已上';
+        tagColor = colorOf(lesson.course);
       }
       rows.add(
         _LessonRow(
@@ -1339,7 +1446,7 @@ class _Timeline extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
-          color: ios.cell,
+          color: _Tones.of(context).cell,
           borderRadius: BorderRadius.circular(iosCellRadius),
         ),
         child: Column(children: rows),
@@ -1419,7 +1526,10 @@ class _LessonRow extends StatelessWidget {
       if (course.location case final room? when room.isNotEmpty) room,
       if (course.teacher case final t? when t.isNotEmpty) t,
     ].join(' · ');
-    final strong = done ? ios.secondary : scheme.onSurface;
+    // 上完的课字色退半档、节点留淡课程色，不整行变灰。
+    final strong = done
+        ? Color.lerp(scheme.onSurface, ios.secondary, .4)!
+        : scheme.onSurface;
     return IosPressable(
       onTap: onTap,
       child: Stack(
@@ -1474,7 +1584,7 @@ class _LessonRow extends StatelessWidget {
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: done
-                              ? ios.chevron
+                              ? color.withValues(alpha: .55)
                               : ongoing
                               ? color
                               : ios.cell,
@@ -1669,7 +1779,7 @@ class _Upcoming extends StatelessWidget {
               width: 156,
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
               decoration: BoxDecoration(
-                color: ios.cell,
+                color: _Tones.of(context).cell,
                 borderRadius: BorderRadius.circular(22),
               ),
               child: Column(
