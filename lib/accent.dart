@@ -81,6 +81,15 @@ enum GugaAccent {
         navSelected: primary,
         coursePalette: coursePalette ?? gugaCoursePalette,
       ),
+    ).copyWith(
+      // 按 iOS 习惯：按下只铺浅色状态层，不扩散水波纹；进出页面横向推入，可从左缘滑回。
+      splashFactory: NoSplash.splashFactory,
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          for (final p in TargetPlatform.values)
+            p: const CupertinoPageTransitionsBuilder(),
+        },
+      ),
     );
   }
 }

@@ -32,6 +32,7 @@ flutter:
     - assets/badges/
     - assets/adapters/
     - assets/licenses/
+    - assets/branding/
   shaders:
     - shaders/guga_glass.frag
     - shaders/guga_switch.frag

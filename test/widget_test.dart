@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/about_page.dart';
 import 'package:guga_schedule/accent.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
@@ -64,6 +65,20 @@ void main() {
   tearDown(() async {
     await dir.delete(recursive: true);
   });
+  test('检查更新只把更高的版本号当作新版本', () {
+    for (final (tag, current, newer) in [
+      ('v1.1.0', '1.0.0', true),
+      ('1.0.1', '1.0.0', true),
+      ('v2', '1.9.9', true),
+      ('1.0.0', '1.0.0', false),
+      ('v1.0', '1.0.0', false),
+      ('0.9.9', '1.0.0', false),
+      ('1.10.0', '1.9.0', true),
+    ]) {
+      expect(isNewerVersion(tag, current), newer, reason: '$tag vs $current');
+    }
+  });
+
   test('预览不写盘，确认一次；切换后晚到草稿失效，离线重开保留手动课程', () async {
     await store.change(
       (b) => b.active.saveManual((

@@ -205,6 +205,28 @@ class IosRollingText extends StatelessWidget {
   }
 }
 
+/// 全 App 按 iOS 滚动：到边回弹，不画 Android 的拉伸效果。
+class IosScrollBehavior extends MaterialScrollBehavior {
+  const IosScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(parent: RangeMaintainingScrollPhysics());
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => child;
+}
+
+/// 底部弹层的进出时长：出现约 0.4 秒，收起更干脆。弹层曲线由 Flutter 固定为减速曲线。
+const iosSheetAnimation = AnimationStyle(
+  duration: Duration(milliseconds: 400),
+  reverseDuration: Duration(milliseconds: 260),
+);
+
 const iosCellRadius = 22.0;
 
 /// 标签页大标题。
@@ -300,10 +322,19 @@ class IosGroup extends StatelessWidget {
 
 /// iOS 设置风格的彩色小图标方块。
 class IosTile extends StatelessWidget {
-  const IosTile(this.icon, this.color, {super.key, this.size = 30});
-  final IconData icon;
+  const IosTile(
+    this.icon,
+    this.color, {
+    super.key,
+    this.size = 30,
+    this.child,
+  });
+  final IconData? icon;
   final Color color;
   final double size;
+
+  /// 代替 [icon] 的白色图形，如 GitHub 标志。
+  final Widget? child;
   @override
   Widget build(BuildContext context) => Container(
     width: size,
@@ -320,7 +351,7 @@ class IosTile extends StatelessWidget {
         top: BorderSide(color: Color(0x59FFFFFF), width: .5),
       ),
     ),
-    child: Icon(icon, size: size * .64, color: Colors.white),
+    child: child ?? Icon(icon, size: size * .64, color: Colors.white),
   );
 }
 
@@ -341,6 +372,7 @@ class IosRow extends StatelessWidget {
     this.icon,
     this.tint,
     this.leading,
+    this.tile,
     required this.title,
     this.subtitle,
     this.subtitleWidget,
@@ -356,6 +388,9 @@ class IosRow extends StatelessWidget {
 
   /// 代替 [icon] 的 38 宽自定义图标，如校徽、课表图标。
   final Widget? leading;
+
+  /// 代替 [icon] 的 30 宽方块，如 App 图标、带自定义图形的 [IosTile]。
+  final Widget? tile;
   final String title;
   final String? subtitle, value;
 
@@ -368,7 +403,7 @@ class IosRow extends StatelessWidget {
   final bool enabled;
 
   /// 分组里上方分隔线的左缩进，从文字处开始。
-  double get inset => icon != null
+  double get inset => icon != null || tile != null
       ? 58
       : leading != null
       ? 66
@@ -388,8 +423,9 @@ class IosRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
-              if (icon != null) ...[
-                IosTile(icon!, tint ?? Theme.of(context).colorScheme.primary),
+              if (icon != null || tile != null) ...[
+                tile ??
+                    IosTile(icon!, tint ?? Theme.of(context).colorScheme.primary),
                 const SizedBox(width: 12),
               ] else if (leading != null) ...[
                 SizedBox(width: 38, child: leading),

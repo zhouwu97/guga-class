@@ -24,6 +24,7 @@ Future<void> showCourseSheet(
   overlaps,
 }) => showModalBottomSheet<void>(
   context: context,
+  sheetAnimationStyle: iosSheetAnimation,
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: IosColors.of(context).page,
@@ -476,6 +477,7 @@ class _WeekCell extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOut,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: on

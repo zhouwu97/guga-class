@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'about_page.dart';
 import 'accent.dart';
 import 'developer_page.dart';
 import 'features/workspaces/workspace.dart';
@@ -10,6 +11,7 @@ import 'ios.dart';
 /// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
 const appName = '咕嘎课程表';
 const appVersion = '1.0.0';
+const appBuild = 1;
 
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
@@ -386,11 +388,45 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '关于',
             children: [
-              const IosRow(
-                icon: Icons.info_rounded,
-                tint: Color(0xFF34C759),
-                title: appName,
-                value: 'V$appVersion',
+              // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
+              ValueListenableBuilder(
+                valueListenable: newerVersion,
+                builder: (context, newer, _) => IosRow(
+                  key: const ValueKey('guga-about'),
+                  tile: const AppIconTile(),
+                  title: '关于$appName',
+                  value: newer == null ? 'V$appVersion' : null,
+                  trailing: newer == null
+                      ? null
+                      : const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Color(0xFFFF3B30),
+                                shape: BoxShape.circle,
+                              ),
+                              child: SizedBox.square(dimension: 8),
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              '有新版本',
+                              style: TextStyle(
+                                fontSize: 16,
+                                color: Color(0xFFFF3B30),
+                              ),
+                            ),
+                          ],
+                        ),
+                  chevron: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          AboutPage(licenses: () => guard(actions.licenses)),
+                    ),
+                  ),
+                ),
               ),
               if (term.school != null)
                 IosRow(
@@ -400,13 +436,6 @@ class SettingsTab extends StatelessWidget {
                   chevron: true,
                   onTap: () => guard(actions.disconnect),
                 ),
-              IosRow(
-                icon: Icons.description_rounded,
-                tint: const Color(0xFF8E8E93),
-                title: '第三方许可',
-                chevron: true,
-                onTap: () => guard(actions.licenses),
-              ),
             ],
           ),
           // 在设置页按住右下圆钮 1.3 秒解锁。
@@ -455,6 +484,7 @@ class _Swatch extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AnimatedContainer(
     duration: const Duration(milliseconds: 180),
+    curve: Curves.easeOut,
     width: 34,
     height: 34,
     padding: const EdgeInsets.all(3),

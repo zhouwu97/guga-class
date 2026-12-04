@@ -87,6 +87,11 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "autostartSettings" -> result.success(openAutostart())
+                    // 关于页的 GitHub 链接：交给系统浏览器打开，没有浏览器时返回 false。
+                    "openUrl" -> result.success(try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String)))
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) { false })
                     "exactAlarmSettings" -> {
                         if (Build.VERSION.SDK_INT >= 31) startActivity(
                             Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))

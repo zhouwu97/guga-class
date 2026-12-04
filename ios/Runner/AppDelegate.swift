@@ -36,6 +36,11 @@ import WidgetKit
                 case "notificationSettings":
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     result(nil)
+                case "openUrl":
+                    // 关于页的 GitHub 链接：交给系统浏览器打开。
+                    if let text = call.arguments as? String, let url = URL(string: text) {
+                        UIApplication.shared.open(url) { finish($0) }
+                    } else { result(false) }
                 case "forgetProfile":
                     if #available(iOS 17.0, *), let text = call.arguments as? String, let id = UUID(uuidString: text) {
                         WKWebsiteDataStore.remove(forIdentifier: id) { error in

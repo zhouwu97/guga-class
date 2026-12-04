@@ -366,8 +366,8 @@ class _AiImportState extends State<AiImportPage> {
         if (scroll.hasClients) {
           scroll.animateTo(
             scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 350),
-            curve: Curves.easeOutCubic,
+            duration: IosSpring.smooth.settle,
+            curve: IosSpring.smooth.curve,
           );
         }
       });

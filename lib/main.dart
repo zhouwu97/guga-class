@@ -5,6 +5,7 @@ import 'package:timetable/timetable.dart' show CourseColorSlots;
 import 'accent.dart';
 import 'appearance_page.dart' show wallpaperCoursePalette;
 import 'features/workspaces/workspace.dart';
+import 'ios.dart' show IosScrollBehavior;
 import 'platform/projection.dart' show timetableRequests;
 import 'schedule_page.dart';
 import 'theme_reveal.dart';
@@ -64,6 +65,7 @@ class _GugaAppState extends State<GugaApp> {
       navigatorKey: navigator,
       title: '咕嘎课程表',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const IosScrollBehavior(),
       locale: const Locale('zh', 'CN'),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [Locale('zh', 'CN')],

@@ -907,60 +907,76 @@ class _CaptureState extends State<CapturePage> {
     if (mounted) setState(() {});
   }
 
-  Future<Object?> ask(Json q) async {
-    String input = q['value']?.toString() ?? '';
-    final kind = q['kind'];
-    return showDialog<Object>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(q['title'].toString()),
-        content: kind == 'select'
-            ? SizedBox(
-                width: 320,
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final (i, v) in (q['message'] as List).indexed)
-                      CampusPanel(
-                        child: CampusRow(
-                          title: v.toString(),
-                          trailing: i == q['value']
-                              ? const Icon(Icons.check_rounded)
-                              : null,
-                          onTap: () => Navigator.pop(ctx, i),
-                        ),
-                      ),
-                  ],
-                ),
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(q['message'].toString()),
-                  if (kind == 'input')
-                    TextFormField(
-                      initialValue: input,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        errorText: q['error'] as String?,
-                      ),
-                      onChanged: (v) => input = v,
-                    ),
-                ],
+  /// 适配脚本的提问按 iOS 习惯呈现：选项用底部操作表，确认和输入用居中提醒框。
+  /// 取消、点空白处都回 null。
+  Future<Object?> ask(Json q) {
+    final title = Text(q['title'].toString());
+    if (q['kind'] == 'select') {
+      return showCupertinoModalPopup<Object>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: title,
+          actions: [
+            for (final (i, v) in (q['message'] as List).indexed)
+              CupertinoActionSheetAction(
+                isDefaultAction: i == q['value'],
+                onPressed: () => Navigator.pop(ctx, i),
+                child: Text(i == q['value'] ? '$v  ✓' : '$v'),
               ),
-        actions: [
-          TextButton(
+          ],
+          cancelButton: CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('取消'),
           ),
-          if (kind != 'select')
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(ctx, kind == 'input' ? input : true),
-              child: Text(
-                kind == 'alert' ? (q['value']?.toString() ?? '确定') : '确定',
+        ),
+      );
+    }
+    final input = q['kind'] == 'input';
+    final field = TextEditingController(
+      text: input ? q['value']?.toString() ?? '' : '',
+    );
+    return showCupertinoDialog<Object>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: title,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(q['message'].toString()),
+            if (input) ...[
+              const SizedBox(height: 12),
+              CupertinoTextField(
+                controller: field,
+                autofocus: true,
+                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
               ),
+              if (q['error'] case final String error)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    error,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: CupertinoColors.systemRed,
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, input ? field.text : true),
+            child: Text(
+              q['kind'] == 'alert' ? (q['value']?.toString() ?? '确定') : '确定',
             ),
+          ),
         ],
       ),
     );
