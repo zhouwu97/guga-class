@@ -1,6 +1,6 @@
 # 咕嘎课程表
 
-咕嘎是一款本机课程表 App，从沈理校园的课表模块独立而来：打开先看到「今天」，不需要校园账号，也没有远程 AI、评价和扫码入口。底栏分「今天」「课表」「导入」「设置」四页；右下角圆钮跟着页面换事做：在「今天」给选中的那天补一节课（只勾那一周），在「课表」添加课程，长按还能 AI 识别截图或新建课表（见下方「两个发行版」）；在「导入」是放大镜，点开拉长成底部搜索框，点左边小圆退出；在「设置」是深浅色开关，新配色从圆钮处圆形揭开，按住一整圈还能解锁「开发者」分组。离开「今天」时，底栏上方多一条「下一节」，显示正在上或接下来的一节课，点它回到今天。课表核心、周视图、编辑、调课和设置在本仓库的 [timetable](packages/timetable/README.md) 包里。
+咕嘎是一款本机课程表 App：打开先看到「今天」，不需要注册账号，课表只存在手机上。底栏分「今天」「课表」「导入」「设置」四页；右下角圆钮跟着页面换事做：在「今天」给选中的那天补一节课（只勾那一周），在「课表」添加课程，长按还能 AI 识别截图或新建课表（见下方「两个发行版」）；在「导入」是放大镜，点开拉长成底部搜索框，点左边小圆退出；在「设置」是深浅色开关，新配色从圆钮处圆形揭开，按住一整圈还能解锁「开发者」分组。离开「今天」时，底栏上方多一条「下一节」，显示正在上或接下来的一节课，点它回到今天。课表核心、周视图、编辑、调课和设置在本仓库的 [timetable](packages/timetable/README.md) 包里。
 
 ## 本地使用
 
@@ -16,22 +16,22 @@
 
 ## 两个发行版
 
-两版共用同一份代码和应用标识，只差一个编译定义：
+两版共用同一份代码和应用标识，只差构建时是否传入内置 AI 的配置：
 
 | 发行版 | 构建 | AI 识别 |
 | --- | --- | --- |
 | 国内版（默认） | 不加定义 | 复制提示词，用户把提示词和截图发给任意 AI，再把回复粘贴回来。App 自身不调用任何模型，包里也不含调用代码。 |
-| Google Play 版 | `--dart-define=GUGA_AI_ENDPOINT=true` | 在国内版基础上多一组「用自己的 AI 接口」：用户填写兼容 OpenAI 格式的接口地址、模型名和 API Key，选图或只用补充说明里的文字直接识别。 |
+| Google Play 版 | `--dart-define-from-file=ai.json` | 在国内版基础上多一组「AI 识别」：选图或只用补充说明里的文字，由内置 AI 直接识别，用户不用配置。 |
 
-两版都有「补充说明」输入框，内容接在固定提示词的末尾，格式规则不开放修改，回复才能按同一格式解析。识别结果一律先列出核对，确认后才追加为手动课程。
+两版都有「补充说明」输入框，内容接在固定提示词的末尾，格式规则不开放修改，回复才能按同一格式解析。提示词附上当前课表，AI 既能新增课程，也能按调课、停课、换教室通知修改已有的课：回复里的 `op` 为 `cancel` 或 `move` 时，按课程名、星期、教学周（或日期）和节次对上课表里唯一的一节课，生成和手动调课相同的调整规则，不改教务原始排课；对不上或对上多节时报出具体课程和日期。识别结果一律先列出核对，标明新增、停课、调课、换教室，确认后才写入。
 
-自定义接口只接受 `https://` 地址。地址、模型和密钥写进 Keystore / Keychain 保护的系统安全存储，不进课表文件和导出。识别时图片和提示词从手机直接发给用户填的接口，不经过咕嘎。请求两分钟没有回复即放弃，离开页面会中断请求。
+内置 AI 走兼容 OpenAI 格式的中转站（`shenlijixie.online`）。复制 `ai.example.json` 为 `ai.json`，填入接口基础地址（如 `https://…/v1`）、密钥和支持识图的模型名；`ai.json` 已被 git 忽略。密钥随 Google Play 包分发，能被解包取出，中转站上要给它单独建令牌，限定模型和额度。识别时图片和提示词从手机直接发给中转站，页面写明接收方域名。请求两分钟没有回复即放弃，离开页面会中断请求。
 
 ## 数据与权限
 
 本机快照写入应用私有目录的 `guga-workspaces-v1.json`，写成功后替换旧文件。读取错误保留原文件。学校 WebView 使用每个课表及学校连接的独立配置。Android 将随机配置标识保存在 Keystore 保护的安全存储，拥有多配置能力的 System WebView 使用对应配置。旧 WebView 在进入前清理默认 Cookie、缓存和网页存储。iOS 将配置标识放入本 App 的 Keychain，iOS 17 起使用命名 WK 存储，较早版本使用非持久化会话。
 
-网页密码和 Cookie 由系统 WebView 管理。应用保存标准化的课程，不采集密码、验证码或原始网页，不向沈理校园的账号或身份表写入。分享文件含课程、地点及教师，系统分享面板只在用户选择后打开。Android 禁用应用自动备份，学校会话不进入课表导出。Widget 读取本应用的投影，iOS App Group 为 `group.app.guga.schedule`。内置学校列表会向各校官网请求网站图标，请求不带任何用户数据。
+网页密码和 Cookie 由系统 WebView 管理。应用保存标准化的课程，不采集密码、验证码或原始网页。分享文件含课程、地点及教师，系统分享面板只在用户选择后打开。Android 禁用应用自动备份，学校会话不进入课表导出。Widget 读取本应用的投影，iOS App Group 为 `group.app.guga.schedule`。内置学校列表会向各校官网请求网站图标，请求不带任何用户数据。
 
 自定义学校的网址和用户确认的 HTTPS 认证域只记在本机工作簿，采集脚本只在原教务域运行。删除或更改网址及类型会清理相关 WebView 会话。系统日历只在开启同步时申请权限，操作范围由本机登记的日历 ID 确定。日历事件保存课程、地点、教师及按北京时间计算的起止钟点，不同步提醒，也不回写课表。Android 使用本地日历。iOS 按本地、iCloud、系统默认新建事件的账户顺序尝试创建可写日历。所选账户启用日历同步时，课程事件会随该账户同步。
 
@@ -40,7 +40,7 @@
 内置目录有 329 个入口、315 个不同的随包脚本。15 个入口已用合成课表核对解析结果，另有 312 个入口通过 Android 离线启动冒烟；湖南城市学院、湖北理工学院复用正方脚本，冒烟待补。可用「沈阳理工」「沈理」或「SYLU」搜到沈阳理工大学本科教务，沈理本科曾由用户在校外实测走通登录与导入。列表将本机自定义学校单独标为「自定义」。[逐项学校矩阵](docs/school-matrix.md) · [逐脚本静态审计](docs/adapter-audit.tsv)
 
 - 脚本全部随包装载，Android 和 iOS 不从网络下发代码。拾光的课程、作息与按日期生效的组合作息，以及南哪的课程与校历，在预览确认后一次写入本机。教务没有返回开学日期时，预览要求核对日期。
-- 超时、连接失败或 DNS 失败时，错误页提示连接校园网或学校 VPN，并提供重试按钮。部分学校只允许校内或国内网络访问。
+- 打开学校页面时顶部显示加载进度；8 秒还没加载完提示已等待的秒数，30 秒仍未完成就停止加载并显示超时页。连接失败或 DNS 失败时提示连接校园网或学校 VPN；学校域名的证书过期、与网址不符、不受信任或握手失败时不放行，错误页写明证书问题；学校服务器返回错误码时显示状态码。错误页都有重试按钮。部分学校只允许校内或国内网络访问，各入口在校外网络的可达性见 [docs/school-reachability.md](docs/school-reachability.md)。
 - 103 个登记的 HTTP 主机按精确域名放行明文，其他主机沿用系统的加密传输默认值。沈阳理工、北京交通、河北经贸三所的教务只下发叶证书，Android 仅对这三个域补信签发它们的中间 CA（TrustAsia OV TLS RSA CA 2024、GeoTrust G2 TLS CN RSA4096 SHA256 2022 CA1），根证书、有效期和主机名照常校验。
 - 菏泽学院入口为 IP 地址，学校证书只覆盖 `*.hezeu.edu.cn`，WebView 会因证书不匹配拒绝打开，需等学校改用域名入口。
 - 采集期间，若教务页面改写了 Array、Object 等内置方法，桥接会临时换回浏览器原生实现，结束后还原。
@@ -58,6 +58,8 @@
 | 河南工学院青果教务适配 | 本项目，课表解析改编自拾光 `TSU/tsu_01.js` | MIT | `assets/adapters/hait.js` |
 | 液态玻璃折射与光谱色散 | [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)，Copyright 2025 Kyant | Apache-2.0 | `shaders/guga_glass.frag`、`shaders/guga_switch.frag` |
 | 果冻弹簧动效与方向性菲涅尔光照 | [ruiqichenbiec/design-systems](https://github.com/ruiqichenbiec/design-systems/tree/7a424c93b9be13cf835b91ea67495fec2ec0584e)，Copyright 2026 DayDreamInAReverie | MIT | `lib/glass/dynamics.dart`、上述两个着色器 |
+| 导航栏透明光学：不着色的场景、有界色散、无内部泛光 | 作者本人的 [zhouwu97/yunkao](https://github.com/zhouwu97/yunkao/tree/6578d132b3ee3ecc85b3f329afdc7c7797b53390)，固定提交 `6578d13`；其光学算法同样来自上面两项，版权声明随上面两项保留 | 作者本人代码，随本项目以 MIT 发布 | `shaders/guga_glass.frag` |
+| 玻璃底栏的渲染与按压手感 | 作者本人的沈理校园（SYLUlive）`client/lib/widgets/liquid_glass/` | MIT | `lib/glass/glass_bar.dart` |
 | 课表核心、周视图、编辑与调课 | 本仓库 [timetable](packages/timetable/README.md) 包 | MIT | `packages/timetable` |
 | App 图标 | 本项目 | MIT | Android `mipmap*`、iOS `AppIcon.appiconset`、`docs/icon/` 原图 |
 | 沈阳理工大学校徽 | 沈阳理工大学 | 著作权归学校，仅用于标识学校 | `assets/badges/sylu.png` |
@@ -68,7 +70,7 @@
 
 ## 构建与验证
 
-使用标准 Flutter 3.41.8、Dart 3.11.5、JDK 21。此壳有独立锁文件。两平台本地构建标识为 `app.guga.schedule`，Android 最低 API 24，版本 1.0.0+1。release APK 使用本机 Android 调试签名，只供安装验证，不能上架应用商店。
+使用标准 Flutter 3.41.8、Dart 3.11.5、JDK 21。两平台本地构建标识为 `app.guga.schedule`，Android 最低 API 24，版本 1.0.0+1。release APK 使用本机 Android 调试签名，只供安装验证，不能上架应用商店。
 
 ~~~sh
 flutter pub get
@@ -79,9 +81,9 @@ flutter build apk --release
 python tool/audit_apk.py
 flutter build apk --release --split-per-abi --target-platform android-arm64
 python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_AI_ENDPOINT=true
+flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define-from-file=ai.json
 python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --play
-flutter build appbundle --release --dart-define=GUGA_AI_ENDPOINT=true
+flutter build appbundle --release --dart-define-from-file=ai.json
 node tool/audit_adapters.cjs > docs/adapter-audit.tsv
 ~~~
 

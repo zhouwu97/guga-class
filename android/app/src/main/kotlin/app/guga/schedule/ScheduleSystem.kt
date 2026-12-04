@@ -46,7 +46,7 @@ object ScheduleSystem {
     }
 
     /** 精确闹钟：Android 13+ 靠 USE_EXACT_ALARM 默认就有；被系统收回时退回非精确（最多晚约 1 小时）。 */
-    private fun schedule(c: Context, time: Long, operation: PendingIntent) {
+    fun schedule(c: Context, time: Long, operation: PendingIntent) {
         val manager = c.getSystemService(AlarmManager::class.java)
         if (exactAllowed(c)) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, operation)
         else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, operation)
@@ -170,6 +170,7 @@ class ReminderReceiver: BroadcastReceiver() {
                 NextClass.ensure(context)
             }
             ScheduleSystem.TEST -> ScheduleSystem.notifyTest(context)
+            NextClass.WATCHDOG -> NextClass.ensure(context)
             ScheduleSystem.REFRESH -> {
                 ScheduleSystem.refreshWidgets(context)
                 NextClass.ensure(context)

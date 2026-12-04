@@ -192,7 +192,7 @@ async function getSemesterParamsFromUser() {
 
 async function fetchCourseHtml(semesterId) {
     window.shiguangBridge.showToast("正在请求课表数据，请稍候...");
-    const response = await fetch("https://jw.vpn.gxdlxy.com/jsxsd/xskb/xskb_list.do", {
+    const response = await fetch("/jsxsd/xskb/xskb_list.do", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: `cj0701id=&zc=&demo=&xnxq01id=${semesterId}`,

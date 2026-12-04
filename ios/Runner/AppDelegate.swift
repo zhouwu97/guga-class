@@ -303,6 +303,7 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
     var pendingOrigin: URL?
     let redirect, target, prepare: String?
     let entry: URL?
+    var progressWatch: NSKeyValueObservation?
     init(frame:CGRect,id:Int64,args:[String:Any],messenger:FlutterBinaryMessenger) {
         origins = Set(args["origins"] as? [String] ?? [])
         capture = Set(args["captureOrigins"] as? [String] ?? [])
@@ -319,6 +320,9 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
         channel = FlutterMethodChannel(name:"guga/school/\(id)",binaryMessenger:messenger)
         super.init()
         web.navigationDelegate=self
+        progressWatch = web.observe(\.estimatedProgress) { [weak self] web, _ in
+            self?.channel.invokeMethod("progress", arguments: Int(web.estimatedProgress * 100))
+        }
         channel.setMethodCallHandler { [weak self] call,result in
             guard let self = self else { result(nil); return }
             switch call.method {
@@ -333,6 +337,7 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
                 result(true)
             case "back": let can = self.web.canGoBack; if can { self.web.goBack() }; result(can)
             case "reload": self.load(); result(nil)
+            case "stop": self.web.stopLoading(); result(nil)
             case "evaluate":
                 guard let current = self.origin(self.web.url), self.capture.contains(current), let script = call.arguments as? String else {
                     result(FlutterError(code:"origin",message:"请先进入学校课表页面",details:nil)); return
@@ -404,10 +409,24 @@ final class SchoolBrowser: NSObject, FlutterPlatformView, WKNavigationDelegate {
     private func reportPageLoadFailure(_ error: Error) {
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
-        let connectivity = failure.domain == NSURLErrorDomain &&
-            [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
-             NSURLErrorCannotConnectToHost].contains(failure.code)
-        channel.invokeMethod("pageLoadError", arguments: connectivity)
+        var kind = "failed", detail: String? = nil
+        if failure.domain == NSURLErrorDomain {
+            switch failure.code {
+            case NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+                 NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet:
+                kind = "offline"
+            case NSURLErrorServerCertificateHasBadDate:
+                kind = "certificate"; detail = "expired"
+            case NSURLErrorServerCertificateNotYetValid:
+                kind = "certificate"; detail = "date"
+            case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot:
+                kind = "certificate"; detail = "untrusted"
+            case NSURLErrorSecureConnectionFailed, NSURLErrorClientCertificateRejected:
+                kind = "certificate"; detail = "handshake"
+            default: break
+            }
+        }
+        channel.invokeMethod("pageLoadError", arguments: ["kind": kind, "detail": detail.map { $0 as Any } ?? NSNull()])
     }
-    deinit { channel.setMethodCallHandler(nil); web.stopLoading() }
+    deinit { progressWatch?.invalidate(); channel.setMethodCallHandler(nil); web.stopLoading() }
 }

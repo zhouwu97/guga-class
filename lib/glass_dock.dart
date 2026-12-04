@@ -269,14 +269,51 @@ class GugaDock extends StatelessWidget {
     );
   }
 
-  Widget _tabs() => GlassBar(
+  Widget _tabs() => _PressBounce(
     key: const ValueKey('tabs'),
-    selected: tab,
-    onTap: onTab,
-    items: [
-      for (final (icon, label, key) in _tabItems)
-        GlassItem(icon, label, key: ValueKey(key)),
-    ],
+    child: GlassBar(
+      selected: tab,
+      onTap: onTab,
+      items: [
+        for (final (icon, label, key) in _tabItems)
+          GlassItem(icon, label, key: ValueKey(key)),
+      ],
+    ),
+  );
+}
+
+/// 按下时整条胶囊轻轻胀大并轻震，松手带一点过冲弹回；只改缩放，不抢玻璃透镜的手势。
+class _PressBounce extends StatefulWidget {
+  const _PressBounce({super.key, required this.child});
+  final Widget child;
+  @override
+  State<_PressBounce> createState() => _PressBounceState();
+}
+
+class _PressBounceState extends State<_PressBounce>
+    with SingleTickerProviderStateMixin {
+  late final scale = AnimationController.unbounded(vsync: this, value: 1);
+
+  @override
+  void dispose() {
+    scale.dispose();
+    super.dispose();
+  }
+
+  void to(double target, IosSpring spring) {
+    if (MediaQuery.disableAnimationsOf(context)) return;
+    scale.animateWith(spring.simulation(scale.value, target, scale.velocity));
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) {
+      HapticFeedback.lightImpact();
+      to(1.04, IosSpring.snappy);
+    },
+    onPointerUp: (_) => to(1, IosSpring.bouncy),
+    onPointerCancel: (_) => to(1, IosSpring.bouncy),
+    child: ScaleTransition(scale: scale, child: widget.child),
   );
 }
 

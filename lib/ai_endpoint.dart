@@ -2,39 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
-import 'ios.dart';
-
-/// 自定义 AI 接口只编进 Google Play 版：
-/// `--dart-define=GUGA_AI_ENDPOINT=true`。国内版不带这个定义，
-/// 依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
-const aiEndpointEnabled = bool.fromEnvironment('GUGA_AI_ENDPOINT');
+/// 内置 AI 只编进 Google Play 版：构建时用 `--dart-define-from-file=ai.json`
+/// 传入中转站地址、密钥和模型（见 ai.example.json）。国内版不传，
+/// [aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
+const _aiUrl = String.fromEnvironment('GUGA_AI_URL');
+const aiBuiltinEnabled = _aiUrl.length > 0;
 
 typedef AiEndpoint = ({String url, String model, String key});
 
-const _vault = FlutterSecureStorage(
-  aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  iOptions: IOSOptions(
-    accessibility: KeychainAccessibility.first_unlock_this_device,
-  ),
+const AiEndpoint builtinAi = (
+  url: _aiUrl,
+  model: String.fromEnvironment('GUGA_AI_MODEL'),
+  key: String.fromEnvironment('GUGA_AI_KEY'),
 );
-const _vaultKey = 'ai.endpoint';
 
-Future<AiEndpoint?> loadAiEndpoint() async {
-  final raw = await _vault.read(key: _vaultKey);
-  if (raw == null) return null;
-  final m = jsonDecode(raw) as Map<String, dynamic>;
-  return (
-    url: m['url'] as String,
-    model: m['model'] as String,
-    key: m['key'] as String,
-  );
-}
-
-/// 用户可以填基础地址（…/v1）或完整地址（…/chat/completions）。
+/// 地址可以写基础地址（…/v1）或完整地址（…/chat/completions）。
 Uri chatCompletionsUri(String url) {
   final base = url.trim().replaceFirst(RegExp(r'/+$'), '');
   return Uri.parse(
@@ -95,10 +77,10 @@ Future<String> askAiEndpoint(
           _ => body.length > 200 ? body.substring(0, 200) : body,
         };
         throw AiEndpointException(switch (res.statusCode) {
-          401 || 403 => '接口拒绝了密钥（${res.statusCode}）：$message',
-          404 => '接口地址或模型名不对（404）：$message',
-          429 => '接口额度用完或请求太频繁（429）：$message',
-          _ => '接口返回 ${res.statusCode}：$message',
+          401 || 403 => 'AI 服务拒绝了请求（${res.statusCode}）：$message',
+          404 => 'AI 服务地址或模型不可用（404）：$message',
+          429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
+          _ => 'AI 服务返回 ${res.statusCode}：$message',
         });
       }
       // 少数兼容接口把内容拆成多段 {type: text}。
@@ -109,16 +91,16 @@ Future<String> askAiEndpoint(
         _ => null,
       };
       if (content == null || content.trim().isEmpty) {
-        throw const AiEndpointException('接口没有返回文字，请确认模型支持识图');
+        throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
       }
       return content;
     }().timeout(const Duration(seconds: 120));
   } on TimeoutException {
-    throw const AiEndpointException('接口两分钟没有回复，请稍后重试或换个模型');
+    throw const AiEndpointException('AI 服务两分钟没有回复，请稍后重试');
   } on SocketException {
-    throw const AiEndpointException('连不上接口，请检查网络和接口地址');
+    throw const AiEndpointException('连不上 AI 服务，请检查网络');
   } on HandshakeException {
-    throw const AiEndpointException('接口的 HTTPS 证书无效');
+    throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
   }
 }
 
@@ -127,149 +109,4 @@ class AiEndpointException implements Exception {
   final String message;
   @override
   String toString() => message;
-}
-
-/// 接口设置：地址、模型、密钥都存进 Keystore / Keychain，不进课表导出。
-/// 返回保存后的配置；清除时返回 null 并带上 `cleared`。
-class AiEndpointPage extends StatefulWidget {
-  const AiEndpointPage(this.old, {super.key});
-  final AiEndpoint? old;
-  @override
-  State<AiEndpointPage> createState() => _AiEndpointState();
-}
-
-class _AiEndpointState extends State<AiEndpointPage> {
-  late final url = TextEditingController(text: widget.old?.url);
-  late final model = TextEditingController(text: widget.old?.model);
-  late final key = TextEditingController(text: widget.old?.key);
-  String? error;
-
-  @override
-  void dispose() {
-    url.dispose();
-    model.dispose();
-    key.dispose();
-    super.dispose();
-  }
-
-  Future<void> submit() async {
-    final uri = Uri.tryParse(url.text.trim());
-    final String? problem;
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      problem = '请填写以 https:// 开头的接口地址';
-    } else if (model.text.trim().isEmpty) {
-      problem = '请填写模型名';
-    } else if (key.text.trim().isEmpty) {
-      problem = '请填写 API Key';
-    } else {
-      final AiEndpoint saved = (
-        url: url.text.trim(),
-        model: model.text.trim(),
-        key: key.text.trim(),
-      );
-      await _vault.write(
-        key: _vaultKey,
-        value: jsonEncode({
-          'url': saved.url,
-          'model': saved.model,
-          'key': saved.key,
-        }),
-      );
-      if (mounted) Navigator.pop(context, (endpoint: saved));
-      return;
-    }
-    setState(() => error = problem);
-  }
-
-  Future<void> clear() async {
-    await _vault.delete(key: _vaultKey);
-    if (mounted) Navigator.pop(context, (endpoint: null));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ios = IosColors.of(context);
-    const fieldPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 7);
-    final labelStyle = TextStyle(
-      fontSize: 16.5,
-      height: 1.25,
-      color: Theme.of(context).colorScheme.onSurface,
-    );
-    return Scaffold(
-      backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('AI 接口'),
-        backgroundColor: ios.page,
-        actions: [IosTextButton('保存', onPressed: submit)],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        children: [
-          IosGroup(
-            footer:
-                '填写兼容 OpenAI 格式的接口，例如 OpenAI、Gemini、OpenRouter 或其他服务商；识别截图需要支持图片的模型。'
-                '密钥只存在本机的系统安全存储，识别时图片从手机直接发给这个接口，不经过咕嘎。',
-            children: [
-              CupertinoTextFormFieldRow(
-                key: const ValueKey('guga-ai-url'),
-                controller: url,
-                prefix: Text('接口地址', style: labelStyle),
-                placeholder: 'https://api.openai.com/v1',
-                padding: fieldPadding,
-                textAlign: TextAlign.end,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                textInputAction: TextInputAction.next,
-              ),
-              CupertinoTextFormFieldRow(
-                key: const ValueKey('guga-ai-model'),
-                controller: model,
-                prefix: Text('模型', style: labelStyle),
-                placeholder: '支持识图的模型名',
-                padding: fieldPadding,
-                textAlign: TextAlign.end,
-                autocorrect: false,
-                textInputAction: TextInputAction.next,
-              ),
-              CupertinoTextFormFieldRow(
-                key: const ValueKey('guga-ai-key'),
-                controller: key,
-                prefix: Text('API Key', style: labelStyle),
-                placeholder: 'sk-…',
-                padding: fieldPadding,
-                textAlign: TextAlign.end,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-              ),
-            ],
-          ),
-          if (error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-              child: Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ),
-          if (widget.old != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 28),
-              child: IosGroup(
-                children: [
-                  IosRow(
-                    title: '清除接口设置',
-                    titleColor: Theme.of(context).colorScheme.error,
-                    onTap: clear,
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 }

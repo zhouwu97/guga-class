@@ -2,6 +2,7 @@ package app.guga.schedule
 
 import android.content.Context
 import android.net.Uri
+import android.net.http.SslError
 import android.view.View
 import android.webkit.*
 import androidx.webkit.WebViewCompat
@@ -106,11 +107,46 @@ class SchoolView(context: Context, id: Int, args: Map<*, *>, messenger: BinaryMe
             }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
-                val connectivity = error.errorCode in setOf(ERROR_TIMEOUT, ERROR_CONNECT, ERROR_HOST_LOOKUP)
-                channel.invokeMethod("pageLoadError", connectivity)
+                when (error.errorCode) {
+                    ERROR_TIMEOUT, ERROR_CONNECT, ERROR_HOST_LOOKUP -> failed("offline")
+                    ERROR_FAILED_SSL_HANDSHAKE -> failed("certificate", "handshake")
+                    else -> failed("failed")
+                }
             }
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                if (request.isForMainFrame) channel.invokeMethod("pageLoadError", false)
+                // 412 是瑞数等反爬的挑战页：页面里的 JS 算好 cookie 会自己重新加载，不算失败。
+                if (request.isForMainFrame && response.statusCode != 412) failed("http", response.statusCode.toString())
+            }
+            // 证书有问题一律不放行；只报学校登记域名的错误，第三方资源的证书问题不打断登录页。
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                if (!allowed(Uri.parse(error.url))) return
+                failed("certificate", when (error.primaryError) {
+                    SslError.SSL_EXPIRED -> "expired"
+                    SslError.SSL_IDMISMATCH -> "mismatch"
+                    SslError.SSL_UNTRUSTED -> "untrusted"
+                    SslError.SSL_NOTYETVALID, SslError.SSL_DATE_INVALID -> "date"
+                    else -> "invalid"
+                })
+            }
+        }
+        // 只为拿加载进度。设了 WebChromeClient 后 WebView 会给网页 alert 弹系统对话框，
+        // 平台视图的上下文不一定能弹窗，这里照旧静默取消，和没设时一致。
+        web.webChromeClient = object: WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                channel.invokeMethod("progress", newProgress)
+            }
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsPrompt(view: WebView, url: String?, message: String?, defaultValue: String?, result: JsPromptResult): Boolean {
+                result.cancel(); return true
+            }
+            override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                result.confirm(); return true
             }
         }
         channel.setMethodCallHandler { call, result ->
@@ -128,6 +164,7 @@ class SchoolView(context: Context, id: Int, args: Map<*, *>, messenger: BinaryMe
                     } else result.success(false)
                 }
                 "reload" -> { if (allowed(Uri.parse(start))) web.loadUrl(start); result.success(null) }
+                "stop" -> { web.stopLoading(); result.success(null) }
                 "back" -> { val can = web.canGoBack(); if (can) web.goBack(); result.success(can) }
                 "evaluate" -> {
                     val url = Uri.parse(web.url ?: "")
@@ -142,6 +179,8 @@ class SchoolView(context: Context, id: Int, args: Map<*, *>, messenger: BinaryMe
         }
         if (!askOrigins) open()
     }
+    private fun failed(kind: String, detail: String? = null) =
+        channel.invokeMethod("pageLoadError", mapOf("kind" to kind, "detail" to detail))
     private fun open() {
         if (allowed(Uri.parse(start))) {
             if (separate) web.loadUrl(start) else {

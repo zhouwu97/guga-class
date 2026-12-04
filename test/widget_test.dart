@@ -334,27 +334,73 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNotNull,
     );
-    Future<void> pageLoadFailure(bool connectivity) async {
+    Future<void> send(String method, [Object? arguments]) async {
       final done = messenger.handlePlatformMessage(
         capture!.name,
         const StandardMethodCodec().encodeMethodCall(
-          MethodCall('pageLoadError', connectivity),
+          MethodCall(method, arguments),
         ),
         (_) {},
       );
       await tester.pump();
       await done;
+      // 失败页切换有淡入淡出。
+      await tester.pump(const Duration(milliseconds: 300));
     }
 
-    await pageLoadFailure(false);
+    Future<void> pageLoadFailure(String kind, [String? detail]) =>
+        send('pageLoadError', {'kind': kind, 'detail': detail});
+
+    await pageLoadFailure('failed');
     expect(find.text('学校页面打不开'), findsOneWidget);
     expect(find.textContaining('学校 VPN'), findsNothing);
-    await pageLoadFailure(true);
+    await pageLoadFailure('offline');
     expect(find.textContaining('学校 VPN'), findsOneWidget);
+    for (final (detail, text) in [
+      ('expired', '证书已过期'),
+      ('mismatch', '证书和网址不匹配'),
+      ('untrusted', '证书不受系统信任'),
+    ]) {
+      await pageLoadFailure('certificate', detail);
+      expect(find.text('学校网站的安全证书有问题'), findsOneWidget);
+      expect(find.textContaining(text), findsOneWidget, reason: detail);
+    }
+    await pageLoadFailure('http', '502');
+    expect(find.text('学校页面出错（502）'), findsOneWidget);
     await tester.tap(find.text('重试'));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(reloads, 1);
-    expect(find.textContaining('学校 VPN'), findsNothing);
+    expect(find.text('学校页面出错（502）'), findsNothing);
+
+    // 开始加载后显示进度；慢了提示已等待秒数，到时限停止加载并给出超时页。
+    final stops = <String>[];
+    messenger.setMockMethodCallHandler(capture!, (method) async {
+      stops.add(method.method);
+      return null;
+    });
+    await send('loading');
+    await send('progress', 40);
+    await tester.pump(const Duration(milliseconds: 300));
+    final bar = find.byKey(const ValueKey('guga-school-progress'));
+    expect(tester.widget<LinearProgressIndicator>(bar).value, closeTo(.4, .01));
+    expect(find.byKey(const ValueKey('guga-school-slow')), findsNothing);
+    for (var i = 0; i < 9; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(find.textContaining('已等待 9 秒'), findsOneWidget);
+    await send('page', 'https://jw.fjpit.com');
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(stops, isNot(contains('stop')), reason: '加载完成后不再计时');
+    expect(find.byKey(const ValueKey('guga-school-slow')), findsNothing);
+    await send('loading');
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(stops, contains('stop'));
+    expect(find.text('学校页面加载超时'), findsOneWidget);
   });
   test('未登录、全坏、部分行、合法空表分别处理', () {
     expect(
@@ -987,8 +1033,8 @@ void main() {
       MaterialPageRoute<bool>(builder: (_) => AiImportPage(store)),
     );
     await tester.pumpAndSettle();
-    // 国内版不编进自定义接口，页面只有复制提示词和粘贴回复。
-    expect(find.text('用自己的 AI 接口'), findsNothing);
+    // 国内版不编进内置 AI，页面只有复制提示词和粘贴回复。
+    expect(find.text('AI 识别'), findsNothing);
     expect(find.text('第一步'), findsOneWidget);
     final reply = find.byKey(const ValueKey('guga-ai-reply'));
     final go = find.byKey(const ValueKey('guga-ai-action'));
@@ -1035,9 +1081,62 @@ void main() {
     expect(courses['线性代数']!.meetings.single.room, '一教101');
     expect(courses['补课']!.meetings.single.weekday, 3);
     expect(courses['补课']!.meetings.single.weeks, {2});
+
+    // 调课、停课通知：对上已有的课生成调整规则，对不上时说清是哪门课、哪天。
+    expect(
+      aiImportPrompt(store.book.active),
+      contains('代数：周一 第 1–2 节，第 1、3 周'),
+    );
+    nav.currentState!.push(
+      MaterialPageRoute<bool>(builder: (_) => AiImportPage(store)),
+    );
+    await tester.pumpAndSettle();
+    for (final bad in [
+      (
+        '{"courses":[{"op":"cancel","name":"物理","weekday":1,"weeks":[3]}]}',
+        '课表里第 3 周周一没有「物理」',
+      ),
+      (
+        '{"courses":[{"op":"move","name":"代数","weekday":1,"weeks":[1]}]}',
+        '「代数」没有写调到哪里',
+      ),
+      (
+        '{"courses":[{"op":"swap","name":"代数","weekday":1,"weeks":[1]}]}',
+        'op「swap」无法识别',
+      ),
+    ]) {
+      await tester.enterText(reply, bad.$1);
+      await tester.pump();
+      await tester.tap(go);
+      await tester.pump();
+      expect(find.textContaining(bad.$2), findsOneWidget, reason: bad.$1);
+    }
+    await tester.enterText(
+      reply,
+      '{"courses":[{"op":"cancel","name":"代数","date":"2026-09-14"},'
+      '{"op":"move","name":"代数","weekday":1,"weeks":[1],"start_section":1,'
+      '"to_weekday":5,"to_start_section":3,"location":"B202"}]}',
+    );
+    await tester.pump();
+    await tester.tap(go);
+    await tester.pumpAndSettle();
+    expect(find.text('识别结果 · 2 项'), findsOneWidget);
+    expect(find.text('停课'), findsOneWidget);
+    expect(find.text('第 1 周周一 第 1–2 节 → 周五 第 3–4 节 · B202'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('修改 2 项'));
+      await Future.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pumpAndSettle();
+    final algebra = [
+      for (final b in store.book.active.blocks)
+        if (b.name == '代数')
+          (b.weekday, b.startSection, b.weeks.join(','), b.location),
+    ];
+    expect(algebra, [(5, 3, '1', 'B202')]);
   });
 
-  test('自定义 AI 接口：补全地址，发图带密钥，读出回复与错误', () async {
+  test('内置 AI：补全地址，发图带密钥，读出回复与错误', () async {
     for (final (input, want) in [
       (
         'https://api.example.com/v1',
@@ -1144,7 +1243,7 @@ void main() {
       // 没有图时只发文字，纯文本模型也能用。
       expect(await askAiEndpoint(client, e, '通知原文'), '甲乙');
       expect(seen.last['body']['messages'][0]['content'], '通知原文');
-      for (final want in ['接口拒绝了密钥（401）：Incorrect API key', '接口没有返回文字']) {
+      for (final want in ['AI 服务拒绝了请求（401）：Incorrect API key', 'AI 服务没有返回文字']) {
         await expectLater(
           askAiEndpoint(client, e, 'x'),
           throwsA(

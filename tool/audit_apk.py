@@ -69,15 +69,15 @@ with ZipFile(apk) as z:
         check(n.encode(), n)
         if n.endswith((".dex", ".so", ".arsc", ".xml", ".json", ".bin")):
             check(z.read(n), n)
-    # 自定义 AI 接口只编进 Google Play 版（--dart-define=GUGA_AI_ENDPOINT=true）。
+    # 内置 AI 只编进 Google Play 版（--dart-define-from-file=ai.json）。
     endpoint = [n for n in names if n.endswith("/libapp.so") and b"chat/completions" in z.read(n)]
     if play and not endpoint:
-        raise SystemExit("Google Play build lacks the custom AI endpoint")
+        raise SystemExit("Google Play build lacks the built-in AI (ai.json missing GUGA_AI_URL?)")
     if not play and endpoint:
-        raise SystemExit(f"Domestic build contains the custom AI endpoint: {endpoint}")
+        raise SystemExit(f"Domestic build contains the built-in AI: {endpoint}")
     embedded = {n for n in names if n.startswith(marker)}
     print("APK", apk, apk.stat().st_size, "bytes")
-    print("Build", "Google Play (custom AI endpoint compiled in)" if play else "domestic (no AI endpoint code)")
+    print("Build", "Google Play (built-in AI compiled in)" if play else "domestic (no AI endpoint code)")
     print("App-owned Flutter resources", len(actual), "files,", sum(z.getinfo(marker+n).file_size for n in actual), "bytes")
     print("Embedded Flutter resources", *sorted(embedded), sep="\n")
     print("Native libraries", *sorted(n for n in names if n.endswith(".so")), sep="\n")

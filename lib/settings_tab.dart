@@ -7,6 +7,10 @@ import 'developer_page.dart';
 import 'features/workspaces/workspace.dart';
 import 'ios.dart';
 
+/// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
+const appName = '咕嘎课程表';
+const appVersion = '1.0.0';
+
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
   const SettingsActions({
@@ -382,6 +386,12 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '关于',
             children: [
+              const IosRow(
+                icon: Icons.info_rounded,
+                tint: Color(0xFF34C759),
+                title: appName,
+                value: 'V$appVersion',
+              ),
               if (term.school != null)
                 IosRow(
                   icon: Icons.link_off_rounded,

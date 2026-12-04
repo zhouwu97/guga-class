@@ -568,9 +568,8 @@ class _SchedulePageState extends State<SchedulePage>
           ? '切换到浅色'
           : '切换到深色',
       onTap: () => guarded(toggleTheme),
-      onHold: widget.store.book.developer
-          ? null
-          : () => guarded(unlockDeveloper),
+      // 已解锁时照样蓄满一圈，只提示入口在哪，免得长按毫无反应像是功能没了。
+      onHold: () => guarded(unlockDeveloper),
       charge: true,
     ),
   };
@@ -592,8 +591,12 @@ class _SchedulePageState extends State<SchedulePage>
   }
 
   Future<void> unlockDeveloper() async {
+    if (widget.store.book.developer) {
+      message('开发者模式已经打开，在设置最下面');
+      return;
+    }
     await widget.store.change((b) => b.developer = true);
-    message('咕嘎！开发者模式已打开，设置最下面多了一组');
+    message('咕咕嘎嘎！开发者模式已打开，设置最下面多了一组');
   }
 
   void endSearch() {
@@ -1078,7 +1081,10 @@ class _SchedulePageState extends State<SchedulePage>
         const {};
     if (!mounted) return;
     final exact = health['exact'] ?? true, battery = health['battery'] ?? true;
-    const alarm = '开启闹钟和提醒', background = '允许后台运行', banner = '打开横幅通知';
+    const alarm = '开启闹钟和提醒',
+        background = '允许后台运行',
+        autostart = '允许自启动',
+        banner = '打开横幅通知';
     final action = await showIosActions(
       context,
       title: '让提醒准时弹出',
@@ -1088,8 +1094,17 @@ class _SchedulePageState extends State<SchedulePage>
         '没有横幅时，在通知设置里打开「悬浮通知 / 横幅」',
         '小米、OPPO、vivo、华为等还要允许「自启动」，不要从最近任务里强行清掉',
       ].join('\n'),
-      actions: [if (!exact) alarm, if (!battery) background, banner],
+      actions: [if (!exact) alarm, if (!battery) background, autostart, banner],
     );
+    if (action == autostart) {
+      // 系统读不到自启动是否已开；找不到厂商页时打开的是 App 详情。
+      if (await schedulePlatform.invokeMethod<bool>('autostartSettings') !=
+              true &&
+          mounted) {
+        message('在「应用信息 → 电池 / 耗电管理」里允许自启动和后台运行');
+      }
+      return;
+    }
     final method = switch (action) {
       alarm => 'exactAlarmSettings',
       background => 'allowBackground',
