@@ -2,19 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-/// 内置 AI 只编进 Google Play 版：构建时用 `--dart-define-from-file=ai.json`
-/// 传入中转站地址、密钥和模型（见 ai.example.json）。国内版不传，
-/// [aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
-const _aiUrl = String.fromEnvironment('GUGA_AI_URL');
-const aiBuiltinEnabled = _aiUrl.length > 0;
+/// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
+/// 应用商店版不传，[aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
+/// 完整版也不带任何密钥：接口地址、模型和 API Key 由用户在「AI 接口」里自己填（见 ai_settings.dart）。
+const aiBuiltinEnabled = String.fromEnvironment('GUGA_EDITION') == 'full';
 
-typedef AiEndpoint = ({String url, String model, String key});
-
-const AiEndpoint builtinAi = (
-  url: _aiUrl,
-  model: String.fromEnvironment('GUGA_AI_MODEL'),
-  key: String.fromEnvironment('GUGA_AI_KEY'),
-);
+/// [effort] 给推理模型的思考强度（如 low），null 时不发这个参数，不支持它的模型也能用。
+typedef AiEndpoint = ({String url, String model, String key, String? effort});
 
 /// 地址可以写基础地址（…/v1）或完整地址（…/chat/completions）。
 Uri chatCompletionsUri(String url) {
@@ -43,6 +37,7 @@ Future<String> askAiEndpoint(
         utf8.encode(
           jsonEncode({
             'model': e.model,
+            'reasoning_effort': ?e.effort,
             'messages': [
               {
                 'role': 'user',

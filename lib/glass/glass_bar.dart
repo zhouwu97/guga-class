@@ -14,13 +14,16 @@ import 'scene.dart';
 
 Future<ui.FragmentProgram>? _program;
 
+/// 着色器加载好之后同步可取：之后新挂上的玻璃第一帧就能画，不会先闪一帧白底。
+ui.FragmentProgram? _ready;
+
 Future<ui.FragmentProgram> _loadProgram() {
   final existing = _program;
   if (existing != null) return existing;
   final future = ui.FragmentProgram.fromAsset('shaders/guga_glass.frag');
   _program = future;
   future.then<void>(
-    (_) {},
+    (program) => _ready = program,
     onError: (Object _, StackTrace _) {
       if (identical(_program, future)) _program = null;
     },
@@ -47,6 +50,8 @@ class GlassBar extends StatefulWidget {
     this.selected,
     this.alwaysAccent = false,
     this.iconSize = 24,
+    this.contentOpacity = 1,
+    this.pressable = true,
   });
 
   final List<GlassItem> items;
@@ -58,6 +63,12 @@ class GlassBar extends StatefulWidget {
   /// 图标始终使用主色（添加圆钮）。
   final bool alwaysAccent;
   final double iconSize;
+
+  /// 图标和文字的不透明度，玻璃本身照常画：底栏收展途中先露出空玻璃，图标再浮现。
+  final double contentOpacity;
+
+  /// 变成假时（比如小圆被拖着展开成胶囊）按压的透镜马上收掉，不跟着玻璃一起被拉宽。
+  final bool pressable;
 
   @override
   State<GlassBar> createState() => _GlassBarState();
@@ -97,6 +108,15 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(GlassBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.pressable && !widget.pressable && widget.selected == null) {
+      _pointer = null;
+      _fluid.releaseTo(_fluid.position.round().clamp(0, _count - 1).toDouble());
+      _show.animateTo(
+        0,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+      );
+    }
     if (oldWidget.selected == widget.selected || _pointer != null) return;
     final selected = widget.selected;
     if (selected == null) {
@@ -231,6 +251,7 @@ class _GlassBarState extends State<GlassBar> with TickerProviderStateMixin {
                               ? scheme.primary
                               : scheme.onSurface,
                           iconSize: widget.iconSize,
+                          contentOpacity: widget.contentOpacity,
                         ),
                       ),
                     ),
@@ -282,10 +303,11 @@ class _GlassRenderer extends StatefulWidget {
     required this.accent,
     required this.unselected,
     required this.iconSize,
+    required this.contentOpacity,
   });
 
   final Rect lens;
-  final double press, stretch, angle, energy, iconSize;
+  final double press, stretch, angle, energy, iconSize, contentOpacity;
   final Offset bend, pointer;
   final List<GlassItem> items;
   final Color accent, unselected;
@@ -302,6 +324,11 @@ class _GlassRendererState extends State<_GlassRenderer> {
   @override
   void initState() {
     super.initState();
+    final ready = _ready;
+    if (ready != null) {
+      _shader = ready.fragmentShader();
+      return;
+    }
     _loadProgram().then(
       (program) {
         if (mounted) setState(() => _shader = program.fragmentShader());
@@ -359,6 +386,9 @@ class _GlassResources {
   ui.Image? atlas, capture, blurred;
   Object? atlasSignature;
 
+  /// 上一帧取到的背景在玻璃坐标里的位置；某一帧取不到背景时沿用上一帧，不退回白底。
+  Rect? rect;
+
   void dispose() {
     atlas?.dispose();
     capture?.dispose();
@@ -413,36 +443,46 @@ class _GlassPainter extends CustomPainter {
         capture = null;
       }
     }
-    if (shader == null || capture == null) {
+    final stale = resources.capture, staleRect = resources.rect;
+    if (shader == null ||
+        (capture == null && (stale == null || staleRect == null))) {
       _fallback(canvas, size, dock);
       return;
     }
-    final oldCapture = resources.capture, oldBlurred = resources.blurred;
-    resources.capture = capture.image;
-    final ratio = capture.image.width / capture.rect.width;
-    final recorder = ui.PictureRecorder();
-    final blurCanvas = Canvas(recorder);
-    blurCanvas.saveLayer(
-      null,
-      Paint()
-        ..imageFilter = ui.ImageFilter.blur(
-          sigmaX: 6 * ratio,
-          sigmaY: 6 * ratio,
-          tileMode: TileMode.clamp,
-        ),
-    );
-    blurCanvas.drawImage(capture.image, Offset.zero, Paint());
-    blurCanvas.restore();
-    final picture = recorder.endRecording();
-    resources.blurred = picture.toImageSync(
-      capture.image.width,
-      capture.image.height,
-    );
-    picture.dispose();
+    ui.Image? oldCapture, oldBlurred;
+    final Rect captureRect;
+    if (capture == null) {
+      captureRect = staleRect!;
+    } else {
+      oldCapture = resources.capture;
+      oldBlurred = resources.blurred;
+      resources.capture = capture.image;
+      resources.rect = captureRect = capture.rect;
+      final ratio = capture.image.width / capture.rect.width;
+      final recorder = ui.PictureRecorder();
+      final blurCanvas = Canvas(recorder);
+      blurCanvas.saveLayer(
+        null,
+        Paint()
+          ..imageFilter = ui.ImageFilter.blur(
+            sigmaX: 6 * ratio,
+            sigmaY: 6 * ratio,
+            tileMode: TileMode.clamp,
+          ),
+      );
+      blurCanvas.drawImage(capture.image, Offset.zero, Paint());
+      blurCanvas.restore();
+      final picture = recorder.endRecording();
+      resources.blurred = picture.toImageSync(
+        capture.image.width,
+        capture.image.height,
+      );
+      picture.dispose();
+    }
     _ensureAtlas(size);
     shader.setImageSampler(0, resources.blurred!);
     shader.setImageSampler(1, resources.atlas!);
-    shader.setImageSampler(2, capture.image);
+    shader.setImageSampler(2, resources.capture!);
     final along = 1 + settings.stretch, across = 1 / along;
     final c = math.cos(settings.angle), s = math.sin(settings.angle);
     final a = along * c * c + across * s * s;
@@ -451,10 +491,10 @@ class _GlassPainter extends CustomPainter {
     final values = <double>[
       size.width,
       size.height,
-      capture.rect.left,
-      capture.rect.top,
-      capture.rect.width,
-      capture.rect.height,
+      captureRect.left,
+      captureRect.top,
+      captureRect.width,
+      captureRect.height,
       settings.lens.left,
       settings.lens.top,
       settings.lens.width,
@@ -501,6 +541,7 @@ class _GlassPainter extends CustomPainter {
       settings.accent,
       settings.unselected,
       settings.iconSize,
+      settings.contentOpacity,
       Object.hashAll(settings.items.map((e) => Object.hash(e.icon, e.label))),
     );
     if (resources.atlasSignature == signature) return;
@@ -522,7 +563,8 @@ class _GlassPainter extends CustomPainter {
   }
 
   void _drawItems(Canvas canvas, Size size, bool accent) {
-    final color = accent ? settings.accent : settings.unselected;
+    final base = accent ? settings.accent : settings.unselected;
+    final color = base.withValues(alpha: base.a * settings.contentOpacity);
     final count = settings.items.length;
     final item = (size.width - 8) / count;
     for (var i = 0; i < count; i++) {

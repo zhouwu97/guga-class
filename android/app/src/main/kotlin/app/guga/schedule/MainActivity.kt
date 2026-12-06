@@ -134,6 +134,10 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, Archives.initialFolder), 726)
                         }
                     }
+                    "chargeHaptic" -> {
+                        val args = call.arguments as Map<*, *>
+                        result.success(Haptics.charge(this, args["phase"] as String, args["tune"] as? Map<*, *>))
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {

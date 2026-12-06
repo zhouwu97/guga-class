@@ -19,11 +19,13 @@ import 'package:guga_schedule/features/workspaces/transfer.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/main.dart';
+import 'package:guga_schedule/oklch.dart';
 import 'package:guga_schedule/periods_page.dart';
 import 'package:guga_schedule/platform/calendar_sync.dart';
 import 'package:guga_schedule/settings_tab.dart';
 import 'package:guga_schedule/today_page.dart';
 import 'package:guga_schedule/wallpaper_tint.dart';
+import 'package:guga_schedule/week_grid.dart';
 import 'package:timetable/timetable.dart';
 
 class _RealHttp extends HttpOverrides {}
@@ -1197,6 +1199,16 @@ void main() {
         },
       ),
       (
+        200,
+        {
+          'choices': [
+            {
+              'message': {'content': '丙'},
+            },
+          ],
+        },
+      ),
+      (
         401,
         {
           'error': {'message': 'Incorrect API key'},
@@ -1226,6 +1238,7 @@ void main() {
       url: 'http://127.0.0.1:${server.port}/v1',
       model: 'vision-model',
       key: 'sk-test',
+      effort: null,
     );
     try {
       expect(
@@ -1258,6 +1271,15 @@ void main() {
       // 没有图时只发文字，纯文本模型也能用。
       expect(await askAiEndpoint(client, e, '通知原文'), '甲乙');
       expect(seen.last['body']['messages'][0]['content'], '通知原文');
+      // 开了低思考才带 reasoning_effort，没开时不发，不支持它的模型也能用。
+      expect(seen.last['body'].containsKey('reasoning_effort'), isFalse);
+      await askAiEndpoint(client, (
+        url: e.url,
+        model: e.model,
+        key: e.key,
+        effort: 'low',
+      ), '通知原文');
+      expect(seen.last['body']['reasoning_effort'], 'low');
       for (final want in ['AI 服务拒绝了请求（401）：Incorrect API key', 'AI 服务没有返回文字']) {
         await expectLater(
           askAiEndpoint(client, e, 'x'),
@@ -1761,37 +1783,74 @@ void main() {
       find.descendant(of: bar, matching: find.textContaining('B204')),
       findsOneWidget,
     );
-    // 往下滚时底栏收起，小条挪进底栏中间；往回拉展开，点小圆也能展开。
-    await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
+    // 往下滚过一段才收起，小条连贯地落进底栏中间；往回拉展开，点小圆也能展开。
+    await tester.tap(settings);
     await tester.pumpAndSettle();
     final expand = find.byKey(const ValueKey('guga-dock-expand'));
     final list = find.byType(Scrollable).hitTestable().first;
-    await tester.drag(list, const Offset(0, -200));
-    await tester.pumpAndSettle();
-    expect(expand, findsOneWidget);
-    expect(find.byKey(const ValueKey('guga-dock-settings')), findsNothing);
-    expect(bar, findsOneWidget);
-    expect(tester.widget<NextClassBar>(bar).compact, isTrue);
-    await tester.drag(list, const Offset(0, 120));
+    final rest = tester.getCenter(bar);
+    // 轻轻滚一下不收。
+    await tester.drag(list, const Offset(0, -40));
     await tester.pumpAndSettle();
     expect(expand, findsNothing);
-    expect(tester.widget<NextClassBar>(bar).compact, isFalse);
+    final schedule = find.byKey(const ValueKey('guga-dock-schedule'));
+    final tabSize = tester.getSize(schedule);
+    await tester.drag(list, const Offset(0, -200));
+    // 收到一半：标签按原尺寸留在原位被胶囊裁掉，不挤扁。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getSize(schedule), tabSize);
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    expect(settings, findsNothing);
+    expect(bar, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, 1);
+    // 落进底栏那一行：和小圆同一高度，在它右边。
+    expect(
+      tester.getCenter(bar).dy,
+      moreOrLessEquals(tester.getCenter(expand).dy, epsilon: .5),
+    );
+    expect(tester.getRect(bar).left, greaterThan(tester.getRect(expand).right));
+    // 收展途中始终是同一条，形变到一半，不是一条淡出、另一条淡入。
+    await tester.drag(list, const Offset(0, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(bar, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect(tester.widget<NextClassBar>(bar).fold, 0);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
     await tester.drag(list, const Offset(0, -200));
     await tester.pumpAndSettle();
     await tester.tap(expand);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('guga-dock-settings')), findsOneWidget);
-    // 不滚页面：按住底栏往下拖收起，往上拖展开，拖完不算点了标签，底栏弹回原位。
-    final rest = tester.getCenter(bar);
+    expect(settings, findsOneWidget);
+    // 按住底栏往下拖只是弹性手感：不收起、不算点了标签，松手弹回原位。
     await tester.drag(
       find.byKey(const ValueKey('guga-dock-schedule')),
       const Offset(0, 60),
     );
     await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect(find.byType(SettingsTab).hitTestable(), findsOneWidget);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
+    // 按住「下一节」往下拖：形变跟手，松手收进底栏；收起后按住它往上拖拉回来。
+    await tester.drag(bar, const Offset(0, 90));
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, 1);
+    await tester.drag(bar, const Offset(0, -90));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
+    // 收起后把小圆往上拖，等于把底栏拉回来。
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pumpAndSettle();
     expect(expand, findsOneWidget);
     await tester.drag(expand, const Offset(0, -60));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('guga-dock-settings')), findsOneWidget);
+    expect(settings, findsOneWidget);
     expect(find.byType(SettingsTab).hitTestable(), findsOneWidget);
     expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
 
@@ -1799,6 +1858,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(bar, findsNothing);
     expect(find.byKey(const ValueKey('guga-today-back')), findsNothing);
+  });
+
+  testWidgets('上课周：点一格转自定义，横向划过一路连删，下方汇总所选周次', (tester) async {
+    tester.view.physicalSize = const Size(440, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await tester.pumpAndSettle();
+    CupertinoSlidingSegmentedControl<int> pattern() =>
+        tester.widget(find.byType(CupertinoSlidingSegmentedControl<int>));
+    final grid = find.byType(WeekGrid);
+    Set<int> weeks() => tester.widget<WeekGrid>(grid).weeks;
+    Finder cell(int w) => find.byKey(ValueKey('guga-week-$w'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    expect(pattern().groupValue, 0);
+    final total = tester.widget<WeekGrid>(grid).maxWeek;
+    expect(find.text('第1-$total周'), findsOneWidget);
+    // 点一格：取消这周，分段切到「自定义」。
+    await tester.tap(cell(3));
+    await tester.pumpAndSettle();
+    expect(pattern().groupValue, 3);
+    expect(weeks(), isNot(contains(3)));
+    // 从第 1 周横着划到第 6 周：起手那格原本选中，这一路都取消，中间跨过的格子也算。
+    final from = tester.getCenter(cell(1));
+    await tester.dragFrom(from, tester.getCenter(cell(6)) - from);
+    await tester.pumpAndSettle();
+    expect(weeks().intersection({1, 2, 3, 4, 5, 6}), isEmpty);
+    expect(weeks(), contains(7));
+    expect(
+      find.text(WeekFormatter.format(weeks(), prefixWithDi: true)),
+      findsOneWidget,
+    );
+    // 切到单周：整格翻成奇数周。
+    await tester.tap(find.text('单周'));
+    await tester.pumpAndSettle();
+    expect(weeks(), {for (var w = 1; w <= total; w += 2) w});
   });
 
   testWidgets('点提醒通知回到 App：从设置切回课表并回到本周', (tester) async {
@@ -1844,6 +1944,34 @@ void main() {
     expect(find.text('第 3 周'), findsOneWidget);
   });
 
+  test('背景图文件不在了（卸载重装后从备份恢复）：回到默认背景', () async {
+    final kept = File('${backgroundDir(store).path}/kept.png');
+    await kept.create(recursive: true);
+    await store.change((b) {
+      b.active.appearance
+        ..['background'] = '图片'
+        ..['image'] = 'gone.png'
+        ..['palette'] = [0xFFB09AA0]
+        ..['average'] = 0xFFB09AA0
+        ..['mask'] = .1
+        ..['font'] = 1.2;
+    });
+    await dropLostWallpapers(store);
+    final a = store.book.active.appearance;
+    for (final k in ['image', 'background', 'palette', 'average', 'mask']) {
+      expect(a.containsKey(k), isFalse, reason: k);
+    }
+    // 和背景图无关的外观设置保留；文件还在的不动。
+    expect(a['font'], 1.2);
+    await store.change(
+      (b) => b.active.appearance
+        ..['background'] = '图片'
+        ..['image'] = 'kept.png',
+    );
+    await dropLostWallpapers(store);
+    expect(store.book.active.appearance['image'], 'kept.png');
+  });
+
   testWidgets('选图取色：两色壁纸取出两种主色，深色模式和手动选色不跟随', (tester) async {
     // 左红右蓝的 48×24 图片，在内存里画好写成 PNG。
     final file = File('${dir.path}/wall.png');
@@ -1878,13 +2006,13 @@ void main() {
     expect(hues, {0, 234});
     // 平均色偏暗，默认遮罩要把底色抬到深色表头文字可读。
     expect(tint.backdrop.computeLuminance(), greaterThanOrEqualTo(.45));
-    expect(WallpaperTint.of(term, Brightness.dark), isNull);
+    expect(WallpaperTint.of(term, Brightness.dark)?.dark, isTrue);
     expect(scheduleText(term, Brightness.light).readable, isNotNull);
     final palette = wallpaperCoursePalette(term, Brightness.light)!;
     expect(palette, hasLength(gugaCoursePalette.length));
     for (var i = 0; i < palette.length; i++) {
-      final from = HSLColor.fromColor(gugaCoursePalette[i]).hue,
-          to = HSLColor.fromColor(palette[i]).hue;
+      // 色相在 OKLCH 里量：统一明度时 HSL 色相会跟着漂，看起来却没变。
+      final from = toOklch(gugaCoursePalette[i]).h, to = toOklch(palette[i]).h;
       expect(((to - from + 540) % 360 - 180).abs(), lessThanOrEqualTo(15.5));
     }
     await tester.runAsync(

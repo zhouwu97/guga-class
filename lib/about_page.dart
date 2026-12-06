@@ -84,8 +84,9 @@ class _AboutPageState extends State<AboutPage> {
       .loadString('assets/schools.json')
       .then((s) => (jsonDecode(s) as List).length);
 
-  /// Google Play 版不能引导到商店之外更新，只留 GitHub 链接。
-  static const canUpdate = !aiBuiltinEnabled;
+  /// 只有 GitHub 发布的完整版（带内置 AI）检查 GitHub 上的新版；
+  /// 应用商店版由商店负责更新，不引导到商店之外下载，只留 GitHub 链接。
+  static const canUpdate = aiBuiltinEnabled;
 
   void toast(IconData icon, Color color, String text) {
     ScaffoldMessenger.of(context)

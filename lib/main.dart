@@ -8,6 +8,7 @@ import 'features/workspaces/workspace.dart';
 import 'ios.dart' show IosScrollBehavior;
 import 'platform/projection.dart' show timetableRequests;
 import 'schedule_page.dart';
+import 'startup_page.dart';
 import 'theme_reveal.dart';
 
 void main() {
@@ -96,7 +97,14 @@ class _GugaAppState extends State<GugaApp> {
       home: FutureBuilder<WorkspaceStore>(
         future: load,
         builder: (context, snapshot) {
-          if (snapshot.hasData) return SchedulePage(snapshot.requireData);
+          if (snapshot.hasData) {
+            return StartupGate(
+              enabled:
+                  startupFullEdition &&
+                  snapshot.requireData.book.startupAnimation,
+              builder: (context) => SchedulePage(snapshot.requireData),
+            );
+          }
           return Scaffold(
             body: Center(
               child: snapshot.hasError

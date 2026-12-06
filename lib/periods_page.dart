@@ -352,7 +352,7 @@ class _PeriodsPageState extends State<PeriodsPage> {
           !await pickDates(
             season,
             season.name.isEmpty ? '方案 ${index + 1}' : season.name,
-            )) {
+          )) {
         return;
       }
     }

@@ -12,6 +12,7 @@ import WidgetKit
     var navigation: FlutterMethodChannel?
     private let reminderDelegate = ReminderNotificationDelegate()
     private let calendar = CalendarSync()
+    private let haptics = ChargeHaptics()
 
     func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
         GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -24,7 +25,7 @@ import WidgetKit
         navigation = FlutterMethodChannel(name: "guga/navigation", binaryMessenger: messenger)
         registrar.register(SchoolViewFactory(messenger), withId: "guga/school")
         FlutterMethodChannel(name: "guga/platform", binaryMessenger: messenger)
-            .setMethodCallHandler { [calendar = self.calendar] call, result in
+            .setMethodCallHandler { [calendar = self.calendar, haptics = self.haptics] call, result in
                 let center = UNUserNotificationCenter.current()
                 func finish(_ value: Any?) { DispatchQueue.main.async { result(value) } }
                 switch call.method {
@@ -80,6 +81,9 @@ import WidgetKit
                     }
                 case "liveActivity":
                     if #available(iOS 16.2, *) { result(ActivityAuthorizationInfo().areActivitiesEnabled) } else { result(false) }
+                case "chargeHaptic":
+                    let args = call.arguments as? [String: Any] ?? [:]
+                    result(haptics.handle(phase: args["phase"] as? String ?? "", tune: args["tune"] as? [String: Any]))
                 case "exact": result(true)
                 case "pinWidget": result(false)
                 default: result(FlutterMethodNotImplemented)

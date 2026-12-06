@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:timetable/timetable.dart';
 
 import 'ai_endpoint.dart';
+import 'ai_settings.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
@@ -254,7 +255,7 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
 }
 
 /// 添加课程里的 AI 识别：复制提示词交给任意 AI，粘贴回复，核对后追加为手动课程。
-/// Google Play 版（[aiBuiltinEnabled]）另可用内置 AI 直接识别图片或文字。
+/// GitHub 完整版（[aiBuiltinEnabled]）另可用用户自己填的 AI 接口直接识别图片或文字。
 /// 回复都在本机解析，教务导入的课不受影响。
 class AiImportPage extends StatefulWidget {
   const AiImportPage(this.store, {super.key});
@@ -276,6 +277,29 @@ class _AiImportState extends State<AiImportPage> {
 
   bool asking = false;
   HttpClient? http;
+
+  /// 用户在「AI 接口」里填的服务；没填 API Key 时为 null，直接识别的两行置灰。
+  AiEndpoint? endpoint;
+
+  @override
+  void initState() {
+    super.initState();
+    if (aiBuiltinEnabled) loadEndpoint();
+  }
+
+  Future<void> loadEndpoint() async {
+    final e = await loadAiEndpoint();
+    if (mounted) setState(() => endpoint = e);
+  }
+
+  Future<void> openSettings() async {
+    FocusScope.of(context).unfocus();
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(builder: (_) => const AiSettingsPage()),
+    );
+    await loadEndpoint();
+  }
 
   @override
   void dispose() {
@@ -312,6 +336,8 @@ class _AiImportState extends State<AiImportPage> {
   /// 有图时发图加提示词；没图时只发提示词，补充说明里粘贴的通知文字就是内容。
   Future<void> askEndpoint({required bool withImage}) async {
     FocusScope.of(context).unfocus();
+    final e = endpoint;
+    if (e == null) return;
     List<int>? image;
     var mime = 'image/jpeg';
     if (withImage) {
@@ -335,7 +361,7 @@ class _AiImportState extends State<AiImportPage> {
     try {
       final text = await askAiEndpoint(
         http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
-        builtinAi,
+        e,
         aiImportPrompt(term, note.text),
         image: image,
         mime: mime,
@@ -474,7 +500,7 @@ class _AiImportState extends State<AiImportPage> {
                   child: TextField(
                     key: const ValueKey('guga-ai-note'),
                     controller: note,
-                    // 只有 Google Play 版的「只识别文字」要跟着输入启用。
+                    // 只有 GitHub 完整版的「只识别文字」要跟着输入启用。
                     onChanged: aiBuiltinEnabled ? (_) => setState(() {}) : null,
                     minLines: 2,
                     maxLines: 6,
@@ -490,21 +516,38 @@ class _AiImportState extends State<AiImportPage> {
             if (aiBuiltinEnabled)
               IosGroup(
                 header: 'AI 识别',
-                footer:
-                    '图片和补充说明会发送到 ${chatCompletionsUri(builtinAi.url).host} 的 AI 服务，只用于这次识别。',
+                footer: switch (endpoint) {
+                  final e? =>
+                    '图片和补充说明会发送到 ${chatCompletionsUri(e.url).host} 的 AI 服务，只用于这次识别。',
+                  null => '先在「AI 接口」里填入你自己的 API Key，才能直接识别。',
+                },
                 children: [
+                  IosRow(
+                    key: const ValueKey('guga-ai-endpoint'),
+                    icon: Icons.key_rounded,
+                    tint: const Color(0xFF8E8E93),
+                    title: 'AI 接口',
+                    value: endpoint?.model ?? '未设置',
+                    chevron: true,
+                    enabled: !asking && !saving,
+                    onTap: openSettings,
+                  ),
                   IosRow(
                     icon: Icons.image_search_rounded,
                     tint: const Color(0xFF007AFF),
                     title: asking ? '识别中…' : '选择图片识别',
-                    enabled: !asking && !saving,
+                    enabled: endpoint != null && !asking && !saving,
                     onTap: () => askEndpoint(withImage: true),
                   ),
                   IosRow(
                     icon: Icons.notes_rounded,
                     tint: const Color(0xFFFF9500),
                     title: '只识别补充说明里的文字',
-                    enabled: !asking && !saving && note.text.trim().isNotEmpty,
+                    enabled:
+                        endpoint != null &&
+                        !asking &&
+                        !saving &&
+                        note.text.trim().isNotEmpty,
                     onTap: () => askEndpoint(withImage: false),
                   ),
                 ],

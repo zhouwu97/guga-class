@@ -6,7 +6,10 @@ import 'about_page.dart';
 import 'accent.dart';
 import 'developer_page.dart';
 import 'features/workspaces/workspace.dart';
+import 'glass_dock.dart' show showDockToast;
+import 'haptic_curve.dart';
 import 'ios.dart';
+import 'startup_page.dart' show startupFullEdition;
 
 /// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
 const appName = '咕嘎课程表';
@@ -290,6 +293,20 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '外观',
             children: [
+              if (startupFullEdition)
+                IosRow(
+                  icon: Icons.auto_awesome_rounded,
+                  tint: const Color(0xFF5E5CE6),
+                  title: '开屏动画',
+                  subtitle: '下次冷启动时生效',
+                  trailing: IosSwitch(
+                    key: const ValueKey('guga-startup-animation'),
+                    value: store.book.startupAnimation,
+                    onChanged: (v) => guard(
+                      () => store.change((b) => b.startupAnimation = v),
+                    ),
+                  ),
+                ),
               IosRow(
                 icon: Icons.brightness_auto_rounded,
                 tint: const Color(0xFF8E8E93),
@@ -454,6 +471,24 @@ class SettingsTab extends StatelessWidget {
                     MaterialPageRoute(
                       builder: (_) => DeveloperDataPage(store.book.toJson()),
                     ),
+                  ),
+                ),
+                // 真机调手感用：A/B 两组蓄力震动参数对照，调完连同这一行一起删掉。
+                ValueListenableBuilder(
+                  valueListenable: chargeTune,
+                  builder: (context, tune, _) => IosRow(
+                    icon: Icons.vibration_rounded,
+                    tint: const Color(0xFFFF9F0A),
+                    title: '蓄力震动',
+                    subtitle: '强：仿一键三连，峰值 0.85；柔：峰值 0.60',
+                    value: tune.label,
+                    onTap: () {
+                      final next = tune == chargeTuneStrong
+                          ? chargeTuneSoft
+                          : chargeTuneStrong;
+                      chargeTune.value = next;
+                      showDockToast(context, '蓄力震动改成「${next.label}」，长按右下圆钮试试');
+                    },
                   ),
                 ),
                 IosRow(

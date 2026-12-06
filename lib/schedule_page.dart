@@ -200,6 +200,8 @@ class _SchedulePageState extends State<SchedulePage>
 
   void changed() {
     if (selected != term.id || firstDay != term.start || week > term.weeks) {
+      // 换到另一张课表（含刚从备份恢复的）：图丢了回到默认背景，没取过色的补算。
+      if (selected != term.id) ensureWallpaperTint(widget.store).ignore();
       selected = term.id;
       firstDay = term.start;
       week = currentWeek;
@@ -715,6 +717,13 @@ class _SchedulePageState extends State<SchedulePage>
         guard: guarded,
         timetable: (controller, opacity) =>
             timetable(controller, opacity: opacity, preview: true),
+        today: (_) => TodayPage(
+          store: widget.store,
+          day: selectedDay,
+          bottomInset: 100,
+          onImport: () {},
+          onCourseTap: (_, _) {},
+        ),
       ),
     ),
   );
@@ -1135,6 +1144,8 @@ class _SchedulePageState extends State<SchedulePage>
     } else if (index == 1 && tab == 1) {
       backToCurrentWeek();
     } else if (index != tab) {
+      userScrolling = false;
+      scrollTravel = 0;
       setState(() {
         visited.add(tab = index);
         dockCollapsed = false;
@@ -1142,15 +1153,45 @@ class _SchedulePageState extends State<SchedulePage>
     }
   }
 
-  /// 只看竖向列表的手势方向：手指往上推（内容往下走）收起，往回拉展开。
-  bool dockScroll(UserScrollNotification n) {
-    if (n.metrics.axis != Axis.vertical) return false;
-    final collapse = switch (n.direction) {
-      ScrollDirection.reverse => true,
-      ScrollDirection.forward => false,
-      ScrollDirection.idle => dockCollapsed,
-    };
+  /// 竖向列表正被手指拖着，或拖完的惯性还在走；程序滚动（定位到某一行等）不收展底栏。
+  bool userScrolling = false;
+
+  /// 同一方向连续滚过的距离，往下为正，换向清零。
+  double scrollTravel = 0;
+
+  /// 往下连续滚过 48 才收起，往回 28 就展开：手指轻抖、小幅来回都不动底栏，想找标签时又来得快。
+  static const collapseTravel = 48.0, expandTravel = 28.0;
+
+  void foldDock(bool collapse) {
+    scrollTravel = 0;
     if (collapse != dockCollapsed) setState(() => dockCollapsed = collapse);
+  }
+
+  /// 手指往上推（内容往下走）一段收起，往回拉一段展开；回到顶部附近总是展开。
+  bool dockScroll(ScrollNotification n) {
+    final m = n.metrics;
+    if (m.axis != Axis.vertical) return false;
+    if (n is UserScrollNotification) {
+      userScrolling = n.direction != ScrollDirection.idle;
+      if (!userScrolling) scrollTravel = 0;
+      return false;
+    }
+    final delta = n is ScrollUpdateNotification ? n.scrollDelta ?? 0 : 0.0;
+    // 顶部、底部的橡皮筋不算：滚到底回弹时内容往回走，不能因此把底栏拉出来。
+    if (!userScrolling || delta == 0 || m.outOfRange) return false;
+    if (m.pixels <= m.minScrollExtent + 8) {
+      foldDock(false);
+      return false;
+    }
+    if (scrollTravel != 0 && (delta > 0) != (scrollTravel > 0)) {
+      scrollTravel = 0;
+    }
+    scrollTravel += delta;
+    if (scrollTravel >= collapseTravel) {
+      foldDock(true);
+    } else if (scrollTravel <= -expandTravel) {
+      foldDock(false);
+    }
     return false;
   }
 
@@ -1485,7 +1526,7 @@ class _SchedulePageState extends State<SchedulePage>
       readableText: text.readable,
       uniformInactive: true,
       locationPrefix: '@',
-      courseColor: color('color').color,
+      courseColor: courseColorSetting(term.appearance),
     );
   }
 
@@ -1510,7 +1551,9 @@ class _SchedulePageState extends State<SchedulePage>
         dock =
             lift +
             GugaDock.height +
-            (next == null ? 0 : NextClassBar.height + 10),
+            (next == null
+                ? 0
+                : GugaDock.accessoryHeight + GugaDock.accessoryGap),
         inset = keyboard > dock ? keyboard : dock,
             // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
             collapsed =
@@ -1519,7 +1562,7 @@ class _SchedulePageState extends State<SchedulePage>
       resizeToAvoidBottomInset: false,
       backgroundColor: ios.page,
       body: LiquidGlassScene(
-        background: NotificationListener<UserScrollNotification>(
+        background: NotificationListener<ScrollNotification>(
           onNotification: dockScroll,
           child: Stack(
             fit: StackFit.expand,
@@ -1637,54 +1680,26 @@ class _SchedulePageState extends State<SchedulePage>
               builder: (_, day, _) => DockSwipe(
                 collapsed: collapsed,
                 enabled: !searchOpen,
-                onChanged: (c) => setState(() => dockCollapsed = c),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AnimatedSwitcher(
-                      duration: IosSpring.smooth.settle,
-                      switchInCurve: IosSpring.smooth.curve,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, a) => FadeTransition(
-                        opacity: a,
-                        child: SlideTransition(
-                          position: Tween(
-                            begin: const Offset(0, .25),
-                            end: Offset.zero,
-                          ).animate(a),
-                          child: child,
+                onChanged: foldDock,
+                // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
+                child: GugaDock(
+                  tab: tab,
+                  onTab: select,
+                  action: dockAction(day),
+                  search: searchOpen ? schoolQuery : null,
+                  searchFocus: searchFocus,
+                  onSearchEnd: endSearch,
+                  collapsed: collapsed,
+                  onExpand: () => foldDock(false),
+                  onFold: foldDock,
+                  accessory: next == null
+                      ? null
+                      : (fold) => NextClassBar(
+                          term,
+                          next,
+                          fold: fold,
+                          onTap: () => openDay(schoolToday()),
                         ),
-                      ),
-                      child: next == null || collapsed
-                          ? const SizedBox(width: double.infinity)
-                          : Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: NextClassBar(
-                                term,
-                                next,
-                                onTap: () => openDay(schoolToday()),
-                              ),
-                            ),
-                    ),
-                    GugaDock(
-                      tab: tab,
-                      onTab: select,
-                      action: dockAction(day),
-                      search: searchOpen ? schoolQuery : null,
-                      searchFocus: searchFocus,
-                      onSearchEnd: endSearch,
-                      collapsed: collapsed,
-                      onExpand: () => setState(() => dockCollapsed = false),
-                      accessory: next == null
-                          ? null
-                          : NextClassBar(
-                              term,
-                              next,
-                              compact: true,
-                              onTap: () => openDay(schoolToday()),
-                            ),
-                    ),
-                  ],
                 ),
               ),
             ),

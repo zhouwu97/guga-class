@@ -1,12 +1,18 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:timetable/timetable.dart';
 
 import 'accent.dart';
+import 'color_picker.dart';
 import 'features/workspaces/workspace.dart';
 import 'ios.dart';
+import 'oklch.dart';
+import 'photo_editor.dart';
 import 'wallpaper_tint.dart';
 
 /// 课表纯色背景；「默认」跟随主题。深色模式下纯色不生效。
@@ -22,12 +28,54 @@ const scheduleBackgrounds = {
 Directory backgroundDir(WorkspaceStore store) =>
     Directory('${store.file.parent.path}/backgrounds');
 
+/// 背景模糊拉满（1）时的高斯模糊强度，逻辑像素。
+const blurSigma = 20.0;
+
 /// 取色前（老版本选的图）没有平均色时的遮罩。
 const defaultMask = .35;
+
+/// 课表外观里的背景图相关字段；图丢了时一起清掉，回到默认背景。
+const _wallpaperKeys = [
+  'image',
+  'background',
+  'palette',
+  'average',
+  'mask',
+  'darkMask',
+  'imageSource',
+  'crop',
+  'blur',
+];
+
+/// 课表记着背景图、文件却不在了：卸载重装后从备份或存档恢复时，备份里只有文件名，
+/// 图片本身留在旧的私有目录里已被系统删掉。这时回到默认背景，免得满屏只剩壁纸平均色叠遮罩的一片灰。
+Future<void> dropLostWallpapers(WorkspaceStore store) async {
+  final dir = backgroundDir(store).path;
+  final lost = <String>{};
+  for (final t in store.book.tables) {
+    if (t.appearance['image'] case final String name
+        when !await File('$dir/$name').exists()) {
+      lost.add(t.id);
+    }
+  }
+  if (lost.isEmpty) return;
+  await store.change((b) {
+    for (final t in b.tables) {
+      if (!lost.contains(t.id)) continue;
+      // 检查期间又换了图就不动。
+      final name = t.appearance['image'];
+      if (name is String && File('$dir/$name').existsSync()) continue;
+      for (final k in _wallpaperKeys) {
+        t.appearance.remove(k);
+      }
+    }
+  });
+}
 
 /// 当前课表的背景图补两件老版本没做的事：比屏幕大很多的原图换成缩小图
 /// （原地覆盖，课表和存档里记的文件名不变），还没取过色的补算一次。
 Future<void> ensureWallpaperTint(WorkspaceStore store) async {
+  await dropLostWallpapers(store);
   final a = store.book.active.appearance, image = a['image'];
   if (image is! String) return;
   final file = File('${backgroundDir(store).path}/$image');
@@ -52,11 +100,12 @@ Future<void> ensureWallpaperTint(WorkspaceStore store) async {
 /// 课表文字的渲染方式：固定字色、同色深字，或跟随壁纸逐块挑对比度高的。
 ({Color? color, bool tinted, Color Function(Color, double)? readable})
 scheduleText(LocalTerm term, Brightness brightness) {
-  final tone = TextTone.of(term.appearance['text']);
+  final stored = term.appearance['text'];
+  final tone = TextTone.of(stored), hex = parseHexColor(stored);
   final tint = followsWallpaper(term, brightness, 'text');
   return (
-    color: tone.color,
-    tinted: tone == TextTone.tinted,
+    color: hex ?? tone.color,
+    tinted: hex == null && tone == TextTone.tinted,
     readable: tint == null
         ? null
         : (card, opacity) =>
@@ -78,6 +127,13 @@ WallpaperTint? followsWallpaper(
 /// 「跟随壁纸」存进课表外观的值，文字颜色和课程块颜色共用。
 const wallpaperChoice = 'auto';
 
+/// 课程块统一用的单色：新版存 `#RRGGBB`，旧版存颜色名；按课程配色（含跟随壁纸）时为空。
+Color? courseColorSetting(Map<String, Object?> appearance) {
+  final v = appearance['color'];
+  return parseHexColor(v) ??
+      ScheduleColorOption.fromStorage(v is String ? v : null).color;
+}
+
 /// 跟随壁纸时整套课程配色（周视图、单日视图、详情弹层一致），否则为空用默认配色。
 List<Color>? wallpaperCoursePalette(LocalTerm? term, Brightness brightness) {
   if (term == null) return null;
@@ -96,13 +152,14 @@ class ScheduleBackdrop extends StatelessWidget {
     required this.term,
     required this.child,
     this.mask,
+    this.blur,
   });
   final WorkspaceStore store;
   final LocalTerm term;
   final Widget child;
 
-  /// 拖动遮罩滑块时的临时值。
-  final double? mask;
+  /// 拖动遮罩、模糊滑块时的临时值。
+  final double? mask, blur;
 
   @override
   Widget build(BuildContext context) {
@@ -110,40 +167,51 @@ class ScheduleBackdrop extends StatelessWidget {
     final kind = term.appearance['background'],
         image = term.appearance['image'];
     final base = Theme.of(context).scaffoldBackgroundColor;
-    // 深色模式下背景固定为深色底，纯色和图片都不生效。
-    if (dark || kind != '图片' || image is! String) {
+    // 深色模式下纯色背景不生效（固定深色底），图片背景盖黑色遮罩照常显示。
+    if (kind != '图片' || image is! String) {
       return ColoredBox(
         color: dark ? base : scheduleBackgrounds[kind] ?? base,
         child: child,
       );
     }
-    final tint = WallpaperTint.of(term, Brightness.light);
-    final veil = mask ?? tint?.mask ?? defaultMask;
+    final tint = WallpaperTint.of(term, Theme.of(context).brightness);
+    final veil = mask ?? tint?.mask ?? (dark ? defaultDarkMask : defaultMask);
+    final veilColor = dark ? Colors.black : Colors.white;
+    final soften = blur ?? (term.appearance['blur'] as num?)?.toDouble() ?? 0;
+    Widget picture = Image.file(
+      File('${backgroundDir(store).path}/$image'),
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      color: veilColor.withValues(alpha: veil),
+      colorBlendMode: BlendMode.srcATop,
+      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      frameBuilder: (context, child, frame, sync) => sync
+          ? child
+          : AnimatedOpacity(
+              opacity: frame == null ? 0 : 1,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+              child: child,
+            ),
+    );
+    if (soften > 0) {
+      // 边缘按最近的像素延伸，四周不会糊出一圈暗边。
+      picture = ImageFiltered(
+        imageFilter: ui.ImageFilter.blur(
+          sigmaX: soften * blurSigma,
+          sigmaY: soften * blurSigma,
+          tileMode: TileMode.clamp,
+        ),
+        child: picture,
+      );
+    }
     // 图解码出来之前先垫壁纸平均色叠遮罩，图再淡入，出现时只是从同色调的底上浮出细节。
     return ColoredBox(
-      color: tint == null
-          ? base
-          : Color.lerp(tint.average, Colors.white, veil)!,
+      color: tint == null ? base : Color.lerp(tint.average, veilColor, veil)!,
       child: Stack(
         children: [
-          Positioned.fill(
-            child: Image.file(
-              File('${backgroundDir(store).path}/$image'),
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              color: Colors.white.withValues(alpha: veil),
-              colorBlendMode: BlendMode.srcATop,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              frameBuilder: (context, child, frame, sync) => sync
-                  ? child
-                  : AnimatedOpacity(
-                      opacity: frame == null ? 0 : 1,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut,
-                      child: child,
-                    ),
-            ),
-          ),
+          // 单独一层，课表滚动时背景（含模糊）不跟着重画。
+          Positioned.fill(child: RepaintBoundary(child: picture)),
           child,
         ],
       ),
@@ -151,38 +219,28 @@ class ScheduleBackdrop extends StatelessWidget {
   }
 }
 
-/// 今天页的遮罩：比课表页多压一档，标题和日期条直接压在图上，卡片也更多。
-double _todayVeil(LocalTerm term) =>
-    ((WallpaperTint.of(term, Brightness.light)?.mask ?? defaultMask) + .15)
-        .clamp(.4, .85);
-
-/// 今天页的底色：深色维持分组页黑底；浅色跟随课表外观，
-/// 图片背景取壁纸平均色叠上今天页遮罩后的颜色，页面文字按它挑深字还是白字。
+/// 今天页的底色：浅色跟随课表外观，深色无图时用分组页深灰底；
+/// 图片背景取壁纸平均色叠上遮罩后的颜色（和课表页同一层遮罩），页面文字按它挑深字还是白字。
 ({Color color, bool wallpaper}) todayPageTone(
   BuildContext context,
   LocalTerm term,
 ) {
   final theme = Theme.of(context);
-  if (theme.brightness == Brightness.dark) {
-    return (color: IosColors.of(context).page, wallpaper: false);
-  }
+  final dark = theme.brightness == Brightness.dark;
   final a = term.appearance, base = theme.scaffoldBackgroundColor;
   if (a['background'] == '图片' && a['image'] is String) {
-    final tint = WallpaperTint.of(term, Brightness.light);
-    return (
-      color: tint == null
-          ? base
-          : Color.lerp(tint.average, Colors.white, _todayVeil(term))!,
-      wallpaper: true,
-    );
+    final tint = WallpaperTint.of(term, theme.brightness);
+    return (color: tint?.backdrop ?? base, wallpaper: true);
   }
+  if (dark) return (color: IosColors.of(context).page, wallpaper: false);
   return (
     color: scheduleBackgrounds[a['background']] ?? base,
     wallpaper: false,
   );
 }
 
-/// 今天页背后的底：和课表页同一张图或同一种纯色，图片的遮罩更重一档；深色模式维持黑底。
+/// 今天页背后的底：和课表页同一张图、同一层遮罩或同一种纯色，切标签时背景不跳；深色无图时用分组页深灰底。
+/// 遮罩只有「课表外观」里一个滑块，两页一起变。
 class TodayBackdrop extends StatelessWidget {
   const TodayBackdrop({
     super.key,
@@ -196,15 +254,12 @@ class TodayBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (Theme.of(context).brightness == Brightness.dark) {
+    final a = term.appearance;
+    if (Theme.of(context).brightness == Brightness.dark &&
+        !(a['background'] == '图片' && a['image'] is String)) {
       return ColoredBox(color: IosColors.of(context).page, child: child);
     }
-    return ScheduleBackdrop(
-      store: store,
-      term: term,
-      mask: _todayVeil(term),
-      child: child,
-    );
+    return ScheduleBackdrop(store: store, term: term, child: child);
   }
 }
 
@@ -215,8 +270,12 @@ class AppearancePage extends StatefulWidget {
     required this.store,
     required this.timetable,
     required this.guard,
+    this.today,
   });
   final WorkspaceStore store;
+
+  /// 今天页本体（不含背景），取景编辑里叠在照片上看效果。
+  final WidgetBuilder? today;
 
   /// 课表页提供的课表本体（不含背景），opacity 为拖动中的透明度。
   final Widget Function(PageController controller, double? opacity) timetable;
@@ -229,7 +288,18 @@ class AppearancePage extends StatefulWidget {
 class _AppearancePageState extends State<AppearancePage> {
   WorkspaceStore get store => widget.store;
   LocalTerm get term => store.book.active;
-  double? mask, opacity;
+  double? mask, opacity, blur;
+
+  /// 原地展开的颜色行：`color` 课程块、`text` 文字，同一时间只开一个。
+  String? open;
+
+  /// 选了「自定义」的行；拖色条途中颜色可能正好等于某个预设，仍算自定义。
+  final customOpen = <String>{};
+
+  /// 自定义颜色的（色相, 明度）草稿，拖动时先改它，隔一会儿才写进课表。
+  final drafts = <String, (double, double)>{};
+  Timer? commit;
+
   late final pages = PageController(
     initialPage: () {
       final start = term.start, today = schoolToday();
@@ -244,6 +314,7 @@ class _AppearancePageState extends State<AppearancePage> {
 
   @override
   void dispose() {
+    commit?.cancel();
     pages.dispose();
     super.dispose();
   }
@@ -251,13 +322,52 @@ class _AppearancePageState extends State<AppearancePage> {
   Future<void> edit(void Function(Json) change) =>
       widget.guard(() => store.change((b) => change(b.active.appearance)));
 
-  /// 其他课表（含存档）还用着这张图时不删文件。
+  /// 其他课表（含存档）还用着这张图（作为背景或取景原图）时不删文件。
   void dropImage(String? name) {
     if (name == null ||
-        store.book.tables.any((t) => t.appearance['image'] == name)) {
+        store.book.tables.any(
+          (t) =>
+              t.appearance['image'] == name ||
+              t.appearance['imageSource'] == name,
+        )) {
       return;
     }
     File('${backgroundDir(store).path}/$name').delete().ignore();
+  }
+
+  /// 打开取景编辑，框里叠着课表和今天页，遮罩和模糊按当前设置。
+  Future<WallpaperCrop?> frame(File source, WallpaperCrop initial) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final tint = WallpaperTint.of(term, Theme.of(context).brightness);
+    final controller = PageController(initialPage: pages.initialPage);
+    final today = widget.today;
+    return openPhotoEditor(
+      context,
+      source: source,
+      initial: initial,
+      mask: tint?.mask ?? (dark ? defaultDarkMask : defaultMask),
+      blur: (term.appearance['blur'] as num?)?.toDouble() ?? 0,
+      veil: dark ? Colors.black : Colors.white,
+      previews: {
+        '课表': (_) => SafeArea(child: widget.timetable(controller, null)),
+        '今天': ?today == null
+            ? null
+            : (context) => SafeArea(bottom: false, child: today(context)),
+      },
+    ).whenComplete(controller.dispose);
+  }
+
+  /// 按取景把原图裁成一屏写进背景目录，顺带取色。
+  Future<(String, ({List<int> palette, int average}))> bake(
+    File source,
+    WallpaperCrop crop,
+  ) async {
+    final dir = await backgroundDir(store).create(recursive: true);
+    final name = '${localId()}.png';
+    final file = await File(
+      '${dir.path}/$name',
+    ).writeAsBytes(await bakeWallpaper(source, crop), flush: true);
+    return (name, await extractWallpaper(file));
   }
 
   Future<void> pickImage() async {
@@ -265,73 +375,403 @@ class _AppearancePageState extends State<AppearancePage> {
     final path = pick?.files.single.path;
     if (path == null || !mounted) return;
     final dir = await backgroundDir(store).create(recursive: true);
-    final small = await shrinkWallpaper(File(path));
+    // 原图留 2.5 倍屏幕的余量给取景放大用。
+    final small = await shrinkWallpaper(File(path), factor: 2.5);
     final dot = path.lastIndexOf('.');
-    final name =
+    final sourceName =
         '${localId()}${small != null ? '.png' : (dot < 0 ? '' : path.substring(dot))}';
-    final copy = small != null
-        ? await File('${dir.path}/$name').writeAsBytes(small, flush: true)
-        : await File(path).copy('${dir.path}/$name');
-    final tint = await extractWallpaper(copy);
-    final old = term.appearance['image'] as String?;
+    final source = small != null
+        ? await File('${dir.path}/$sourceName').writeAsBytes(small, flush: true)
+        : await File(path).copy('${dir.path}/$sourceName');
+    if (!mounted) return;
+    final crop = await frame(source, const WallpaperCrop());
+    if (crop == null || !mounted) {
+      source.delete().ignore();
+      return;
+    }
+    final (name, tint) = await bake(source, crop);
+    final a = term.appearance;
+    final old = a['image'] as String?, oldSource = a['imageSource'] as String?;
     // 换图后遮罩和文字颜色回到跟随新图，旧图下手选的字色在新图上不一定读得清；
-    // 课程块颜色是审美选择，保留。
+    // 课程块颜色、模糊是审美选择，保留。
     await edit((a) {
       a['image'] = name;
+      a['imageSource'] = sourceName;
+      a['crop'] = crop.toJson();
       a['background'] = '图片';
       a['palette'] = tint.palette;
       a['average'] = tint.average;
       a.remove('mask');
+      a.remove('darkMask');
       a.remove('text');
+    });
+    dropImage(old);
+    dropImage(oldSource);
+  }
+
+  /// 重新取景：老版本选的图没留原图，就拿当前背景图当原图。
+  Future<void> adjustImage() async {
+    final a = term.appearance;
+    final old = a['image'] as String?;
+    if (old == null) return;
+    final sourceName = a['imageSource'] as String? ?? old;
+    var source = File('${backgroundDir(store).path}/$sourceName');
+    if (!await source.exists()) {
+      source = File('${backgroundDir(store).path}/$old');
+    }
+    if (!mounted) return;
+    final before = WallpaperCrop.of(a['crop']);
+    final crop = await frame(source, before);
+    if (crop == null || !mounted) return;
+    final (name, tint) = await bake(source, crop);
+    await edit((a) {
+      a['image'] = name;
+      a['imageSource'] = source.uri.pathSegments.last;
+      a['crop'] = crop.toJson();
+      a['palette'] = tint.palette;
+      a['average'] = tint.average;
     });
     dropImage(old);
   }
 
   Future<void> removeImage() async {
-    final old = term.appearance['image'] as String?;
+    final a = term.appearance;
+    final old = a['image'] as String?, oldSource = a['imageSource'] as String?;
     await edit((a) {
-      for (final k in const [
-        'image',
-        'mask',
-        'background',
-        'palette',
-        'average',
-      ]) {
+      for (final k in _wallpaperKeys) {
         a.remove(k);
       }
     });
     dropImage(old);
+    dropImage(oldSource);
   }
 
-  /// 有壁纸时多一个「跟随壁纸」；没手动选过就算选中它。
-  Future<void> pick(
+  static const _blockChroma = .12, _textChroma = .1;
+
+  /// 课程块常用色：OKLCH 同一明度上按色相铺开的 11 色，加 4 个中性色。
+  static final _blockPresets = <Swatch>[
+    for (var i = 0; i < 11; i++)
+      () {
+        final c = fromOklch(.8, .1, (15 + i * 33) % 360.0);
+        return Swatch(value: hexColor(c), name: '色板 ${i + 1}', color: c);
+      }(),
+    for (final (c, name) in const [
+      (Color(0xFFFFFFFF), '白色'),
+      (Color(0xFFDDD5CA), '暖灰'),
+      (Color(0xFF8E98A8), '石板灰'),
+      (Color(0xFF2E3746), '墨色'),
+    ])
+      Swatch(value: hexColor(c), name: name, color: c),
+  ];
+
+  /// 文字常用色：浅色系压深色块，深色系压浅色块。
+  static final _textPresets = <Swatch>[
+    for (final (c, name) in const [
+      (Color(0xFFFFFFFF), '白色'),
+      (Color(0xFF1F2937), '墨色'),
+      (Color(0xFFFFF1CC), '奶黄'),
+      (Color(0xFFD6E8FF), '浅蓝'),
+      (Color(0xFFD3F5E3), '薄荷'),
+      (Color(0xFFECE3FF), '浅紫'),
+      (Color(0xFFFFE0E8), '樱粉'),
+      (Color(0xFFFFE6CC), '杏色'),
+      (Color(0xFF1E3A5F), '藏青'),
+      (Color(0xFF1F4D3A), '墨绿'),
+      (Color(0xFF4A2547), '梅色'),
+      (Color(0xFF4A3426), '可可'),
+      (Color(0xFF334155), '石板'),
+      (Color(0xFF5B1F1F), '酒红'),
+      (Color(0xFF000000), '黑色'),
+    ])
+      Swatch(value: hexColor(c), name: name, color: c),
+  ];
+
+  /// 课程块实际压着的底色：壁纸平均色叠遮罩，或纯色背景。
+  Color backdropColor(WallpaperTint? tint) =>
+      tint?.backdrop ??
+      scheduleBackgrounds[term.appearance['background']] ??
+      Theme.of(context).scaffoldBackgroundColor;
+
+  /// 摘要和对比度检查用的前 5 门课的块色。
+  List<Color> sampleBlocks() {
+    final fixed = courseColorSetting(term.appearance);
+    if (fixed != null) return List.filled(5, fixed);
+    final follows = followsWallpaper(term, Brightness.light, 'color');
+    return (follows?.harmonize(gugaCoursePalette) ?? gugaCoursePalette)
+        .take(5)
+        .toList();
+  }
+
+  /// 按当前文字设置，第 [card] 块上的字色。
+  Color textOn(Color card, double opacity, Color backdrop) {
+    final stored = term.appearance['text'];
+    if (followsWallpaper(term, Brightness.light, 'text') != null) {
+      return readableText(card, opacity, backdrop, tintedTextColor(card));
+    }
+    if (stored == 'tinted') return tintedTextColor(card);
+    return parseHexColor(stored) ?? TextTone.of(stored).color ?? Colors.white;
+  }
+
+  /// 当前存的单色（课程块或文字）；跟随壁纸、按课程配色、同色深字时为空。
+  Color? storedColor(String key) {
+    if (followsWallpaper(term, Brightness.light, key) != null) return null;
+    final stored = term.appearance[key];
+    if (key == 'color') return courseColorSetting(term.appearance);
+    if (stored == 'tinted') return null;
+    return parseHexColor(stored) ?? TextTone.of(stored).color ?? Colors.white;
+  }
+
+  String selectedValue(String key, List<Swatch> all) {
+    if (customOpen.contains(key)) return 'custom';
+    if (followsWallpaper(term, Brightness.light, key) != null) {
+      return wallpaperChoice;
+    }
+    final fixed = storedColor(key);
+    if (fixed == null) return key == 'color' ? 'theme' : 'tinted';
+    return all
+            .where((o) => !o.custom && o.color?.toARGB32() == fixed.toARGB32())
+            .firstOrNull
+            ?.value ??
+        'custom';
+  }
+
+  /// 自定义色：有草稿用草稿，否则从已存的单色反推。
+  (double, double) draft(String key) {
+    if (drafts[key] case final d?) return d;
+    final fixed = storedColor(key);
+    if (fixed == null) return key == 'color' ? (250.0, .8) : (250.0, .3);
+    final o = toOklch(fixed);
+    return (o.h, o.l.clamp(HueLightStrips.minLight, HueLightStrips.maxLight));
+  }
+
+  Color draftColor(String key) {
+    final (h, l) = draft(key);
+    return fromOklch(l, key == 'color' ? _blockChroma : _textChroma, h);
+  }
+
+  void choose(String key, Swatch s) {
+    commit?.cancel();
+    commit = null;
+    setState(() {
+      if (s.custom) {
+        customOpen.add(key);
+      } else {
+        customOpen.remove(key);
+      }
+    });
+    final value = s.custom ? hexColor(draftColor(key)) : s.value;
+    edit((a) => a[key] = value);
+  }
+
+  /// 拖色条：界面立刻跟手，课表每 120ms 存一次，松手再存最后一下。
+  void dragCustom(String key, double hue, double light) {
+    setState(() => drafts[key] = (hue, light));
+    commit ??= Timer(const Duration(milliseconds: 120), () {
+      commit = null;
+      if (mounted) edit((a) => a[key] = hexColor(draftColor(key)));
+    });
+  }
+
+  void endCustom(String key) {
+    commit?.cancel();
+    commit = null;
+    edit((a) => a[key] = hexColor(draftColor(key)));
+  }
+
+  /// 展开区里的小预览：同一张壁纸和遮罩上，用这张课表的前几门课排出三天，
+  /// 块色、字色和透明度都按当前设置。不直接缩小真课表，免得这周上午没课时
+  /// 截出来一片空白。
+  Widget inlinePreview(BuildContext context, double width) {
+    final tint = WallpaperTint.of(term, Brightness.light);
+    final backdrop = backdropColor(tint);
+    final blockOpacity =
+        opacity ?? (term.appearance['opacity'] as num?)?.toDouble() ?? .55;
+    final colors = sampleBlocks();
+    final names = <String>[];
+    final rooms = <String>[];
+    for (final c in term.courses) {
+      if (names.length == 5) break;
+      if (c.name.trim().isEmpty || names.contains(c.name)) continue;
+      names.add(c.name);
+      rooms.add(
+        c.meetings
+            .map((m) => m.room?.trim() ?? '')
+            .firstWhere((r) => r.isNotEmpty, orElse: () => ''),
+      );
+    }
+    const fallback = ['高等数学', '大学英语', '线性代数', '大学物理', '程序设计'];
+    while (names.length < 5) {
+      names.add(fallback[names.length]);
+      rooms.add('');
+    }
+    // 三天、每天的课：(列, 起始行, 占几行)，行高 1 = 一节课。
+    const layout = [
+      (0, 0, 2),
+      (0, 2.3, 2),
+      (1, .6, 2),
+      (2, 0, 1.6),
+      (2, 1.9, 2),
+    ];
+    const height = 150.0, top = 24.0, gap = 6.0, row = 28.0;
+    final col = (width - gap * 4) / 3;
+    final days = ['周一', '周二', '周三'];
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: MediaQuery.removePadding(
+          context: context,
+          removeTop: true,
+          removeBottom: true,
+          child: ScheduleBackdrop(
+            store: store,
+            term: term,
+            mask: mask,
+            blur: blur,
+            child: Stack(
+              children: [
+                for (var d = 0; d < 3; d++)
+                  Positioned(
+                    left: gap + d * (col + gap),
+                    top: 5,
+                    width: col,
+                    child: Text(
+                      days[d],
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.onSurface.withValues(alpha: .75),
+                      ),
+                    ),
+                  ),
+                for (var i = 0; i < 5; i++)
+                  () {
+                    final (d, y, h) = layout[i];
+                    final card = colors[i % colors.length];
+                    final fg = textOn(card, blockOpacity, backdrop);
+                    return AnimatedPositioned(
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      left: gap + d * (col + gap),
+                      top: top + y * row,
+                      width: col,
+                      height: h * row,
+                      child: TweenAnimationBuilder<Color?>(
+                        tween: ColorTween(
+                          end: card.withValues(alpha: blockOpacity),
+                        ),
+                        duration: const Duration(milliseconds: 260),
+                        curve: Curves.easeOutCubic,
+                        builder: (context, bg, _) => DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: bg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(6, 5, 6, 4),
+                            child: AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 260),
+                              style: TextStyle(
+                                color: fg,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.2,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    names[i],
+                                    maxLines: h >= 2 ? 2 : 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (rooms[i].isNotEmpty && h >= 1.9)
+                                    Text(
+                                      rooms[i],
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 一行颜色的展开内容：小预览、色块，选了自定义时再长出色相和明暗两条。
+  Widget colorPanel(
     BuildContext context, {
     required String key,
-    required String title,
-    required List<(String label, String value, Widget? dot)> options,
-  }) async {
-    final tint = WallpaperTint.of(term, Brightness.light);
-    final all = [
-      if (tint != null) ('跟随壁纸（自动）', wallpaperChoice, _PaletteDot(tint)),
-      ...options,
-    ];
-    final stored = term.appearance[key] as String?;
-    final current = all
-        .where((o) => o.$2 == (stored ?? all.first.$2))
-        .firstOrNull;
-    final picked = await showIosActions(
-      context,
-      title: title,
-      actions: [for (final o in all) o.$1],
-      selected: current?.$1,
-      leading: {
-        for (final o in all)
-          if (o.$3 != null) o.$1: o.$3!,
+    required List<Swatch> lead,
+    required List<Swatch> presets,
+    Set<String> warn = const {},
+  }) {
+    final custom = Swatch(
+      value: 'custom',
+      name: '自定义颜色',
+      custom: true,
+      color: customOpen.contains(key) || drafts.containsKey(key)
+          ? draftColor(key)
+          : null,
+    );
+    final all = [...lead, ...presets, custom];
+    final selected = selectedValue(key, all);
+    final (hue, light) = draft(key);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final width = box.maxWidth - 28;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(14, 2, 14, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              inlinePreview(context, width),
+              const SizedBox(height: 16),
+              SwatchGrid(
+                lead: lead,
+                presets: [...presets, custom],
+                selected: selected,
+                warn: warn,
+                onPick: (s) => choose(key, s),
+              ),
+              SpringReveal(
+                open: selected == 'custom',
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: HueLightStrips(
+                    hue: hue,
+                    light: light,
+                    chroma: key == 'color' ? _blockChroma : _textChroma,
+                    onChanged: (h, l) => dragCustom(key, h, l),
+                    onEnd: () => endCustom(key),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
       },
     );
-    final option = all.where((o) => o.$1 == picked).firstOrNull;
-    if (option != null) await edit((a) => a[key] = option.$2);
   }
+
+  void toggle(String key) => setState(() => open = open == key ? null : key);
 
   @override
   Widget build(BuildContext context) {
@@ -344,14 +784,17 @@ class _AppearancePageState extends State<AppearancePage> {
         double value(String key, double fallback) =>
             (a[key] as num?)?.toDouble() ?? fallback;
         final image = a['image'] as String?;
-        final tint = WallpaperTint.of(term, Brightness.light);
+        final tint = WallpaperTint.of(term, Theme.of(context).brightness);
         final selected = a['background'] == '图片' && image != null
             ? '图片'
             : scheduleBackgrounds.containsKey(a['background'])
             ? a['background'] as String
             : '默认';
-        final tone = TextTone.of(a['text']);
-        final color = ScheduleColorOption.fromStorage(a['color'] as String?);
+        final blocks = sampleBlocks();
+        final backdrop = backdropColor(tint);
+        final blockOpacity = opacity ?? value('opacity', .55);
+        Color blend(Color c) =>
+            Color.alphaBlend(c.withValues(alpha: blockOpacity), backdrop);
         final size = MediaQuery.sizeOf(context);
         final width = size.width - 32;
         return Scaffold(
@@ -391,6 +834,7 @@ class _AppearancePageState extends State<AppearancePage> {
                               store: store,
                               term: term,
                               mask: mask,
+                              blur: blur,
                               child: widget.timetable(pages, opacity),
                             ),
                           ),
@@ -402,62 +846,53 @@ class _AppearancePageState extends State<AppearancePage> {
               ),
               IosGroup(
                 header: '背景',
-                footer: dark
-                    ? '深色模式下背景固定为深色，颜色不跟随壁纸。'
-                    : image == null
-                    ? '图片会复制到咕嘎自己的目录，不依赖相册里的原图。'
-                    : '课程块和文字默认跟随壁纸取色，也可以在下面手动指定。',
+                footer: image == null
+                    ? dark
+                          ? '深色模式下纯色背景不生效，图片会压暗后显示。'
+                          : '图片会复制到咕嘎自己的目录，不依赖相册里的原图。'
+                    : '遮罩和模糊同时作用于今天页和课表。课程块和文字默认跟随壁纸取色，也可以在下面手动指定。',
                 children: [
-                  IgnorePointer(
-                    ignoring: dark,
-                    child: Opacity(
-                      opacity: dark ? .4 : 1,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(6, 14, 6, 12),
-                        child: Row(
-                          children: [
-                            _Choice(
-                              label: '图片',
-                              selected: selected == '图片',
-                              onTap: image == null
-                                  ? () => widget.guard(pickImage)
-                                  : () => edit((a) => a['background'] = '图片'),
-                              child: image == null
-                                  ? Icon(
-                                      Icons.add_photo_alternate_rounded,
-                                      color: ios.secondary,
-                                      size: 20,
-                                    )
-                                  : Image.file(
-                                      File(
-                                        '${backgroundDir(store).path}/$image',
-                                      ),
-                                      fit: BoxFit.cover,
-                                      cacheWidth: 120,
-                                      errorBuilder: (_, _, _) =>
-                                          const SizedBox.shrink(),
-                                    ),
-                            ),
-                            _Choice(
-                              label: '默认',
-                              selected: selected == '默认',
-                              color: Theme.of(context).scaffoldBackgroundColor,
-                              onTap: () => edit((a) => a.remove('background')),
-                            ),
-                            for (final e in scheduleBackgrounds.entries)
-                              _Choice(
-                                label: e.key,
-                                selected: selected == e.key,
-                                color: e.value,
-                                onTap: () =>
-                                    edit((a) => a['background'] = e.key),
-                              ),
-                          ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 14, 6, 12),
+                    child: Row(
+                      children: [
+                        _Choice(
+                          label: '图片',
+                          selected: selected == '图片',
+                          onTap: image == null
+                              ? () => widget.guard(pickImage)
+                              : () => edit((a) => a['background'] = '图片'),
+                          child: image == null
+                              ? Icon(
+                                  Icons.add_photo_alternate_rounded,
+                                  color: ios.secondary,
+                                  size: 20,
+                                )
+                              : Image.file(
+                                  File('${backgroundDir(store).path}/$image'),
+                                  fit: BoxFit.cover,
+                                  cacheWidth: 120,
+                                  errorBuilder: (_, _, _) =>
+                                      const SizedBox.shrink(),
+                                ),
                         ),
-                      ),
+                        _Choice(
+                          label: '默认',
+                          selected: selected == '默认',
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          onTap: () => edit((a) => a.remove('background')),
+                        ),
+                        for (final e in scheduleBackgrounds.entries)
+                          _Choice(
+                            label: e.key,
+                            selected: selected == e.key,
+                            color: e.value,
+                            onTap: () => edit((a) => a['background'] = e.key),
+                          ),
+                      ],
                     ),
                   ),
-                  if (!dark) ...[
+                  ...[
                     IosRow(
                       icon: Icons.photo_rounded,
                       tint: const Color(0xFF30C15B),
@@ -465,6 +900,21 @@ class _AppearancePageState extends State<AppearancePage> {
                       chevron: true,
                       onTap: () => widget.guard(pickImage),
                     ),
+                    if (image != null)
+                      IosRow(
+                        key: const ValueKey('guga-wallpaper-adjust'),
+                        icon: Icons.crop_rounded,
+                        tint: const Color(0xFFFF9F0A),
+                        title: '调整位置',
+                        value: () {
+                          final crop = WallpaperCrop.of(a['crop']);
+                          return crop.zoom > 1.01
+                              ? '放大 ${crop.zoom.toStringAsFixed(1)}×'
+                              : '铺满';
+                        }(),
+                        chevron: true,
+                        onTap: () => widget.guard(adjustImage),
+                      ),
                     if (tint != null)
                       IosRow(
                         key: const ValueKey('guga-wallpaper-palette'),
@@ -483,15 +933,40 @@ class _AppearancePageState extends State<AppearancePage> {
                     if (image != null) ...[
                       IosSliderRow(
                         title: '图片遮罩',
-                        value: tint?.mask ?? value('mask', defaultMask),
+                        value:
+                            tint?.mask ??
+                            value(
+                              dark ? 'darkMask' : 'mask',
+                              dark ? defaultDarkMask : defaultMask,
+                            ),
                         min: 0,
                         max: .8,
                         divisions: 16,
                         label: (v) => '${(v * 100).round()}%',
                         onChanged: (v) => setState(() => mask = v),
                         onChangeEnd: (v) async {
-                          await edit((a) => a['mask'] = v);
+                          await edit((a) => a[dark ? 'darkMask' : 'mask'] = v);
                           if (mounted) setState(() => mask = null);
+                        },
+                      ),
+                      IosSliderRow(
+                        key: const ValueKey('guga-wallpaper-blur'),
+                        title: '背景模糊',
+                        value: value('blur', 0),
+                        min: 0,
+                        max: 1,
+                        divisions: 20,
+                        label: (v) => v == 0 ? '关' : '${(v * 100).round()}',
+                        onChanged: (v) => setState(() => blur = v),
+                        onChangeEnd: (v) async {
+                          await edit((a) {
+                            if (v == 0) {
+                              a.remove('blur');
+                            } else {
+                              a['blur'] = v;
+                            }
+                          });
+                          if (mounted) setState(() => blur = null);
                         },
                       ),
                       IosRow(
@@ -507,31 +982,48 @@ class _AppearancePageState extends State<AppearancePage> {
               IosGroup(
                 header: '课程块',
                 children: [
-                  IosRow(
+                  ExpandingRow(
                     key: const ValueKey('guga-appearance-color'),
                     title: '课程块颜色',
-                    value:
-                        followsWallpaper(term, Brightness.light, 'color') !=
-                            null
-                        ? '跟随壁纸'
-                        : color == ScheduleColorOption.theme
-                        ? '默认'
-                        : color.label,
-                    chevron: true,
-                    onTap: () => pick(
+                    expanded: open == 'color',
+                    onToggle: () => toggle('color'),
+                    summary: _BlockDots(blocks),
+                    child: colorPanel(
                       context,
                       key: 'color',
-                      title: '课程块颜色',
-                      options: [
-                        for (final o in ScheduleColorOption.values)
-                          (
-                            o == ScheduleColorOption.theme
-                                ? '默认（按课程配色）'
-                                : o.label,
-                            o.name,
-                            null,
+                      lead: [
+                        if (tint != null)
+                          Swatch(
+                            value: wallpaperChoice,
+                            name: '自动，跟随壁纸',
+                            auto: true,
+                            colors: tint
+                                .harmonize(gugaCoursePalette)
+                                .take(6)
+                                .toList(),
                           ),
+                        Swatch(
+                          value: 'theme',
+                          name: '默认多彩',
+                          colors: gugaCoursePalette.take(6).toList(),
+                        ),
+                        if (tint != null)
+                          for (final (i, c) in tint.swatches.indexed)
+                            () {
+                              final o = toOklch(c);
+                              final color = fromOklch(
+                                .8,
+                                math.min(o.c, .11),
+                                o.h,
+                              );
+                              return Swatch(
+                                value: hexColor(color),
+                                name: '取自壁纸 ${i + 1}',
+                                color: color,
+                              );
+                            }(),
                       ],
+                      presets: _blockPresets,
                     ),
                   ),
                   IosSliderRow(
@@ -561,24 +1053,82 @@ class _AppearancePageState extends State<AppearancePage> {
               IosGroup(
                 header: '文字',
                 children: [
-                  IosRow(
+                  ExpandingRow(
                     key: const ValueKey('guga-appearance-text'),
-                    title: '课表文字颜色',
-                    value:
-                        followsWallpaper(term, Brightness.light, 'text') != null
-                        ? '跟随壁纸'
-                        : tone == TextTone.auto
-                        ? TextTone.white.short
-                        : tone.short,
-                    chevron: true,
-                    onTap: () => pick(
+                    title: '文字颜色',
+                    expanded: open == 'text',
+                    onToggle: () => toggle('text'),
+                    summary: _TextChips(
+                      cards: [for (final c in blocks.take(3)) blend(c)],
+                      inks: [
+                        for (final c in blocks.take(3))
+                          textOn(c, blockOpacity, backdrop),
+                      ],
+                    ),
+                    child: colorPanel(
                       context,
                       key: 'text',
-                      title: '课表文字颜色',
-                      options: [
-                        for (final t in TextTone.values)
-                          if (t != TextTone.auto) (t.label, t.name, t.dot),
+                      lead: [
+                        if (tint != null)
+                          Swatch(
+                            value: wallpaperChoice,
+                            name: '自动，每块挑最清楚的',
+                            auto: true,
+                            colors: [
+                              for (final c in blocks)
+                                readableText(
+                                  c,
+                                  blockOpacity,
+                                  backdrop,
+                                  tintedTextColor(c),
+                                ),
+                            ],
+                          ),
+                        Swatch(
+                          value: 'tinted',
+                          name: '同色深字',
+                          colors: [for (final c in blocks) tintedTextColor(c)],
+                        ),
+                        if (tint != null)
+                          for (final (i, c)
+                              in tint.swatches.take(2).indexed) ...[
+                            () {
+                              final h = toOklch(c).h;
+                              final color = fromOklch(.95, .035, h);
+                              return Swatch(
+                                value: hexColor(color),
+                                name: '壁纸浅色 ${i + 1}',
+                                color: color,
+                              );
+                            }(),
+                            () {
+                              final o = toOklch(c);
+                              final color = fromOklch(
+                                .3,
+                                math.min(.08, o.c),
+                                o.h,
+                              );
+                              return Swatch(
+                                value: hexColor(color),
+                                name: '壁纸深色 ${i + 1}',
+                                color: color,
+                              );
+                            }(),
+                          ],
                       ],
+                      presets: _textPresets,
+                      warn: {
+                        for (final o in _textPresets)
+                          if (blocks.any(
+                            (c) => contrastRatio(o.color!, blend(c)) < 3,
+                          ))
+                            o.value,
+                        if (blocks.any(
+                          (c) =>
+                              contrastRatio(tintedTextColor(c), blend(c)) < 3,
+                        ))
+                          'tinted',
+                      },
                     ),
                   ),
                   IosSliderRow(
@@ -687,19 +1237,71 @@ class _Dot extends StatelessWidget {
   );
 }
 
-/// 「跟随壁纸」选项的圆点：壁纸主色拼成一圈。
-class _PaletteDot extends StatelessWidget {
-  const _PaletteDot(this.tint);
-  final WallpaperTint tint;
+/// 课程块颜色行的摘要：前几门课的块色叠成一排小圆点。
+class _BlockDots extends StatelessWidget {
+  const _BlockDots(this.colors);
+  final List<Color> colors;
 
   @override
-  Widget build(BuildContext context) => tint.swatches.length == 1
-      ? _Dot(color: tint.swatches.single)
-      : _Dot(
-          gradient: SweepGradient(
-            colors: [...tint.swatches, tint.swatches.first],
+  Widget build(BuildContext context) {
+    final cell = IosColors.of(context).cell;
+    return SizedBox(
+      width: 14 + (colors.length - 1) * 10,
+      height: 14,
+      child: Stack(
+        children: [
+          for (final (i, c) in colors.indexed)
+            Positioned(
+              left: i * 10,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: c,
+                  border: Border.all(color: cell, width: 1.5),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 文字颜色行的摘要：几个小块，块色上写一个「A」。
+class _TextChips extends StatelessWidget {
+  const _TextChips({required this.cards, required this.inks});
+  final List<Color> cards, inks;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (var i = 0; i < cards.length; i++)
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 240),
+          margin: const EdgeInsets.only(left: 3),
+          width: 20,
+          height: 16,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: cards[i],
+            borderRadius: BorderRadius.circular(5),
           ),
-        );
+          child: Text(
+            'A',
+            style: TextStyle(
+              fontSize: 10.5,
+              height: 1,
+              fontWeight: FontWeight.w800,
+              color: inks[i],
+            ),
+          ),
+        ),
+    ],
+  );
 }
 
 /// 一个圆形选项：纯色或图片缩略图，选中时外圈描主色。

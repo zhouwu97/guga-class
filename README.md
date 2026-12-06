@@ -20,12 +20,14 @@
 
 | 发行版 | 构建 | AI 识别 |
 | --- | --- | --- |
-| 国内版（默认） | 不加定义 | 复制提示词，用户把提示词和截图发给任意 AI，再把回复粘贴回来。App 自身不调用任何模型，包里也不含调用代码。 |
-| Google Play 版 | `--dart-define-from-file=ai.json` | 在国内版基础上多一组「AI 识别」：选图或只用补充说明里的文字，由内置 AI 直接识别，用户不用配置。 |
+| 应用商店版（默认） | 不加定义 | 复制提示词，用户把提示词和截图发给任意 AI，再把回复粘贴回来。App 自身不调用任何模型，包里也不含调用代码。更新交给商店，「关于」里不检查 GitHub 新版。 |
+| GitHub 完整版 | `--dart-define=GUGA_EDITION=full` | 在商店版基础上多一组「AI 识别」：用户在「AI 接口」里填自己的 API Key 后，选图或只用补充说明里的文字直接识别。「关于」里可检查 GitHub 上的新版。iOS 的 IPA 打完整版。 |
+
+`python tool/build_editions.py` 一次打出两版并逐个审计，产物放在 `build/editions/`（`guga-<版本>-store-arm64.apk`、`guga-<版本>-full-arm64.apk`）；加 `--all-abi` 打含全部架构的通用包。
 
 两版都有「补充说明」输入框，内容接在固定提示词的末尾，格式规则不开放修改，回复才能按同一格式解析。提示词附上当前课表，AI 既能新增课程，也能按调课、停课、换教室通知修改已有的课：回复里的 `op` 为 `cancel` 或 `move` 时，按课程名、星期、教学周（或日期）和节次对上课表里唯一的一节课，生成和手动调课相同的调整规则，不改教务原始排课；对不上或对上多节时报出具体课程和日期。识别结果一律先列出核对，标明新增、停课、调课、换教室，确认后才写入。
 
-内置 AI 走兼容 OpenAI 格式的中转站（`shenlijixie.online`）。复制 `ai.example.json` 为 `ai.json`，填入接口基础地址（如 `https://…/v1`）、密钥和支持识图的模型名；`ai.json` 已被 git 忽略。密钥随 Google Play 包分发，能被解包取出，中转站上要给它单独建令牌，限定模型和额度。识别时图片和提示词从手机直接发给中转站，页面写明接收方域名。请求两分钟没有回复即放弃，离开页面会中断请求。
+AI 直接识别走兼容 OpenAI 格式、能识图的服务。安装包里不带任何密钥：用户在「AI 接口」里填地址（预填 `https://gugaapi.online/v1`，只接受 https）、模型（预填 `gpt-6.1-terra`）和自己的 API Key，可选「低思考」（请求带 `reasoning_effort: low`），存进系统钥匙串（iOS Keychain、Android Keystore 加密的存储），不进课表文件和备份。识别时图片和提示词从手机直接发给用户填的地址，页面写明接收方域名。请求两分钟没有回复即放弃，离开页面会中断请求。
 
 ## 数据与权限
 
@@ -71,7 +73,7 @@
 
 ## 构建与验证
 
-使用标准 Flutter 3.41.8、Dart 3.11.5、JDK 21。两平台本地构建标识为 `app.guga.schedule`，Android 最低 API 24，版本 1.0.0+1。release APK 使用本机 Android 调试签名，只供安装验证，不能上架应用商店。
+使用标准 Flutter 3.41.8、Dart 3.11.5、JDK 21。两平台本地构建标识为 `app.guga.schedule`，Android 最低 API 24，版本 1.0.0+1。release 包使用 `android/key.properties` 指向的正式签名（该文件和密钥库都不进仓库）；没有这个文件时退回调试签名，只能用于本机安装验证。
 
 ~~~sh
 flutter pub get
@@ -82,13 +84,13 @@ flutter build apk --release
 python tool/audit_apk.py
 flutter build apk --release --split-per-abi --target-platform android-arm64
 python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define-from-file=ai.json
-python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --play
-flutter build appbundle --release --dart-define-from-file=ai.json
+flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_EDITION=full
+python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --full
+python tool/build_editions.py
 node tool/audit_adapters.cjs > docs/adapter-audit.tsv
 ~~~
 
-产物在 `build/app/outputs/flutter-apk/`：`app-arm64-v8a-release.apk` 供手机安装，`app-release.apk` 含全部架构。`tool/audit_apk.py` 核对包内资源、学校目录数量、禁用依赖和 AI 接口分版：默认按国内版检查，包里出现调用模型的代码即失败；加 `--play` 检查 Google Play 版确实带上接口。release 包使用本机调试签名，上架 Google Play 前要换成自己的上传密钥。
+产物在 `build/app/outputs/flutter-apk/`：`app-arm64-v8a-release.apk` 供手机安装，`app-release.apk` 含全部架构。`tool/audit_apk.py` 核对包内资源、学校目录数量、禁用依赖和 AI 接口分版：默认按应用商店版检查，包里出现调用模型的代码即失败；加 `--full` 检查 GitHub 完整版确实带上接口。没有 `android/key.properties` 时 release 包退回调试签名，不能上架应用商店。
 
 Android 原生采集夹具使用 Android System WebView 和内存响应逐个启动学校入口。连接模拟器后，在 `android/` 下用 JDK 21 构建测试包，然后覆盖安装应用和测试包以保留设备中的课表。
 

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timetable/timetable.dart';
 
-import 'appearance_page.dart' show todayPageTone;
+import 'appearance_page.dart' show todayPageTone, courseColorSetting;
 import 'wallpaper_tint.dart' show readableText;
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
@@ -119,20 +119,21 @@ NextClass? nextClassOf(LocalTerm term, DateTime now) {
 }
 
 /// 课表、导入、设置页底栏上方的「下一节」小条，点它回到今天。
-/// [compact] 是底栏随滚动收起后嵌在底栏中间的样式：和底栏同高，只留课名和倒计时。
+/// 底栏随滚动收起时它连贯地落进底栏中间，[fold] 跟着形变走：0 是托在底栏上方的完整样式，
+/// 1 是嵌在底栏中间、和底栏同高的样式，只留课名和倒计时；中间值逐帧过渡，地点在前半程淡出。
 class NextClassBar extends StatelessWidget {
   const NextClassBar(
     this.term,
     this.next, {
     super.key,
     required this.onTap,
-    this.compact = false,
+    this.fold = 0,
   });
   final LocalTerm term;
   final NextClass next;
   final VoidCallback onTap;
-  final bool compact;
-  static const height = 50.0;
+  final double fold;
+  static const height = GugaDock.accessoryHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -145,21 +146,25 @@ class NextClassBar extends StatelessWidget {
       next.time,
       if (course.location case final room? when room.isNotEmpty) room,
     ].join(' · ');
-    final h = compact ? GugaDock.height : height;
+    final f = fold.clamp(0.0, 1.0);
+    final h = height + (GugaDock.height - height) * f;
+    // 地点在形变前半程淡出，过半后从排版里拿掉，课名不必再给它让位。
+    final place = (1 - f * 2).clamp(0.0, 1.0);
     final still = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
       label: '下一节：${course.name}，$detail，${next.when}',
       excludeSemantics: true,
       child: IosPressable(
-        pressedScale: .97,
+        // 液态玻璃的按压：按住时胀大一点，松手回弹。
+        pressedScale: 1.04,
         onTap: onTap,
         child: SizedBox(
           height: h,
           child: GlassSurface(
             radius: h / 2,
             child: Padding(
-              padding: EdgeInsets.fromLTRB(compact ? 16 : 14, 0, 16, 0),
+              padding: EdgeInsets.fromLTRB(14 + 2 * f, 0, 16, 0),
               child: Row(
                 children: [
                   // 上课中用会呼吸的点，和今天页的进行中卡片一致；状态同时写在文字里。
@@ -207,18 +212,20 @@ class NextClassBar extends StatelessWidget {
                           TextSpan(
                             text: course.name,
                             style: TextStyle(
-                              fontSize: compact ? 15 : 14.5,
+                              fontSize: 14.5 + .5 * f,
                               fontWeight: FontWeight.w700,
                               color: scheme.onSurface,
                             ),
                             children: [
-                              if (!compact)
+                              if (place > 0)
                                 TextSpan(
                                   text: '  $detail',
                                   style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w400,
-                                    color: ios.secondary,
+                                    color: ios.secondary.withValues(
+                                      alpha: ios.secondary.a * place,
+                                    ),
                                   ),
                                 ),
                             ],
@@ -382,10 +389,16 @@ class _TodayPageState extends State<TodayPage> {
           ink: ink,
           inkSoft: inkSoft,
           glow: glow,
-          cell: tone.wallpaper ? Colors.white.withValues(alpha: .9) : ios.cell,
+          cell: tone.wallpaper
+              ? dark
+                    ? ios.cell.withValues(alpha: .8)
+                    : Colors.white.withValues(alpha: .9)
+              : ios.cell,
           // 卡内小块：纯色背景取页面底色的浅一档；壁纸背景只叠一层淡灰，不跟着图的平均色发脏。
           tile: dark
-              ? ios.page
+              ? tone.wallpaper
+                    ? Colors.black.withValues(alpha: .25)
+                    : ios.page
               : tone.wallpaper
               ? Colors.black.withValues(alpha: .05)
               : Color.alphaBlend(
@@ -675,9 +688,7 @@ class _TodayPageState extends State<TodayPage> {
 
 /// 课程配色跟周视图一致：课表外观指定了单色就用它，否则按课名取色。
 Color _colorOf(BuildContext context, LocalTerm term, CourseBlock course) =>
-    ScheduleColorOption.fromStorage(
-      term.appearance['color'] as String?,
-    ).color ??
+    courseColorSetting(term.appearance) ??
     getCourseColor(
       course.name,
       palette: TimetableColors.of(context).coursePalette,

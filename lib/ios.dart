@@ -17,15 +17,15 @@ class IosColors {
       IosColors._(Theme.of(context).brightness == Brightness.dark);
 
   /// iOS 分组页底色（systemGroupedBackground）；课表页用主题底色，不受影响。
-  Color get page => dark ? const Color(0xFF000000) : const Color(0xFFF2F2F7);
-  Color get cell => dark ? const Color(0xFF1C1D1F) : Colors.white;
+  Color get page => dark ? const Color(0xFF14161A) : const Color(0xFFF2F2F7);
+  Color get cell => dark ? const Color(0xFF1E2126) : Colors.white;
   Color get separator =>
       dark ? const Color(0x80545458) : const Color(0x243C3C43);
   Color get secondary =>
       dark ? const Color(0xFF8E8E93) : const Color(0xFF8A8A8E);
   Color get chevron => dark ? const Color(0xFF5A5A5E) : const Color(0xFFC4C4C7);
   Color get fill => dark ? const Color(0x3D767680) : const Color(0x1F767680);
-  Color get pressed => dark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA);
+  Color get pressed => dark ? const Color(0xFF2A2E35) : const Color(0xFFE5E5EA);
 }
 
 /// iOS 式按压反馈：按下立刻铺灰底（或缩小），松手淡出；不用 Material 水波纹。
@@ -322,13 +322,7 @@ class IosGroup extends StatelessWidget {
 
 /// iOS 设置风格的彩色小图标方块。
 class IosTile extends StatelessWidget {
-  const IosTile(
-    this.icon,
-    this.color, {
-    super.key,
-    this.size = 30,
-    this.child,
-  });
+  const IosTile(this.icon, this.color, {super.key, this.size = 30, this.child});
   final IconData? icon;
   final Color color;
   final double size;
@@ -425,7 +419,10 @@ class IosRow extends StatelessWidget {
             children: [
               if (icon != null || tile != null) ...[
                 tile ??
-                    IosTile(icon!, tint ?? Theme.of(context).colorScheme.primary),
+                    IosTile(
+                      icon!,
+                      tint ?? Theme.of(context).colorScheme.primary,
+                    ),
                 const SizedBox(width: 12),
               ] else if (leading != null) ...[
                 SizedBox(width: 38, child: leading),
