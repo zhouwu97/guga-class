@@ -25,6 +25,20 @@
 - **全在本机**：没有账号、没有云端，App 不收集任何数据，网页密码交给系统管理。
 - **好看**：液态玻璃底栏、跟随壁纸取色、自定义背景图和课程块颜色，深浅色随手切。
 
+<p align="center">
+  <img src="docs/screenshots/today.png" width="24%" alt="今天：当日小结与课程时间轴">
+  <img src="docs/screenshots/week.png" width="24%" alt="课表：周视图">
+  <img src="docs/screenshots/course-detail.png" width="24%" alt="课程详情与调整">
+  <img src="docs/screenshots/import.png" width="24%" alt="导入：329 所学校">
+</p>
+<p align="center">
+  <img src="docs/screenshots/import-preview.png" width="24%" alt="导入预览：核对课程与作息">
+  <img src="docs/screenshots/today-dark.png" width="24%" alt="深色模式：今天">
+  <img src="docs/screenshots/week-dark.png" width="24%" alt="深色模式：课表">
+</p>
+
+<p align="center"><sub>截图为 Android 模拟器上的演示课表</sub></p>
+
 ## 下载
 
 在 [GitHub Releases](https://github.com/zhouwu97/guga-class/releases) 下载最新版本；尚未发布对应版本时，可按[开发与构建](#开发与构建)自行打包。
@@ -84,7 +98,7 @@
 
 ### 分享与备份
 
-「分享课表」可导出完整备份、课程明细 JSON、CSV、ICS 和本周课表图片。换手机或卸载前导出一份完整备份，导入时会恢复为一张新课表。
+「分享课表」可导出完整备份、课程明细 JSON、CSV（按 WakeUp 课程表模板，可直接导进 WakeUp）、ICS 和本周课表图片。换手机或卸载前导出一份完整备份，导入时会恢复为一张新课表。
 
 ## 支持的学校
 
