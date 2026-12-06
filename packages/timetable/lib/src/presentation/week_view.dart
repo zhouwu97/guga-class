@@ -38,6 +38,7 @@ class TimetableWeekView extends StatelessWidget {
     this.courseColor,
     this.titleStyle = timetableTitleStyle,
     this.emptyArt,
+    this.firstSlot = 1,
   }) : assert(starts.length == ends.length);
 
   final Widget header;
@@ -75,6 +76,10 @@ class TimetableWeekView extends StatelessWidget {
   final Color? courseColor;
   final TextStyle Function(TextStyle) titleStyle;
   final Widget? emptyArt;
+
+  /// 网格第一行是第几节。宿主只截一段节次做小预览时，课程块和节次栏一起从这节排起；
+  /// [courses] 要先去掉早于它开始的课，[slotCount] 是显示的行数。
+  final int firstSlot;
 
   @override
   Widget build(BuildContext context) {
@@ -463,13 +468,15 @@ class TimetableWeekView extends StatelessWidget {
     return Column(
       children: List.generate(
         slotCount,
-        (i) => Container(
+        (row) => Container(
           height: slotHeight,
           alignment: Alignment.center,
           child: Text(
-            i < starts.length
-                ? '${i + 1}\n${starts[i]}\n${ends[i]}'
-                : '${i + 1}',
+            switch (row + firstSlot - 1) {
+              final i when i < starts.length =>
+                '${i + 1}\n${starts[i]}\n${ends[i]}',
+              final i => '${i + 1}',
+            },
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 11,
@@ -613,7 +620,7 @@ class TimetableWeekView extends StatelessWidget {
         courses.map((c) => c.startSection).reduce((a, b) => a < b ? a : b);
     final maxEnd =
         courses.map((c) => c.endSection).reduce((a, b) => a > b ? a : b);
-    final top = (minStart - 1) * slotHeight;
+    final top = (minStart - firstSlot) * slotHeight;
     final h = (maxEnd - minStart + 1) * slotHeight - 2;
 
     final double scale = (exactW / 45.0).clamp(1.0, 1.35);
@@ -707,7 +714,7 @@ class TimetableWeekView extends StatelessWidget {
   ) {
     final tokens = TimetableColors.of(context);
     final cardOpacity = isActive || uniformInactive ? this.cardOpacity : 0.2;
-    final top = (c.startSection - 1) * slotHeight;
+    final top = (c.startSection - firstSlot) * slotHeight;
     final h = c.span * slotHeight - 2;
     String? inactiveLabel;
     if (!isActive && c.weeks.isNotEmpty) {

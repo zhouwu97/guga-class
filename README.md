@@ -1,101 +1,229 @@
+<div align="center">
+
+<img src="docs/icon/guga-icon-1024.png" width="112" alt="咕嘎课程表图标">
+
 # 咕嘎课程表
 
-咕嘎是一款本机课程表 App，从沈理校园的课表模块独立而来：打开先看到「今天」，不需要校园账号，也没有远程 AI、评价和扫码入口。底栏分「今天」「课表」「导入」「设置」四页；右下角圆钮跟着页面换事做：在「今天」给选中的那天补一节课（只勾那一周），在「课表」添加课程，长按还能 AI 识别截图或新建课表（见下方「两个发行版」）；在「导入」是放大镜，点开拉长成底部搜索框，点左边小圆退出；在「设置」是深浅色开关，新配色从圆钮处圆形揭开，按住一整圈还能解锁「开发者」分组。离开「今天」时，底栏上方多一条「下一节」，显示正在上或接下来的一节课，点它回到今天。课表核心、周视图、编辑、调课和设置在本仓库的 [timetable](packages/timetable/README.md) 包里。
+**不用注册、不连服务器的课程表。打开就是今天的课，课表只存在你自己的手机上。**
 
-## 本地使用
+[![Release](https://img.shields.io/github/v/release/zhouwu97/guga-class?label=%E4%B8%8B%E8%BD%BD&color=4c8bf5)](https://github.com/zhouwu97/guga-class/releases)
+![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Android%20%7C%20iOS-6aa84f)
+![Flutter](https://img.shields.io/badge/Flutter-3.41-02569B?logo=flutter)
+[![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-- 点课表右上角的学期按钮切换课表，或进入「课表存档与管理」新建、复制、删除课表和修改背景。「设置 → 断开学校连接」清理本表的网页登录会话，已导入课程继续可用。
-- 「导入」可在底部搜索框里搜学校、教务类型或适配器编号，系统返回也会退出搜索。顶部「其他方式」、学校列表底部和搜索无结果时均有「用教务网址导入」，支持正方、强智、青果、乘方的 HTTPS 登录页。左滑自定义学校可编辑或删除。导入预览列出课程、排课、学期、作息、开学日期和解析问题，确认后写入当前表或新表。
-- 「从文件导入」支持 UTF-8 JSON 备份、CSV、HTML 表格、ICS 和 WakeUp 本地导出文件。完整备份恢复为新表，包含来源课程、手动课程、调整和显示设置。也可导入含 `{"courses": [...]}` 或课程数组的旧式课程明细。CSV 和 HTML 使用「课程名称、星期、起始节、结束节、周次、教师、地点」列，前五列必填。周次示例为 `1-8单,10,12`。ICS 支持按次展开的定时事件，以北京时间或 UTC 表示，各事件与目标表作息对齐。WakeUp 以本地文件预览课程、作息、开学日及周数，无法解析的安排会列出。
-- 「分享课表」提供完整备份、课程明细 JSON、CSV、ICS 和本周图片。与沈理校园交换时使用「课程明细 JSON」，在沈理校园的「课表存档 → 从文件导入」中选择文件，核对存档后再载入。沈理校园导出的 JSON 也可在咕嘎内预览后导入。两端各自管理学校会话。卸载前可先导出完整备份，恢复时文件预览会新建课表。
-- 「设置 → 教学周与作息」可从另一张课表复制基础及分季作息，逐套确认分季方案生效日期后保存。顶部切换基础或分季作息，快速排课和逐节调整只修改当前方案的钟点。增删节次同步到各套方案，课程占用的节次不能删除。
-- 教务课程详情的「修改课程信息」支持全课程更名，教师、教室可按当前安排的全部周次、当周或指定周次修改。刷新来源时保留已匹配的本机修改，预览提示教务与本机的字段冲突。详情可恢复教务原值。
-- 在「设置」打开「同步到系统日历」并授权后，当前课表写入应用创建的「咕嘎课程表」日历。切换课表或保存后增量同步，关闭时删除这本日历。课程通知继续通过咕嘎的提醒设置管理。
-- 「今天」页标题下标明教学周和日期，日期条列出本周七天，圆点数是当天课数。点日期条或周课表的星期栏切到那一天，左右滑动经过周末和学期相邻一周，非今天时右上角「回到今天」，重点底栏「今天」也回到今天。今天的主卡显示正在上的课（剩余分钟和进度）或下一节（倒计时）；课上完后改为当日小结，没课时给出两周内的下一节课。下方的时间轴在当前时刻画红线，标出半小时以上的空档；再往下是接下来六天的课程卡片，点卡片切到那天。还没有课程时引导去「导入」。
-- 在课表设置开启本地提醒，可选提前分钟数。Android 申请通知权限，并在用户选择后打开精确闹钟授权入口。关闭精确闹钟时由系统弹性调度。Android 桌面可添加「今日课表」，iOS 可从小组件库添加主屏「今日课表」和锁屏「下一节课」。小组件点击回到课表。iOS 预排最近的 64 条通知，打开或切换课表会更新安排。设置页的常驻开关在 Android 是通知栏卡片，课前 15 分钟到下课升级为 Android 16 实时更新（状态栏胶囊倒计时，上课中带课程色进度条；更早的课按 Google 准则不升级）；在 iOS 是锁屏实时活动和灵动岛：系统只允许前台开始和更新，App 每次回到前台挂上今天正在上或下一节课，到上课时刻自动切成「上课中」，下课后要再打开 App 才换到下一节。
+[下载](#下载) · [功能](#功能) · [支持的学校](#支持的学校) · [隐私](#隐私) · [常见问题](#常见问题) · [开发](#开发与构建)
 
-## 两个发行版
+</div>
 
-两版共用同一份代码和应用标识，只差一个编译定义：
+---
 
-| 发行版 | 构建 | AI 识别 |
+## 为什么是咕嘎
+
+- **打开先看今天**：正在上哪节、还剩几分钟、下一节在哪个教室，一屏看完。
+- **一键导入教务**：内置 329 个学校入口，覆盖正方、强智、青果、乘方等常见教务系统；不在列表里的学校也能填教务网址导入。
+- **调课不怕乱**：停课、调课、换教室都记成调整，教务原始排课不动，随时能恢复。
+- **全在本机**：没有账号、没有云端，App 不收集任何数据，网页密码交给系统管理。
+- **好看**：液态玻璃底栏、跟随壁纸取色、自定义背景图和课程块颜色，深浅色随手切。
+
+## 下载
+
+在 [GitHub Releases](https://github.com/zhouwu97/guga-class/releases) 下载最新版本；尚未发布对应版本时，可按[开发与构建](#开发与构建)自行打包。
+
+| 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| 国内版（默认） | 不加定义 | 复制提示词，用户把提示词和截图发给任意 AI，再把回复粘贴回来。App 自身不调用任何模型，包里也不含调用代码。 |
-| Google Play 版 | `--dart-define=GUGA_AI_ENDPOINT=true` | 在国内版基础上多一组「用自己的 AI 接口」：用户填写兼容 OpenAI 格式的接口地址、模型名和 API Key，选图或只用补充说明里的文字直接识别。 |
+| Android 7.0+ | `guga-<版本>-full-arm64.apk` | 绝大多数手机选这个 |
+| Android（通用） | 含全部架构的 APK | 老旧或特殊架构设备使用 |
+| iOS | 未签名 IPA | 需自行签名安装，真机尚未完整实测 |
 
-两版都有「补充说明」输入框，内容接在固定提示词的末尾，格式规则不开放修改，回复才能按同一格式解析。识别结果一律先列出核对，确认后才追加为手动课程。
+咕嘎有两个发行版，共用同一份代码和应用标识，只差 AI 识别的方式：
 
-自定义接口只接受 `https://` 地址。地址、模型和密钥写进 Keystore / Keychain 保护的系统安全存储，不进课表文件和导出。识别时图片和提示词从手机直接发给用户填的接口，不经过咕嘎。请求两分钟没有回复即放弃，离开页面会中断请求。
+| 发行版 | AI 识别 | 更新 |
+| --- | --- | --- |
+| **GitHub 完整版** | 填入自己的 AI 接口和 API Key 后，选截图直接识别 | 「关于」里可检查 GitHub 新版 |
+| **应用商店版** | 复制提示词，连同截图发给任意 AI，再把回复粘贴回来；App 自身不调用任何模型，包里也不含调用代码 | 交给应用商店 |
 
-## 数据与权限
+## 功能
 
-本机快照写入应用私有目录的 `guga-workspaces-v1.json`，写成功后替换旧文件。读取错误保留原文件。学校 WebView 使用每个课表及学校连接的独立配置。Android 将随机配置标识保存在 Keystore 保护的安全存储，拥有多配置能力的 System WebView 使用对应配置。旧 WebView 在进入前清理默认 Cookie、缓存和网页存储。iOS 将配置标识放入本 App 的 Keychain，iOS 17 起使用命名 WK 存储，较早版本使用非持久化会话。
+### 今天
 
-网页密码和 Cookie 由系统 WebView 管理。应用保存标准化的课程，不采集密码、验证码或原始网页，不向沈理校园的账号或身份表写入。分享文件含课程、地点及教师，系统分享面板只在用户选择后打开。Android 禁用应用自动备份，学校会话不进入课表导出。Widget 读取本应用的投影，iOS App Group 为 `group.app.guga.schedule`。内置学校列表会向各校官网请求网站图标，请求不带任何用户数据。
+- 标题下标明第几教学周和日期，日期条列出本周七天，圆点数就是当天课数。
+- 主卡显示正在上的课（剩余分钟和进度）或下一节（倒计时）；课上完后变成当日小结，没课时给出两周内的下一节。
+- 时间轴在当前时刻画一条红线，标出半小时以上的空档；下方是接下来六天的课程卡片。
+- 左右滑动切换日期，可跨周末、跨学期相邻周；不在今天时点「回到今天」或底栏「今天」即可返回。
+- 离开「今天」页时，底栏上方多一条「下一节」，点一下回来。
 
-自定义学校的网址和用户确认的 HTTPS 认证域只记在本机工作簿，采集脚本只在原教务域运行。删除或更改网址及类型会清理相关 WebView 会话。系统日历只在开启同步时申请权限，操作范围由本机登记的日历 ID 确定。日历事件保存课程、地点、教师及按北京时间计算的起止钟点，不同步提醒，也不回写课表。Android 使用本地日历。iOS 按本地、iCloud、系统默认新建事件的账户顺序尝试创建可写日历。所选账户启用日历同步时，课程事件会随该账户同步。
+### 课表
 
-## 学校导入
+- 周视图展示整周课程，点星期栏跳到那一天，右上角切换学期课表。
+- 多张课表并存：在「设置 → 课表与存档」新建、复制、删除课表，左滑删除后有 5 秒撤销。
+- 教务课程可整门改名，教师、教室可按全部周次、当周或指定周次修改；刷新教务时保留本机修改，并提示与教务冲突的字段，随时可恢复教务原值。
+- 手动添加课程、临时补课（只占那一周）、停课、调课，删掉的课在「已删除的课程」里找回。
+- 「教学周与作息」支持基础作息和按日期生效的分季作息（如夏季、冬季作息），可从其他课表复制，增删节次会同步到各套方案。
 
-内置目录有 329 个入口、315 个不同的随包脚本。15 个入口已用合成课表核对解析结果，另有 312 个入口通过 Android 离线启动冒烟；湖南城市学院、湖北理工学院复用正方脚本，冒烟待补。可用「沈阳理工」「沈理」或「SYLU」搜到沈阳理工大学本科教务，沈理本科曾由用户在校外实测走通登录与导入。列表将本机自定义学校单独标为「自定义」。[逐项学校矩阵](docs/school-matrix.md) · [逐脚本静态审计](docs/adapter-audit.tsv)
+### 导入
 
-- 脚本全部随包装载，Android 和 iOS 不从网络下发代码。拾光的课程、作息与按日期生效的组合作息，以及南哪的课程与校历，在预览确认后一次写入本机。教务没有返回开学日期时，预览要求核对日期。
-- 超时、连接失败或 DNS 失败时，错误页提示连接校园网或学校 VPN，并提供重试按钮。部分学校只允许校内或国内网络访问。
-- 103 个登记的 HTTP 主机按精确域名放行明文，其他主机沿用系统的加密传输默认值。沈阳理工、北京交通、河北经贸三所的教务只下发叶证书，Android 仅对这三个域补信签发它们的中间 CA（TrustAsia OV TLS RSA CA 2024、GeoTrust G2 TLS CN RSA4096 SHA256 2022 CA1），根证书、有效期和主机名照常校验。
-- 菏泽学院入口为 IP 地址，学校证书只覆盖 `*.hezeu.edu.cn`，WebView 会因证书不匹配拒绝打开，需等学校改用域名入口。
-- 采集期间，若教务页面改写了 Array、Object 等内置方法，桥接会临时换回浏览器原生实现，结束后还原。
+- **学校教务**：搜学校名、简称、教务类型或适配器编号，在 App 内登录教务后导入。
+- **教务网址**：列表里没有的学校，填正方、强智、青果、乘方教务的 HTTPS 登录页即可，保存为「自定义」学校。
+- **文件**：完整备份、课程明细 JSON、CSV、HTML 表格、ICS 日历和 WakeUp 课程表导出文件。
+- **AI 识别**：截一张课表图片或调课通知，AI 识别后新增课程，或按通知停课、调课、换教室。
 
-## 来源与许可
+所有导入都先出预览：列出课程、排课、学期、作息、开学日期和解析问题，核对确认后才写入当前课表或新课表。
 
-本 App 代码以仓库根目录 [LICENSE](LICENSE)（MIT）发布。下列第三方内容沿用各自许可，许可全文随包放在 [assets/licenses](assets/licenses)，App 内「设置 → 第三方许可」可查看。
+### 提醒、小组件与日历
 
-| 内容 | 来源 | 许可 | 本仓库位置 |
-| --- | --- | --- | --- |
-| 拾光课程表学校适配，310 个入口、299 个脚本 | [ShiGuangSchedule/shiguang_warehouse](https://github.com/ShiGuangSchedule/shiguang_warehouse/tree/a7d7dde8b8e853bae00b8488eabd5a56fe89a86e)，固定提交 `a7d7dde` | MIT | `assets/adapters/sg-*.js` |
-| 南哪课程表 Android 解析脚本，13 个入口 | [WheretoSleepinNJU/NJU-Class-Shedule-Flutter](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter/tree/03ae14ef2799089248b930d8797e72869f8f9639)，固定提交 `03ae14e` | Apache-2.0 | `assets/adapters/nju-*.js` |
-| 沈阳理工大学本科教务适配 | 本项目自有 | MIT | `assets/adapters/sylu.js` |
-| 遵义医科大学乘方教务适配 | 本项目自有 | MIT | `assets/adapters/zmu.js` |
-| 河南工学院青果教务适配 | 本项目，课表解析改编自拾光 `TSU/tsu_01.js` | MIT | `assets/adapters/hait.js` |
-| 液态玻璃折射与光谱色散 | [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)，Copyright 2025 Kyant | Apache-2.0 | `shaders/guga_glass.frag`、`shaders/guga_switch.frag` |
-| 果冻弹簧动效与方向性菲涅尔光照 | [ruiqichenbiec/design-systems](https://github.com/ruiqichenbiec/design-systems/tree/7a424c93b9be13cf835b91ea67495fec2ec0584e)，Copyright 2026 DayDreamInAReverie | MIT | `lib/glass/dynamics.dart`、上述两个着色器 |
-| 课表核心、周视图、编辑与调课 | 本仓库 [timetable](packages/timetable/README.md) 包 | MIT | `packages/timetable` |
-| App 图标 | 本项目 | MIT | Android `mipmap*`、iOS `AppIcon.appiconset`、`docs/icon/` 原图 |
-| 沈阳理工大学校徽 | 沈阳理工大学 | 著作权归学校，仅用于标识学校 | `assets/badges/sylu.png` |
+- 课前提醒，可选提前分钟数。
+- 常驻提醒：Android 为通知栏卡片，课前 15 分钟起在 Android 16 上升级为状态栏实时倒计时；iOS 为锁屏实时活动和灵动岛。
+- 桌面小组件：Android「今日课表」；iOS 主屏「今日课表」与锁屏「下一节课」。
+- 同步到系统日历：写入独立的「咕嘎课程表」日历，关闭同步即整本删除，不碰你的其他日程。
 
-两份适配脚本都按固定提交逐项登记原入口、上游路径、本地脚本和允许的学校或认证来源，见[学校目录](assets/schools.json)。随包脚本为适配咕嘎的采集桥接做过本地修改：补齐异步入口的返回值、把结果交给预览草稿、部分脚本增加登录判断与空表区分。逐项说明见[随包版本与修改说明](assets/licenses/adapter-sources.txt)。两个着色器与动效代码的文件头写明了改编范围。
+### 外观
 
-其他学校的校徽不随包分发。打开学校列表时，App 从该校官网 `www.<学校域名>` 首页读取网站图标，缓存在本机缓存目录；取不到时显示学校首字印章。
+- 深浅色手动切换或跟随系统，界面主色可选。
+- 课表背景图：调整位置、壁纸取色、遮罩与模糊。
+- 课程块颜色、透明度、行高、文字颜色和字号都能调。
 
-## 构建与验证
+### 分享与备份
 
-使用标准 Flutter 3.41.8、Dart 3.11.5、JDK 21。此壳有独立锁文件。两平台本地构建标识为 `app.guga.schedule`，Android 最低 API 24，版本 1.0.0+1。release APK 使用本机 Android 调试签名，只供安装验证，不能上架应用商店。
+「分享课表」可导出完整备份、课程明细 JSON、CSV、ICS 和本周课表图片。换手机或卸载前导出一份完整备份，导入时会恢复为一张新课表。
 
-~~~sh
+## 支持的学校
+
+内置 **329** 个学校入口、315 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。其中 327 个入口通过 Android 离线启动冒烟测试，15 个入口另用合成课表核对了解析结果。
+
+- [逐项学校矩阵](docs/school-matrix.md)：每个入口的来源、教务类型和验证状态
+- [校外可达性](docs/school-reachability.md)：部分学校只允许校内或国内网络访问
+- [逐脚本静态审计](docs/adapter-audit.tsv)
+
+找不到你的学校？先试「用教务网址导入」；仍然不行，欢迎提 Issue 附上教务系统类型和登录页地址，或参照[参与适配](#参与适配)提交 PR。
+
+## 隐私
+
+- **没有账号、没有服务器**：课表只保存在 App 私有目录，App 不上传任何课表或个人信息。
+- **不碰密码**：教务登录在系统 WebView 里完成，密码和 Cookie 由系统管理，App 只取走整理好的课程。每张课表的学校登录相互隔离，可随时「断开学校连接」。
+- **脚本随包**：所有学校适配脚本随安装包分发，不从网络下发代码。
+- **网络请求透明**：联网只发生在你打开教务页面、加载学校图标（只请求学校官网的网站图标，不带任何用户数据）、完整版检查更新，以及你主动使用 AI 识别时。AI 识别把图片直接发往你自己填写的接口，页面会写明接收方域名；API Key 存在系统钥匙串里，不进课表文件和备份。
+- **权限按需申请**：通知、精确闹钟、日历都在你打开对应功能时才申请。
+
+更细的存储、会话隔离和证书处理见 [技术说明](docs/technical-notes.md)。
+
+## 常见问题
+
+<details>
+<summary>学校页面打不开、一直转圈？</summary>
+
+很多学校教务只允许校园网或学校 VPN 访问。连上后在错误页点重试即可；具体哪些学校有限制见 [校外可达性](docs/school-reachability.md)。如果错误页提示证书问题，说明学校证书本身有误，App 出于安全不会放行。
+</details>
+
+<details>
+<summary>导入后开学日期或周次不对？</summary>
+
+部分教务不返回开学日期，预览时会要求你核对。导入后也可以在「设置 → 开学第一周」修改。
+</details>
+
+<details>
+<summary>学校调课了，要重新导入吗？</summary>
+
+不用。在课程详情里直接调课、停课或换教室，或把调课通知截图交给 AI 识别。这些都记成调整，重新从教务刷新时也会保留。
+</details>
+
+<details>
+<summary>换手机怎么迁移课表？</summary>
+
+在旧手机「分享课表」导出完整备份，新手机「导入 → 从文件导入」选这个文件即可。
+</details>
+
+<details>
+<summary>为什么上课时 iOS 的实时活动没换到下一节？</summary>
+
+iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一次咕嘎，就会切到下一节课。
+</details>
+
+<details>
+<summary>AI 识别要钱吗？</summary>
+
+咕嘎本身不提供 AI 服务。应用商店版通过复制提示词使用你常用的任意 AI；完整版使用你自己填写的接口和 API Key，费用由对应服务商收取。
+</details>
+
+## 参与适配
+
+学校适配是一段在教务页面里运行的 JavaScript，读取课表后交给咕嘎的导入预览。新增一所学校大致需要：
+
+1. 把脚本放进 `assets/adapters/`。来自拾光的脚本按 `sg-<目录小写>--<文件名>` 命名，文件头注明本地适配，入口返回导入流程的 Promise。
+2. 在 [`assets/schools.json`](assets/schools.json) 登记学校、入口地址、脚本和允许的认证域。
+3. 同步上游时更新 [`assets/licenses/adapter-sources.txt`](assets/licenses/adapter-sources.txt) 的固定提交与数量，以及 `tool/audit_apk.py` 和原生测试里的入口总数。
+4. 重新生成静态审计：`node tool/audit_adapters.cjs > docs/adapter-audit.tsv`。
+
+## 开发与构建
+
+环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 1.0.0+1。
+
+```sh
 flutter pub get
 flutter analyze
 flutter test --reporter expanded
 flutter pub deps --style=compact
+```
+
+### 打包 Android
+
+```sh
+# 一次打出应用商店版与完整版并逐个审计，产物在 build/editions/
+python tool/build_editions.py            # 加 --all-abi 打含全部架构的通用包
+
+# 或手动构建
 flutter build apk --release
 python tool/audit_apk.py
 flutter build apk --release --split-per-abi --target-platform android-arm64
 python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_AI_ENDPOINT=true
-python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --play
-flutter build appbundle --release --dart-define=GUGA_AI_ENDPOINT=true
-node tool/audit_adapters.cjs > docs/adapter-audit.tsv
-~~~
+flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_EDITION=full
+python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --full
+```
 
-产物在 `build/app/outputs/flutter-apk/`：`app-arm64-v8a-release.apk` 供手机安装，`app-release.apk` 含全部架构。`tool/audit_apk.py` 核对包内资源、学校目录数量、禁用依赖和 AI 接口分版：默认按国内版检查，包里出现调用模型的代码即失败；加 `--play` 检查 Google Play 版确实带上接口。release 包使用本机调试签名，上架 Google Play 前要换成自己的上传密钥。
+- 产物在 `build/app/outputs/flutter-apk/`：`app-arm64-v8a-release.apk` 供手机安装，`app-release.apk` 含全部架构。
+- 不加 `GUGA_EDITION` 为应用商店版，加 `--dart-define=GUGA_EDITION=full` 为 GitHub 完整版。
+- `tool/audit_apk.py` 核对包内资源、学校目录数量、禁用依赖和 AI 接口分版：默认按应用商店版检查，包里出现调用模型的代码即失败；加 `--full` 检查完整版确实带上接口。
+- release 包使用 `android/key.properties` 指向的正式签名，该文件和密钥库都不进仓库。没有它时退回调试签名，只能本机安装验证，不能上架。
 
-Android 原生采集夹具使用 Android System WebView 和内存响应逐个启动学校入口。连接模拟器后，在 `android/` 下用 JDK 21 构建测试包，然后覆盖安装应用和测试包以保留设备中的课表。
+### Android 学校冒烟测试
 
-~~~powershell
+原生采集夹具用 Android System WebView 和内存响应逐个启动学校入口。连接模拟器后在 `android/` 下执行（覆盖安装，保留设备上的课表）：
+
+```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 adb install -r -t ../build/app/outputs/apk/debug/app-debug.apk
 adb install -r -t ../build/app/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga.schedule.test/androidx.test.runner.AndroidJUnitRunner
-~~~
+```
 
-同步上游适配时，把新脚本按 `sg-<目录小写>--<文件名>` 放入 `assets/adapters/`，在文件头注明本地适配并让入口返回导入流程的 Promise，然后在 `assets/schools.json` 登记，更新 `adapter-sources.txt` 的固定提交与数量、`tool/audit_apk.py` 和原生测试里的入口总数，再重新生成静态审计。
+### iOS
 
-iOS 使用 `ios/Runner.xcworkspace`、Runner 与 CourseScheduleWidget 两个 target，为它们选择同一开发团队并启用上述 App Group。iOS 由 `.github/workflows/ios.yml` 在 GitHub Actions（macOS 15）上编译：推送到 `ios-ipa` 分支或手动运行即产出未签名 IPA，安装前需自行签名。iOS 真机尚未实测。
+打开 `ios/Runner.xcworkspace`，为 Runner 和 CourseScheduleWidget 两个 target 选择同一开发团队，并启用 App Group `group.app.guga.schedule`。也可以推送到 `ios-ipa` 分支或手动运行 [`.github/workflows/ios.yml`](.github/workflows/ios.yml)，由 GitHub Actions（macOS 15）产出未签名 IPA。
+
+### 项目结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `lib/` | App 外壳：今天、课表、导入、设置四页，玻璃底栏，外观与 AI 识别 |
+| `lib/features/` | 学校导入流程、课表工作簿与文件导入导出 |
+| `packages/timetable/` | 课表核心：模型、周视图、编辑与调课、作息与提醒投影，见 [包说明](packages/timetable/README.md) |
+| `assets/adapters/` | 随包的学校适配脚本 |
+| `shaders/` | 液态玻璃着色器 |
+| `tool/` | 打包、APK 审计和适配脚本审计工具 |
+
+## 致谢与许可
+
+咕嘎课程表的代码以 [MIT](LICENSE) 许可发布。下列第三方内容沿用各自许可，许可全文随包放在 [assets/licenses](assets/licenses)，App 内「设置 → 第三方许可」可查看。
+
+| 内容 | 来源 | 许可 | 本仓库位置 |
+| --- | --- | --- | --- |
+| 学校适配，310 个入口、299 个脚本 | [ShiGuangSchedule/shiguang_warehouse](https://github.com/ShiGuangSchedule/shiguang_warehouse/tree/a7d7dde8b8e853bae00b8488eabd5a56fe89a86e)，固定提交 `a7d7dde` | MIT | `assets/adapters/sg-*.js` |
+| 南哪课表解析脚本，13 个入口 | [WheretoSleepinNJU/NJU-Class-Shedule-Flutter](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter/tree/03ae14ef2799089248b930d8797e72869f8f9639)，固定提交 `03ae14e` | Apache-2.0 | `assets/adapters/nju-*.js` |
+| 沈阳理工大学、遵义医科大学适配 | 本项目 | MIT | `assets/adapters/sylu.js`、`zmu.js` |
+| 河南工学院青果教务适配 | 本项目，课表解析改编自拾光 `TSU/tsu_01.js` | MIT | `assets/adapters/hait.js` |
+| 液态玻璃折射与光谱色散 | [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)，Copyright 2025 Kyant | Apache-2.0 | `shaders/guga_glass.frag`、`shaders/guga_switch.frag` |
+| 果冻弹簧动效与方向性菲涅尔光照 | [ruiqichenbiec/design-systems](https://github.com/ruiqichenbiec/design-systems/tree/7a424c93b9be13cf835b91ea67495fec2ec0584e)，Copyright 2026 DayDreamInAReverie | MIT | `lib/glass/dynamics.dart`、上述两个着色器 |
+| 导航栏透明光学 | 作者本人的 [zhouwu97/yunkao](https://github.com/zhouwu97/yunkao/tree/6578d132b3ee3ecc85b3f329afdc7c7797b53390)，固定提交 `6578d13`；光学算法来自上面两项，版权声明随之保留 | MIT | `shaders/guga_glass.frag` |
+| 玻璃底栏的渲染与按压手感 | 作者本人的液态玻璃组件 | MIT | `lib/glass/glass_bar.dart` |
+| 开屏字体 站酷快乐体、Poppins（子集） | The ZCOOL KuaiLe Project Authors、The Poppins Project Authors | SIL OFL 1.1 | `assets/fonts/` |
+
+两个着色器与动效代码的文件头写明了改编范围。其他学校的校徽不随包分发，App 在本机从学校官网读取网站图标。

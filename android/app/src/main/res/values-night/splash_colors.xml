@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色启动页底色，和 App 深色开屏同色。 -->
+    <color name="splash_background">#FF231A1C</color>
+</resources>

@@ -72,6 +72,18 @@ enum GugaAccent {
       brightness: brightness,
       useSystemFont: true,
       palette: base.copyWith(
+        // 夜间底色用带一点蓝的石墨灰，不用接近纯黑的深色。
+        background: isDark ? const Color(0xFF14161A) : null,
+        surface: isDark ? const Color(0xFF1E2126) : null,
+        card: isDark ? const Color(0xFF1E2126) : null,
+        surfaceElevated: isDark ? const Color(0xFF262A30) : null,
+        surfaceMuted: isDark ? const Color(0xFF262A30) : null,
+        inputFill: isDark ? const Color(0xFF262A30) : null,
+        searchFill: isDark ? const Color(0xFF262A30) : null,
+        cardBorder: isDark ? const Color(0xFF2E333A) : null,
+        outline: isDark ? const Color(0xFF2E333A) : null,
+        divider: isDark ? const Color(0xFF2A2E35) : null,
+        appBarBackground: isDark ? const Color(0xFF14161A) : null,
         primary: primary,
         onPrimary: isDark ? onDark : Colors.white,
         primaryContainer: tint(isDark ? .16 : .12),
@@ -80,6 +92,15 @@ enum GugaAccent {
         tagText: text,
         navSelected: primary,
         coursePalette: coursePalette ?? gugaCoursePalette,
+      ),
+    ).copyWith(
+      // 按 iOS 习惯：按下只铺浅色状态层，不扩散水波纹；进出页面横向推入，可从左缘滑回。
+      splashFactory: NoSplash.splashFactory,
+      pageTransitionsTheme: PageTransitionsTheme(
+        builders: {
+          for (final p in TargetPlatform.values)
+            p: const CupertinoPageTransitionsBuilder(),
+        },
       ),
     );
   }

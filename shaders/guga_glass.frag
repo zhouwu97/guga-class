@@ -9,7 +9,8 @@
 // All positions are LOCAL LOGICAL PIXELS. These are Paint.shader samplers,
 // NOT engine-owned ImageFilter textures. The two offscreen render targets need
 // an OpenGLES Y correction (including the two-row atlas, before row selection).
-// Clear navigation optics adapted from YunKao 6578d132: untinted scene,
+// Clear navigation optics adapted from the author's own zhouwu97/yunkao
+// (commit 6578d132, same author as this project): untinted scene,
 // bounded dispersion and no interior wash. Dock optics stay fixed;
 // the moving lens follows the host press spring.
 // 咕嘎改动：入口数量由 uCount 传入（底栏 4 项、添加圆钮 1 项）。

@@ -47,3 +47,7 @@ app.*.map.json
 # 子包
 packages/*/build/
 packages/*/.dart_tool/
+/output/
+
+# 内置 AI 的地址和密钥，只在本机构建 Google Play 版时使用
+/ai.json

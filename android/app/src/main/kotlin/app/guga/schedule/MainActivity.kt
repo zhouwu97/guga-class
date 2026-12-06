@@ -86,6 +86,12 @@ class MainActivity : FlutterActivity() {
                         catch (e: android.content.ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                         result.success(null)
                     }
+                    "autostartSettings" -> result.success(openAutostart())
+                    // 关于页的 GitHub 链接：交给系统浏览器打开，没有浏览器时返回 false。
+                    "openUrl" -> result.success(try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String)))
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) { false })
                     "exactAlarmSettings" -> {
                         if (Build.VERSION.SDK_INT >= 31) startActivity(
                             Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
@@ -128,6 +134,10 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, Archives.initialFolder), 726)
                         }
                     }
+                    "chargeHaptic" -> {
+                        val args = call.arguments as Map<*, *>
+                        result.success(Haptics.charge(this, args["phase"] as String, args["tune"] as? Map<*, *>))
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -143,6 +153,35 @@ class MainActivity : FlutterActivity() {
                 MethodChannel(it, "guga/navigation").invokeMethod("timetable", null)
             }
         }
+    }
+
+    /** 国产系统的「自启动 / 后台管理」页，入口照沈理校园；各家改版后类名会变，逐个试，都打不开就去 App 详情。 */
+    private fun openAutostart(): Boolean {
+        val m = Build.MANUFACTURER.lowercase()
+        val pages = when {
+            listOf("xiaomi", "redmi", "poco").any(m::contains) -> listOf(
+                "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                "com.miui.securitycenter" to "com.miui.powercenter.PowerSettings")
+            listOf("huawei", "honor").any(m::contains) -> listOf(
+                "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                "com.huawei.systemmanager" to "com.huawei.systemmanager.optimize.process.ProtectActivity")
+            listOf("oppo", "realme", "oneplus").any(m::contains) -> listOf(
+                "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+                "com.oplus.battery" to "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity")
+            listOf("vivo", "iqoo").any(m::contains) -> listOf(
+                "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+                "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")
+            m.contains("samsung") -> listOf(
+                "com.samsung.android.lool" to "com.samsung.android.sm.ui.battery.BatteryActivity")
+            else -> emptyList()
+        }
+        val intents = pages.map { (pkg, cls) -> Intent().setComponent(ComponentName(pkg, cls)) } +
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        val opened = intents.indexOfFirst { intent ->
+            try { startActivity(intent); true } catch (_: Exception) { false }
+        }
+        // 打开的是厂商页才算找到；退回 App 详情时由 Dart 提示去哪儿找。
+        return opened in pages.indices
     }
 
     private fun notificationsEnabled(): Boolean =

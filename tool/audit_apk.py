@@ -1,7 +1,8 @@
 """Verify the local Android artifact, asset inventory, plugin graph and the AI endpoint split.
 
-Usage: audit_apk.py [apk] [--play]. Without --play the APK must be the domestic build:
-no code that calls a model may be compiled in. --play expects the Google Play build.
+Usage: audit_apk.py [apk] [--full]. Without --full the APK must be the app-store build:
+no code that calls a model may be compiled in. --full expects the GitHub full build
+with the built-in AI (--play is kept as an alias).
 """
 from pathlib import Path
 from zipfile import ZipFile
@@ -9,8 +10,8 @@ import json
 import sys
 
 app = Path(__file__).resolve().parents[1]
-args = [a for a in sys.argv[1:] if a != "--play"]
-play = "--play" in sys.argv[1:]
+args = [a for a in sys.argv[1:] if a not in ("--full", "--play")]
+full = "--full" in sys.argv[1:] or "--play" in sys.argv[1:]
 apk = Path(args[0]) if args else app / "build/app/outputs/flutter-apk/app-release.apk"
 forbidden = (
     b"jpush_flutter", b"cn/jpush", b"cn.jpush", b"libjcore", b"libjpush",
@@ -50,6 +51,8 @@ with ZipFile(apk) as z:
         "assets/schools.json", "assets/adapters/bridge.js",
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",
+        "assets/branding/app-icon.jpg", "assets/branding/github-mark.png",
+        "assets/licenses/fonts-OFL-1.1.txt", "assets/fonts/GugaKuaiLe.ttf", "assets/fonts/GugaPoppins.ttf",
         *("assets/adapters/" + s["script"] for s in schools if "script" in s),
     }
     if actual != expected:
@@ -69,15 +72,15 @@ with ZipFile(apk) as z:
         check(n.encode(), n)
         if n.endswith((".dex", ".so", ".arsc", ".xml", ".json", ".bin")):
             check(z.read(n), n)
-    # 自定义 AI 接口只编进 Google Play 版（--dart-define=GUGA_AI_ENDPOINT=true）。
+    # AI 直接识别只编进 GitHub 完整版（--dart-define=GUGA_EDITION=full）。
     endpoint = [n for n in names if n.endswith("/libapp.so") and b"chat/completions" in z.read(n)]
-    if play and not endpoint:
-        raise SystemExit("Google Play build lacks the custom AI endpoint")
-    if not play and endpoint:
-        raise SystemExit(f"Domestic build contains the custom AI endpoint: {endpoint}")
+    if full and not endpoint:
+        raise SystemExit("Full build lacks the AI endpoint (built without --dart-define=GUGA_EDITION=full?)")
+    if not full and endpoint:
+        raise SystemExit(f"App-store build contains the built-in AI: {endpoint}")
     embedded = {n for n in names if n.startswith(marker)}
     print("APK", apk, apk.stat().st_size, "bytes")
-    print("Build", "Google Play (custom AI endpoint compiled in)" if play else "domestic (no AI endpoint code)")
+    print("Build", "GitHub full (built-in AI compiled in)" if full else "app store (no AI endpoint code)")
     print("App-owned Flutter resources", len(actual), "files,", sum(z.getinfo(marker+n).file_size for n in actual), "bytes")
     print("Embedded Flutter resources", *sorted(embedded), sep="\n")
     print("Native libraries", *sorted(n for n in names if n.endswith(".so")), sep="\n")

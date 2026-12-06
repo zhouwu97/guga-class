@@ -5,8 +5,10 @@ import 'package:timetable/timetable.dart' show CourseColorSlots;
 import 'accent.dart';
 import 'appearance_page.dart' show wallpaperCoursePalette;
 import 'features/workspaces/workspace.dart';
+import 'ios.dart' show IosScrollBehavior;
 import 'platform/projection.dart' show timetableRequests;
 import 'schedule_page.dart';
+import 'startup_page.dart';
 import 'theme_reveal.dart';
 
 void main() {
@@ -64,6 +66,7 @@ class _GugaAppState extends State<GugaApp> {
       navigatorKey: navigator,
       title: '咕嘎课程表',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const IosScrollBehavior(),
       locale: const Locale('zh', 'CN'),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       supportedLocales: const [Locale('zh', 'CN')],
@@ -94,22 +97,32 @@ class _GugaAppState extends State<GugaApp> {
       home: FutureBuilder<WorkspaceStore>(
         future: load,
         builder: (context, snapshot) {
-          if (snapshot.hasData) return SchedulePage(snapshot.requireData);
+          if (snapshot.hasData) {
+            return StartupGate(
+              enabled:
+                  startupFullEdition &&
+                  snapshot.requireData.book.startupAnimation,
+              builder: (context) => SchedulePage(snapshot.requireData),
+            );
+          }
+          // 读本机课表的这一会儿停在和系统启动页一样的画面上（头像在正中），
+          // 不另起一个转圈，开屏动画再从这里接着播。
+          if (!snapshot.hasError) {
+            return const StartupPage(animation: kAlwaysDismissedAnimation);
+          }
           return Scaffold(
             body: Center(
-              child: snapshot.hasError
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('本机课表读取失败，原文件已保留'),
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => load = WorkspaceStore.open()),
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    )
-                  : const CircularProgressIndicator(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('本机课表读取失败，原文件已保留'),
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => load = WorkspaceStore.open()),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
             ),
           );
         },

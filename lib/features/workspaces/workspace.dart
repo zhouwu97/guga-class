@@ -530,6 +530,7 @@ class Workbook {
 
   /// 深浅色：system 跟随手机，light / dark 为手动指定。全局生效。
   String theme = 'system';
+  bool startupAnimation = true;
 
   /// 设置页按住圆钮解锁的「开发者」分组。全局生效。
   bool developer = false;
@@ -549,6 +550,7 @@ class Workbook {
     'active': activeId,
     'accent': accent,
     'theme': theme,
+    'startupAnimation': startupAnimation,
     if (developer) 'developer': true,
     if (customSchools.isNotEmpty) 'customSchools': customSchools,
     if (calendarEnabled) 'calendarEnabled': true,
@@ -570,6 +572,7 @@ class Workbook {
               ? data['theme'] as String
               : 'system'
           ..developer = data['developer'] == true
+          ..startupAnimation = data['startupAnimation'] != false
           ..calendarEnabled = data['calendarEnabled'] == true
           ..calendarId = data['calendarId'] as String?
           ..keepAlive = data['keepAlive'] == true;

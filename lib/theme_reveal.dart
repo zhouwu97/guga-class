@@ -33,7 +33,7 @@ class _ThemeRevealState extends State<ThemeReveal>
     super.initState();
     reveal = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 460),
+      duration: const Duration(milliseconds: 560),
     );
   }
 
@@ -81,8 +81,7 @@ class _ThemeRevealState extends State<ThemeReveal>
                   painter: _Reveal(
                     image,
                     center,
-                    // 起步就快，点下去立刻有反应；末段缓收。
-                    Curves.easeOutCubic.transform(reveal.value),
+                    Curves.easeInOutCubic.transform(reveal.value),
                   ),
                 ),
               ),
@@ -119,8 +118,7 @@ class _Reveal extends CustomPainter {
       rect: Offset.zero & size,
       image: image,
       fit: BoxFit.fill,
-      // 快照与屏幕 1:1，不需要插值，省掉每帧整屏滤波。
-      filterQuality: FilterQuality.none,
+      filterQuality: FilterQuality.medium,
     );
   }
 

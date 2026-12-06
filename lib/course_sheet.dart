@@ -6,6 +6,7 @@ import 'package:timetable/timetable.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
+import 'week_grid.dart';
 
 /// iOS 页面卡片式的添加 / 编辑课程：取消 · 标题 · 添加，字段分组，周次直接点选。
 Future<void> showCourseSheet(
@@ -24,6 +25,7 @@ Future<void> showCourseSheet(
   overlaps,
 }) => showModalBottomSheet<void>(
   context: context,
+  sheetAnimationStyle: iosSheetAnimation,
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: IosColors.of(context).page,
@@ -374,6 +376,7 @@ class _CourseSheetState extends State<_CourseSheet> {
                       ),
                     IosGroup(
                       header: '上课周',
+                      footer: '点一格切换；按住横向滑动，一路连选或连删。',
                       children: [
                         Padding(
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
@@ -421,27 +424,15 @@ class _CourseSheetState extends State<_CourseSheet> {
                                 ),
                               ),
                               const SizedBox(height: 12),
-                              GridView.count(
-                                crossAxisCount: 8,
-                                shrinkWrap: true,
-                                padding: EdgeInsets.zero,
-                                physics: const NeverScrollableScrollPhysics(),
-                                mainAxisSpacing: 6,
-                                crossAxisSpacing: 6,
-                                childAspectRatio: 1.15,
-                                children: [
-                                  for (var w = 1; w <= widget.maxWeek; w++)
-                                    _WeekCell(
-                                      week: w,
-                                      on: weeks.contains(w),
-                                      onTap: () => setState(() {
-                                        pattern = 3;
-                                        weeks = {...weeks};
-                                        if (!weeks.remove(w)) weeks.add(w);
-                                        custom = weeks;
-                                      }),
-                                    ),
-                                ],
+                              WeekGrid(
+                                maxWeek: widget.maxWeek,
+                                weeks: weeks,
+                                onChanged: (w, on) => setState(() {
+                                  pattern = 3;
+                                  weeks = {...weeks};
+                                  on ? weeks.add(w) : weeks.remove(w);
+                                  custom = weeks;
+                                }),
                               ),
                             ],
                           ),
@@ -454,43 +445,6 @@ class _CourseSheetState extends State<_CourseSheet> {
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _WeekCell extends StatelessWidget {
-  const _WeekCell({required this.week, required this.on, required this.onTap});
-  final int week;
-  final bool on;
-  final VoidCallback onTap;
-  @override
-  Widget build(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
-    return Semantics(
-      button: true,
-      selected: on,
-      label: '第 $week 周',
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: on
-                ? primary.withValues(alpha: .16)
-                : IosColors.of(context).fill,
-            borderRadius: BorderRadius.circular(9),
-          ),
-          child: Text(
-            '$week',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: on ? primary : Theme.of(context).colorScheme.onSurface,
-            ),
-          ),
         ),
       ),
     );

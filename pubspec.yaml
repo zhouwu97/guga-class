@@ -32,6 +32,16 @@ flutter:
     - assets/badges/
     - assets/adapters/
     - assets/licenses/
+    - assets/branding/
+  # 开屏专用：只含开屏那几个字的子集，许可见 assets/licenses/fonts-OFL-1.1.txt。
+  fonts:
+    - family: GugaKuaiLe
+      fonts:
+        - asset: assets/fonts/GugaKuaiLe.ttf
+    - family: GugaPoppins
+      fonts:
+        - asset: assets/fonts/GugaPoppins.ttf
+          weight: 500
   shaders:
     - shaders/guga_glass.frag
     - shaders/guga_switch.frag

@@ -33,7 +33,8 @@ jobs:
           pod --version
           build_name=$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           test -n "$build_name"
-          flutter build ios --release --no-codesign --no-pub --build-name "$build_name" --build-number "$GITHUB_RUN_NUMBER"
+          # 打 GitHub 完整版：带 AI 直接识别，API Key 由用户自己填，包里不含密钥。
+          flutter build ios --release --no-codesign --no-pub --dart-define=GUGA_EDITION=full --build-name "$build_name" --build-number "$GITHUB_RUN_NUMBER"
       - name: Package and verify unsigned IPA
         shell: bash
         run: |

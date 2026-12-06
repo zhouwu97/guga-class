@@ -4,7 +4,13 @@ import 'package:timetable/timetable.dart';
 import '../school_import/import_draft.dart';
 import 'workspace.dart';
 
-const _columns = ['课程名称', '星期', '起始节', '结束节', '周次', '教师', '地点'];
+/// 导出用 WakeUp 课程表「从 CSV 导入」模板的列名和顺序，导出的文件能直接导进 WakeUp。
+/// 导入时新旧两套列名都认：旧版咕嘎导出的 CSV、HTML 用的是右边的别名。
+const _columns = ['课程名称', '星期', '开始节数', '结束节数', '老师', '地点', '周数'];
+const _aliases = {'开始节数': '起始节', '结束节数': '结束节', '老师': '教师', '周数': '周次'};
+
+/// WakeUp 模板里老师、地点不许留空，没有时填「无」；导入时再还原成空。
+const _none = '无';
 
 bool _isWakeUp(String line) {
   if (!line.startsWith('{')) return false;
@@ -14,6 +20,22 @@ bool _isWakeUp(String line) {
   } on FormatException {
     return false;
   }
+}
+
+/// 文件列表里的格式小标签：咕嘎存档、WakeUp 课表文件，其余按扩展名。
+String scheduleFileKind(String file, String? text) {
+  final body = text?.replaceFirst(RegExp('^\uFEFF'), '').trimLeft() ?? '';
+  if (body.startsWith('{') &&
+      body.contains('"schema"') &&
+      body.contains('"table"')) {
+    return '咕嘎';
+  }
+  final first = body.split(RegExp(r'\r?\n')).first.trim();
+  if (_isWakeUp(first) || first.startsWith('课程名称,星期,开始节数')) {
+    return 'WakeUp';
+  }
+  final ext = file.contains('.') ? file.split('.').last.toUpperCase() : '';
+  return ext.isEmpty || ext.length > 5 ? '文件' : ext;
 }
 
 ImportDraft _wakeUp(List<String> lines, LocalTerm target) {
@@ -179,9 +201,38 @@ List<int> _weeks(String value) {
   return values.toList()..sort();
 }
 
+/// 周次写成 WakeUp 的样子：连续周 1-16，隔周 7-11单，各段用顿号隔开。
+String wakeUpWeeks(List<int> weeks) {
+  final w = weeks.toSet().toList()..sort();
+  final parts = <String>[];
+  var i = 0;
+  while (i < w.length) {
+    var run = i, skip = i;
+    while (run + 1 < w.length && w[run + 1] == w[run] + 1) {
+      run++;
+    }
+    while (skip + 1 < w.length && w[skip + 1] == w[skip] + 2) {
+      skip++;
+    }
+    if (skip - i >= 2 && skip - i > run - i) {
+      parts.add('${w[i]}-${w[skip]}${w[i].isOdd ? '单' : '双'}');
+      i = skip + 1;
+    } else {
+      parts.add(run == i ? '${w[i]}' : '${w[i]}-${w[run]}');
+      i = run + 1;
+    }
+  }
+  return parts.join('、');
+}
+
+/// 按 WakeUp 课程表的 CSV 模板导出，Excel、WPS 也能直接打开。
 String csvSchedule(LocalTerm term) {
-  String escaped(Object? s) =>
-      '"${(s ?? '').toString().replaceAll('"', '""')}"';
+  String cell(Object? s) {
+    final v = (s ?? '').toString();
+    return v.contains(RegExp(r'[",\r\n]')) ? '"${v.replaceAll('"', '""')}"' : v;
+  }
+
+  String orNone(String? s) => s == null || s.trim().isEmpty ? _none : s;
   return [
     _columns,
     for (final c in term.blocks)
@@ -190,11 +241,11 @@ String csvSchedule(LocalTerm term) {
         c.weekday,
         c.startSection,
         c.endSection,
-        c.weeks.join(','),
-        c.teacher,
-        c.location,
+        orNone(c.teacher),
+        orNone(c.location),
+        wakeUpWeeks(c.weeks),
       ],
-  ].map((r) => r.map(escaped).join(',')).join('\r\n');
+  ].map((r) => r.map(cell).join(',')).join('\r\n');
 }
 
 DateTime _day(LocalTerm t, int week, int weekday) => DateTime.utc(
@@ -395,24 +446,36 @@ ImportDraft parseScheduleFile(String name, String text, LocalTerm t) {
   } else {
     throw const FormatException('请选择 JSON、CSV、HTML 或 ICS 文件');
   }
-  if (records.isEmpty || !_columns.take(5).every(records.first.contains)) {
-    throw FormatException('前五项必需列名为 ${_columns.take(5).join("、")}');
+  final header = records.isEmpty
+      ? const <String>[]
+      : records.first.map((h) => h.trim()).toList();
+  int column(String title) {
+    final i = header.indexOf(title);
+    return i >= 0 || _aliases[title] == null
+        ? i
+        : header.indexOf(_aliases[title]!);
+  }
+
+  const required = ['课程名称', '星期', '开始节数', '结束节数', '周数'];
+  if (required.any((c) => column(c) < 0)) {
+    throw FormatException('必需列名为 ${required.join("、")}');
   }
   final rows = <Json>[];
   for (final record in records.skip(1)) {
-    String field(String title) {
-      final i = records.first.indexOf(title);
-      return i < 0 || i >= record.length ? '' : record[i].trim();
+    String field(String title, {bool optional = false}) {
+      final i = column(title);
+      final v = i < 0 || i >= record.length ? '' : record[i].trim();
+      return optional && v == _none ? '' : v;
     }
 
     rows.add({
-      'name': field(_columns[0]),
-      'day': field(_columns[1]),
-      'startSection': field(_columns[2]),
-      'endSection': field(_columns[3]),
-      'weeks': _weeks(field(_columns[4])),
-      'teacher': field(_columns[5]),
-      'position': field(_columns[6]),
+      'name': field('课程名称'),
+      'day': field('星期'),
+      'startSection': field('开始节数'),
+      'endSection': field('结束节数'),
+      'weeks': _weeks(field('周数')),
+      'teacher': field('老师', optional: true),
+      'position': field('地点', optional: true),
     });
   }
   return ImportDraft.capture({'rows': rows}, t, name);

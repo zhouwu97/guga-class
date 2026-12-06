@@ -2,17 +2,25 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'about_page.dart';
 import 'accent.dart';
 import 'developer_page.dart';
 import 'features/workspaces/workspace.dart';
+import 'glass_dock.dart' show showDockToast;
+import 'haptic_curve.dart';
 import 'ios.dart';
+import 'startup_page.dart' show startupFullEdition;
+
+/// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
+const appName = '咕嘎课程表';
+const appVersion = '1.0.0';
+const appBuild = 1;
 
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
   const SettingsActions({
     required this.manage,
     required this.startDate,
-    required this.share,
     required this.removed,
     required this.toggleReminder,
     this.toggleCalendar,
@@ -25,7 +33,7 @@ class SettingsActions {
     required this.disconnect,
     required this.licenses,
   });
-  final Future<void> Function() manage, startDate, share, removed, widgets;
+  final Future<void> Function() manage, startDate, removed, widgets;
   final Future<void> Function() periods, appearance, disconnect, licenses;
   final Future<void> Function() testReminder, reminderSetup;
   final Future<void> Function(bool) toggleReminder;
@@ -171,7 +179,7 @@ class SettingsTab extends StatelessWidget {
               IosRow(
                 icon: Icons.inventory_2_rounded,
                 tint: const Color(0xFF3478F6),
-                title: '课表存档',
+                title: '课表与存档',
                 value: '${store.book.tables.length} 张课表',
                 chevron: true,
                 onTap: () => guard(actions.manage),
@@ -191,13 +199,6 @@ class SettingsTab extends StatelessWidget {
                 value: '${term.weeks} 周 · ${term.starts.length} 节',
                 chevron: true,
                 onTap: () => guard(actions.periods),
-              ),
-              IosRow(
-                icon: Icons.ios_share_rounded,
-                tint: const Color(0xFF30C15B),
-                title: '分享课表',
-                chevron: true,
-                onTap: () => guard(actions.share),
               ),
               IosRow(
                 icon: Icons.calendar_month_rounded,
@@ -284,6 +285,20 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '外观',
             children: [
+              if (startupFullEdition)
+                IosRow(
+                  icon: Icons.auto_awesome_rounded,
+                  tint: const Color(0xFF5E5CE6),
+                  title: '开屏动画',
+                  subtitle: '下次冷启动时生效',
+                  trailing: IosSwitch(
+                    key: const ValueKey('guga-startup-animation'),
+                    value: store.book.startupAnimation,
+                    onChanged: (v) => guard(
+                      () => store.change((b) => b.startupAnimation = v),
+                    ),
+                  ),
+                ),
               IosRow(
                 icon: Icons.brightness_auto_rounded,
                 tint: const Color(0xFF8E8E93),
@@ -382,6 +397,46 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '关于',
             children: [
+              // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
+              ValueListenableBuilder(
+                valueListenable: newerVersion,
+                builder: (context, newer, _) => IosRow(
+                  key: const ValueKey('guga-about'),
+                  tile: const AppIconTile(),
+                  title: '关于$appName',
+                  value: newer == null ? 'V$appVersion' : null,
+                  trailing: newer == null
+                      ? null
+                      : const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Color(0xFFFF3B30),
+                                shape: BoxShape.circle,
+                              ),
+                              child: SizedBox.square(dimension: 8),
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              '有新版本',
+                              style: TextStyle(
+                                fontSize: 16,
+                                color: Color(0xFFFF3B30),
+                              ),
+                            ),
+                          ],
+                        ),
+                  chevron: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          AboutPage(licenses: () => guard(actions.licenses)),
+                    ),
+                  ),
+                ),
+              ),
               if (term.school != null)
                 IosRow(
                   icon: Icons.link_off_rounded,
@@ -390,13 +445,6 @@ class SettingsTab extends StatelessWidget {
                   chevron: true,
                   onTap: () => guard(actions.disconnect),
                 ),
-              IosRow(
-                icon: Icons.description_rounded,
-                tint: const Color(0xFF8E8E93),
-                title: '第三方许可',
-                chevron: true,
-                onTap: () => guard(actions.licenses),
-              ),
             ],
           ),
           // 在设置页按住右下圆钮 1.3 秒解锁。
@@ -415,6 +463,24 @@ class SettingsTab extends StatelessWidget {
                     MaterialPageRoute(
                       builder: (_) => DeveloperDataPage(store.book.toJson()),
                     ),
+                  ),
+                ),
+                // 真机调手感用：A/B 两组蓄力震动参数对照，调完连同这一行一起删掉。
+                ValueListenableBuilder(
+                  valueListenable: chargeTune,
+                  builder: (context, tune, _) => IosRow(
+                    icon: Icons.vibration_rounded,
+                    tint: const Color(0xFFFF9F0A),
+                    title: '蓄力震动',
+                    subtitle: '强：仿一键三连，峰值 0.85；柔：峰值 0.60',
+                    value: tune.label,
+                    onTap: () {
+                      final next = tune == chargeTuneStrong
+                          ? chargeTuneSoft
+                          : chargeTuneStrong;
+                      chargeTune.value = next;
+                      showDockToast(context, '蓄力震动改成「${next.label}」，长按右下圆钮试试');
+                    },
                   ),
                 ),
                 IosRow(
@@ -445,6 +511,7 @@ class _Swatch extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AnimatedContainer(
     duration: const Duration(milliseconds: 180),
+    curve: Curves.easeOut,
     width: 34,
     height: 34,
     padding: const EdgeInsets.all(3),
@@ -462,14 +529,14 @@ class _Swatch extends StatelessWidget {
   );
 }
 
-/// 学期卡左侧的「第 N 周」数字块，用界面主色。
+/// 学期卡左侧的「第 N 周」数字块。和下面各行的图标一样用固定色，不随界面主色变。
 class _WeekBadge extends StatelessWidget {
   const _WeekBadge(this.week);
   final int week;
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
+    const primary = Color(0xFF3478F6);
     const small = TextStyle(
       fontSize: 10.5,
       height: 1.15,

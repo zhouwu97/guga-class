@@ -64,6 +64,30 @@ class _PreviewState extends State<ImportPreview> {
       if (m.room?.trim().isNotEmpty ?? false) m.room!.trim(),
     ].join(' ');
     final periods = (starts: d.starts ?? t.starts, ends: d.ends ?? t.ends);
+    // 核对项要读完才能判断，整段换行显示，不像普通行那样截成一行。
+    Widget note(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.error_outline_rounded,
+              size: 18,
+              color: Colors.orange.shade700,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 15, height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
     return PopScope(
       canPop: !busy,
       child: Scaffold(
@@ -170,12 +194,12 @@ class _PreviewState extends State<ImportPreview> {
                 header: '导入前核对',
                 children: [
                   if (blocked)
-                    const IosRow(title: '来源空表存在解析问题，原课表已保留。')
+                    note('来源空表存在解析问题，原课表已保留。')
                   else if (count == 0)
-                    IosRow(title: newTable ? '来源返回空表。' : '来源返回空表，更新后将清空原来源课程。'),
-                  if (review > 0) IosRow(title: '刷新后有 $review 条调课需重新核对。'),
-                  for (final note in notices.toSet()) IosRow(title: note),
-                  for (final s in d.issues) IosRow(title: s),
+                    note(newTable ? '来源返回空表。' : '来源返回空表，更新后将清空原来源课程。'),
+                  if (review > 0) note('刷新后有 $review 条调课需重新核对。'),
+                  for (final n in notices.toSet()) note(n),
+                  for (final s in d.issues) note(s),
                   if (!blocked)
                     IosRow(
                       key: const ValueKey('guga-import-ack'),
@@ -199,7 +223,11 @@ class _PreviewState extends State<ImportPreview> {
                   for (final c in d.courses)
                     IosRow(
                       title: c.name,
-                      subtitle: c.meetings.map(meeting).join('、'),
+                      // 每个安排一行，全部列出，导入前能逐条核对。
+                      subtitleWidget: Text(
+                        c.meetings.map(meeting).join('\n'),
+                        maxLines: c.meetings.length * 2 + 1,
+                      ),
                     ),
                 ],
               ),

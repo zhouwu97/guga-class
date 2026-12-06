@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -769,11 +770,55 @@ String captureScript(
       .replaceFirst('__ADAPTER__', adapter);
 }
 
+/// 学校页面多久没加载完算慢（显示已等待秒数），多久算超时（停止加载）。
+const _slowAfter = 8, _timeoutAfter = 30;
+
+typedef PageFailure = ({String kind, String? detail});
+
+/// 学校页面加载失败的图标、标题和说明。kind 由原生端给出：
+/// offline 连不上，certificate 证书有问题，http 服务器返回错误码，failed 其他；
+/// timeout 是 Flutter 端计时到 [_timeoutAfter] 秒后主动停止。
+(IconData, String, String) pageFailureText(PageFailure f) => switch (f.kind) {
+  'offline' => (
+    Icons.cloud_off_rounded,
+    '学校页面打不开',
+    '这所学校的教务系统可能只允许校内访问，连上校园网或学校 VPN 后再试。',
+  ),
+  'timeout' => (
+    Icons.hourglass_bottom_rounded,
+    '学校页面加载超时',
+    '等了 $_timeoutAfter 秒还没打开。学校服务器可能很慢，或者只允许校园网、学校 VPN 访问。',
+  ),
+  'certificate' => (
+    Icons.gpp_bad_rounded,
+    '学校网站的安全证书有问题',
+    '${switch (f.detail) {
+      'expired' => '证书已过期',
+      'mismatch' => '证书和网址不匹配',
+      'untrusted' => '证书不受系统信任',
+      'date' => '证书不在有效期内，也请检查手机的日期和时间',
+      'handshake' => '安全连接握手失败',
+      _ => '证书无效',
+    }}。为保护账号安全，咕嘎没有继续打开。可以稍后重试，或在「用教务网址导入」里换学校的其他入口。',
+  ),
+  'http' => (
+    Icons.error_outline_rounded,
+    '学校页面出错（${f.detail}）',
+    '学校服务器暂时出错，请稍后重试。',
+  ),
+  _ => (Icons.cloud_off_rounded, '学校页面打不开', '暂时无法打开学校页面，请稍后重试。'),
+};
+
 class _CaptureState extends State<CapturePage> {
   MethodChannel? channel;
   late int revision = widget.revision;
   String? pageOrigin, error;
-  bool? pageLoadFailure;
+  PageFailure? failure;
+
+  /// 正在加载的学校页面进度（0–1），没在加载时为 null；[waited] 是本次加载已等待的秒数。
+  double? progress;
+  int waited = 0;
+  Timer? clock;
   int generation = 0;
   bool working = false;
   bool waitingForLogin = false;
@@ -828,18 +873,31 @@ class _CaptureState extends State<CapturePage> {
             working = false;
             error = null;
             pageOrigin = null;
-            pageLoadFailure = null;
+            failure = null;
+            startClock();
           }
-          if (call.method == 'page') pageOrigin = call.arguments as String?;
+          if (call.method == 'progress' && clock != null) {
+            progress = math.max(0.06, (call.arguments as int) / 100);
+          }
+          if (call.method == 'page') {
+            pageOrigin = call.arguments as String?;
+            stopClock();
+          }
           if (call.method == 'error') {
             generation++;
             working = false;
             error = call.arguments as String?;
+            stopClock();
           }
           if (call.method == 'pageLoadError') {
             generation++;
             working = false;
-            pageLoadFailure = call.arguments == true;
+            final m = call.arguments as Map;
+            failure = (
+              kind: m['kind'] as String,
+              detail: m['detail'] as String?,
+            );
+            stopClock();
           }
         });
       });
@@ -849,60 +907,76 @@ class _CaptureState extends State<CapturePage> {
     if (mounted) setState(() {});
   }
 
-  Future<Object?> ask(Json q) async {
-    String input = q['value']?.toString() ?? '';
-    final kind = q['kind'];
-    return showDialog<Object>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(q['title'].toString()),
-        content: kind == 'select'
-            ? SizedBox(
-                width: 320,
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final (i, v) in (q['message'] as List).indexed)
-                      CampusPanel(
-                        child: CampusRow(
-                          title: v.toString(),
-                          trailing: i == q['value']
-                              ? const Icon(Icons.check_rounded)
-                              : null,
-                          onTap: () => Navigator.pop(ctx, i),
-                        ),
-                      ),
-                  ],
-                ),
-              )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(q['message'].toString()),
-                  if (kind == 'input')
-                    TextFormField(
-                      initialValue: input,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        errorText: q['error'] as String?,
-                      ),
-                      onChanged: (v) => input = v,
-                    ),
-                ],
+  /// 适配脚本的提问按 iOS 习惯呈现：选项用底部操作表，确认和输入用居中提醒框。
+  /// 取消、点空白处都回 null。
+  Future<Object?> ask(Json q) {
+    final title = Text(q['title'].toString());
+    if (q['kind'] == 'select') {
+      return showCupertinoModalPopup<Object>(
+        context: context,
+        builder: (ctx) => CupertinoActionSheet(
+          title: title,
+          actions: [
+            for (final (i, v) in (q['message'] as List).indexed)
+              CupertinoActionSheetAction(
+                isDefaultAction: i == q['value'],
+                onPressed: () => Navigator.pop(ctx, i),
+                child: Text(i == q['value'] ? '$v  ✓' : '$v'),
               ),
-        actions: [
-          TextButton(
+          ],
+          cancelButton: CupertinoActionSheetAction(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('取消'),
           ),
-          if (kind != 'select')
-            FilledButton(
-              onPressed: () =>
-                  Navigator.pop(ctx, kind == 'input' ? input : true),
-              child: Text(
-                kind == 'alert' ? (q['value']?.toString() ?? '确定') : '确定',
+        ),
+      );
+    }
+    final input = q['kind'] == 'input';
+    final field = TextEditingController(
+      text: input ? q['value']?.toString() ?? '' : '',
+    );
+    return showCupertinoDialog<Object>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: title,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(q['message'].toString()),
+            if (input) ...[
+              const SizedBox(height: 12),
+              CupertinoTextField(
+                controller: field,
+                autofocus: true,
+                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
               ),
+              if (q['error'] case final String error)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    error,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: CupertinoColors.systemRed,
+                    ),
+                  ),
+                ),
+            ],
+          ],
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, input ? field.text : true),
+            child: Text(
+              q['kind'] == 'alert' ? (q['value']?.toString() ?? '确定') : '确定',
             ),
+          ),
         ],
       ),
     );
@@ -910,10 +984,38 @@ class _CaptureState extends State<CapturePage> {
 
   void reload() {
     setState(() {
-      pageLoadFailure = null;
+      failure = null;
       error = null;
     });
     channel?.invokeMethod('reload');
+  }
+
+  /// 每次开始加载新页面都重新计时；学校服务器不回应时 WebView 自己要等很久，
+  /// 这里到 [_timeoutAfter] 秒就停下并给出提示，免得用户以为卡死。
+  void startClock() {
+    clock?.cancel();
+    waited = 0;
+    progress = 0.06;
+    clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (++waited < _timeoutAfter) {
+        setState(() {});
+        return;
+      }
+      setState(() {
+        stopClock();
+        failure = (kind: 'timeout', detail: null);
+        generation++;
+        working = false;
+      });
+      channel?.invokeMethod('stop');
+    });
+  }
+
+  void stopClock() {
+    clock?.cancel();
+    clock = null;
+    progress = null;
   }
 
   Future<void> collect() async {
@@ -1014,6 +1116,7 @@ class _CaptureState extends State<CapturePage> {
   @override
   void dispose() {
     generation++;
+    clock?.cancel();
     channel?.setMethodCallHandler(null);
     super.dispose();
   }
@@ -1037,7 +1140,7 @@ class _CaptureState extends State<CapturePage> {
         backgroundColor: ios.page,
         scrolledUnderElevation: 0,
         actions: [
-          if (pageLoadFailure == null)
+          if (failure == null)
             IconButton(
               tooltip: '返回上一网页',
               icon: const Icon(Icons.chevron_left_rounded, size: 30),
@@ -1052,7 +1155,7 @@ class _CaptureState extends State<CapturePage> {
       ),
       body: Column(
         children: [
-          if (pageLoadFailure == null)
+          if (failure == null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Column(
@@ -1081,9 +1184,47 @@ class _CaptureState extends State<CapturePage> {
                         style: TextStyle(fontSize: 13, color: ios.secondary),
                       ),
                     ),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 250),
+                    curve: Curves.easeOutCubic,
+                    child: progress != null && waited >= _slowAfter
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              '学校网站响应较慢，已等待 $waited 秒，$_timeoutAfter 秒还没打开会停止',
+                              key: const ValueKey('guga-school-slow'),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFFFF9500),
+                              ),
+                            ),
+                          )
+                        : const SizedBox(width: double.infinity),
+                  ),
                 ],
               ),
             ),
+          // 进度条占固定高度，出现和消失不推动下面的网页。
+          SizedBox(
+            height: 3,
+            child: AnimatedOpacity(
+              opacity: progress == null ? 0 : 1,
+              duration: const Duration(milliseconds: 350),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: progress ?? 1),
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOutCubic,
+                builder: (context, value, _) => LinearProgressIndicator(
+                  key: const ValueKey('guga-school-progress'),
+                  value: value,
+                  minHeight: 3,
+                  backgroundColor: Colors.transparent,
+                  color: scheme.primary,
+                ),
+              ),
+            ),
+          ),
           if (error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -1098,7 +1239,7 @@ class _CaptureState extends State<CapturePage> {
               fit: StackFit.expand,
               children: [
                 Offstage(
-                  offstage: pageLoadFailure != null,
+                  offstage: failure != null,
                   child: Platform.isIOS
                       ? UiKitView(
                           viewType: 'guga/school',
@@ -1113,78 +1254,30 @@ class _CaptureState extends State<CapturePage> {
                           onPlatformViewCreated: bind,
                         ),
                 ),
-                if (pageLoadFailure case final bool connectivity)
-                  ColoredBox(
-                    color: ios.page,
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(40, 0, 40, 80),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 72,
-                              height: 72,
-                              decoration: BoxDecoration(
-                                color: ios.cell,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.cloud_off_rounded,
-                                size: 34,
-                                color: ios.secondary,
-                              ),
-                            ),
-                            const SizedBox(height: 18),
-                            const Text(
-                              '学校页面打不开',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              connectivity
-                                  ? '这所学校的教务系统可能只允许校内访问，连上校园网或学校 VPN 后再试。'
-                                  : '暂时无法打开学校页面，请稍后重试。',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 15,
-                                height: 1.45,
-                                color: ios.secondary,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              Uri.parse(origin).host,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: ios.secondary.withValues(alpha: .8),
-                              ),
-                            ),
-                            const SizedBox(height: 24),
-                            FilledButton(
-                              onPressed: reload,
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size(140, 46),
-                                shape: const StadiumBorder(),
-                                textStyle: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              child: const Text('重试'),
-                            ),
-                          ],
-                        ),
-                      ),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween(begin: .97, end: 1.0).animate(animation),
+                      child: child,
                     ),
                   ),
+                  child: switch (failure) {
+                    null => const SizedBox.shrink(),
+                    final f => _FailureView(
+                      key: ValueKey(f),
+                      text: pageFailureText(f),
+                      host: Uri.parse(origin).host,
+                      onRetry: reload,
+                    ),
+                  },
+                ),
               ],
             ),
           ),
-          if (pageLoadFailure == null)
+          if (failure == null)
             SafeArea(
               top: false,
               child: Padding(
@@ -1202,6 +1295,87 @@ class _CaptureState extends State<CapturePage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 学校页面打不开时盖在网页位置上的说明和重试按钮。
+class _FailureView extends StatelessWidget {
+  const _FailureView({
+    super.key,
+    required this.text,
+    required this.host,
+    required this.onRetry,
+  });
+  final (IconData, String, String) text;
+  final String host;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final (icon, title, body) = text;
+    return ColoredBox(
+      color: ios.page,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(40, 0, 40, 80),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: ios.cell,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 34, color: ios.secondary),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                body,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.45,
+                  color: ios.secondary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                host,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: ios.secondary.withValues(alpha: .8),
+                ),
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: onRetry,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(140, 46),
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

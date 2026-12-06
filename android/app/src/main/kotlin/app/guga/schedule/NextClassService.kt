@@ -45,6 +45,7 @@ class NextClassService : Service() {
         // 前台服务启动后必须尽快 startForeground，哪怕紧接着就要停。
         refresh()
         if (!NextClass.enabled(this)) {
+            NextClass.cancelWatchdog(this)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -67,6 +68,7 @@ class NextClassService : Service() {
         else startForeground(NextClass.ID, notification)
         val delay = (card.nextChange - System.currentTimeMillis()).coerceIn(30_000L, 6 * 60 * 60 * 1000L)
         handler.postDelayed(tick, delay)
+        NextClass.watch(this, card.boundary)
     }
 }
 
@@ -84,14 +86,26 @@ object NextClass {
     /** 胶囊倒计时数到 [target]；上课中时 [start]..[end] 画成课程色进度条。 */
     data class Live(val start: Long, val end: Long, val target: Long, val ongoing: Boolean, val color: Int)
 
-    data class Card(val title: String, val text: String, val nextChange: Long, val live: Live? = null)
+    /** [boundary] 是下一个上课、下课或升级实时更新的时刻；上课中 [nextChange] 每分钟一次，只用于进程内刷新。 */
+    data class Card(val title: String, val text: String, val nextChange: Long, val live: Live? = null, val boundary: Long = nextChange)
 
     fun enabled(c: Context) = ScheduleSystem.snapshot(c).optBoolean("keepAlive", false)
+
+    const val WATCHDOG = "app.guga.schedule.KEEP_ALIVE"
+    private fun watchdog(c: Context) = PendingIntent.getBroadcast(c, ID,
+        Intent(c, ReminderReceiver::class.java).setAction(WATCHDOG),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    /** 在下一个换课时刻定一个精确闹钟：服务被系统或清理工具杀掉、又没开课前提醒时，靠它在换课时拉回来；
+     *  深度休眠里 Handler 不走，也靠它准点换卡片。精确闹钟回调是系统允许后台起前台服务的场合。 */
+    fun watch(c: Context, at: Long) = ScheduleSystem.schedule(c, at, watchdog(c))
+    fun cancelWatchdog(c: Context) = c.getSystemService(AlarmManager::class.java).cancel(watchdog(c))
 
     /** 开关打开就拉起服务、关掉就停；后台拉起被系统拒绝时（如改时间广播）静默放弃，等下次闹钟或打开 App。 */
     fun ensure(c: Context) {
         val intent = Intent(c, NextClassService::class.java)
         if (!enabled(c)) {
+            cancelWatchdog(c)
             c.stopService(intent)
             return
         }
@@ -134,7 +148,7 @@ object NextClass {
             // 上课中进度条按分钟走，每分钟刷新一次。
             val live = if (e > s) Live(at(s), at(e), at(e), true, color(current)) else null
             val refresh = if (live != null) minOf(next, System.currentTimeMillis() + 60_000) else next
-            return Card("正在上 ${current.optString("name")}", text, refresh, live)
+            return Card("正在上 ${current.optString("name")}", text, refresh, live, next)
         }
         val upcoming = today.filter { (start(it) ?: -1) > minute }.minByOrNull { start(it)!! }
         if (upcoming != null) {

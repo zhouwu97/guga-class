@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/about_page.dart';
 import 'package:guga_schedule/accent.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
@@ -18,11 +19,13 @@ import 'package:guga_schedule/features/workspaces/transfer.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/main.dart';
+import 'package:guga_schedule/oklch.dart';
 import 'package:guga_schedule/periods_page.dart';
 import 'package:guga_schedule/platform/calendar_sync.dart';
 import 'package:guga_schedule/settings_tab.dart';
 import 'package:guga_schedule/today_page.dart';
 import 'package:guga_schedule/wallpaper_tint.dart';
+import 'package:guga_schedule/week_grid.dart';
 import 'package:timetable/timetable.dart';
 
 class _RealHttp extends HttpOverrides {}
@@ -64,6 +67,20 @@ void main() {
   tearDown(() async {
     await dir.delete(recursive: true);
   });
+  test('检查更新只把更高的版本号当作新版本', () {
+    for (final (tag, current, newer) in [
+      ('v1.1.0', '1.0.0', true),
+      ('1.0.1', '1.0.0', true),
+      ('v2', '1.9.9', true),
+      ('1.0.0', '1.0.0', false),
+      ('v1.0', '1.0.0', false),
+      ('0.9.9', '1.0.0', false),
+      ('1.10.0', '1.9.0', true),
+    ]) {
+      expect(isNewerVersion(tag, current), newer, reason: '$tag vs $current');
+    }
+  });
+
   test('预览不写盘，确认一次；切换后晚到草稿失效，离线重开保留手动课程', () async {
     await store.change(
       (b) => b.active.saveManual((
@@ -334,27 +351,73 @@ void main() {
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNotNull,
     );
-    Future<void> pageLoadFailure(bool connectivity) async {
+    Future<void> send(String method, [Object? arguments]) async {
       final done = messenger.handlePlatformMessage(
         capture!.name,
         const StandardMethodCodec().encodeMethodCall(
-          MethodCall('pageLoadError', connectivity),
+          MethodCall(method, arguments),
         ),
         (_) {},
       );
       await tester.pump();
       await done;
+      // 失败页切换有淡入淡出。
+      await tester.pump(const Duration(milliseconds: 300));
     }
 
-    await pageLoadFailure(false);
+    Future<void> pageLoadFailure(String kind, [String? detail]) =>
+        send('pageLoadError', {'kind': kind, 'detail': detail});
+
+    await pageLoadFailure('failed');
     expect(find.text('学校页面打不开'), findsOneWidget);
     expect(find.textContaining('学校 VPN'), findsNothing);
-    await pageLoadFailure(true);
+    await pageLoadFailure('offline');
     expect(find.textContaining('学校 VPN'), findsOneWidget);
+    for (final (detail, text) in [
+      ('expired', '证书已过期'),
+      ('mismatch', '证书和网址不匹配'),
+      ('untrusted', '证书不受系统信任'),
+    ]) {
+      await pageLoadFailure('certificate', detail);
+      expect(find.text('学校网站的安全证书有问题'), findsOneWidget);
+      expect(find.textContaining(text), findsOneWidget, reason: detail);
+    }
+    await pageLoadFailure('http', '502');
+    expect(find.text('学校页面出错（502）'), findsOneWidget);
     await tester.tap(find.text('重试'));
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(reloads, 1);
-    expect(find.textContaining('学校 VPN'), findsNothing);
+    expect(find.text('学校页面出错（502）'), findsNothing);
+
+    // 开始加载后显示进度；慢了提示已等待秒数，到时限停止加载并给出超时页。
+    final stops = <String>[];
+    messenger.setMockMethodCallHandler(capture!, (method) async {
+      stops.add(method.method);
+      return null;
+    });
+    await send('loading');
+    await send('progress', 40);
+    await tester.pump(const Duration(milliseconds: 300));
+    final bar = find.byKey(const ValueKey('guga-school-progress'));
+    expect(tester.widget<LinearProgressIndicator>(bar).value, closeTo(.4, .01));
+    expect(find.byKey(const ValueKey('guga-school-slow')), findsNothing);
+    for (var i = 0; i < 9; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(find.textContaining('已等待 9 秒'), findsOneWidget);
+    await send('page', 'https://jw.fjpit.com');
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(stops, isNot(contains('stop')), reason: '加载完成后不再计时');
+    expect(find.byKey(const ValueKey('guga-school-slow')), findsNothing);
+    await send('loading');
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(stops, contains('stop'));
+    expect(find.text('学校页面加载超时'), findsOneWidget);
   });
   test('未登录、全坏、部分行、合法空表分别处理', () {
     expect(
@@ -465,6 +528,37 @@ void main() {
       );
     }
     expect(jsonDecode(backupSchedule(t))['table'].containsKey('school'), false);
+  });
+  test('CSV 按 WakeUp 模板导出：列名顺序、顿号周次、空老师填「无」并能导回', () {
+    expect(wakeUpWeeks([1, 2, 3, 4, 5, 7, 9, 11]), '1-5、7-11单');
+    expect(wakeUpWeeks([2, 4, 6, 8]), '2-8双');
+    expect(wakeUpWeeks([1, 3]), '1、3');
+    expect(
+      wakeUpWeeks([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+      '1-16',
+    );
+    final t = store.book.active;
+    final csv = csvSchedule(t);
+    expect(csv.split('\r\n').first, '课程名称,星期,开始节数,结束节数,老师,地点,周数');
+    final wake = parseScheduleFile(
+      'wakeup.csv',
+      '课程名称,星期,开始节数,结束节数,老师,地点,周数\n'
+          '高等数学,1,1,2,张三,逸夫楼101,1-5、7-11单\n'
+          '大学计算机,5,1,2,李四,无,1-16\n',
+      t,
+    );
+    expect(wake.courses.first.name, '高等数学');
+    expect(wake.courses.first.meetings.expand((m) => m.weeks).toSet(), {
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      11,
+    });
+    expect(wake.courses.last.meetings.first.room, anyOf(isNull, isEmpty));
   });
   test('课程按出现顺序分到不重复的颜色，增删课程不改已有颜色', () async {
     LocalTerm term() => store.book.active;
@@ -987,8 +1081,8 @@ void main() {
       MaterialPageRoute<bool>(builder: (_) => AiImportPage(store)),
     );
     await tester.pumpAndSettle();
-    // 国内版不编进自定义接口，页面只有复制提示词和粘贴回复。
-    expect(find.text('用自己的 AI 接口'), findsNothing);
+    // 国内版不编进内置 AI，页面只有复制提示词和粘贴回复。
+    expect(find.text('AI 识别'), findsNothing);
     expect(find.text('第一步'), findsOneWidget);
     final reply = find.byKey(const ValueKey('guga-ai-reply'));
     final go = find.byKey(const ValueKey('guga-ai-action'));
@@ -1035,9 +1129,62 @@ void main() {
     expect(courses['线性代数']!.meetings.single.room, '一教101');
     expect(courses['补课']!.meetings.single.weekday, 3);
     expect(courses['补课']!.meetings.single.weeks, {2});
+
+    // 调课、停课通知：对上已有的课生成调整规则，对不上时说清是哪门课、哪天。
+    expect(
+      aiImportPrompt(store.book.active),
+      contains('代数：周一 第 1–2 节，第 1、3 周'),
+    );
+    nav.currentState!.push(
+      MaterialPageRoute<bool>(builder: (_) => AiImportPage(store)),
+    );
+    await tester.pumpAndSettle();
+    for (final bad in [
+      (
+        '{"courses":[{"op":"cancel","name":"物理","weekday":1,"weeks":[3]}]}',
+        '课表里第 3 周周一没有「物理」',
+      ),
+      (
+        '{"courses":[{"op":"move","name":"代数","weekday":1,"weeks":[1]}]}',
+        '「代数」没有写调到哪里',
+      ),
+      (
+        '{"courses":[{"op":"swap","name":"代数","weekday":1,"weeks":[1]}]}',
+        'op「swap」无法识别',
+      ),
+    ]) {
+      await tester.enterText(reply, bad.$1);
+      await tester.pump();
+      await tester.tap(go);
+      await tester.pump();
+      expect(find.textContaining(bad.$2), findsOneWidget, reason: bad.$1);
+    }
+    await tester.enterText(
+      reply,
+      '{"courses":[{"op":"cancel","name":"代数","date":"2026-09-14"},'
+      '{"op":"move","name":"代数","weekday":1,"weeks":[1],"start_section":1,'
+      '"to_weekday":5,"to_start_section":3,"location":"B202"}]}',
+    );
+    await tester.pump();
+    await tester.tap(go);
+    await tester.pumpAndSettle();
+    expect(find.text('识别结果 · 2 项'), findsOneWidget);
+    expect(find.text('停课'), findsOneWidget);
+    expect(find.text('第 1 周周一 第 1–2 节 → 周五 第 3–4 节 · B202'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('修改 2 项'));
+      await Future.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pumpAndSettle();
+    final algebra = [
+      for (final b in store.book.active.blocks)
+        if (b.name == '代数')
+          (b.weekday, b.startSection, b.weeks.join(','), b.location),
+    ];
+    expect(algebra, [(5, 3, '1', 'B202')]);
   });
 
-  test('自定义 AI 接口：补全地址，发图带密钥，读出回复与错误', () async {
+  test('内置 AI：补全地址，发图带密钥，读出回复与错误', () async {
     for (final (input, want) in [
       (
         'https://api.example.com/v1',
@@ -1083,6 +1230,16 @@ void main() {
         },
       ),
       (
+        200,
+        {
+          'choices': [
+            {
+              'message': {'content': '丙'},
+            },
+          ],
+        },
+      ),
+      (
         401,
         {
           'error': {'message': 'Incorrect API key'},
@@ -1112,6 +1269,7 @@ void main() {
       url: 'http://127.0.0.1:${server.port}/v1',
       model: 'vision-model',
       key: 'sk-test',
+      effort: null,
     );
     try {
       expect(
@@ -1144,7 +1302,16 @@ void main() {
       // 没有图时只发文字，纯文本模型也能用。
       expect(await askAiEndpoint(client, e, '通知原文'), '甲乙');
       expect(seen.last['body']['messages'][0]['content'], '通知原文');
-      for (final want in ['接口拒绝了密钥（401）：Incorrect API key', '接口没有返回文字']) {
+      // 开了低思考才带 reasoning_effort，没开时不发，不支持它的模型也能用。
+      expect(seen.last['body'].containsKey('reasoning_effort'), isFalse);
+      await askAiEndpoint(client, (
+        url: e.url,
+        model: e.model,
+        key: e.key,
+        effort: 'low',
+      ), '通知原文');
+      expect(seen.last['body']['reasoning_effort'], 'low');
+      for (final want in ['AI 服务拒绝了请求（401）：Incorrect API key', 'AI 服务没有返回文字']) {
         await expectLater(
           askAiEndpoint(client, e, 'x'),
           throwsA(
@@ -1420,7 +1587,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('右下圆钮跟着标签变：今天页按选中日期预填，课表页长按有更多方式', (tester) async {
+  testWidgets('右下圆钮跟着标签变：今天页按选中日期预填，课表页点开是菜单', (tester) async {
     tester.view.physicalSize = const Size(440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1458,11 +1625,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
     await tester.pumpAndSettle();
     expect(forFriday, findsNothing);
-    await tester.longPress(action);
+    await tester.tap(action);
     await tester.pumpAndSettle();
-    // 长按松手不再算一次点按：只出菜单，不直接打开添加弹层。
+    // 课表页点圆钮先出菜单，不直接打开添加弹层。
     expect(find.text('AI 识别截图'), findsOneWidget);
-    expect(find.text('新建课表'), findsOneWidget);
+    expect(find.text('课表与存档'), findsOneWidget);
     await tester.tap(find.text('添加课程'));
     await tester.pumpAndSettle();
     expect(find.text('AI 识别截图'), findsNothing);
@@ -1647,31 +1814,126 @@ void main() {
       find.descendant(of: bar, matching: find.textContaining('B204')),
       findsOneWidget,
     );
-    // 往下滚时底栏收起，小条挪进底栏中间；往回拉展开，点小圆也能展开。
-    await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
+    // 往下滚过一段才收起，小条连贯地落进底栏中间；往回拉展开，点小圆也能展开。
+    await tester.tap(settings);
     await tester.pumpAndSettle();
     final expand = find.byKey(const ValueKey('guga-dock-expand'));
     final list = find.byType(Scrollable).hitTestable().first;
-    await tester.drag(list, const Offset(0, -200));
-    await tester.pumpAndSettle();
-    expect(expand, findsOneWidget);
-    expect(find.byKey(const ValueKey('guga-dock-settings')), findsNothing);
-    expect(bar, findsOneWidget);
-    expect(tester.widget<NextClassBar>(bar).compact, isTrue);
-    await tester.drag(list, const Offset(0, 120));
+    final rest = tester.getCenter(bar);
+    // 轻轻滚一下不收。
+    await tester.drag(list, const Offset(0, -40));
     await tester.pumpAndSettle();
     expect(expand, findsNothing);
-    expect(tester.widget<NextClassBar>(bar).compact, isFalse);
+    final schedule = find.byKey(const ValueKey('guga-dock-schedule'));
+    final tabSize = tester.getSize(schedule);
+    await tester.drag(list, const Offset(0, -200));
+    // 收到一半：标签按原尺寸留在原位被胶囊裁掉，不挤扁。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getSize(schedule), tabSize);
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    expect(settings, findsNothing);
+    expect(bar, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, 1);
+    // 落进底栏那一行：和小圆同一高度，在它右边。
+    expect(
+      tester.getCenter(bar).dy,
+      moreOrLessEquals(tester.getCenter(expand).dy, epsilon: .5),
+    );
+    expect(tester.getRect(bar).left, greaterThan(tester.getRect(expand).right));
+    // 收展途中始终是同一条，形变到一半，不是一条淡出、另一条淡入。
+    await tester.drag(list, const Offset(0, 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(bar, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect(tester.widget<NextClassBar>(bar).fold, 0);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
     await tester.drag(list, const Offset(0, -200));
     await tester.pumpAndSettle();
     await tester.tap(expand);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('guga-dock-settings')), findsOneWidget);
+    expect(settings, findsOneWidget);
+    // 按住底栏往下拖只是弹性手感：不收起、不算点了标签，松手弹回原位。
+    await tester.drag(
+      find.byKey(const ValueKey('guga-dock-schedule')),
+      const Offset(0, 60),
+    );
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect(find.byType(SettingsTab).hitTestable(), findsOneWidget);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
+    // 按住「下一节」往下拖：形变跟手，松手收进底栏；收起后按住它往上拖拉回来。
+    await tester.drag(bar, const Offset(0, 90));
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    expect(tester.widget<NextClassBar>(bar).fold, 1);
+    await tester.drag(bar, const Offset(0, -90));
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
+    // 收起后把小圆往上拖，等于把底栏拉回来。先回到顶部，免得列表已到底划不动。
+    await tester.drag(list, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pumpAndSettle();
+    expect(expand, findsOneWidget);
+    await tester.drag(expand, const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(settings, findsOneWidget);
+    expect(find.byType(SettingsTab).hitTestable(), findsOneWidget);
+    expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
 
     await tester.tap(bar);
     await tester.pumpAndSettle();
     expect(bar, findsNothing);
     expect(find.byKey(const ValueKey('guga-today-back')), findsNothing);
+  });
+
+  testWidgets('上课周：点一格转自定义，横向划过一路连删，下方汇总所选周次', (tester) async {
+    tester.view.physicalSize = const Size(440, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加课程'));
+    await tester.pumpAndSettle();
+    CupertinoSlidingSegmentedControl<int> pattern() =>
+        tester.widget(find.byType(CupertinoSlidingSegmentedControl<int>));
+    final grid = find.byType(WeekGrid);
+    Set<int> weeks() => tester.widget<WeekGrid>(grid).weeks;
+    Finder cell(int w) => find.byKey(ValueKey('guga-week-$w'));
+    await tester.ensureVisible(grid);
+    await tester.pumpAndSettle();
+    expect(pattern().groupValue, 0);
+    final total = tester.widget<WeekGrid>(grid).maxWeek;
+    expect(find.text('第1-$total周'), findsOneWidget);
+    // 点一格：取消这周，分段切到「自定义」。
+    await tester.tap(cell(3));
+    await tester.pumpAndSettle();
+    expect(pattern().groupValue, 3);
+    expect(weeks(), isNot(contains(3)));
+    // 从第 1 周横着划到第 6 周：起手那格原本选中，这一路都取消，中间跨过的格子也算。
+    final from = tester.getCenter(cell(1));
+    await tester.dragFrom(from, tester.getCenter(cell(6)) - from);
+    await tester.pumpAndSettle();
+    expect(weeks().intersection({1, 2, 3, 4, 5, 6}), isEmpty);
+    expect(weeks(), contains(7));
+    expect(
+      find.text(WeekFormatter.format(weeks(), prefixWithDi: true)),
+      findsOneWidget,
+    );
+    // 切到单周：整格翻成奇数周。
+    await tester.tap(find.text('单周'));
+    await tester.pumpAndSettle();
+    expect(weeks(), {for (var w = 1; w <= total; w += 2) w});
   });
 
   testWidgets('点提醒通知回到 App：从设置切回课表并回到本周', (tester) async {
@@ -1717,6 +1979,34 @@ void main() {
     expect(find.text('第 3 周'), findsOneWidget);
   });
 
+  test('背景图文件不在了（卸载重装后从备份恢复）：回到默认背景', () async {
+    final kept = File('${backgroundDir(store).path}/kept.png');
+    await kept.create(recursive: true);
+    await store.change((b) {
+      b.active.appearance
+        ..['background'] = '图片'
+        ..['image'] = 'gone.png'
+        ..['palette'] = [0xFFB09AA0]
+        ..['average'] = 0xFFB09AA0
+        ..['mask'] = .1
+        ..['font'] = 1.2;
+    });
+    await dropLostWallpapers(store);
+    final a = store.book.active.appearance;
+    for (final k in ['image', 'background', 'palette', 'average', 'mask']) {
+      expect(a.containsKey(k), isFalse, reason: k);
+    }
+    // 和背景图无关的外观设置保留；文件还在的不动。
+    expect(a['font'], 1.2);
+    await store.change(
+      (b) => b.active.appearance
+        ..['background'] = '图片'
+        ..['image'] = 'kept.png',
+    );
+    await dropLostWallpapers(store);
+    expect(store.book.active.appearance['image'], 'kept.png');
+  });
+
   testWidgets('选图取色：两色壁纸取出两种主色，深色模式和手动选色不跟随', (tester) async {
     // 左红右蓝的 48×24 图片，在内存里画好写成 PNG。
     final file = File('${dir.path}/wall.png');
@@ -1751,13 +2041,13 @@ void main() {
     expect(hues, {0, 234});
     // 平均色偏暗，默认遮罩要把底色抬到深色表头文字可读。
     expect(tint.backdrop.computeLuminance(), greaterThanOrEqualTo(.45));
-    expect(WallpaperTint.of(term, Brightness.dark), isNull);
+    expect(WallpaperTint.of(term, Brightness.dark)?.dark, isTrue);
     expect(scheduleText(term, Brightness.light).readable, isNotNull);
     final palette = wallpaperCoursePalette(term, Brightness.light)!;
     expect(palette, hasLength(gugaCoursePalette.length));
     for (var i = 0; i < palette.length; i++) {
-      final from = HSLColor.fromColor(gugaCoursePalette[i]).hue,
-          to = HSLColor.fromColor(palette[i]).hue;
+      // 色相在 OKLCH 里量：统一明度时 HSL 色相会跟着漂，看起来却没变。
+      final from = toOklch(gugaCoursePalette[i]).h, to = toOklch(palette[i]).h;
       expect(((to - from + 540) % 360 - 180).abs(), lessThanOrEqualTo(15.5));
     }
     await tester.runAsync(
@@ -1817,7 +2107,8 @@ void main() {
     expect(reopened.book.theme, 'dark');
   });
 
-  testWidgets('课表存档写成文件：列出、恢复为新课表、删除、授权文件夹', (tester) async {
+  testWidgets('课表与存档：存档成文件、左滑分享、恢复为新课表、左滑删除与撤销、授权文件夹', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
     // 原生的「下载/咕嘎课程表」用内存里的文件代替。
     final files = <String, String>{};
     var granted = false;
@@ -1871,7 +2162,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('课表存档').last);
+    await tester.tap(find.text('课表与存档').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-archive-save')));
     await tester.pumpAndSettle();
@@ -1882,10 +2173,23 @@ void main() {
     expect(store.book.tables, hasLength(1));
     expect(find.text('$name 存档'), findsOneWidget);
     expect(find.textContaining('1 门课'), findsWidgets);
-
-    await tester.tap(find.text('$name 存档'));
+    // 课表左滑露出「分享」：WakeUp 能导入的 CSV 排第一，当前课表能分享图片。
+    final tableRow = find.byKey(
+      ValueKey('guga-library-table-${store.book.activeId}'),
+    );
+    await tester.drag(tableRow, const Offset(-120, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('恢复为新课表'));
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+    expect(find.text('分享「$name」'), findsOneWidget);
+    expect(find.text('WakeUp 课程表 CSV'), findsOneWidget);
+    expect(find.text('本周课表图片'), findsOneWidget);
+    expect(find.text('课程明细 JSON'), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 点文件直接进导入预览。
+    await tester.tap(find.text('$name 存档'));
     await tester.pumpAndSettle();
     expect(find.byType(ImportPreview), findsOneWidget);
     await tester.runAsync(() async {
@@ -1904,19 +2208,58 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('课表存档').last);
+    await tester.tap(find.text('课表与存档').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-archive-grant')));
     await tester.pumpAndSettle();
     expect(granted, isTrue);
     expect(find.byKey(const ValueKey('guga-archive-grant')), findsNothing);
-    await tester.tap(find.text('$name 存档').last);
+
+    // 文件左滑到底直接删除，不确认；底部撤销条 5 秒内能恢复。
+    final fileRow = find.byKey(
+      ValueKey('guga-library-file-content://downloads/$name 存档.guga.json'),
+    );
+    // 撤销条倒数 5 秒，pumpAndSettle 会一直等到倒数结束，这里只推进删除动画。
+    Future<void> animate() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await tester.drag(fileRow, const Offset(-700, 0));
+    await animate();
+    expect(fileRow, findsNothing);
+    expect(files, hasLength(1));
+    await tester.tap(find.byKey(const ValueKey('guga-undo')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('删除存档文件'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('确认删除'));
+    expect(fileRow, findsOneWidget);
+    await tester.drag(fileRow, const Offset(-700, 0));
+    await animate();
+    await tester.pump(const Duration(seconds: 6));
     await tester.pumpAndSettle();
     expect(files, isEmpty);
+
+    // 课表滑开后点「删除」：同样不确认，撤销时间过了才真删，删当前课表就切到剩下那张。
+    final first = store.book.tables.first;
+    final active = store.book.activeId;
+    await tester.drag(
+      find.byKey(ValueKey('guga-library-table-$active')),
+      const Offset(-120, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await animate();
+    expect(store.book.tables, hasLength(2));
+    await tester.pump(const Duration(seconds: 6));
+    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完。
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+    }
+    expect(store.book.tables.map((t) => t.id), [first.id]);
+    expect(store.book.activeId, first.id);
   });
 
   testWidgets('开关拖到两端各震一次，松手提交不重复震', (tester) async {

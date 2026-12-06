@@ -1667,7 +1667,7 @@
   "school": "广西电力职业技术学院",
   "title": "广西电力职业技术学院强智教务",
   "category": "BACHELOR_AND_ASSOCIATE",
-  "url": "https://jw.gxdlxy.com/jsxsd/framework/xsMain.jsp",
+  "url": "https://jw.gxdlxy.com/jsxsd/",
   "source": "warehouse",
   "path": "GXDLXY/gxdlxy_01.js",
   "script": "sg-gxdlxy--gxdlxy_01.js",
