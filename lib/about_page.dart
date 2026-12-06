@@ -426,7 +426,7 @@ class _AboutPageState extends State<AboutPage> {
                 icon: Icons.lock_rounded,
                 tint: Color(0xFF34C759),
                 title: '课表只存在这台手机',
-                subtitle: '卸载前可在「分享课表」导出完整备份',
+                subtitle: '卸载前可在「课表与存档」分享咕嘎存档',
               ),
               IosRow(
                 icon: Icons.key_rounded,

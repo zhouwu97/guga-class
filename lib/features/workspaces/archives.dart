@@ -34,6 +34,11 @@ class ScheduleArchive {
   }
 }
 
+/// 存档列表里的修改时间，如「12月5日 21:10」。
+String archiveTime(DateTime t) =>
+    '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:'
+    '${t.minute.toString().padLeft(2, '0')}';
+
 /// 存档文件夹的当前状态。Android 10+ 未授权时只看得到本次安装写的存档，
 /// [needsGrant] 为真时页面给出「读取文件夹里的其它存档」入口。
 typedef ArchiveFolder = ({List<ScheduleArchive> files, bool needsGrant});
@@ -92,6 +97,38 @@ Future<ArchiveFolder> listArchives() async {
         ),
   ]..sort((a, b) => b.modified.compareTo(a.modified));
   return (files: files, needsGrant: false);
+}
+
+/// 「导入课表文件」「新建课表」里列的本机课表文件。iOS 的系统文件选择器从 App 里
+/// 打开时看不到 App 自己的文件夹，所以除了存档文件夹，再看文稿根目录和收件箱：
+/// 分享出去再「存储到文件」的课表、别的 App 用咕嘎打开的文件常落在那里。
+/// Android 的系统选择器看得到下载目录，这里只列存档文件夹。
+Future<ArchiveFolder> listLocalFiles() async {
+  if (_android) return listArchives();
+  final docs = (await getApplicationDocumentsDirectory()).path;
+  final pattern = RegExp(r'\.(json|csv|ics)$', caseSensitive: false);
+  final files = [
+    for (final dir in ['', '/$archiveFolder', '/Inbox'])
+      if (Directory('$docs$dir') case final d when d.existsSync())
+        for (final f in d.listSync().whereType<File>())
+          if (pattern.hasMatch(f.path) && f.lengthSync() <= 8 * 1024 * 1024)
+            ScheduleArchive(
+              f.path,
+              f.uri.pathSegments.last,
+              f.lastModifiedSync(),
+              _readText(f),
+            ),
+  ]..sort((a, b) => b.modified.compareTo(a.modified));
+  return (files: files, needsGrant: false);
+}
+
+/// 读不出来（不是 UTF-8 等）时为空，列表里照样列出，点开再报错。
+String? _readText(File f) {
+  try {
+    return f.readAsStringSync();
+  } catch (_) {
+    return null;
+  }
 }
 
 /// 写出当前课表的存档文件（不含学校会话，提醒默认关）。

@@ -27,8 +27,11 @@ void main() {
         find.text('干翻沈理校园'),
         enabled && startupFullEdition ? findsOneWidget : findsNothing,
       );
+      // 开屏先等头像解码（最多 0.5 秒）再开始计时。
+      await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();
       expect(find.text('课表首页'), findsOneWidget);
+      expect(find.byType(StartupPage), findsNothing);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();

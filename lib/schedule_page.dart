@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -22,6 +23,7 @@ import 'features/workspaces/workspace.dart';
 import 'glass/scene.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
+import 'library_page.dart';
 import 'periods_page.dart';
 import 'platform/calendar_sync.dart';
 import 'platform/projection.dart';
@@ -281,10 +283,34 @@ class _SchedulePageState extends State<SchedulePage>
     if (mounted && saved == true) select(1);
   }
 
-  Future<void> importFile() async {
+  /// 「从文件导入」：打开「课表与存档」，本机文件直接列出来，其他位置走系统选择器。
+  Future<void> importFile() => manage();
+
+  /// 点本机列表里的一个文件：咕嘎存档在预览里默认恢复为新课表，其他文件默认导入当前课表。
+  Future<bool> importLocal(ScheduleArchive a) async {
+    final stamp = revision;
+    final text = a.text ?? await readArchive(a.uri);
+    final name =
+        RegExp(r'\.(json|csv|ics)$', caseSensitive: false).hasMatch(a.file)
+        ? a.file
+        : '${a.file}.json';
+    final draft = parseScheduleFile(name, text, term);
+    if (!mounted || stamp != revision) return false;
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ImportPreview(draft, widget.store, stamp),
+      ),
+    );
+    if (mounted && saved == true) select(1);
+    return saved == true;
+  }
+
+  /// 系统文件选择器：iCloud、微信、下载等 App 外的位置。
+  Future<bool> pickFile() async {
     final stamp = revision;
     final pick = await FilePicker.platform.pickFiles(withData: false);
-    if (!mounted || pick == null || stamp != revision) return;
+    if (!mounted || pick == null || stamp != revision) return false;
     final p = pick.files.single;
     if (p.size > 8 * 1024 * 1024 || p.path == null) {
       throw const FormatException('请选择 8 MB 以内的课表文件');
@@ -294,15 +320,15 @@ class _SchedulePageState extends State<SchedulePage>
       await File(p.path!).readAsString(),
       term,
     );
-    if (mounted && stamp == revision) {
-      final saved = await Navigator.push<bool>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ImportPreview(draft, widget.store, stamp),
-        ),
-      );
-      if (mounted && saved == true) select(1);
-    }
+    if (!mounted || stamp != revision) return false;
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ImportPreview(draft, widget.store, stamp),
+      ),
+    );
+    if (mounted && saved == true) select(1);
+    return saved == true;
   }
 
   Future<void> periods() => Navigator.push(
@@ -310,202 +336,56 @@ class _SchedulePageState extends State<SchedulePage>
     MaterialPageRoute(builder: (_) => PeriodsPage(store: widget.store)),
   );
 
-  Future<void> manage() async {
-    final list = widget.store.book.tables, stamp = revision;
-    final ios = IosColors.of(context);
-    Widget icon(bool current) => Container(
-      width: 38,
-      height: 38,
-      decoration: BoxDecoration(
-        color: current
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: .12)
-            : ios.separator.withValues(alpha: .35),
-        borderRadius: BorderRadius.circular(10),
+  /// 「课表与存档」二级页：切换、新建、存档、导入和分享都在这里。
+  Future<void> manage() => Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) => LibraryPage(
+        store: widget.store,
+        shareTerm: (t, leave) => guarded(() => share(t, leave: leave)),
+        shareFile: (a) => guarded(() => shareFile(a)),
+        openFile: (a) async {
+          var done = false;
+          await guarded(() async => done = await importLocal(a));
+          return done;
+        },
+        pickFile: () async {
+          var done = false;
+          await guarded(() async => done = await pickFile());
+          return done;
+        },
+        createTable: (action) => guarded(() => createTable(action)),
+        saveArchive: () async {
+          var done = false;
+          await guarded(() async => done = await saveArchive());
+          return done;
+        },
+        deleteTable: (t) => guarded(() => deleteTable(t)),
+        deleteFile: (a) => guarded(() => deleteArchive(a.uri)),
       ),
-      child: Icon(
-        current ? Icons.calendar_view_week_rounded : Icons.inventory_2_rounded,
-        size: 21,
-        color: current ? Theme.of(context).colorScheme.primary : ios.secondary,
-      ),
-    );
-    final archives = listArchives();
-    String time(DateTime t) =>
-        '${t.month}月${t.day}日 ${t.hour.toString().padLeft(2, '0')}:'
-        '${t.minute.toString().padLeft(2, '0')}';
-    final action = await showModalBottomSheet<Object>(
-      context: context,
-      sheetAnimationStyle: iosSheetAnimation,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: ios.page,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-      ),
-      builder: (ctx) => SizedBox(
-        height: MediaQuery.sizeOf(ctx).height * .75,
-        child: ListView(
-          padding: const EdgeInsets.only(bottom: 24),
-          children: [
-            Row(
-              children: [
-                const Expanded(child: IosLargeTitle('课表存档')),
-                Padding(
-                  padding: const EdgeInsets.only(right: 8, top: 6),
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text(
-                      '完成',
-                      style: TextStyle(
-                        fontSize: 16.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            IosGroup(
-              header: '课表',
-              children: [
-                for (final t in list)
-                  IosRow(
-                    leading: icon(t.id == term.id),
-                    title: t.name,
-                    subtitle:
-                        '${t.fullTerm.replaceFirst(' 学年 ·', '')} · '
-                        '${t.courses.length} 门课',
-                    trailing: t.id == term.id
-                        ? Icon(
-                            Icons.check_rounded,
-                            color: Theme.of(ctx).colorScheme.primary,
-                          )
-                        : null,
-                    onTap: () => Navigator.pop(ctx, t.id),
-                  ),
-              ],
-            ),
-            IosGroup(
-              header: '新建',
-              children: [
-                for (final (a, i, c) in const [
-                  ('新建课表', Icons.add_rounded, Color(0xFF3478F6)),
-                  ('为当前课表新建学期', Icons.event_rounded, Color(0xFF30C15B)),
-                ])
-                  IosRow(
-                    icon: i,
-                    tint: c,
-                    title: a,
-                    chevron: true,
-                    onTap: () => Navigator.pop(ctx, a),
-                  ),
-              ],
-            ),
-            FutureBuilder(
-              future: archives,
-              builder: (ctx, snap) => IosGroup(
-                header: '存档文件',
-                footer: Platform.isIOS
-                    ? '存在「文件」App › 我的 iPhone › 咕嘎课程表，卸载 App 也不会丢。存档含课程、教室和老师，不含学校账号。'
-                    : '存在手机的「下载/咕嘎课程表」文件夹，卸载 App 也不会丢。存档含课程、教室和老师，不含学校账号。',
-                children: [
-                  IosRow(
-                    key: const ValueKey('guga-archive-save'),
-                    icon: Icons.inventory_2_rounded,
-                    tint: const Color(0xFFFF9F0A),
-                    title: '存档当前课表',
-                    chevron: true,
-                    onTap: () => Navigator.pop(ctx, '存档当前课表'),
-                  ),
-                  if (snap.connectionState != ConnectionState.done)
-                    const IosRow(title: '正在读取存档…')
-                  else if (snap.data case final folder?) ...[
-                    for (final a in folder.files)
-                      IosRow(
-                        icon: Icons.description_rounded,
-                        tint: const Color(0xFF8E8E93),
-                        title: a.title,
-                        subtitle: [
-                          if (a.summary case final s?) ...[
-                            if (s.term.isNotEmpty) s.term,
-                            '${s.courses} 门课',
-                          ] else
-                            '无法读取',
-                          time(a.modified),
-                        ].join(' · '),
-                        chevron: true,
-                        onTap: () => Navigator.pop(ctx, a),
-                      ),
-                    if (folder.needsGrant)
-                      IosRow(
-                        key: const ValueKey('guga-archive-grant'),
-                        icon: Icons.folder_open_rounded,
-                        tint: const Color(0xFF3478F6),
-                        title: '读取文件夹里的其它存档',
-                        subtitle: '重装后或拷进来的存档，授权一次就能看到',
-                        chevron: true,
-                        onTap: () => Navigator.pop(ctx, '授权存档文件夹'),
-                      ),
-                  ] else
-                    const IosRow(title: '读不到存档文件夹'),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            IosGroup(
-              children: [
-                IosPressable(
-                  onTap: () => Navigator.pop(ctx, '删除当前学期'),
-                  child: SizedBox(
-                    height: 50,
-                    child: Center(
-                      child: Text(
-                        '删除当前学期',
-                        style: TextStyle(
-                          fontSize: 16.5,
-                          color: Theme.of(ctx).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted || action == null || stamp != revision) return;
-    if (action is ScheduleArchive) return openArchive(action);
-    if (action is! String) return;
-    if (action == '授权存档文件夹') {
-      if (await grantArchives() && mounted) await manage();
-      return;
-    }
-    if (action == '存档当前课表') {
-      final name = await input(action, value: '${term.name} 存档');
-      if (name == null) return;
-      await writeArchive(term, name);
-      if (!mounted) return;
-      message(Platform.isIOS ? '已存到「文件」App 的咕嘎课程表文件夹' : '已存到「下载/咕嘎课程表」');
-      await manage();
-      return;
-    }
-    if (list.any((t) => t.id == action)) {
-      await widget.store.change((b) => b.activeId = action, expected: stamp);
-      return;
-    }
-    if (action == '删除当前学期') {
-      final answer = await choose('删除「${term.title}」及其本地提醒？', ['取消', '确认删除']);
-      if (answer != '确认删除') return;
-      await forgetSchool(term);
-      await widget.store.change((b) {
-        b.tables.removeWhere((t) => t.id == b.activeId);
-        if (b.tables.isEmpty) b.tables.add(LocalTerm.create('我的课表'));
+    ),
+  );
+
+  Future<bool> saveArchive() async {
+    final name = await input('存档当前课表', value: '${term.name} 存档');
+    if (name == null) return false;
+    await writeArchive(term, name);
+    if (!mounted) return false;
+    message(Platform.isIOS ? '已存到「文件」App 的咕嘎课程表文件夹' : '已存到「下载/咕嘎课程表」');
+    return true;
+  }
+
+  /// 「课表与存档」左滑删除、撤销时间过了以后才调用：删掉这张课表和它的学校会话、
+  /// 本地提醒；删的是当前课表就切到剩下的第一张，一张不剩时补一张空课表。
+  Future<void> deleteTable(LocalTerm t) async {
+    await forgetSchool(t);
+    await widget.store.change((b) {
+      b.tables.removeWhere((x) => x.id == t.id);
+      if (b.tables.isEmpty) b.tables.add(LocalTerm.create('我的课表'));
+      if (!b.tables.any((x) => x.id == b.activeId)) {
         b.activeId = b.tables.first.id;
-      }, expected: stamp);
-      return;
-    }
-    await createTable(action);
+      }
+    });
   }
 
   /// 「新建课表」或「为当前课表新建学期」：先起名，再切过去。
@@ -526,21 +406,22 @@ class _SchedulePageState extends State<SchedulePage>
     }, expected: stamp);
   }
 
-  /// 课表页长按右下圆钮：添加课程之外的两种建课方式。
+  /// 课表页点右下圆钮弹出的菜单：加课、AI 识别，和「课表与存档」。
   Future<void> addMenu() async {
     final action = await showGlassMenu<String>(
       context,
       entries: const [
         GlassMenuEntry('add', '添加课程', Icons.add_rounded),
         GlassMenuEntry('ai', 'AI 识别截图', Icons.auto_awesome_outlined),
-        GlassMenuEntry('table', '新建课表', Icons.table_chart_outlined),
+        null,
+        GlassMenuEntry('library', '课表与存档', Icons.inventory_2_outlined),
       ],
     );
     if (!mounted || action == null) return;
     await switch (action) {
       'add' => editor(),
       'ai' => aiImport(),
-      _ => createTable('新建课表'),
+      _ => manage(),
     };
   }
 
@@ -554,9 +435,8 @@ class _SchedulePageState extends State<SchedulePage>
     ),
     1 => DockAction(
       icon: Icons.add_rounded,
-      label: '添加课程，长按有更多方式',
-      onTap: () => guarded(editor),
-      onHold: () => guarded(addMenu),
+      label: '添加课程、AI 识别、课表与存档',
+      onTap: () => guarded(addMenu),
     ),
     2 => DockAction(
       icon: Icons.search_rounded,
@@ -608,40 +488,6 @@ class _SchedulePageState extends State<SchedulePage>
     setState(() => searching = false);
   }
 
-  /// 点一份存档：恢复走导入预览（新建一张课表），或删除这个文件。
-  Future<void> openArchive(ScheduleArchive a) async {
-    final pick = await showIosActions(
-      context,
-      title: a.title,
-      message: a.file,
-      actions: ['恢复为新课表', '删除存档文件'],
-      destructive: const {'删除存档文件'},
-    );
-    if (!mounted || pick == null) return;
-    if (pick == '删除存档文件') {
-      if (await choose('删除「${a.file}」？文件删除后无法恢复', ['取消', '确认删除']) != '确认删除') {
-        return;
-      }
-      await deleteArchive(a.uri);
-      if (!mounted) return;
-      message('存档文件已删除');
-      await manage();
-      return;
-    }
-    if (a.summary == null) {
-      throw const FormatException('这份文件不是咕嘎课程表的存档，或已损坏');
-    }
-    final stamp = revision;
-    final draft = parseScheduleFile('${a.file}.json', a.text!, term);
-    final saved = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => ImportPreview(draft, widget.store, stamp),
-      ),
-    );
-    if (mounted && saved == true) select(1);
-  }
-
   Future<void> disconnect() async {
     final stamp = revision;
     await forgetSchool(term);
@@ -656,6 +502,7 @@ class _SchedulePageState extends State<SchedulePage>
         'nju-Apache-2.0.txt',
         'AndroidLiquidGlass-Apache-2.0.txt',
         'design-systems-MIT.txt',
+        'fonts-OFL-1.1.txt',
       ].map((p) => rootBundle.loadString('assets/licenses/$p')),
     );
     if (!mounted) return;
@@ -715,8 +562,8 @@ class _SchedulePageState extends State<SchedulePage>
       builder: (_) => AppearancePage(
         store: widget.store,
         guard: guarded,
-        timetable: (controller, opacity) =>
-            timetable(controller, opacity: opacity, preview: true),
+        timetable: (controller, opacity, {rows}) =>
+            timetable(controller, opacity: opacity, preview: true, rows: rows),
         today: (_) => TodayPage(
           store: widget.store,
           day: selectedDay,
@@ -728,62 +575,82 @@ class _SchedulePageState extends State<SchedulePage>
     ),
   );
 
-  Future<void> share() async {
-    final kind = await choose('分享课表', [
-      '课表备份 JSON',
-      '课程明细 JSON',
-      '课程明细 CSV',
-      '日历 ICS',
-      '本周课表图片',
-    ]);
+  /// 分享一张课表。WakeUp 能导入的 CSV 排第一，咕嘎存档放最后；
+  /// 课表图片只有当前课表才有，要先 [leave] 回到课表页再截。
+  Future<void> share(LocalTerm t, {VoidCallback? leave}) async {
+    final current = t.id == term.id;
+    final kinds = {
+      'WakeUp 课程表 CSV': 'WakeUp 可直接导入，Excel、WPS 能打开',
+      '日历 ICS': '手机日历、Google、Outlook、飞书、钉钉',
+      if (current) '本周课表图片': '发给同学或存到相册',
+      '咕嘎存档': '作息、调课、颜色全保留，用咕嘎打开',
+    };
+    final kind = await showIosActions(
+      context,
+      title: '分享「${t.name}」',
+      actions: kinds.keys.toList(),
+      subtitles: kinds,
+    );
     if (!mounted || kind == null) return;
-    late Uint8List bytes;
-    late String ext, mime;
+    final name = archiveFileName(t.name);
     if (kind == '本周课表图片') {
-      // 截图要求课表标签正在绘制；截完回到原来的标签。
-      final back = tab;
-      if (tab != 1) setState(() => tab = 1);
-      try {
-        await WidgetsBinding.instance.endOfFrame;
-        final render =
-            picture.currentContext!.findRenderObject() as RenderRepaintBoundary;
-        final image = await render.toImage(pixelRatio: 2);
-        try {
-          bytes = (await image.toByteData(
-            format: ui.ImageByteFormat.png,
-          ))!.buffer.asUint8List();
-        } finally {
-          image.dispose();
-        }
-      } finally {
-        if (mounted && back != tab) setState(() => tab = back);
-      }
-      ext = 'png';
-      mime = 'image/png';
-    } else {
-      final String content;
-      if (kind.endsWith('JSON')) {
-        content = kind == '课表备份 JSON'
-            ? backupSchedule(term)
-            : scheduleRowsJson(term);
-        ext = 'json';
-        mime = 'application/json';
-      } else if (kind.endsWith('CSV')) {
-        content = csvSchedule(term);
-        ext = 'csv';
-        mime = 'text/csv';
-      } else {
-        content = icsSchedule(term);
-        ext = 'ics';
-        mime = 'text/calendar';
-      }
-      bytes = Uint8List.fromList(utf8.encode(content));
+      leave?.call();
+      return shareBytes(await captureWeek(), 'image/png', '$name.png');
     }
+    final (content, mime, file) = switch (kind) {
+      '咕嘎存档' => (backupSchedule(t), 'application/json', '$name.guga.json'),
+      '日历 ICS' => (icsSchedule(t), 'text/calendar', '$name.ics'),
+      _ => (csvSchedule(t), 'text/csv', '$name.csv'),
+    };
+    await shareBytes(Uint8List.fromList(utf8.encode(content)), mime, file);
+  }
+
+  /// 「课表与存档」里的文件：咕嘎存档可以换格式分享，其他文件原样发出去。
+  Future<void> shareFile(ScheduleArchive a) async {
+    final text = a.text ?? await readArchive(a.uri);
+    if (!mounted) return;
+    if (a.summary != null) {
+      final data = jsonDecode(text) as Map<String, dynamic>;
+      return share(LocalTerm.read(data['table']));
+    }
+    final mime = switch (a.file.split('.').last.toLowerCase()) {
+      'csv' => 'text/csv',
+      'ics' => 'text/calendar',
+      'json' => 'application/json',
+      _ => 'application/octet-stream',
+    };
+    await shareBytes(Uint8List.fromList(utf8.encode(text)), mime, a.file);
+  }
+
+  /// 截当前课表这一周的图；截图要求课表标签正在绘制，截完回到原来的标签。
+  Future<Uint8List> captureWeek() async {
+    final back = tab;
+    if (tab != 1) setState(() => tab = 1);
+    try {
+      // 刚从二级页返回时，课表页要等一帧才重新绘制。
+      await WidgetsBinding.instance.endOfFrame;
+      await WidgetsBinding.instance.endOfFrame;
+      final render =
+          picture.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final image = await render.toImage(pixelRatio: 2);
+      try {
+        return (await image.toByteData(
+          format: ui.ImageByteFormat.png,
+        ))!.buffer.asUint8List();
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      if (mounted && back != tab) setState(() => tab = back);
+    }
+  }
+
+  Future<void> shareBytes(Uint8List bytes, String mime, String file) async {
     if (!mounted) return;
     final box = context.findRenderObject() as RenderBox;
     await Share.shareXFiles(
       [XFile.fromData(bytes, mimeType: mime)],
-      fileNameOverrides: ['咕嘎课表.$ext'],
+      fileNameOverrides: [file],
       sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
     );
   }
@@ -1246,7 +1113,7 @@ class _SchedulePageState extends State<SchedulePage>
           ),
         null,
         const GlassMenuEntry('start', '设置开学日期', Icons.event_outlined),
-        const GlassMenuEntry('manage', '课表存档与管理', Icons.inventory_2_outlined),
+        const GlassMenuEntry('manage', '课表与存档', Icons.inventory_2_outlined),
         const GlassMenuEntry('removed', '已删除的课程', Icons.restore_rounded),
       ],
     );
@@ -1449,10 +1316,13 @@ class _SchedulePageState extends State<SchedulePage>
   }
 
   /// 课表本体（不含背景）。背景页的实时预览用自己的翻页控制器、不响应点按。
+  /// 给了 [rows] 时是外观页颜色行里的小预览：不要标题栏，只截控制器那一周
+  /// 课最集中的连续 [rows] 节，节次栏和课程块从那节排起。
   Widget timetable(
     PageController controller, {
     double? opacity,
     bool preview = false,
+    int? rows,
   }) {
     final d = timetableWeekStartForPage(term.start, week - 1),
         blocks = term.blocks;
@@ -1460,6 +1330,30 @@ class _SchedulePageState extends State<SchedulePage>
       term.starts.length,
       (v, c) => v > c.endSection ? v : c.endSection,
     );
+    var shown = blocks, first = 1, count = slots;
+    if (rows != null && blocks.isNotEmpty) {
+      final shownWeek = controller.initialPage + 1;
+      final active = [
+        for (final c in blocks)
+          if (c.isActiveInWeek(shownWeek)) c,
+      ];
+      final pool = active.isEmpty ? blocks : active;
+      var best = -1;
+      for (var s = 1; s <= math.max(1, slots - rows + 1); s++) {
+        // 先比整块放得下的课数，再比露出开头的课数，免得最下面的课被截半。
+        var n = 0;
+        for (final c in pool) {
+          if (c.startSection < s || c.startSection >= s + rows) continue;
+          n += c.endSection < s + rows ? 100 : 1;
+        }
+        if (n > best) (best, first) = (n, s);
+      }
+      count = math.min(rows, slots - first + 1);
+      shown = [
+        for (final c in blocks)
+          if (c.startSection >= first && c.startSection < first + count) c,
+      ];
+    }
     final header = titleBar(context);
     final text = scheduleText(term, Theme.of(context).brightness);
     if (blocks.isEmpty && term.courses.isEmpty) {
@@ -1498,13 +1392,14 @@ class _SchedulePageState extends State<SchedulePage>
       );
     }
     return TimetableWeekView(
-      header: header,
-      courses: blocks,
+      header: rows == null ? header : const SizedBox.shrink(),
+      courses: shown,
+      firstSlot: first,
       weekStart: d,
       academicWeek: week,
       semesterStart: term.start,
       maxWeek: term.weeks,
-      slotCount: slots,
+      slotCount: count,
       controller: controller,
       onWeekSettled: () {
         if (!preview && pages.hasClients) {
@@ -1624,7 +1519,6 @@ class _SchedulePageState extends State<SchedulePage>
                                   actions: SettingsActions(
                                     manage: manage,
                                     startDate: startDate,
-                                    share: share,
                                     removed: removed,
                                     toggleReminder: toggle,
                                     toggleCalendar: calendarBusy

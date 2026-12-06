@@ -105,21 +105,24 @@ class _GugaAppState extends State<GugaApp> {
               builder: (context) => SchedulePage(snapshot.requireData),
             );
           }
+          // 读本机课表的这一会儿停在和系统启动页一样的画面上（头像在正中），
+          // 不另起一个转圈，开屏动画再从这里接着播。
+          if (!snapshot.hasError) {
+            return const StartupPage(animation: kAlwaysDismissedAnimation);
+          }
           return Scaffold(
             body: Center(
-              child: snapshot.hasError
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('本机课表读取失败，原文件已保留'),
-                        TextButton(
-                          onPressed: () =>
-                              setState(() => load = WorkspaceStore.open()),
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    )
-                  : const CircularProgressIndicator(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('本机课表读取失败，原文件已保留'),
+                  TextButton(
+                    onPressed: () =>
+                        setState(() => load = WorkspaceStore.open()),
+                    child: const Text('重试'),
+                  ),
+                ],
+              ),
             ),
           );
         },

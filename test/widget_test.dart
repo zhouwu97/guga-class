@@ -529,6 +529,37 @@ void main() {
     }
     expect(jsonDecode(backupSchedule(t))['table'].containsKey('school'), false);
   });
+  test('CSV 按 WakeUp 模板导出：列名顺序、顿号周次、空老师填「无」并能导回', () {
+    expect(wakeUpWeeks([1, 2, 3, 4, 5, 7, 9, 11]), '1-5、7-11单');
+    expect(wakeUpWeeks([2, 4, 6, 8]), '2-8双');
+    expect(wakeUpWeeks([1, 3]), '1、3');
+    expect(
+      wakeUpWeeks([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+      '1-16',
+    );
+    final t = store.book.active;
+    final csv = csvSchedule(t);
+    expect(csv.split('\r\n').first, '课程名称,星期,开始节数,结束节数,老师,地点,周数');
+    final wake = parseScheduleFile(
+      'wakeup.csv',
+      '课程名称,星期,开始节数,结束节数,老师,地点,周数\n'
+          '高等数学,1,1,2,张三,逸夫楼101,1-5、7-11单\n'
+          '大学计算机,5,1,2,李四,无,1-16\n',
+      t,
+    );
+    expect(wake.courses.first.name, '高等数学');
+    expect(wake.courses.first.meetings.expand((m) => m.weeks).toSet(), {
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      9,
+      11,
+    });
+    expect(wake.courses.last.meetings.first.room, anyOf(isNull, isEmpty));
+  });
   test('课程按出现顺序分到不重复的颜色，增删课程不改已有颜色', () async {
     LocalTerm term() => store.book.active;
     CustomCourseDraft course(String name, int day, int start) => (
@@ -1556,7 +1587,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('右下圆钮跟着标签变：今天页按选中日期预填，课表页长按有更多方式', (tester) async {
+  testWidgets('右下圆钮跟着标签变：今天页按选中日期预填，课表页点开是菜单', (tester) async {
     tester.view.physicalSize = const Size(440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1594,11 +1625,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
     await tester.pumpAndSettle();
     expect(forFriday, findsNothing);
-    await tester.longPress(action);
+    await tester.tap(action);
     await tester.pumpAndSettle();
-    // 长按松手不再算一次点按：只出菜单，不直接打开添加弹层。
+    // 课表页点圆钮先出菜单，不直接打开添加弹层。
     expect(find.text('AI 识别截图'), findsOneWidget);
-    expect(find.text('新建课表'), findsOneWidget);
+    expect(find.text('课表与存档'), findsOneWidget);
     await tester.tap(find.text('添加课程'));
     await tester.pumpAndSettle();
     expect(find.text('AI 识别截图'), findsNothing);
@@ -1844,7 +1875,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(expand, findsNothing);
     expect((tester.getCenter(bar) - rest).distance, lessThan(.5));
-    // 收起后把小圆往上拖，等于把底栏拉回来。
+    // 收起后把小圆往上拖，等于把底栏拉回来。先回到顶部，免得列表已到底划不动。
+    await tester.drag(list, const Offset(0, 600));
+    await tester.pumpAndSettle();
     await tester.drag(list, const Offset(0, -200));
     await tester.pumpAndSettle();
     expect(expand, findsOneWidget);
@@ -1869,6 +1902,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加课程'));
     await tester.pumpAndSettle();
     CupertinoSlidingSegmentedControl<int> pattern() =>
         tester.widget(find.byType(CupertinoSlidingSegmentedControl<int>));
@@ -2072,7 +2107,8 @@ void main() {
     expect(reopened.book.theme, 'dark');
   });
 
-  testWidgets('课表存档写成文件：列出、恢复为新课表、删除、授权文件夹', (tester) async {
+  testWidgets('课表与存档：存档成文件、左滑分享、恢复为新课表、左滑删除与撤销、授权文件夹', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
     // 原生的「下载/咕嘎课程表」用内存里的文件代替。
     final files = <String, String>{};
     var granted = false;
@@ -2126,7 +2162,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('课表存档').last);
+    await tester.tap(find.text('课表与存档').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-archive-save')));
     await tester.pumpAndSettle();
@@ -2137,10 +2173,23 @@ void main() {
     expect(store.book.tables, hasLength(1));
     expect(find.text('$name 存档'), findsOneWidget);
     expect(find.textContaining('1 门课'), findsWidgets);
-
-    await tester.tap(find.text('$name 存档'));
+    // 课表左滑露出「分享」：WakeUp 能导入的 CSV 排第一，当前课表能分享图片。
+    final tableRow = find.byKey(
+      ValueKey('guga-library-table-${store.book.activeId}'),
+    );
+    await tester.drag(tableRow, const Offset(-120, 0));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('恢复为新课表'));
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+    expect(find.text('分享「$name」'), findsOneWidget);
+    expect(find.text('WakeUp 课程表 CSV'), findsOneWidget);
+    expect(find.text('本周课表图片'), findsOneWidget);
+    expect(find.text('课程明细 JSON'), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 点文件直接进导入预览。
+    await tester.tap(find.text('$name 存档'));
     await tester.pumpAndSettle();
     expect(find.byType(ImportPreview), findsOneWidget);
     await tester.runAsync(() async {
@@ -2159,19 +2208,58 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('课表存档').last);
+    await tester.tap(find.text('课表与存档').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-archive-grant')));
     await tester.pumpAndSettle();
     expect(granted, isTrue);
     expect(find.byKey(const ValueKey('guga-archive-grant')), findsNothing);
-    await tester.tap(find.text('$name 存档').last);
+
+    // 文件左滑到底直接删除，不确认；底部撤销条 5 秒内能恢复。
+    final fileRow = find.byKey(
+      ValueKey('guga-library-file-content://downloads/$name 存档.guga.json'),
+    );
+    // 撤销条倒数 5 秒，pumpAndSettle 会一直等到倒数结束，这里只推进删除动画。
+    Future<void> animate() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await tester.drag(fileRow, const Offset(-700, 0));
+    await animate();
+    expect(fileRow, findsNothing);
+    expect(files, hasLength(1));
+    await tester.tap(find.byKey(const ValueKey('guga-undo')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('删除存档文件'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('确认删除'));
+    expect(fileRow, findsOneWidget);
+    await tester.drag(fileRow, const Offset(-700, 0));
+    await animate();
+    await tester.pump(const Duration(seconds: 6));
     await tester.pumpAndSettle();
     expect(files, isEmpty);
+
+    // 课表滑开后点「删除」：同样不确认，撤销时间过了才真删，删当前课表就切到剩下那张。
+    final first = store.book.tables.first;
+    final active = store.book.activeId;
+    await tester.drag(
+      find.byKey(ValueKey('guga-library-table-$active')),
+      const Offset(-120, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await animate();
+    expect(store.book.tables, hasLength(2));
+    await tester.pump(const Duration(seconds: 6));
+    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完。
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+    }
+    expect(store.book.tables.map((t) => t.id), [first.id]);
+    expect(store.book.activeId, first.id);
   });
 
   testWidgets('开关拖到两端各震一次，松手提交不重复震', (tester) async {

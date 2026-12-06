@@ -278,7 +278,9 @@ class AppearancePage extends StatefulWidget {
   final WidgetBuilder? today;
 
   /// 课表页提供的课表本体（不含背景），opacity 为拖动中的透明度。
-  final Widget Function(PageController controller, double? opacity) timetable;
+  /// 给了 rows 时只截一段节次、不带标题栏，颜色行里的小预览用。
+  final Widget Function(PageController controller, double? opacity, {int? rows})
+  timetable;
   final Future<void> Function(Future<void> Function()) guard;
 
   @override
@@ -312,10 +314,16 @@ class _AppearancePageState extends State<AppearancePage> {
     }(),
   );
 
+  /// 颜色行小预览各自的翻页控制器；收起展开时两行可能同时在树上。
+  final inlinePages = <String, PageController>{};
+
   @override
   void dispose() {
     commit?.cancel();
     pages.dispose();
+    for (final c in inlinePages.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -578,10 +586,57 @@ class _AppearancePageState extends State<AppearancePage> {
     edit((a) => a[key] = hexColor(draftColor(key)));
   }
 
-  /// 展开区里的小预览：同一张壁纸和遮罩上，用这张课表的前几门课排出三天，
-  /// 块色、字色和透明度都按当前设置。不直接缩小真课表，免得这周上午没课时
-  /// 截出来一片空白。
-  Widget inlinePreview(BuildContext context, double width) {
+  /// 展开区里的小预览：缩小的真课表，同一张壁纸和遮罩，只截本周课最集中的
+  /// 几节（课表页那边挑），节次栏、星期表头和课程块跟课表页一模一样。
+  /// 这张课表还没有课时退回示例课程排的三天。
+  Widget inlinePreview(BuildContext context, String key, double width) {
+    if (term.blocks.isEmpty) return samplePreview(context, width);
+    final screen = MediaQuery.sizeOf(context).width;
+    final scale = width / screen;
+    final slot =
+        (term.appearance['height'] as num?)?.toDouble() ?? defaultSlotHeight;
+    final header = weekHeaderHeight(context);
+    // 一般截 4 节，行高调得很大时少截几节，预览不超过约 330 逻辑像素高。
+    final rows = ((330 / scale - header) / slot).floor().clamp(2, 4);
+    final height = header + rows * slot;
+    final controller = inlinePages.putIfAbsent(
+      key,
+      () => PageController(initialPage: pages.initialPage),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        width: width,
+        height: height * scale,
+        child: FittedBox(
+          fit: BoxFit.fitWidth,
+          alignment: Alignment.topCenter,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: screen,
+            height: height,
+            child: IgnorePointer(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                removeBottom: true,
+                child: ScheduleBackdrop(
+                  store: store,
+                  term: term,
+                  mask: mask,
+                  blur: blur,
+                  child: widget.timetable(controller, opacity, rows: rows),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 没有课时的小预览：用示例课程排出三天，块色、字色和透明度都按当前设置。
+  Widget samplePreview(BuildContext context, double width) {
     final tint = WallpaperTint.of(term, Brightness.light);
     final backdrop = backdropColor(tint);
     final blockOpacity =
@@ -742,7 +797,7 @@ class _AppearancePageState extends State<AppearancePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              inlinePreview(context, width),
+              inlinePreview(context, key, width),
               const SizedBox(height: 16),
               SwatchGrid(
                 lead: lead,

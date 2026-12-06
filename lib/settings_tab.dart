@@ -21,7 +21,6 @@ class SettingsActions {
   const SettingsActions({
     required this.manage,
     required this.startDate,
-    required this.share,
     required this.removed,
     required this.toggleReminder,
     this.toggleCalendar,
@@ -34,7 +33,7 @@ class SettingsActions {
     required this.disconnect,
     required this.licenses,
   });
-  final Future<void> Function() manage, startDate, share, removed, widgets;
+  final Future<void> Function() manage, startDate, removed, widgets;
   final Future<void> Function() periods, appearance, disconnect, licenses;
   final Future<void> Function() testReminder, reminderSetup;
   final Future<void> Function(bool) toggleReminder;
@@ -180,7 +179,7 @@ class SettingsTab extends StatelessWidget {
               IosRow(
                 icon: Icons.inventory_2_rounded,
                 tint: const Color(0xFF3478F6),
-                title: '课表存档',
+                title: '课表与存档',
                 value: '${store.book.tables.length} 张课表',
                 chevron: true,
                 onTap: () => guard(actions.manage),
@@ -200,13 +199,6 @@ class SettingsTab extends StatelessWidget {
                 value: '${term.weeks} 周 · ${term.starts.length} 节',
                 chevron: true,
                 onTap: () => guard(actions.periods),
-              ),
-              IosRow(
-                icon: Icons.ios_share_rounded,
-                tint: const Color(0xFF30C15B),
-                title: '分享课表',
-                chevron: true,
-                onTap: () => guard(actions.share),
               ),
               IosRow(
                 icon: Icons.calendar_month_rounded,
@@ -537,14 +529,14 @@ class _Swatch extends StatelessWidget {
   );
 }
 
-/// 学期卡左侧的「第 N 周」数字块，用界面主色。
+/// 学期卡左侧的「第 N 周」数字块。和下面各行的图标一样用固定色，不随界面主色变。
 class _WeekBadge extends StatelessWidget {
   const _WeekBadge(this.week);
   final int week;
 
   @override
   Widget build(BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
+    const primary = Color(0xFF3478F6);
     const small = TextStyle(
       fontSize: 10.5,
       height: 1.15,

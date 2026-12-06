@@ -18,6 +18,67 @@ Uri chatCompletionsUri(String url) {
   );
 }
 
+/// 拉取接口支持的模型名（GET …/models），按字母排序。
+/// 地址写基础地址或完整的 …/chat/completions 都行。
+Future<List<String>> listAiModels(
+  HttpClient client,
+  String url,
+  String key,
+) async {
+  var base = url.trim().replaceFirst(RegExp(r'/+$'), '');
+  base = base.replaceFirst(RegExp(r'/chat/completions$'), '');
+  try {
+    return await () async {
+      final req = await client.getUrl(Uri.parse('$base/models'));
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
+      final res = await req.close();
+      final body = await res.transform(utf8.decoder).join();
+      Object? data;
+      try {
+        data = jsonDecode(body);
+      } on FormatException {
+        data = null;
+      }
+      if (res.statusCode != 200) {
+        final message = switch (data) {
+          {'error': {'message': final String m}} => m,
+          {'error': final String m} => m,
+          _ => body.length > 120 ? body.substring(0, 120) : body,
+        };
+        throw AiEndpointException(switch (res.statusCode) {
+          401 || 403 => 'API Key 无效或没有权限（${res.statusCode}）：$message',
+          404 => '这个服务不提供模型列表（404），请手动填写模型名',
+          _ => '获取模型列表失败（${res.statusCode}）：$message',
+        });
+      }
+      final list = switch (data) {
+        {'data': final List l} => l,
+        final List l => l,
+        _ => const [],
+      };
+      final ids = <String>{
+        for (final m in list)
+          if (m is Map && m['id'] is String && (m['id'] as String).isNotEmpty)
+            m['id'] as String
+          else if (m is String && m.isNotEmpty)
+            m,
+      };
+      if (ids.isEmpty) {
+        throw const AiEndpointException('服务没有返回模型，请手动填写模型名');
+      }
+      return ids.toList()..sort();
+    }().timeout(const Duration(seconds: 20));
+  } on TimeoutException {
+    throw const AiEndpointException('获取模型列表超时，请检查地址和网络');
+  } on SocketException {
+    throw const AiEndpointException('连不上 AI 服务，请检查地址和网络');
+  } on HandshakeException {
+    throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
+  } on FormatException {
+    throw const AiEndpointException('接口地址格式不对');
+  }
+}
+
 /// 按 OpenAI 兼容格式发一次对话，返回模型回复的文字。
 /// 图片以 data URL 内嵌；没有图片时只发文字，纯文本模型也能用。
 /// [client] 由页面持有，离开页面时强制关闭即可中断请求。

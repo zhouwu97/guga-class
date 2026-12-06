@@ -288,9 +288,11 @@ class IosGroup extends StatelessWidget {
                 if (i > 0)
                   Padding(
                     padding: EdgeInsets.only(
-                      left: children[i] is IosRow
-                          ? (children[i] as IosRow).inset
-                          : 16,
+                      left: switch (children[i]) {
+                        IosRow r => r.inset,
+                        IosSwipeRow r => r.child.inset,
+                        _ => 16,
+                      },
                     ),
                     child: Divider(
                       height: .5,
@@ -572,6 +574,9 @@ Future<String?> showIosActions(
 
   /// 放在选项文字前面的小图标，如颜色选项的色点。
   Map<String, Widget> leading = const {},
+
+  /// 选项下面的一行灰色小字，如格式能用在哪里。
+  Map<String, String> subtitles = const {},
 }) => showCupertinoModalPopup<String>(
   context: context,
   builder: (ctx) => CupertinoActionSheet(
@@ -590,7 +595,28 @@ Future<String?> showIosActions(
                 icon,
                 const SizedBox(width: 10),
               ],
-              Flexible(child: Text(a == selected ? '$a  ✓' : a)),
+              Flexible(
+                child: subtitles[a] == null
+                    ? Text(a == selected ? '$a  ✓' : a)
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(a == selected ? '$a  ✓' : a),
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitles[a]!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w400,
+                              color: CupertinoColors.secondaryLabel.resolveFrom(
+                                ctx,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
             ],
           ),
         ),
@@ -1068,4 +1094,258 @@ class _SwitchPainter extends CustomPainter {
       old.off != off ||
       old.cell != cell ||
       old.dpr != dpr;
+}
+
+/// 一组可左滑的行共用：同一时间只展开一行，滑开另一行或滚动列表时收回。
+class IosSwipeGroup extends ValueNotifier<Object?> {
+  IosSwipeGroup() : super(null);
+  void close() => value = null;
+}
+
+/// iOS 式左滑：露出「分享」「删除」。滑过按钮宽度后行只跟手指走一半（阻尼）；
+/// 手指一口气拖过行宽 70% 时「删除」铺满整行并轻震，松手直接删除（不确认，由调用方提供撤销）。
+/// 点「删除」按钮同样直接删除。删除时先滑出、再收起高度，然后调用 [onDelete]。
+class IosSwipeRow extends StatefulWidget {
+  const IosSwipeRow({
+    super.key,
+    required this.group,
+    required this.child,
+    required this.onDelete,
+    this.onShare,
+    this.appear = false,
+  });
+  final IosSwipeGroup group;
+  final IosRow child;
+  final VoidCallback onDelete;
+  final VoidCallback? onShare;
+
+  /// 撤销删除后重新出现：高度从 0 展开。
+  final bool appear;
+
+  /// 每个按钮的宽度；松手时露出超过一半就停在展开位置。
+  static const buttonWidth = 76.0;
+
+  /// 手指拖过行宽的这个比例算「滑到底」，松手即删。按手指移动量算而不是行的位置：
+  /// 行有阻尼，按位置算的话手指得移动超过一屏宽才到得了。
+  static const fullSwipe = .7;
+
+  @override
+  State<IosSwipeRow> createState() => _IosSwipeRowState();
+}
+
+class _IosSwipeRowState extends State<IosSwipeRow>
+    with TickerProviderStateMixin {
+  late final offset = AnimationController.unbounded(vsync: this);
+  late final size = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    value: widget.appear ? 0 : 1,
+  );
+  late final expand = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+  );
+  double width = 0, raw = 0;
+  bool deleting = false;
+
+  double get buttons =>
+      IosSwipeRow.buttonWidth * (widget.onShare == null ? 1 : 2);
+  bool get full => -raw > width * IosSwipeRow.fullSwipe;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.group.addListener(onGroup);
+    if (widget.appear) size.forward();
+  }
+
+  @override
+  void dispose() {
+    widget.group.removeListener(onGroup);
+    if (widget.group.value == this) widget.group.value = null;
+    offset.dispose();
+    size.dispose();
+    expand.dispose();
+    super.dispose();
+  }
+
+  void onGroup() {
+    if (widget.group.value != this && offset.value != 0 && !deleting) settle(0);
+  }
+
+  void settle(double target) {
+    raw = target;
+    expand.reverse();
+    offset.animateTo(
+      target,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+    if (target == 0 && widget.group.value == this) widget.group.value = null;
+  }
+
+  void drag(DragUpdateDetails d) {
+    if (deleting) return;
+    raw = math.min(0, raw + d.delta.dx);
+    final pull = -raw;
+    // 露出按钮之后手指再往左，行只跟一半，要多拖一截才到「滑到底」。
+    offset.value = pull <= buttons ? raw : -(buttons + (pull - buttons) * .5);
+    if (full && !expand.isForwardOrCompleted) {
+      HapticFeedback.mediumImpact();
+      expand.forward();
+    } else if (!full && expand.isForwardOrCompleted) {
+      expand.reverse();
+    }
+  }
+
+  void end(DragEndDetails d) {
+    if (deleting) return;
+    if (full) {
+      delete();
+      return;
+    }
+    final v = d.primaryVelocity ?? 0;
+    final open = v < -500 || (v <= 500 && -offset.value > buttons / 2);
+    if (open) widget.group.value = this;
+    settle(open ? -buttons : 0);
+  }
+
+  Future<void> delete() async {
+    if (deleting) return;
+    deleting = true;
+    expand.forward();
+    await offset.animateTo(
+      -width,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeIn,
+    );
+    await size.reverse();
+    if (mounted) widget.onDelete();
+  }
+
+  void share() {
+    settle(0);
+    widget.onShare?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizeTransition(
+    sizeFactor: CurvedAnimation(parent: size, curve: Curves.easeOutCubic),
+    axisAlignment: -1,
+    child: TapRegion(
+      onTapOutside: (_) {
+        if (offset.value != 0 && !deleting) settle(0);
+      },
+      child: LayoutBuilder(
+        builder: (context, box) {
+          width = box.maxWidth;
+          return AnimatedBuilder(
+            animation: Listenable.merge([offset, expand]),
+            builder: (context, _) {
+              final x = offset.value, reveal = -x;
+              final share = widget.onShare == null
+                  ? 0.0
+                  : ui.lerpDouble(reveal / 2, 0, expand.value)!;
+              return Stack(
+                children: [
+                  if (reveal > 0)
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      width: reveal,
+                      child: Row(
+                        children: [
+                          if (widget.onShare != null)
+                            _SwipeButton(
+                              width: share,
+                              label: '分享',
+                              color: const Color(0xFF8E8E93),
+                              onTap: share > 0 ? this.share : null,
+                            ),
+                          _SwipeButton(
+                            width: reveal - share,
+                            label: '删除',
+                            color: const Color(0xFFFF3B30),
+                            leading: expand.value > .5,
+                            onTap: delete,
+                          ),
+                        ],
+                      ),
+                    ),
+                  Transform.translate(
+                    offset: Offset(x, 0),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragStart: (_) {
+                        if (widget.group.value != this) {
+                          widget.group.value = this;
+                        }
+                        offset.stop();
+                        raw = offset.value;
+                      },
+                      onHorizontalDragUpdate: drag,
+                      onHorizontalDragEnd: end,
+                      // 展开时点行本身只收回，不触发行的点按。
+                      onTap: x != 0 ? () => settle(0) : null,
+                      child: AbsorbPointer(
+                        absorbing: x != 0,
+                        child: ColoredBox(
+                          color: IosColors.of(context).cell,
+                          child: widget.child,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          );
+        },
+      ),
+    ),
+  );
+}
+
+class _SwipeButton extends StatelessWidget {
+  const _SwipeButton({
+    required this.width,
+    required this.label,
+    required this.color,
+    this.onTap,
+    this.leading = false,
+  });
+  final double width;
+  final String label;
+  final Color color;
+  final VoidCallback? onTap;
+
+  /// 铺满整行时文字贴着左侧，跟着内容走，像 iOS。
+  final bool leading;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    child: Container(
+      width: width,
+      color: color,
+      alignment: leading ? Alignment.centerLeft : Alignment.center,
+      padding: leading ? const EdgeInsets.only(left: 24) : null,
+      child: ClipRect(
+        child: OverflowBox(
+          maxWidth: math.max(width, IosSwipeRow.buttonWidth),
+          alignment: leading ? Alignment.centerLeft : Alignment.center,
+          child: Text(
+            label,
+            maxLines: 1,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

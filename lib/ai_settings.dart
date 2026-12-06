@@ -32,6 +32,123 @@ Future<AiEndpoint?> loadAiEndpoint() async {
   );
 }
 
+/// 模型列表底部弹层：顶部搜索，点一项即选中返回；数量多时也好找。
+class _ModelSheet extends StatefulWidget {
+  const _ModelSheet({required this.models, required this.selected});
+  final List<String> models;
+  final String selected;
+
+  @override
+  State<_ModelSheet> createState() => _ModelSheetState();
+}
+
+class _ModelSheetState extends State<_ModelSheet> {
+  String query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final shown = [
+      for (final m in widget.models)
+        if (m.toLowerCase().contains(query.trim().toLowerCase())) m,
+    ];
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.7,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Row(
+                children: [
+                  const Text(
+                    '选择模型',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '共 ${widget.models.length} 个',
+                    style: TextStyle(fontSize: 13, color: ios.secondary),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.models.length > 8)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onChanged: (v) => setState(() => query = v),
+                  decoration: InputDecoration(
+                    hintText: '搜索模型',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    isDense: true,
+                    filled: true,
+                    fillColor: ios.cell,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: shown.isEmpty
+                  ? Center(
+                      child: Text(
+                        '没有匹配的模型',
+                        style: TextStyle(color: ios.secondary),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      itemCount: shown.length,
+                      itemBuilder: (_, i) {
+                        final m = shown[i];
+                        final on = m == widget.selected;
+                        return Material(
+                          color: ios.cell,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(i == 0 ? 14 : 0),
+                            bottom: Radius.circular(
+                              i == shown.length - 1 ? 14 : 0,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            dense: true,
+                            title: Text(
+                              m,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: on
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                            trailing: on
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  )
+                                : null,
+                            onTap: () => Navigator.pop(context, m),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 「AI 接口」设置页；返回后调用方用 [loadAiEndpoint] 重新读取。
 class AiSettingsPage extends StatefulWidget {
   const AiSettingsPage({super.key});
@@ -44,7 +161,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final url = TextEditingController(text: aiDefaultUrl);
   final model = TextEditingController(text: aiDefaultModel);
   final key = TextEditingController();
-  bool lowEffort = true, hidden = true, testing = false;
+  bool lowEffort = true, hidden = true, testing = false, fetching = false;
   HttpClient? http;
 
   @override
@@ -136,6 +253,36 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     }
   }
 
+  /// 用当前地址和 API Key 拉模型列表，弹出可搜索的列表让用户点选。
+  Future<void> pickModel() async {
+    FocusScope.of(context).unfocus();
+    if (problem case final p?) return showDockToast(context, p);
+    setState(() => fetching = true);
+    try {
+      final models = await listAiModels(
+        http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
+        current.url,
+        current.key,
+      );
+      if (!mounted) return;
+      setState(() => fetching = false);
+      final picked = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        backgroundColor: IosColors.of(context).page,
+        builder: (_) =>
+            _ModelSheet(models: models, selected: model.text.trim()),
+      );
+      if (picked != null && mounted) setState(() => model.text = picked);
+    } on AiEndpointException catch (e) {
+      if (mounted) showDockToast(context, e.message);
+    } finally {
+      if (mounted && fetching) setState(() => fetching = false);
+    }
+  }
+
   Widget field(
     TextEditingController t,
     String label, {
@@ -199,7 +346,31 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                 '识别时图片和补充说明从手机直接发给上面的地址。',
             children: [
               field(url, '地址', type: TextInputType.url),
-              field(model, '模型'),
+              field(
+                model,
+                '模型',
+                suffix: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: fetching
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : TextButton.icon(
+                          onPressed: pickModel,
+                          icon: const Icon(Icons.list_rounded, size: 18),
+                          label: const Text('选择'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                        ),
+                ),
+              ),
               field(
                 key,
                 'API Key',
