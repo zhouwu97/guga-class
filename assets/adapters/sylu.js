@@ -50,15 +50,29 @@ async function request(path, fields, signal) {
   catch (_) { throw Error('沈理教务未返回可识别的课表数据'); }
 }
 
+// 教务的周次写法：1-16周、2-6（双）周、第17周、17周(补)。
+// 开头的「第」和末尾括号里的备注不影响周次；其余认不出的写法整行跳过并提示。
 function weeksFor(expression) {
   const weeks = new Set();
-  for (const part of text(expression).split(/[,，、;；]/)) {
-    const match = part.trim().match(/^(\d+)\s*(?:[-~～至到—–]\s*(\d+))?\s*周?\s*[（(]?\s*([单双])?\s*[）)]?\s*周?$/);
-    if (!match) return [];
+  for (const raw of text(expression).split(/[,，、;；]/)) {
+    let part = raw.trim();
+    let parity = null;
+    for (;;) {
+      const note = part.match(/^(.*?)\s*[（(]\s*([^（）()]*?)\s*[）)]\s*(周?)$/);
+      if (!note) break;
+      if (note[2] === '单' || note[2] === '双') {
+        if (parity) return [];
+        parity = note[2];
+      }
+      part = note[1] + note[3];
+    }
+    const match = part.match(/^第?\s*(\d+)\s*(?:[-~～至到—–]\s*(\d+))?\s*周?\s*([单双])?\s*周?$/);
+    if (!match || match[3] && parity) return [];
+    parity = parity ?? match[3];
     const start = Number(match[1]), end = Number(match[2] ?? match[1]);
     if (start < 1 || end < start || end > 60) return [];
     for (let week = start; week <= end; week++) {
-      if (match[3] === '单' && week % 2 === 0 || match[3] === '双' && week % 2 === 1) continue;
+      if (parity === '单' && week % 2 === 0 || parity === '双' && week % 2 === 1) continue;
       weeks.add(week);
     }
   }

@@ -17,7 +17,17 @@ import java.util.concurrent.TimeUnit
 class SchoolCaptureTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val origin = "https://fixture.invalid"
-    private fun asset(name:String) = inst.targetContext.assets.open("flutter_assets/assets/adapters/$name").bufferedReader().use { it.readText() }
+    // Candidate resources are supplied only to instrumentation, never the app runtime.
+    private val candidate by lazy {
+        InstrumentationRegistry.getArguments().getString("adapterBundle")?.let { name ->
+            require(name == "adapter-candidate.json")
+            JSONObject(java.io.File(inst.targetContext.filesDir, name).readText())
+        }
+    }
+    private fun asset(name:String):String {
+        if (name != "bridge.js" && candidate != null) return candidate!!.getJSONObject("scripts").getString(name)
+        return inst.targetContext.assets.open("flutter_assets/assets/adapters/$name").bufferedReader().use { it.readText() }
+    }
     private fun evaluate(web:WebView, code:String):String {
         val done=CountDownLatch(1)
         var value=""
@@ -128,7 +138,8 @@ class SchoolCaptureTest {
             const course = {kcmc:'合成课程',xqj:'1',jc:'1-2节',xm:'测试教师',jxb_id:'A',kch_id:'C01'};
             return {kbList:[{...course,zcd:'1-5周(单),8周',cdmc:'A101'},
                 {...course,zcd:'2-6（双）周',cdmc:'B202'},
-                {...course,jc:'11—12',zcd:'10-12周',cdmc:'实验楼'}]};""",
+                {...course,jc:'11—12',zcd:'10-12周',cdmc:'实验楼'},
+                {...course,zcd:'1-8周,第17周(补)',cdmc:'C303'}]};""",
             // 沈理正方页面把数组方法换成 (下标, 值) 顺序的实现，采集不能受影响。
             page = """<script>for (const k of ['some','map','filter','forEach','every','find']) {
                 const native = Array.prototype[k];
@@ -142,9 +153,10 @@ class SchoolCaptureTest {
         assertEquals("2025-2026 第二学期", result.getString("term"))
         assertEquals("2026-03-02", result.getJSONObject("config").getString("semesterStartDate"))
         val rows = result.getJSONArray("rows")
-        assertEquals(3, rows.length())
+        assertEquals(4, rows.length())
         assertEquals("[1,3,5,8]", rows.getJSONObject(0).getJSONArray("weeks").toString())
         assertEquals("[2,4,6]", rows.getJSONObject(1).getJSONArray("weeks").toString())
+        assertEquals("[1,2,3,4,5,6,7,8,17]", rows.getJSONObject(3).getJSONArray("weeks").toString())
         assertEquals("测试教师", rows.getJSONObject(0).getString("teacher"))
         assertEquals("A101", rows.getJSONObject(0).getString("position"))
         assertEquals("B202", rows.getJSONObject(1).getString("position"))
@@ -413,7 +425,7 @@ class SchoolCaptureTest {
 
     @Test fun everyDirectoryEntryStartsInSystemWebView() {
         val context = inst.targetContext
-        val entries = org.json.JSONArray(context.assets.open("flutter_assets/assets/schools.json").bufferedReader().use { it.readText() })
+        val entries = candidate?.getJSONArray("catalog") ?: org.json.JSONArray(context.assets.open("flutter_assets/assets/schools.json").bufferedReader().use { it.readText() })
         val results = java.io.File(context.filesDir, "adapter-smoke.tsv")
         val errors = mutableListOf<String>()
         val ids = mutableSetOf<String>()

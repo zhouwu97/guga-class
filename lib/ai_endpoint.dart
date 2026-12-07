@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'edition.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
 /// 应用商店版不传，[aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
 /// 完整版也不带任何密钥：接口地址、模型和 API Key 由用户在「AI 接口」里自己填（见 ai_settings.dart）。
-const aiBuiltinEnabled = String.fromEnvironment('GUGA_EDITION') == 'full';
+const aiBuiltinEnabled = fullEdition;
 
 /// [effort] 给推理模型的思考强度（如 low），null 时不发这个参数，不支持它的模型也能用。
 typedef AiEndpoint = ({String url, String model, String key, String? effort});

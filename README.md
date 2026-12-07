@@ -114,8 +114,8 @@
 
 - **没有账号、没有服务器**：课表只保存在 App 私有目录，App 不上传任何课表或个人信息。
 - **不碰密码**：教务登录在系统 WebView 里完成，密码和 Cookie 由系统管理，App 只取走整理好的课程。每张课表的学校登录相互隔离，可随时「断开学校连接」。
-- **脚本随包**：所有学校适配脚本随安装包分发，不从网络下发代码。
-- **网络请求透明**：联网只发生在你打开教务页面、加载学校图标（只请求学校官网的网站图标，不带任何用户数据）、完整版检查更新，以及你主动使用 AI 识别时。AI 识别把图片直接发往你自己填写的接口，页面会写明接收方域名；API Key 存在系统钥匙串里，不进课表文件和备份。
+- **适配有内置兜底**：两个发行版都内置完整学校适配。GitHub 完整版可从维护者发布源手动下载经过签名与摘要校验的适配资源；应用商店版只使用随包脚本。桥接代码始终随包发布。
+- **网络请求透明**：联网发生在打开教务、加载学校官网图标、完整版检查更新/手动下载适配，以及主动使用 AI 识别时。完整版「设置 → 自动检查更新」默认开启：首次安装/升级启动跳过，之后前台成功检查间隔 24 小时，失败后 6 小时可重试，只提醒、不自动下载。可随时关闭，进入后台会取消请求。更新只请求 GitHub 及构建时内置的镜像，不发送课表、学校选择、账号或设备标识；服务器仍可看到 IP 和请求文件名。AI 图片直接发往自己填写的接口，API Key 存在系统钥匙串，不进课表文件或备份。iOS 的远程适配与自动检查须完成平台验收后再开放。
 - **权限按需申请**：通知、精确闹钟、日历都在你打开对应功能时才申请。
 
 更细的存储、会话隔离和证书处理见 [技术说明](docs/technical-notes.md)。
@@ -167,6 +167,8 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 3. 同步上游时更新 [`assets/licenses/adapter-sources.txt`](assets/licenses/adapter-sources.txt) 的固定提交与数量，以及 `tool/audit_apk.py` 和原生测试里的入口总数。
 4. 重新生成静态审计：`node tool/audit_adapters.cjs > docs/adapter-audit.tsv`。
 
+完整版学校资源的打包、签名、镜像配置与验证步骤见 [适配更新维护说明](docs/adapter-updates.md)。资源发布与 App 发布分开，首次公开发布前必须配置维护者公钥并完成国内镜像实测。
+
 ## 开发与构建
 
 环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 1.0.0+1。
@@ -175,6 +177,7 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 flutter pub get
 flutter analyze
 flutter test --reporter expanded
+node --test tool/test_sylu_adapter.cjs   # 沈理适配脚本的周次解析，不需要手机
 flutter pub deps --style=compact
 ```
 
@@ -182,21 +185,37 @@ flutter pub deps --style=compact
 
 ```sh
 # 一次打出应用商店版与完整版并逐个审计，产物在 build/editions/
-python tool/build_editions.py            # 加 --all-abi 打含全部架构的通用包
+python tool/build_editions.py --update-config E:/private/guga-update-public.json  # 加 --all-abi 打含全部架构的通用包
 
 # 或手动构建
 flutter build apk --release
 python tool/audit_apk.py
 flutter build apk --release --split-per-abi --target-platform android-arm64
 python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_EDITION=full
-python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --full
+flutter build apk --release --split-per-abi --target-platform android-arm64 --dart-define=GUGA_EDITION=full --dart-define-from-file=E:/private/guga-update-public.json
+python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk --full --update-config E:/private/guga-update-public.json
 ```
 
 - 产物在 `build/app/outputs/flutter-apk/`：`app-arm64-v8a-release.apk` 供手机安装，`app-release.apk` 含全部架构。
 - 不加 `GUGA_EDITION` 为应用商店版，加 `--dart-define=GUGA_EDITION=full` 为 GitHub 完整版。
 - `tool/audit_apk.py` 核对包内资源、学校目录数量、禁用依赖和 AI 接口分版：默认按应用商店版检查，包里出现调用模型的代码即失败；加 `--full` 检查完整版确实带上接口。
+- 完整版 release 必须配置有效的 Ed25519 公钥；双版脚本、Android/iOS 直接构建入口与 APK 审计都会校验。公开配置格式见 [适配更新维护说明](docs/adapter-updates.md)，文件只含公钥，不含签名私钥。iOS CI 需设置仓库变量 `GUGA_ADAPTER_PUBLIC_KEY`。
 - release 包使用 `android/key.properties` 指向的正式签名，该文件和密钥库都不进仓库。没有它时退回调试签名，只能本机安装验证，不能上架。
+
+### 自动发布
+
+推送 `v1.2.3` 这样的版本标签，[Release Android](.github/workflows/release.yml) 会跑测试、打正式签名的完整版 APK（arm64 和通用包），并创建 GitHub Release。App 里的「检查更新」读的就是这里。
+
+```sh
+# 1. 同时改 pubspec.yaml 的 version 和 lib/app_info.dart 的 appVersion / appBuild，提交并推送
+# 2. 打附注标签，标签说明就是 App 更新弹窗里显示的更新说明
+git tag -a v1.0.1 -m "修复沈理「第N周」周次识别"
+git push origin v1.0.1
+```
+
+- 标签必须和 pubspec 版本一致，否则发布失败。带后缀的标签（如 `v1.1.0-beta.1`）发成预发布，App 不会提示。
+- 首次使用前在仓库 Settings → Secrets and variables → Actions 配置：secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，variable `GUGA_ADAPTER_PUBLIC_KEY`。
+- 发布前会检查 APK 不是调试签名，并附上 `SHA256SUMS.txt`。
 
 ### Android 学校冒烟测试
 

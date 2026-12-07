@@ -1,3 +1,5 @@
+import 'app_info.dart';
+export 'app_info.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,11 +12,9 @@ import 'glass_dock.dart' show showDockToast;
 import 'haptic_curve.dart';
 import 'ios.dart';
 import 'startup_page.dart' show startupFullEdition;
-
-/// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
-const appName = '咕嘎课程表';
-const appVersion = '1.0.0';
-const appBuild = 1;
+import 'edition.dart';
+import 'updates/adapter_page.dart';
+import 'updates/badge.dart';
 
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
@@ -62,6 +62,10 @@ class SettingsTab extends StatelessWidget {
   final double bottomInset;
 
   LocalTerm get term => store.book.active;
+
+  Widget aboutGroup(List<Widget> children) => fullEdition && !Platform.isIOS
+      ? UpdateSettingsGroup(children: children)
+      : IosGroup(header: '关于', children: children);
 
   Future<void> edit(void Function(LocalTerm) change) =>
       guard(() => store.change((b) => change(b.active)));
@@ -394,59 +398,35 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
-          IosGroup(
-            header: '关于',
-            children: [
-              // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
-              ValueListenableBuilder(
-                valueListenable: newerVersion,
-                builder: (context, newer, _) => IosRow(
-                  key: const ValueKey('guga-about'),
-                  tile: const AppIconTile(),
-                  title: '关于$appName',
-                  value: newer == null ? 'V$appVersion' : null,
-                  trailing: newer == null
-                      ? null
-                      : const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Color(0xFFFF3B30),
-                                shape: BoxShape.circle,
-                              ),
-                              child: SizedBox.square(dimension: 8),
-                            ),
-                            SizedBox(width: 6),
-                            Text(
-                              '有新版本',
-                              style: TextStyle(
-                                fontSize: 16,
-                                color: Color(0xFFFF3B30),
-                              ),
-                            ),
-                          ],
-                        ),
-                  chevron: true,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          AboutPage(licenses: () => guard(actions.licenses)),
-                    ),
+          aboutGroup([
+            // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
+            ValueListenableBuilder(
+              valueListenable: newerVersion,
+              builder: (context, newer, _) => IosRow(
+                key: const ValueKey('guga-about'),
+                tile: const AppIconTile(),
+                title: '关于$appName',
+                value: newer == null ? 'V$appVersion' : null,
+                trailing: newer == null ? null : const UpdateBadge('有新版本'),
+                chevron: true,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        AboutPage(licenses: () => guard(actions.licenses)),
                   ),
                 ),
               ),
-              if (term.school != null)
-                IosRow(
-                  icon: Icons.link_off_rounded,
-                  tint: const Color(0xFFFF453A),
-                  title: '断开学校连接',
-                  chevron: true,
-                  onTap: () => guard(actions.disconnect),
-                ),
-            ],
-          ),
+            ),
+            if (term.school != null)
+              IosRow(
+                icon: Icons.link_off_rounded,
+                tint: const Color(0xFFFF453A),
+                title: '断开学校连接',
+                chevron: true,
+                onTap: () => guard(actions.disconnect),
+              ),
+          ]),
           // 在设置页按住右下圆钮 1.3 秒解锁。
           if (store.book.developer)
             IosGroup(

@@ -19,6 +19,7 @@ dependencies:
   flutter_secure_storage: 9.2.4
   uuid: 4.6.0
   html: 0.15.7
+  cryptography: 2.9.0
 
 dev_dependencies:
   flutter_test:
@@ -28,6 +29,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/adapter-policy.json
     - assets/schools.json
     - assets/badges/
     - assets/adapters/

@@ -1,74 +1,18 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'ai_endpoint.dart';
+import 'edition.dart';
+import 'updates/adapters.dart';
+import 'updates/app_release.dart';
+import 'updates/checker.dart';
+export 'updates/app_release.dart'
+    show Release, newerVersion, isNewerVersion, fetchLatestRelease;
 import 'ios.dart';
 import 'platform/projection.dart' show schedulePlatform;
 import 'settings_tab.dart' show appBuild, appName, appVersion;
 
 const appAuthor = '纯合子';
 const repoUrl = 'https://github.com/zhouwu97/guga-class';
-const _releaseApi =
-    'https://api.github.com/repos/zhouwu97/guga-class/releases/latest';
-
-/// 本次运行里检查到的新版本号；设置页「关于」行据此显示「有新版本」。不在后台自动检查。
-final newerVersion = ValueNotifier<String?>(null);
-
-typedef Release = ({
-  String version,
-  String url,
-  String notes,
-  DateTime? date,
-  int? size,
-});
-
-/// 比较 1.2.0、v1.2 这类版本号，只看数字段，缺的段按 0。
-bool isNewerVersion(String tag, String current) {
-  List<int> parts(String v) =>
-      RegExp(r'\d+').allMatches(v).map((m) => int.parse(m[0]!)).toList();
-  final a = parts(tag), b = parts(current);
-  for (var i = 0; i < math.max(a.length, b.length); i++) {
-    final x = i < a.length ? a[i] : 0, y = i < b.length ? b[i] : 0;
-    if (x != y) return x > y;
-  }
-  return false;
-}
-
-/// 读 GitHub 上最新的正式 Release；仓库还没发过版本时返回 null。
-/// 请求不带任何课表或用户数据。
-Future<Release?> fetchLatestRelease() async {
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-  try {
-    final request = await client.getUrl(Uri.parse(_releaseApi));
-    request.headers
-      ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
-      ..set(HttpHeaders.userAgentHeader, 'guga-schedule');
-    final response = await request.close().timeout(const Duration(seconds: 15));
-    final body = await response.transform(utf8.decoder).join();
-    if (response.statusCode == 404) return null;
-    if (response.statusCode != 200) {
-      throw HttpException('GitHub ${response.statusCode}');
-    }
-    final json = jsonDecode(body) as Map<String, dynamic>;
-    final apk = (json['assets'] as List)
-        .cast<Map<String, dynamic>>()
-        .where((a) => (a['name'] as String).endsWith('.apk'))
-        .firstOrNull;
-    return (
-      version: (json['tag_name'] as String).replaceFirst(RegExp('^[vV]'), ''),
-      url: json['html_url'] as String,
-      notes: (json['body'] as String? ?? '').trim(),
-      date: DateTime.tryParse(json['published_at'] as String? ?? '')?.toLocal(),
-      size: apk?['size'] as int?,
-    );
-  } finally {
-    client.close(force: true);
-  }
-}
 
 /// 设置 →「关于咕嘎课程表」：版本、检查更新、作者与仓库、隐私说明、许可。
 class AboutPage extends StatefulWidget {
@@ -80,45 +24,49 @@ class AboutPage extends StatefulWidget {
 
 class _AboutPageState extends State<AboutPage> {
   bool checking = false;
-  late final Future<int> schools = DefaultAssetBundle.of(context)
-      .loadString('assets/schools.json')
-      .then((s) => (jsonDecode(s) as List).length);
+  late Future<int> schools = adapterRepository.initialize().then(
+    (_) => adapterRepository.current.catalog.length,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    adapterRepository.addListener(refreshResources);
+    if (fullEdition) {
+      updateChecker.addListener(refreshUpdates);
+      updateChecker.markAppSeen().catchError((_) {});
+    }
+  }
+
+  void refreshResources() {
+    if (mounted) {
+      setState(
+        () => schools = adapterRepository.initialize().then(
+          (_) => adapterRepository.current.catalog.length,
+        ),
+      );
+    }
+  }
+
+  void refreshUpdates() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    adapterRepository.removeListener(refreshResources);
+    if (fullEdition) updateChecker.removeListener(refreshUpdates);
+    super.dispose();
+  }
 
   /// 只有 GitHub 发布的完整版（带内置 AI）检查 GitHub 上的新版；
   /// 应用商店版由商店负责更新，不引导到商店之外下载，只留 GitHub 链接。
-  static const canUpdate = aiBuiltinEnabled;
+  static const canUpdate = fullEdition;
 
-  void toast(IconData icon, Color color, String text) {
-    ScaffoldMessenger.of(context)
-      ..removeCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape: const StadiumBorder(),
-          margin: const EdgeInsets.fromLTRB(32, 0, 32, 24),
-          duration: const Duration(seconds: 2),
-          content: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: color, size: 20),
-              const SizedBox(width: 8),
-              Flexible(child: Text(text)),
-            ],
-          ),
-        ),
-      );
-  }
+  void toast(IconData icon, Color color, String text) =>
+      showGugaToast(context, icon, color, text);
 
-  Future<void> open(String url) async {
-    try {
-      if (await schedulePlatform.invokeMethod<bool>('openUrl', url) == true) {
-        return;
-      }
-    } on PlatformException {
-      /* 落到下面的提示。 */
-    }
-    if (mounted) toast(Icons.link_off_rounded, Colors.orange, '没有可用的浏览器');
-  }
+  Future<void> open(String url) => openExternalLink(context, url);
 
   Future<void> check() async {
     if (checking) return;
@@ -126,7 +74,8 @@ class _AboutPageState extends State<AboutPage> {
     Release? release;
     var failed = false;
     try {
-      release = await fetchLatestRelease();
+      release = await updateChecker.checkApp();
+      await updateChecker.markAppSeen();
     } catch (_) {
       failed = true;
     }
@@ -147,139 +96,11 @@ class _AboutPageState extends State<AboutPage> {
         '已是最新版本 $appVersion',
       );
     } else {
-      newerVersion.value = release.version;
       await showUpdate(release);
     }
   }
 
-  Future<void> showUpdate(Release r) => showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (context) {
-      final ios = IosColors.of(context);
-      final scheme = Theme.of(context).colorScheme;
-      final d = r.date;
-      final meta = [
-        '当前 $appVersion',
-        if (d != null) '${d.year}年${d.month}月${d.day}日发布',
-        if (r.size != null) '${(r.size! / 1048576).toStringAsFixed(1)} MB',
-      ].join(' · ');
-      return SafeArea(
-        child: Container(
-          margin: const EdgeInsets.all(8),
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          decoration: BoxDecoration(
-            color: ios.cell,
-            borderRadius: BorderRadius.circular(30),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: ios.chevron,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  const SizedBox(width: 8),
-                  const _AppIcon(48),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '发现新版本 ${r.version}',
-                          style: const TextStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          meta,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: ios.secondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Container(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(context).height * .35,
-                ),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: ios.page,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        '更新内容',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        r.notes.isEmpty ? '这个版本没有写更新说明。' : r.notes,
-                        style: const TextStyle(fontSize: 14, height: 1.6),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(50),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  textStyle: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                onPressed: () {
-                  Navigator.pop(context);
-                  open(r.url);
-                },
-                child: const Text('前往下载'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  foregroundColor: scheme.primary,
-                  textStyle: const TextStyle(fontSize: 16),
-                ),
-                child: const Text('以后再说'),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
+  Future<void> showUpdate(Release r) => showAppUpdateSheet(context, r);
 
   Future<void> sources() async {
     final text = await rootBundle.loadString(
@@ -419,7 +240,7 @@ class _AboutPageState extends State<AboutPage> {
           const IosGroup(
             header: '数据与隐私',
             footer: canUpdate
-                ? '检查更新、打开 GitHub 只在你点按时联网，只请求 GitHub，不附带任何课表或个人数据。'
+                ? '开启自动检查时，每天最多联网检查一次新版本；失败后 6 小时可重试。下载更新、打开 GitHub 只在你点按时进行。只请求 GitHub 及内置下载源，不附带任何课表或个人数据。'
                 : '打开 GitHub 只在你点按时联网，不附带任何课表或个人数据。',
             children: [
               IosRow(
@@ -564,7 +385,13 @@ class _AboutPageState extends State<AboutPage> {
                               ),
                             )
                           : const Icon(Icons.update_rounded, size: 21),
-                      label: Text(checking ? '正在检查…' : '检查更新'),
+                      label: Text(
+                        checking
+                            ? '正在检查…'
+                            : updateChecker.appRelease == null
+                            ? '检查更新'
+                            : '新版本 ${updateChecker.appRelease!.version}',
+                      ),
                     ),
                     const SizedBox(width: 12),
                   ],
@@ -674,4 +501,313 @@ class _Feature extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 底部浮动的小提示条：图标 + 一行字，两秒后消失。
+void showGugaToast(
+  BuildContext context,
+  IconData icon,
+  Color color,
+  String text,
+) {
+  ScaffoldMessenger.maybeOf(context)
+    ?..removeCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: const StadiumBorder(),
+        margin: const EdgeInsets.fromLTRB(32, 0, 32, 24),
+        duration: const Duration(seconds: 2),
+        content: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 8),
+            Flexible(child: Text(text)),
+          ],
+        ),
+      ),
+    );
+}
+
+/// 用系统浏览器打开链接；没有可用浏览器时给出提示。
+Future<void> openExternalLink(BuildContext context, String url) async {
+  try {
+    if (await schedulePlatform.invokeMethod<bool>('openUrl', url) == true) {
+      return;
+    }
+  } on PlatformException {
+    /* 落到下面的提示。 */
+  }
+  if (context.mounted) {
+    showGugaToast(context, Icons.link_off_rounded, Colors.orange, '没有可用的浏览器');
+  }
+}
+
+/// 发现新版本的底部面板：版本、日期、大小、更新说明，直接下载完整版安装包。
+/// 关于页手动检查和启动后的自动提醒共用。
+Future<void> showAppUpdateSheet(BuildContext context, Release r) {
+  final outer = context;
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (context) => _UpdateSheet(
+      r,
+      onDownload: () {
+        Navigator.pop(context);
+        openExternalLink(outer, r.download ?? r.url);
+      },
+    ),
+  );
+}
+
+class _UpdateSheet extends StatelessWidget {
+  const _UpdateSheet(this.r, {required this.onDownload});
+  final Release r;
+  final VoidCallback onDownload;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final text = releaseNotesText(r.notes);
+    // 列表项逐条打勾；没写成列表的说明原样显示成段落。
+    final items = [
+      for (final line in text.split('\n'))
+        if (line.startsWith('• ')) line.substring(2),
+    ];
+    final d = r.date;
+    final meta = [
+      if (d != null) '${d.month}月${d.day}日发布',
+      if (r.size != null) '${(r.size! / 1048576).toStringAsFixed(1)} MB',
+    ].join(' · ');
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: ios.cell,
+          borderRadius: BorderRadius.circular(34),
+        ),
+        child: Stack(
+          children: [
+            // 顶部很淡的主题色光晕，有「新」的感觉又不抢内容。
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: 220,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      scheme.primary.withValues(alpha: dark ? .22 : .12),
+                      scheme.primary.withValues(alpha: 0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 10, 22, 12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        color: ios.chevron,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Center(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(19),
+                        boxShadow: [
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: .22),
+                            blurRadius: 24,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: const _AppIcon(76),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    '$appName有新版本',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _VersionPill(appVersion, ios.fill, ios.secondary),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 16,
+                          color: ios.secondary,
+                        ),
+                      ),
+                      _VersionPill(
+                        r.version,
+                        scheme.primary.withValues(alpha: dark ? .24 : .12),
+                        scheme.primary,
+                        bold: true,
+                      ),
+                    ],
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      meta,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, color: ios.secondary),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  Container(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .32,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ios.page,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                      child: items.isEmpty
+                          ? Text(
+                              text.isEmpty ? '这个版本没有写更新说明。' : text,
+                              style: const TextStyle(fontSize: 15, height: 1.5),
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                for (final (i, item) in items.indexed) ...[
+                                  if (i > 0) const SizedBox(height: 12),
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Container(
+                                        width: 22,
+                                        height: 22,
+                                        margin: const EdgeInsets.only(top: 1),
+                                        decoration: BoxDecoration(
+                                          color: scheme.primary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          Icons.check_rounded,
+                                          size: 15,
+                                          color: scheme.onPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          item,
+                                          style: const TextStyle(
+                                            fontSize: 15,
+                                            height: 1.45,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    height: 52,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        shape: const StadiumBorder(),
+                        textStyle: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onPressed: onDownload,
+                      icon: Icon(
+                        r.download == null
+                            ? Icons.open_in_new_rounded
+                            : Icons.download_rounded,
+                        size: 21,
+                      ),
+                      label: Text(r.download == null ? '前往下载' : '下载安装包'),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size.fromHeight(46),
+                      foregroundColor: ios.secondary,
+                      textStyle: const TextStyle(fontSize: 16),
+                    ),
+                    child: const Text('以后再说'),
+                  ),
+                  Text(
+                    '安装包来自 GitHub，安装后课表和设置都会保留',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11.5, color: ios.secondary),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VersionPill extends StatelessWidget {
+  const _VersionPill(
+    this.version,
+    this.background,
+    this.color, {
+    this.bold = false,
+  });
+  final String version;
+  final Color background, color;
+  final bool bold;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+    decoration: BoxDecoration(
+      color: background,
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      'V$version',
+      style: TextStyle(
+        fontSize: 13.5,
+        color: color,
+        fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+      ),
+    ),
+  );
 }

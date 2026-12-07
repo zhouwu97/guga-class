@@ -32,3 +32,13 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
+      - name: Adapter release tools
+        run: |
+          python -m pip install cryptography==48.0.1
+          python tool/test_adapter_bundle.py
+          python tool/test_update_config.py
+          npm ci --prefix tool --ignore-scripts
+          node tool/audit_adapters.cjs > build/adapter-audit.tsv
+          node --test tool/test_sylu_adapter.cjs
+      - name: Full-edition tests
+        run: flutter test --dart-define=GUGA_EDITION=full

@@ -18,6 +18,7 @@ import 'package:timetable/timetable_core.dart'
 
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import '../../updates/adapters.dart';
 import '../workspaces/workspace.dart';
 import 'import_draft.dart';
 import 'preview.dart';
@@ -90,19 +91,37 @@ class SchoolDirectory extends StatefulWidget {
 }
 
 class _DirectoryState extends State<SchoolDirectory> {
-  late final catalog = DefaultAssetBundle.of(context)
-      .loadString('assets/schools.json')
-      .then(
-        (s) => (jsonDecode(s) as List).cast<Json>()
-          ..sort((a, b) {
-            final status = _statusOrder
-                .indexOf(a['status'])
-                .compareTo(_statusOrder.indexOf(b['status']));
-            return status != 0
-                ? status
-                : (a['title'] as String).compareTo(b['title']);
-          }),
-      );
+  // 列表刷新期间旧行仍可能被点到，每一行必须固定自己的资源快照。
+  final rowSnapshots = Expando<AdapterSnapshot>();
+  late Future<List<Json>> catalog = loadCatalog();
+  Future<List<Json>> loadCatalog() async {
+    final assets = DefaultAssetBundle.of(context);
+    if (identical(assets, rootBundle)) {
+      await adapterRepository.initialize();
+      final snapshot = adapterRepository.current;
+      for (final row in snapshot.catalog) {
+        rowSnapshots[row] = snapshot;
+      }
+      return sortCatalog([...snapshot.catalog]);
+    }
+    return assets
+        .loadString('assets/schools.json')
+        .then((s) => sortCatalog((jsonDecode(s) as List).cast<Json>()));
+  }
+
+  List<Json> sortCatalog(List<Json> rows) => rows
+    ..sort((a, b) {
+      final status = _statusOrder
+          .indexOf(a['status'])
+          .compareTo(_statusOrder.indexOf(b['status']));
+      return status != 0
+          ? status
+          : (a['title'] as String).compareTo(b['title']);
+    });
+  void resourceChanged() {
+    if (mounted) setState(() => catalog = loadCatalog());
+  }
+
   String search = '';
   bool opening = false;
 
@@ -110,11 +129,13 @@ class _DirectoryState extends State<SchoolDirectory> {
   void initState() {
     super.initState();
     widget.query.addListener(filter);
+    adapterRepository.addListener(resourceChanged);
   }
 
   @override
   void dispose() {
     widget.query.removeListener(filter);
+    adapterRepository.removeListener(resourceChanged);
     super.dispose();
   }
 
@@ -128,6 +149,10 @@ class _DirectoryState extends State<SchoolDirectory> {
   Future<void> choose(Json row) async {
     if (opening || row['status'] == 'unsupported') return;
     final revision = widget.store.revision;
+    final selectedSnapshot =
+        widget.store.book.customSchools.any((e) => e['id'] == row['id'])
+        ? null
+        : rowSnapshots[row];
     setState(() => opening = true);
     try {
       final profile = await _profile(widget.store.book.active, row['id']);
@@ -135,7 +160,13 @@ class _DirectoryState extends State<SchoolDirectory> {
       final capture = await Navigator.push<(ImportDraft, int)>(
         context,
         MaterialPageRoute(
-          builder: (_) => CapturePage(row, profile, widget.store, revision),
+          builder: (_) => CapturePage(
+            row,
+            profile,
+            widget.store,
+            revision,
+            snapshot: selectedSnapshot,
+          ),
         ),
       );
       if (!mounted || capture == null || widget.store.revision != capture.$2) {
@@ -730,7 +761,9 @@ class CapturePage extends StatefulWidget {
     this.store,
     this.revision, {
     super.key,
+    this.snapshot,
   });
+  final AdapterSnapshot? snapshot;
   final Json entry;
   final String profile;
   final WorkspaceStore store;
@@ -1037,9 +1070,9 @@ class _CaptureState extends State<CapturePage> {
       final guard =
           'location.origin===${jsonEncode(origin)} && globalThis.__gugaCapture?.token===${jsonEncode(token)}';
       final bridge = await assets.loadString('assets/adapters/bridge.js');
-      final script = await assets.loadString(
-        'assets/adapters/${entry["script"]}',
-      );
+      final script = widget.snapshot == null
+          ? await assets.loadString('assets/adapters/${entry["script"]}')
+          : await widget.snapshot!.loadScript(entry['script'] as String);
       if (!current(gen)) return;
       final started = await channel!.invokeMethod<String>(
         'evaluate',
