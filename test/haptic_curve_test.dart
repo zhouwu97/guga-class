@@ -17,7 +17,31 @@ void main() {
       final peak = tune.ramp.map((k) => k.$2).reduce((a, b) => a > b ? a : b);
       expect(peak, lessThan(tune.hit.$1), reason: '蓄力峰值要给重击留落差');
 
+      // 安卓节奏轻点：时间递增、越来越密，力度不减，都在保护时间结束前。
+      final beats = tune.beats;
+      expect(beats.length, inInclusiveRange(12, 40));
+      expect(beats.first.$1, greaterThan(tune.ramp.first.$1));
+      expect(beats.last.$1, lessThanOrEqualTo(chargeMs + chargeGuardMs));
+      for (var k = 1; k < beats.length; k++) {
+        expect(beats[k].$1, greaterThan(beats[k - 1].$1));
+        expect(beats[k].$2, greaterThanOrEqualTo(beats[k - 1].$2));
+        expect(beats[k].$2, inInclusiveRange(0, 1));
+        if (k > 1) {
+          expect(
+            beats[k].$1 - beats[k - 1].$1,
+            lessThanOrEqualTo(beats[k - 1].$1 - beats[k - 2].$1),
+            reason: '间隔只收紧不放宽',
+          );
+        }
+      }
+      final first = beats[1].$1 - beats[0].$1;
+      final tail = beats.last.$1 - beats[beats.length - 2].$1;
+      expect(first, greaterThanOrEqualTo(120));
+      expect(tail, lessThanOrEqualTo(40));
+      expect(beats.last.$2, lessThan(tune.hit.$1), reason: '轻点要给重击留落差');
+
       final map = tune.toMap();
+      expect((map['beats']! as List).length, beats.length * 3);
       expect((map['ramp']! as List).length, tune.ramp.length * 3);
       expect(map['end'], (chargeMs + chargeGuardMs).toDouble());
       for (final value in map.values) {

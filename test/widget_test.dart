@@ -60,9 +60,11 @@ void main() {
     school: 'test',
   );
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     dir = await Directory.systemTemp.createTemp('guga-test-');
     store = WorkspaceStore(File('${dir.path}/workbook.json'));
     await store.load();
+    store.book.startupAnimation = false;
   });
   tearDown(() async {
     await dir.delete(recursive: true);
@@ -76,6 +78,13 @@ void main() {
       ('v1.0', '1.0.0', false),
       ('0.9.9', '1.0.0', false),
       ('1.10.0', '1.9.0', true),
+      ('1.1.0-beta.1', '1.0.0', true),
+      ('1.1.0-beta.1', '1.1.0', false),
+      ('1.1.0', '1.1.0-beta.2', true),
+      ('1.1.0-beta.10', '1.1.0-beta.9', true),
+      ('1.1.0-rc.1', '1.1.0-beta.3', true),
+      ('1.0.0+2', '1.0.0', false),
+      ('V1.0.1+5', '1.0.0+9', true),
     ]) {
       expect(isNewerVersion(tag, current), newer, reason: '$tag vs $current');
     }
@@ -1082,8 +1091,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     // 国内版不编进内置 AI，页面只有复制提示词和粘贴回复。
-    expect(find.text('AI 识别'), findsNothing);
-    expect(find.text('第一步'), findsOneWidget);
+    expect(
+      find.text('AI 识别'),
+      aiBuiltinEnabled ? findsOneWidget : findsNothing,
+    );
+    expect(find.text(aiBuiltinEnabled ? '或者复制提示词' : '第一步'), findsOneWidget);
     final reply = find.byKey(const ValueKey('guga-ai-reply'));
     final go = find.byKey(const ValueKey('guga-ai-action'));
     expect(tester.widget<FilledButton>(go).onPressed, isNull);
@@ -1097,6 +1109,13 @@ void main() {
         '「实验」的时间超出本学期',
       ),
     ]) {
+      if (aiBuiltinEnabled) {
+        await tester.scrollUntilVisible(
+          reply,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       await tester.enterText(reply, bad.$1);
       await tester.pump();
       await tester.tap(go);
@@ -1153,6 +1172,13 @@ void main() {
         'op「swap」无法识别',
       ),
     ]) {
+      if (aiBuiltinEnabled) {
+        await tester.scrollUntilVisible(
+          reply,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       await tester.enterText(reply, bad.$1);
       await tester.pump();
       await tester.tap(go);

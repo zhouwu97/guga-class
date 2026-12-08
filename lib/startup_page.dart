@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'edition.dart';
 
-const startupFullEdition = String.fromEnvironment('GUGA_EDITION') == 'full';
+const startupFullEdition = fullEdition;
 
 /// 开屏总时长 2 秒：头像从系统启动图标的位置浮起（0–0.6s），三段字依次淡入，
 /// 出齐后停一会儿，最后 [_handoff] 起 0.35 秒淡出到课表。

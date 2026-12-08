@@ -1,6 +1,6 @@
 """Verify the local Android artifact, asset inventory, plugin graph and the AI endpoint split.
 
-Usage: audit_apk.py [apk] [--full]. Without --full the APK must be the app-store build:
+Usage: audit_apk.py [apk] [--full --update-config <public.json>]. Without --full the APK must be the app-store build:
 no code that calls a model may be compiled in. --full expects the GitHub full build
 with the built-in AI (--play is kept as an alias).
 """
@@ -8,10 +8,23 @@ from pathlib import Path
 from zipfile import ZipFile
 import json
 import sys
+from update_config import read_update_config
 
 app = Path(__file__).resolve().parents[1]
 args = [a for a in sys.argv[1:] if a not in ("--full", "--play")]
+update_config = None
+if '--update-config' in args:
+    position = args.index('--update-config')
+    if position + 1 >= len(args):
+        raise SystemExit('--update-config requires a file')
+    update_config = args[position + 1]
+    del args[position:position + 2]
 full = "--full" in sys.argv[1:] or "--play" in sys.argv[1:]
+if full:
+    try:
+        expected_key = read_update_config(update_config)['GUGA_ADAPTER_PUBLIC_KEY'].encode('ascii')
+    except ValueError as error:
+        raise SystemExit(str(error))
 apk = Path(args[0]) if args else app / "build/app/outputs/flutter-apk/app-release.apk"
 forbidden = (
     b"jpush_flutter", b"cn/jpush", b"cn.jpush", b"libjcore", b"libjpush",
@@ -48,7 +61,7 @@ with ZipFile(apk) as z:
         if s.get("status") not in {"synthetic", "script", "unsupported"} or (s["status"] == "unsupported" and not s.get("reason")):
             raise SystemExit(f"Missing support state or reason: {s['id']}")
     expected = {
-        "assets/schools.json", "assets/adapters/bridge.js",
+        "assets/schools.json", "assets/adapters/bridge.js", "assets/adapter-policy.json",
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",
         "assets/branding/app-icon.jpg", "assets/branding/github-mark.png",
@@ -78,6 +91,15 @@ with ZipFile(apk) as z:
         raise SystemExit("Full build lacks the AI endpoint (built without --dart-define=GUGA_EDITION=full?)")
     if not full and endpoint:
         raise SystemExit(f"App-store build contains the built-in AI: {endpoint}")
+    update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases?per_page=",
+                      b"github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/")
+    binaries = [z.read(n) for n in names if n.endswith("/libapp.so")]
+    if full and (not binaries or any(expected_key not in content for content in binaries)):
+        raise SystemExit('Full build does not contain the configured adapter public key')
+    for update_marker in update_markers:
+        present = any(update_marker in content for content in binaries)
+        if present != full:
+            raise SystemExit(f"Update capability edition mismatch: {update_marker!r}")
     embedded = {n for n in names if n.startswith(marker)}
     print("APK", apk, apk.stat().st_size, "bytes")
     print("Build", "GitHub full (built-in AI compiled in)" if full else "app store (no AI endpoint code)")

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -10,6 +12,9 @@ import 'platform/projection.dart' show timetableRequests;
 import 'schedule_page.dart';
 import 'startup_page.dart';
 import 'theme_reveal.dart';
+import 'edition.dart';
+import 'updates/checker.dart';
+import 'about_page.dart' show showAppUpdateSheet;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,12 +28,22 @@ class GugaApp extends StatefulWidget {
   State<GugaApp> createState() => _GugaAppState();
 }
 
-class _GugaAppState extends State<GugaApp> {
+class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
+  Timer? updateTimer;
   final navigator = GlobalKey<NavigatorState>();
   static const links = MethodChannel('guga/navigation');
   @override
   void initState() {
     super.initState();
+    if (fullEdition && !Platform.isIOS) {
+      WidgetsBinding.instance.addObserver(this);
+      updateChecker.addListener(promptUpdate);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        updateTimer = Timer(const Duration(seconds: 5), () {
+          if (mounted) unawaited(updateChecker.checkDue().catchError((_) {}));
+        });
+      });
+    }
     links.setMethodCallHandler((call) async {
       if (call.method == 'timetable') {
         navigator.currentState?.popUntil((r) => r.isFirst);
@@ -39,15 +54,47 @@ class _GugaAppState extends State<GugaApp> {
 
   @override
   void dispose() {
+    updateTimer?.cancel();
+    if (fullEdition && !Platform.isIOS) {
+      WidgetsBinding.instance.removeObserver(this);
+      updateChecker.removeListener(promptUpdate);
+      updateChecker.setForeground(false);
+    }
     store?.removeListener(restyle);
     links.setMethodCallHandler(null);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    unawaited(updateChecker.handleLifecycle(state).catchError((_) {}));
+    if (state == AppLifecycleState.resumed) promptUpdate();
+  }
+
+  bool prompting = false;
+
+  /// 自动检查发现没看过的新版本时弹一次更新面板。只在停在首页、没有打开
+  /// 其他页面或弹层时弹，不打断正在进行的操作；没弹成的下次回到前台再试，
+  /// 设置里的红点一直保留到进关于页查看。
+  void promptUpdate() {
+    if (prompting || !mounted || !updateChecker.foreground) return;
+    if (!updateChecker.appPromptDue) return;
+    final nav = navigator.currentState;
+    final context = nav?.overlay?.context;
+    if (nav == null || context == null || nav.canPop()) return;
+    final release = updateChecker.appRelease!;
+    prompting = true;
+    unawaited(updateChecker.markAppPrompted().catchError((_) {}));
+    showAppUpdateSheet(context, release).whenComplete(() => prompting = false);
   }
 
   late Future<WorkspaceStore> load = open();
   WorkspaceStore? store;
 
   Future<WorkspaceStore> open() async {
+    if (!fullEdition && widget.store == null) {
+      await recordInstalledEdition().catchError((_) => "");
+    }
     final value = widget.store ?? await WorkspaceStore.open();
     if (!identical(store, value)) {
       store?.removeListener(restyle);

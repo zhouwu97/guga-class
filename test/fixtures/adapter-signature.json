@@ -1,0 +1,9 @@
+{
+  "publicKey": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "payloadSha256": "ee399bd89e01f398d5540280553b442900c40207c0a487f3c4207af1b336b3e1",
+  "envelope": {
+    "keyId": "test",
+    "payload": "eyJjYW5kaWRhdGVzIjpbeyJieXRlcyI6NDgwOTUzOCwiY29tcGF0aWJpbGl0eSI6eyJicmlkZ2VBcGkiOjEsIm1heEJ1aWxkIjoxLCJtaW5CdWlsZCI6MSwicGxhdGZvcm1zIjpbImFuZHJvaWQiXSwic2NoZW1hVmVyc2lvbiI6MX0sImZpbGUiOiJhZGFwdGVycy0xLWRhYzE1YWU2N2I1My5qc29uIiwibm90ZXMiOiJiYXNlbGluZSIsInNjaG9vbHMiOltdLCJzZXF1ZW5jZSI6MSwic2hhMjU2IjoiZGFjMTVhZTY3YjUzNWRkNGY1Yzc3NTlmNjFkMDNlNjM5ODQ0ZTQ2OWVhYjU0ZDRiZGIyMzRmMmQxZTYxMTExNyJ9XSwiY2hhbm5lbCI6ImFkYXB0ZXItc3RhYmxlLXYxIiwicHVibGlzaGVkQXQiOiIyMDI2LTEyLTA2VDAwOjAwOjAwWiIsInNlcXVlbmNlIjoxfQ==",
+    "signature": "fXfZshUk+3gTAeUEmM9gjBEEccQlaB9phuDw4MhRrYK6G+am7E6spnt89M0Y4xauz38pumK8subzsXw5pI+VBQ=="
+  }
+}

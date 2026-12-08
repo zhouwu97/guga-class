@@ -10,23 +10,37 @@ if (location.origin !== portal || location.pathname === loginPath ||
 
 const yearValue = value => /^(?:20\d{2}|2100)$/.test(value);
 const labels = {'3': '第一学期', '12': '第二学期', '16': '第三学期（短学期）'};
+const names = {'3': '上学期', '12': '下学期', '16': '小学期'};
+const label = ([y, t]) => `${y}–${Number(y) + 1} ${names[t]}`;
+const order = ([y, t]) => Number(y) * 2 + (t === '3' ? 0 : 1);
 const now = new Date();
-// 与客户端 CourseTermCatalog 使用相同月份边界。
-const inferredYear = now.getFullYear() - (now.getMonth() + 1 <= 7 ? 1 : 0);
-const inferredTerm = now.getMonth() + 1 >= 2 && now.getMonth() + 1 <= 7 ? '12' : '3';
+// 与客户端 CourseTermCatalog 使用相同月份边界：8 月到次年 1 月是上学期，2 到 7 月是下学期。
+let anchor = [String(now.getFullYear() - (now.getMonth() + 1 <= 7 ? 1 : 0)),
+  now.getMonth() + 1 >= 2 && now.getMonth() + 1 <= 7 ? '12' : '3'];
 const pageYear = document.querySelector('#xnm,[name=xnm]')?.value;
 const pageTerm = document.querySelector('#xqm,[name=xqm]')?.value;
-window.validateSyluAcademicYear = value => yearValue(value) ? null : '请输入四位学年起始年份';
-const year = await bridge.showPrompt(
-  '选择学年', '输入学年的起始年份，例如 2026–2027 学年输入 2026',
-  yearValue(pageYear) ? pageYear : String(inferredYear), 'validateSyluAcademicYear');
-if (year == null) throw Error('已取消采集');
-const codes = Object.keys(labels);
-const index = await bridge.showSingleSelection(
-  '选择学期', JSON.stringify(Object.values(labels)),
-  codes.indexOf(codes.includes(pageTerm) ? pageTerm : inferredTerm));
-if (index == null) throw Error('已取消采集');
-const term = codes[index];
+const pageChoice = yearValue(pageYear) && (pageTerm === '3' || pageTerm === '12') ? [pageYear, pageTerm] : null;
+// 教务已经切到比日期推算更新的学期，就从它开始列。
+if (pageChoice && order(pageChoice) > order(anchor)) anchor = pageChoice;
+// 从本学期往前数的上下学期，不用再手输学年。
+const regular = [];
+for (let [y, t] = [Number(anchor[0]), anchor[1]]; regular.length < 13;) {
+  regular.push([String(y), t]);
+  if (t === '12') t = '3'; else { t = '12'; y--; }
+}
+const recent = regular.slice(0, 5);
+const earlier = [0, 1, 2].map(k => [String(Number(anchor[0]) - k), '16']).concat(regular.slice(5));
+async function choose(title, items, selected) {
+  const index = await bridge.showSingleSelection(title, JSON.stringify(items), selected);
+  if (index == null || !(index >= 0 && index < items.length)) throw Error('已取消采集');
+  return index;
+}
+const same = ([y, t]) => pageChoice && y === pageChoice[0] && t === pageChoice[1];
+const first = await choose('导入哪个学期',
+  [...recent.map((s, i) => label(s) + (i === 0 ? '（本学期）' : '')), '更早的学期 / 小学期…'],
+  Math.max(0, recent.findIndex(same)));
+const [year, term] = first < recent.length ? recent[first]
+  : earlier[await choose('更早的学期', earlier.map(label), 0)];
 
 async function request(path, fields, signal) {
   const response = await fetch(portal + path, {
@@ -50,15 +64,29 @@ async function request(path, fields, signal) {
   catch (_) { throw Error('沈理教务未返回可识别的课表数据'); }
 }
 
+// 教务的周次写法：1-16周、2-6（双）周、第17周、17周(补)。
+// 开头的「第」和末尾括号里的备注不影响周次；其余认不出的写法整行跳过并提示。
 function weeksFor(expression) {
   const weeks = new Set();
-  for (const part of text(expression).split(/[,，、;；]/)) {
-    const match = part.trim().match(/^(\d+)\s*(?:[-~～至到—–]\s*(\d+))?\s*周?\s*[（(]?\s*([单双])?\s*[）)]?\s*周?$/);
-    if (!match) return [];
+  for (const raw of text(expression).split(/[,，、;；]/)) {
+    let part = raw.trim();
+    let parity = null;
+    for (;;) {
+      const note = part.match(/^(.*?)\s*[（(]\s*([^（）()]*?)\s*[）)]\s*(周?)$/);
+      if (!note) break;
+      if (note[2] === '单' || note[2] === '双') {
+        if (parity) return [];
+        parity = note[2];
+      }
+      part = note[1] + note[3];
+    }
+    const match = part.match(/^第?\s*(\d+)\s*(?:[-~～至到—–]\s*(\d+))?\s*周?\s*([单双])?\s*周?$/);
+    if (!match || match[3] && parity) return [];
+    parity = parity ?? match[3];
     const start = Number(match[1]), end = Number(match[2] ?? match[1]);
     if (start < 1 || end < start || end > 60) return [];
     for (let week = start; week <= end; week++) {
-      if (match[3] === '单' && week % 2 === 0 || match[3] === '双' && week % 2 === 1) continue;
+      if (parity === '单' && week % 2 === 0 || parity === '双' && week % 2 === 1) continue;
       weeks.add(week);
     }
   }

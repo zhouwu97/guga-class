@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 35
     env:
       PUB_HOSTED_URL: https://pub.flutter-io.cn
+      GUGA_ADAPTER_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+      GUGA_ADAPTER_KEY_ID: release-1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +36,7 @@ jobs:
           build_name=$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' pubspec.yaml)
           test -n "$build_name"
           # 打 GitHub 完整版：带 AI 直接识别，API Key 由用户自己填，包里不含密钥。
-          flutter build ios --release --no-codesign --no-pub --dart-define=GUGA_EDITION=full --build-name "$build_name" --build-number "$GITHUB_RUN_NUMBER"
+          flutter build ios --release --no-codesign --no-pub --dart-define=GUGA_EDITION=full --dart-define="GUGA_ADAPTER_PUBLIC_KEY=$GUGA_ADAPTER_PUBLIC_KEY" --dart-define="GUGA_ADAPTER_KEY_ID=$GUGA_ADAPTER_KEY_ID" --build-name "$build_name" --build-number "$GITHUB_RUN_NUMBER"
       - name: Package and verify unsigned IPA
         shell: bash
         run: |

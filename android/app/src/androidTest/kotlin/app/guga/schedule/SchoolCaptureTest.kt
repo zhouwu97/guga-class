@@ -17,7 +17,17 @@ import java.util.concurrent.TimeUnit
 class SchoolCaptureTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val origin = "https://fixture.invalid"
-    private fun asset(name:String) = inst.targetContext.assets.open("flutter_assets/assets/adapters/$name").bufferedReader().use { it.readText() }
+    // Candidate resources are supplied only to instrumentation, never the app runtime.
+    private val candidate by lazy {
+        InstrumentationRegistry.getArguments().getString("adapterBundle")?.let { name ->
+            require(name == "adapter-candidate.json")
+            JSONObject(java.io.File(inst.targetContext.filesDir, name).readText())
+        }
+    }
+    private fun asset(name:String):String {
+        if (name != "bridge.js" && candidate != null) return candidate!!.getJSONObject("scripts").getString(name)
+        return inst.targetContext.assets.open("flutter_assets/assets/adapters/$name").bufferedReader().use { it.readText() }
+    }
     private fun evaluate(web:WebView, code:String):String {
         val done=CountDownLatch(1)
         var value=""
@@ -92,11 +102,28 @@ class SchoolCaptureTest {
         }
     }
 
+    /** 沈理选学期是一张从本学期往前数的列表；按今天的日期算出选到 [year] 年 [term] 学期要点哪几下。 */
+    private fun syluTermAnswers(year: Int, term: String): MutableList<String> {
+        val now = java.util.Calendar.getInstance()
+        val month = now.get(java.util.Calendar.MONTH) + 1
+        var y = now.get(java.util.Calendar.YEAR) - if (month <= 7) 1 else 0
+        var t = if (month in 2..7) "12" else "3"
+        val list = (0 until 13).map {
+            val item = y to t
+            if (t == "12") t = "3" else { t = "12"; y-- }
+            item
+        }
+        val i = list.indexOf(year to term)
+        check(i >= 0) { "$year-$term 已不在可选范围内" }
+        // 前 5 个直接在第一张列表里；更早的在「更早的学期」里，排在 3 个小学期后面。
+        return if (i < 5) mutableListOf("$i") else mutableListOf("5", "${i - 5 + 3}")
+    }
+
     private fun syluFixture(
         response: String = "",
         problem: Boolean = false,
         path: String = "/xtgl/index_initMenu.html",
-        termIndex: Int = 1,
+        answers: MutableList<String> = syluTermAnswers(2025, "12"),
         page: String = "",
         afterStart: ((WebView) -> Unit)? = null,
     ): JSONObject = runFixture(
@@ -107,7 +134,7 @@ class SchoolCaptureTest {
         problem = problem,
         pageOrigin = "https://jxw.sylu.edu.cn",
         pagePath = path,
-        answers = mutableListOf("\"2025\"", termIndex.toString()),
+        answers = answers,
         captureOptions = JSONObject(
             """{"periods":[["08:00","08:45"],["08:55","09:40"],["10:00","10:45"],["10:55","11:40"],
                 ["13:00","13:45"],["13:55","14:40"],["14:50","15:35"],["15:45","16:30"],
@@ -128,7 +155,8 @@ class SchoolCaptureTest {
             const course = {kcmc:'合成课程',xqj:'1',jc:'1-2节',xm:'测试教师',jxb_id:'A',kch_id:'C01'};
             return {kbList:[{...course,zcd:'1-5周(单),8周',cdmc:'A101'},
                 {...course,zcd:'2-6（双）周',cdmc:'B202'},
-                {...course,jc:'11—12',zcd:'10-12周',cdmc:'实验楼'}]};""",
+                {...course,jc:'11—12',zcd:'10-12周',cdmc:'实验楼'},
+                {...course,zcd:'1-8周,第17周(补)',cdmc:'C303'}]};""",
             // 沈理正方页面把数组方法换成 (下标, 值) 顺序的实现，采集不能受影响。
             page = """<script>for (const k of ['some','map','filter','forEach','every','find']) {
                 const native = Array.prototype[k];
@@ -142,9 +170,10 @@ class SchoolCaptureTest {
         assertEquals("2025-2026 第二学期", result.getString("term"))
         assertEquals("2026-03-02", result.getJSONObject("config").getString("semesterStartDate"))
         val rows = result.getJSONArray("rows")
-        assertEquals(3, rows.length())
+        assertEquals(4, rows.length())
         assertEquals("[1,3,5,8]", rows.getJSONObject(0).getJSONArray("weeks").toString())
         assertEquals("[2,4,6]", rows.getJSONObject(1).getJSONArray("weeks").toString())
+        assertEquals("[1,2,3,4,5,6,7,8,17]", rows.getJSONObject(3).getJSONArray("weeks").toString())
         assertEquals("测试教师", rows.getJSONObject(0).getString("teacher"))
         assertEquals("A101", rows.getJSONObject(0).getString("position"))
         assertEquals("B202", rows.getJSONObject(1).getString("position"))
@@ -157,7 +186,7 @@ class SchoolCaptureTest {
     @Test fun syluDistinguishesEmptyScheduleFromExpiredAndMalformedResponses() {
         val empty = syluFixture("""if (url.includes('Zccx')) return '<!doctype html>';
             if (options.body.get('xqm') !== '16') throw Error('short term was not selected');
-            return {kbList:[]};""", termIndex=2)
+            return {kbList:[]};""", answers=mutableListOf("5", "0"))
         assertEquals(0, empty.getJSONArray("rows").length())
         assertTrue(empty.getJSONObject("config").getBoolean("confirmSemesterStart"))
         assertTrue(empty.getString("term").contains("短学期"))
@@ -413,7 +442,7 @@ class SchoolCaptureTest {
 
     @Test fun everyDirectoryEntryStartsInSystemWebView() {
         val context = inst.targetContext
-        val entries = org.json.JSONArray(context.assets.open("flutter_assets/assets/schools.json").bufferedReader().use { it.readText() })
+        val entries = candidate?.getJSONArray("catalog") ?: org.json.JSONArray(context.assets.open("flutter_assets/assets/schools.json").bufferedReader().use { it.readText() })
         val results = java.io.File(context.filesDir, "adapter-smoke.tsv")
         val errors = mutableListOf<String>()
         val ids = mutableSetOf<String>()

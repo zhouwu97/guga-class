@@ -18,7 +18,9 @@ import 'package:timetable/timetable_core.dart'
 
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import '../../updates/adapters.dart';
 import '../workspaces/workspace.dart';
+import 'autofill.dart';
 import 'import_draft.dart';
 import 'preview.dart';
 
@@ -90,19 +92,37 @@ class SchoolDirectory extends StatefulWidget {
 }
 
 class _DirectoryState extends State<SchoolDirectory> {
-  late final catalog = DefaultAssetBundle.of(context)
-      .loadString('assets/schools.json')
-      .then(
-        (s) => (jsonDecode(s) as List).cast<Json>()
-          ..sort((a, b) {
-            final status = _statusOrder
-                .indexOf(a['status'])
-                .compareTo(_statusOrder.indexOf(b['status']));
-            return status != 0
-                ? status
-                : (a['title'] as String).compareTo(b['title']);
-          }),
-      );
+  // 列表刷新期间旧行仍可能被点到，每一行必须固定自己的资源快照。
+  final rowSnapshots = Expando<AdapterSnapshot>();
+  late Future<List<Json>> catalog = loadCatalog();
+  Future<List<Json>> loadCatalog() async {
+    final assets = DefaultAssetBundle.of(context);
+    if (identical(assets, rootBundle)) {
+      await adapterRepository.initialize();
+      final snapshot = adapterRepository.current;
+      for (final row in snapshot.catalog) {
+        rowSnapshots[row] = snapshot;
+      }
+      return sortCatalog([...snapshot.catalog]);
+    }
+    return assets
+        .loadString('assets/schools.json')
+        .then((s) => sortCatalog((jsonDecode(s) as List).cast<Json>()));
+  }
+
+  List<Json> sortCatalog(List<Json> rows) => rows
+    ..sort((a, b) {
+      final status = _statusOrder
+          .indexOf(a['status'])
+          .compareTo(_statusOrder.indexOf(b['status']));
+      return status != 0
+          ? status
+          : (a['title'] as String).compareTo(b['title']);
+    });
+  void resourceChanged() {
+    if (mounted) setState(() => catalog = loadCatalog());
+  }
+
   String search = '';
   bool opening = false;
 
@@ -110,11 +130,13 @@ class _DirectoryState extends State<SchoolDirectory> {
   void initState() {
     super.initState();
     widget.query.addListener(filter);
+    adapterRepository.addListener(resourceChanged);
   }
 
   @override
   void dispose() {
     widget.query.removeListener(filter);
+    adapterRepository.removeListener(resourceChanged);
     super.dispose();
   }
 
@@ -128,23 +150,24 @@ class _DirectoryState extends State<SchoolDirectory> {
   Future<void> choose(Json row) async {
     if (opening || row['status'] == 'unsupported') return;
     final revision = widget.store.revision;
+    final selectedSnapshot =
+        widget.store.book.customSchools.any((e) => e['id'] == row['id'])
+        ? null
+        : rowSnapshots[row];
     setState(() => opening = true);
     try {
       final profile = await _profile(widget.store.book.active, row['id']);
       if (!mounted || revision != widget.store.revision) return;
-      final capture = await Navigator.push<(ImportDraft, int)>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => CapturePage(row, profile, widget.store, revision),
-        ),
-      );
-      if (!mounted || capture == null || widget.store.revision != capture.$2) {
-        return;
-      }
       final saved = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
-          builder: (_) => ImportPreview(capture.$1, widget.store, capture.$2),
+          builder: (_) => CapturePage(
+            row,
+            profile,
+            widget.store,
+            revision,
+            snapshot: selectedSnapshot,
+          ),
         ),
       );
       if (mounted && saved == true) widget.onImported?.call();
@@ -730,7 +753,9 @@ class CapturePage extends StatefulWidget {
     this.store,
     this.revision, {
     super.key,
+    this.snapshot,
   });
+  final AdapterSnapshot? snapshot;
   final Json entry;
   final String profile;
   final WorkspaceStore store;
@@ -859,6 +884,51 @@ class _CaptureState extends State<CapturePage> {
     }
   }
 
+  /// 打开的是自己学校的登录页、设置里开了自动填入，就把学号密码填上；
+  /// 别的学校、别的网址一律不填。验证码和「登录」留给用户。
+  Future<void> autofill(String? origin) async {
+    await schoolAutofill.load();
+    final login = schoolAutofill.loginFor(widget.entry['id'] as String?);
+    final gen = generation;
+    if (login == null ||
+        origin == null ||
+        !(widget.entry['captureOrigins'] as List? ?? const []).contains(
+          origin,
+        ) ||
+        !current(gen)) {
+      return;
+    }
+    // 有的登录页加载完还要再跑一会儿脚本才放出输入框，没找到就隔一会儿再试。
+    for (final wait in const [0, 600, 1500]) {
+      if (wait > 0) await Future<void>.delayed(Duration(milliseconds: wait));
+      if (!mounted || !current(gen) || pageOrigin != origin) return;
+      String? result;
+      try {
+        result = await channel!.invokeMethod<String>(
+          'evaluate',
+          autofillScript(origin, login),
+        );
+      } catch (_) {
+        // 页面已经跳走或不让执行脚本，就让用户自己输。
+        return;
+      }
+      if (result == 'skip') return;
+      if (result == 'filled') {
+        if (mounted && current(gen)) {
+          ScaffoldMessenger.of(context)
+            ..removeCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('已填入学号密码，点登录即可'),
+                duration: Duration(seconds: 3),
+              ),
+            );
+        }
+        return;
+      }
+    }
+  }
+
   void bind(int id) {
     channel = MethodChannel('guga/school/$id')
       ..setMethodCallHandler((call) async {
@@ -882,6 +952,7 @@ class _CaptureState extends State<CapturePage> {
           if (call.method == 'page') {
             pageOrigin = call.arguments as String?;
             stopClock();
+            unawaited(autofill(pageOrigin));
           }
           if (call.method == 'error') {
             generation++;
@@ -1037,9 +1108,9 @@ class _CaptureState extends State<CapturePage> {
       final guard =
           'location.origin===${jsonEncode(origin)} && globalThis.__gugaCapture?.token===${jsonEncode(token)}';
       final bridge = await assets.loadString('assets/adapters/bridge.js');
-      final script = await assets.loadString(
-        'assets/adapters/${entry["script"]}',
-      );
+      final script = widget.snapshot == null
+          ? await assets.loadString('assets/adapters/${entry["script"]}')
+          : await widget.snapshot!.loadScript(entry['script'] as String);
       if (!current(gen)) return;
       final started = await channel!.invokeMethod<String>(
         'evaluate',
@@ -1071,9 +1142,17 @@ class _CaptureState extends State<CapturePage> {
             entry['title'],
             school: entry['id'],
           );
-          if (mounted && current(gen)) {
-            Navigator.pop(context, (draft, revision));
-          }
+          if (!mounted || !current(gen)) return;
+          // 预览盖在浏览器页上面：返回就回到教务页面（登录状态还在），可以重新选学期再采集；
+          // 确认导入后浏览器页一起关掉。
+          setState(() => working = false);
+          final saved = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ImportPreview(draft, widget.store, revision),
+            ),
+          );
+          if (saved == true && mounted) Navigator.pop(context, true);
           return;
         }
         final toast = state['toast'];

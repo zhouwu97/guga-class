@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
-const root = path.resolve(__dirname, '../assets');
+const root = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname, '../assets');
 const catalog = JSON.parse(fs.readFileSync(path.join(root, 'schools.json'), 'utf8'));
 const filename = entry => path.join(root, 'adapters', entry.script);
 const bridge = fs.readFileSync(path.join(root, 'adapters/bridge.js'), 'utf8');

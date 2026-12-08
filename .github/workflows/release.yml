@@ -1,0 +1,246 @@
+name: Release
+
+# 推送 v1.2.3 这样的版本标签即自动测试、打正式签名的完整版 APK 和未签名 IPA，并发布 GitHub Release。
+# App 内「检查更新」只认这种标签的正式 Release；带 -beta 等后缀的标签发成预发布，不会推送给用户。
+#
+# 需要在仓库 Settings → Secrets and variables → Actions 里配置：
+#   secrets.ANDROID_KEYSTORE_BASE64   正式密钥库（guga-release.jks）的 Base64
+#   secrets.ANDROID_KEYSTORE_PASSWORD 密钥库密码
+#   secrets.ANDROID_KEY_ALIAS         密钥别名
+#   secrets.ANDROID_KEY_PASSWORD      密钥密码
+#   vars.GUGA_ADAPTER_PUBLIC_KEY      学校适配更新的 Ed25519 公钥（Base64），与 iOS 构建共用
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      # pubspec.lock 是在国内镜像下生成的，用同一个源，--enforce-lockfile 才对得上。
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # 生成更新说明要用到上一个版本标签以来的全部提交
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check tag matches app version
+        shell: bash
+        run: |
+          pubspec=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' pubspec.yaml)
+          name=${pubspec%%+*}
+          build=${pubspec#*+}
+          app_version=$(sed -nE "s/^const appVersion = '([^']+)';/\1/p" lib/app_info.dart)
+          app_build=$(sed -nE 's/^const appBuild = ([0-9]+);/\1/p' lib/app_info.dart)
+          echo "tag=$TAG pubspec=$pubspec app_info=$app_version+$app_build"
+          if [ "${TAG#v}" != "$name" ]; then
+            echo "::error::标签 $TAG 与 pubspec.yaml 的版本 $name 不一致"; exit 1
+          fi
+          if [ "$app_version" != "$name" ] || [ "$app_build" != "$build" ]; then
+            echo "::error::lib/app_info.dart（$app_version+$app_build）与 pubspec.yaml（$pubspec）不一致"; exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.8'
+          channel: stable
+          cache: true
+
+      - name: Test
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test
+          flutter test --dart-define=GUGA_EDITION=full
+
+      - name: Prepare signing and update config
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ADAPTER_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+        run: |
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD ADAPTER_PUBLIC_KEY; do
+            if [ -z "${!v}" ]; then echo "::error::缺少发布配置 $v，见本文件开头的说明"; exit 1; fi
+          done
+          keystore="$RUNNER_TEMP/guga-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          {
+            echo "storeFile=$keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
+          python3 - "$ADAPTER_PUBLIC_KEY" > "$RUNNER_TEMP/update-config.json" <<'PY'
+          import json, sys
+          print(json.dumps({"GUGA_ADAPTER_PUBLIC_KEY": sys.argv[1], "GUGA_ADAPTER_KEY_ID": "release-1"}))
+          PY
+
+      - name: Build full edition APKs
+        run: |
+          python3 tool/build_editions.py --only full --update-config "$RUNNER_TEMP/update-config.json"
+          python3 tool/build_editions.py --only full --all-abi --update-config "$RUNNER_TEMP/update-config.json"
+
+      - name: Verify release signature
+        shell: bash
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          for apk in build/editions/*-full-*.apk; do
+            certs=$("$apksigner" verify --print-certs "$apk")
+            # 不同版本的 apksigner 签名者前缀不同（Signer #1 / Signer (minSdkVersion=…)），只按 certificate 行判断。
+            echo "$apk"; echo "$certs" | grep -E 'certificate (DN|SHA-256 digest):' || true
+            if ! echo "$certs" | grep -q 'certificate DN:'; then
+              echo "::error::$apk 读不到签名证书"; exit 1
+            fi
+            if echo "$certs" | grep -q 'CN=Android Debug'; then
+              echo "::error::$apk 用的是调试签名"; exit 1
+            fi
+          done
+          (cd build/editions && sha256sum *-full-*.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          export LC_ALL=C.UTF-8
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          notes="$RUNNER_TEMP/notes.md"
+          # 1. 附注标签写了说明就用它（App 更新弹窗显示的就是这段）
+          git tag -l --format='%(contents)' "$TAG" | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > "$notes"
+          if [ -z "$(tr -d '[:space:]' < "$notes")" ]; then
+            # 2. 否则从上一个正式版本以来的提交标题自动整理
+            previous=$(git tag -l 'v[0-9]*' --sort=-v:refname --merged "$TAG^" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+            range=${previous:+$previous..}$TAG
+            {
+              echo "## 更新内容"
+              echo
+              git log --no-merges --format='%s' "$range" \
+                | sed -E 's/^咕嘎课程表[：:][[:space:]]*//' \
+                | grep -vE '^(chore|ci|test|docs|build)(\(.*\))?:' \
+                | awk 'NF && !seen[$0]++ { print "- " $0 }'
+            } > "$notes"
+          fi
+          echo "----- notes -----"; cat "$notes"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=(--title "咕嘎课程表 ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$TAG" build/editions/*-full-*.apk build/editions/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag "${args[@]}"
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f android/key.properties "$RUNNER_TEMP/guga-release.jks"
+
+  # iOS 与安卓并行构建未签名 IPA（与 ios.yml 相同的构建方式），安卓发布完成后再附到同一个 Release。
+  # 没有付费开发者账号，安装前需用户自行重签（如 AltStore、Sideloadly）。
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      TAG: ${{ github.ref_name }}
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
+      GUGA_ADAPTER_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+      GUGA_ADAPTER_KEY_ID: release-1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.41.8'
+          cache: true
+
+      - name: Build for iPhone and iPad
+        shell: bash
+        run: |
+          if [ -z "$GUGA_ADAPTER_PUBLIC_KEY" ]; then echo "::error::缺少 vars.GUGA_ADAPTER_PUBLIC_KEY"; exit 1; fi
+          flutter pub get --enforce-lockfile
+          pubspec=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' pubspec.yaml)
+          name=${pubspec%%+*}
+          build=${pubspec#*+}
+          if [ "${TAG#v}" != "$name" ]; then
+            echo "::error::标签 $TAG 与 pubspec.yaml 的版本 $name 不一致"; exit 1
+          fi
+          # GitHub 完整版：带 AI 直接识别，API Key 由用户自己填，包里不含密钥。
+          flutter build ios --release --no-codesign --no-pub --dart-define=GUGA_EDITION=full \
+            --dart-define="GUGA_ADAPTER_PUBLIC_KEY=$GUGA_ADAPTER_PUBLIC_KEY" \
+            --dart-define="GUGA_ADAPTER_KEY_ID=$GUGA_ADAPTER_KEY_ID" \
+            --build-name "$name" --build-number "$build"
+          echo "IPA_NAME=guga-$name-$build-ios-unsigned.ipa" >> "$GITHUB_ENV"
+
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          extension="$app/PlugIns/CourseScheduleWidget.appex"
+          test -f "$app/Info.plist"
+          test -f "$extension/Info.plist"
+          xcrun lipo "$app/Runner" -verify_arch arm64
+          xcrun lipo "$extension/CourseScheduleWidget" -verify_arch arm64
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            app_value=$(plutil -extract "$key" raw "$app/Info.plist")
+            extension_value=$(plutil -extract "$key" raw "$extension/Info.plist")
+            printf '%s: app=%s extension=%s\n' "$key" "$app_value" "$extension_value"
+            test "$app_value" = "$extension_value"
+          done
+          mkdir -p build/ios/ipa "$RUNNER_TEMP/Payload"
+          ditto "$app" "$RUNNER_TEMP/Payload/Runner.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/Payload" "build/ios/ipa/$IPA_NAME"
+          unzip -tq "build/ios/ipa/$IPA_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guga-ios-release
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-publish:
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: guga-ios-release
+          path: ipa
+
+      - name: Attach IPA to the release
+        shell: bash
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir sums
+          (cd ipa && sha256sum *.ipa) >> sums/SHA256SUMS.txt
+          cat sums/SHA256SUMS.txt
+          gh release upload "$TAG" ipa/*.ipa sums/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,3 +1,6 @@
+import 'app_info.dart';
+export 'app_info.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,11 +13,11 @@ import 'glass_dock.dart' show showDockToast;
 import 'haptic_curve.dart';
 import 'ios.dart';
 import 'startup_page.dart' show startupFullEdition;
-
-/// 软件名称和版本号，与 pubspec.yaml 的 version 保持一致。
-const appName = '咕嘎课程表';
-const appVersion = '1.0.0';
-const appBuild = 1;
+import 'edition.dart';
+import 'features/school_import/autofill.dart';
+import 'features/school_import/school_login_page.dart';
+import 'updates/adapter_page.dart';
+import 'updates/badge.dart';
 
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
@@ -62,6 +65,60 @@ class SettingsTab extends StatelessWidget {
   final double bottomInset;
 
   LocalTerm get term => store.book.active;
+
+  Widget aboutGroup(List<Widget> children) => fullEdition && !Platform.isIOS
+      ? UpdateSettingsGroup(children: children)
+      : IosGroup(header: '关于', children: children);
+
+  /// 学校：学号密码自动填入。开关直接在这里，开着时下面一行进去填学号密码。
+  Widget schoolGroup(BuildContext context, String? current) {
+    unawaited(schoolAutofill.load());
+    return ListenableBuilder(
+      listenable: schoolAutofill,
+      builder: (context, _) {
+        final login = schoolAutofill.login;
+        final on = schoolAutofill.loginFor(login?.school) != null;
+        Future<void> openLogin() => Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                SchoolLoginPage(store: store, school: login?.school ?? current),
+          ),
+        );
+        return IosGroup(
+          header: '学校',
+          children: [
+            IosRow(
+              icon: Icons.key_rounded,
+              tint: const Color(0xFF34C759),
+              title: '自动填入学号密码',
+              subtitle: login == null
+                  ? '选好自己的学校，只在它的登录页填入'
+                  : '只在${login.name}的登录页填入',
+              trailing: IosSwitch(
+                key: const ValueKey('guga-autofill-switch'),
+                value: on,
+                onChanged: (value) => guard(() async {
+                  // 还没填过这所学校的学号密码：先去填，保存即打开。
+                  if (value && login == null) return openLogin();
+                  await schoolAutofill.setEnabled(value);
+                }),
+              ),
+            ),
+            if (on)
+              IosRow(
+                icon: Icons.badge_rounded,
+                tint: const Color(0xFF8E8E93),
+                title: '学号密码',
+                value: login?.user,
+                chevron: true,
+                onTap: () => guard(openLogin),
+              ),
+          ],
+        );
+      },
+    );
+  }
 
   Future<void> edit(void Function(LocalTerm) change) =>
       guard(() => store.change((b) => change(b.active)));
@@ -394,59 +451,36 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
-          IosGroup(
-            header: '关于',
-            children: [
-              // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
-              ValueListenableBuilder(
-                valueListenable: newerVersion,
-                builder: (context, newer, _) => IosRow(
-                  key: const ValueKey('guga-about'),
-                  tile: const AppIconTile(),
-                  title: '关于$appName',
-                  value: newer == null ? 'V$appVersion' : null,
-                  trailing: newer == null
-                      ? null
-                      : const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: Color(0xFFFF3B30),
-                                shape: BoxShape.circle,
-                              ),
-                              child: SizedBox.square(dimension: 8),
-                            ),
-                            SizedBox(width: 6),
-                            Text(
-                              '有新版本',
-                              style: TextStyle(
-                                fontSize: 16,
-                                color: Color(0xFFFF3B30),
-                              ),
-                            ),
-                          ],
-                        ),
-                  chevron: true,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          AboutPage(licenses: () => guard(actions.licenses)),
-                    ),
+          schoolGroup(context, term.school),
+          aboutGroup([
+            // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
+            ValueListenableBuilder(
+              valueListenable: newerVersion,
+              builder: (context, newer, _) => IosRow(
+                key: const ValueKey('guga-about'),
+                tile: const AppIconTile(),
+                title: '关于$appName',
+                value: newer == null ? 'V$appVersion' : null,
+                trailing: newer == null ? null : const UpdateBadge('有新版本'),
+                chevron: true,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        AboutPage(licenses: () => guard(actions.licenses)),
                   ),
                 ),
               ),
-              if (term.school != null)
-                IosRow(
-                  icon: Icons.link_off_rounded,
-                  tint: const Color(0xFFFF453A),
-                  title: '断开学校连接',
-                  chevron: true,
-                  onTap: () => guard(actions.disconnect),
-                ),
-            ],
-          ),
+            ),
+            if (term.school != null)
+              IosRow(
+                icon: Icons.link_off_rounded,
+                tint: const Color(0xFFFF453A),
+                title: '断开学校连接',
+                chevron: true,
+                onTap: () => guard(actions.disconnect),
+              ),
+          ]),
           // 在设置页按住右下圆钮 1.3 秒解锁。
           if (store.book.developer)
             IosGroup(

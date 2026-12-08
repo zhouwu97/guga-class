@@ -12,6 +12,9 @@ jobs:
   flutter:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # pubspec.lock 是在国内镜像下生成的，用同一个源，--enforce-lockfile 才对得上。
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,3 +35,13 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
+      - name: Adapter release tools
+        run: |
+          python -m pip install cryptography==48.0.1
+          python tool/test_adapter_bundle.py
+          python tool/test_update_config.py
+          npm ci --prefix tool --ignore-scripts
+          node tool/audit_adapters.cjs > build/adapter-audit.tsv
+          node --test tool/test_sylu_adapter.cjs
+      - name: Full-edition tests
+        run: flutter test --dart-define=GUGA_EDITION=full

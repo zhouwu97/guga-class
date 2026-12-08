@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -66,6 +67,29 @@ android {
 
 flutter {
     source = "../.."
+}
+
+// 即使绕过双版脚本直接运行 flutter build，完整版 release 也不能缺公钥。
+val validateAdapterReleaseKey = tasks.register("validateAdapterReleaseKey") {
+    doLast {
+        val defines = (project.findProperty("dart-defines") as? String).orEmpty()
+            .split(',').filter { it.isNotEmpty() }.associate { item ->
+                val decoded = String(Base64.getDecoder().decode(item), Charsets.UTF_8)
+                val parts = decoded.split('=', limit = 2)
+                if (parts.size != 2) throw GradleException("dart-defines 格式无效")
+                parts[0] to parts[1]
+            }
+        if (defines["GUGA_EDITION"] == "full") {
+            val key = try { Base64.getDecoder().decode(defines["GUGA_ADAPTER_PUBLIC_KEY"].orEmpty()) }
+                catch (_: IllegalArgumentException) { byteArrayOf() }
+            if (key.size != 32 || defines.getOrDefault("GUGA_ADAPTER_KEY_ID", "release-1").isBlank()) {
+                throw GradleException("完整版 release 必须配置有效的 Ed25519 公钥和 keyId，请使用 --update-config 构建。")
+            }
+        }
+    }
+}
+tasks.configureEach {
+    if (name == "compileFlutterBuildRelease") dependsOn(validateAdapterReleaseKey)
 }
 
 dependencies {
