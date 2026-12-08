@@ -204,7 +204,7 @@ python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
 ### 自动发布
 
-推送 `v1.2.3` 这样的版本标签，[Release Android](.github/workflows/release.yml) 会跑测试、打正式签名的完整版 APK（arm64 和通用包），并创建 GitHub Release。App 里的「检查更新」读的就是这里。
+推送 `v1.2.3` 这样的版本标签，[Release](.github/workflows/release.yml) 会跑测试、打正式签名的完整版 APK（arm64 和通用包），并创建 GitHub Release；同时在 macOS 上打未签名的 iOS IPA，安卓发布完成后附到同一个 Release（安装前需自行重签）。App 里的「检查更新」读的就是这里。
 
 ```sh
 # 1. 同时改 pubspec.yaml 的 version 和 lib/app_info.dart 的 appVersion / appBuild，提交并推送

@@ -1,6 +1,6 @@
-name: Release Android
+name: Release
 
-# 推送 v1.2.3 这样的版本标签即自动测试、打正式签名的完整版 APK 并发布 GitHub Release。
+# 推送 v1.2.3 这样的版本标签即自动测试、打正式签名的完整版 APK 和未签名 IPA，并发布 GitHub Release。
 # App 内「检查更新」只认这种标签的正式 Release；带 -beta 等后缀的标签发成预发布，不会推送给用户。
 #
 # 需要在仓库 Settings → Secrets and variables → Actions 里配置：
@@ -155,3 +155,92 @@ jobs:
       - name: Remove signing material
         if: always()
         run: rm -f android/key.properties "$RUNNER_TEMP/guga-release.jks"
+
+  # iOS 与安卓并行构建未签名 IPA（与 ios.yml 相同的构建方式），安卓发布完成后再附到同一个 Release。
+  # 没有付费开发者账号，安装前需用户自行重签（如 AltStore、Sideloadly）。
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      TAG: ${{ github.ref_name }}
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
+      GUGA_ADAPTER_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+      GUGA_ADAPTER_KEY_ID: release-1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.41.8'
+          cache: true
+
+      - name: Build for iPhone and iPad
+        shell: bash
+        run: |
+          if [ -z "$GUGA_ADAPTER_PUBLIC_KEY" ]; then echo "::error::缺少 vars.GUGA_ADAPTER_PUBLIC_KEY"; exit 1; fi
+          flutter pub get --enforce-lockfile
+          pubspec=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' pubspec.yaml)
+          name=${pubspec%%+*}
+          build=${pubspec#*+}
+          if [ "${TAG#v}" != "$name" ]; then
+            echo "::error::标签 $TAG 与 pubspec.yaml 的版本 $name 不一致"; exit 1
+          fi
+          # GitHub 完整版：带 AI 直接识别，API Key 由用户自己填，包里不含密钥。
+          flutter build ios --release --no-codesign --no-pub --dart-define=GUGA_EDITION=full \
+            --dart-define="GUGA_ADAPTER_PUBLIC_KEY=$GUGA_ADAPTER_PUBLIC_KEY" \
+            --dart-define="GUGA_ADAPTER_KEY_ID=$GUGA_ADAPTER_KEY_ID" \
+            --build-name "$name" --build-number "$build"
+          echo "IPA_NAME=guga-$name-$build-ios-unsigned.ipa" >> "$GITHUB_ENV"
+
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          extension="$app/PlugIns/CourseScheduleWidget.appex"
+          test -f "$app/Info.plist"
+          test -f "$extension/Info.plist"
+          xcrun lipo "$app/Runner" -verify_arch arm64
+          xcrun lipo "$extension/CourseScheduleWidget" -verify_arch arm64
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            app_value=$(plutil -extract "$key" raw "$app/Info.plist")
+            extension_value=$(plutil -extract "$key" raw "$extension/Info.plist")
+            printf '%s: app=%s extension=%s\n' "$key" "$app_value" "$extension_value"
+            test "$app_value" = "$extension_value"
+          done
+          mkdir -p build/ios/ipa "$RUNNER_TEMP/Payload"
+          ditto "$app" "$RUNNER_TEMP/Payload/Runner.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/Payload" "build/ios/ipa/$IPA_NAME"
+          unzip -tq "build/ios/ipa/$IPA_NAME"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guga-ios-release
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+  ios-publish:
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: guga-ios-release
+          path: ipa
+
+      - name: Attach IPA to the release
+        shell: bash
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir sums
+          (cd ipa && sha256sum *.ipa) >> sums/SHA256SUMS.txt
+          cat sums/SHA256SUMS.txt
+          gh release upload "$TAG" ipa/*.ipa sums/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
