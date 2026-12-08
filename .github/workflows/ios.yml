@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   unsigned-ipa:
-    runs-on: macos-15
+    # Apple 芯片的 macos-15 常因容量不足排不上队，用 Intel 机器打包，产物同样是 arm64 的 iPhone 安装包。
+    runs-on: macos-15-intel
     timeout-minutes: 35
     env:
       PUB_HOSTED_URL: https://pub.flutter-io.cn
