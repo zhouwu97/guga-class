@@ -463,6 +463,24 @@ class SettingsTab extends StatelessWidget {
                     },
                   ),
                 ),
+                if (Platform.isAndroid)
+                  ValueListenableBuilder(
+                    valueListenable: androidChargeRhythm,
+                    builder: (context, rhythm, _) => IosRow(
+                      icon: Icons.graphic_eq_rounded,
+                      tint: const Color(0xFFFF9F0A),
+                      title: '安卓蓄力方式',
+                      subtitle: '节奏：越来越密的轻点；连续：一条渐强的震动',
+                      value: rhythm ? '节奏' : '连续',
+                      onTap: () {
+                        androidChargeRhythm.value = !rhythm;
+                        showDockToast(
+                          context,
+                          '蓄力震动改成「${rhythm ? '连续' : '节奏'}」，长按右下圆钮试试',
+                        );
+                      },
+                    ),
+                  ),
                 IosRow(
                   key: const ValueKey('guga-developer-off'),
                   icon: Icons.code_off_rounded,

@@ -91,7 +91,7 @@ with ZipFile(apk) as z:
         raise SystemExit("Full build lacks the AI endpoint (built without --dart-define=GUGA_EDITION=full?)")
     if not full and endpoint:
         raise SystemExit(f"App-store build contains the built-in AI: {endpoint}")
-    update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases/latest",
+    update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases?per_page=",
                       b"github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/")
     binaries = [z.read(n) for n in names if n.endswith("/libapp.so")]
     if full and (not binaries or any(expected_key not in content for content in binaries)):

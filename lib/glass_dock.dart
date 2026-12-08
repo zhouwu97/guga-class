@@ -872,7 +872,10 @@ class _ActionButtonState extends State<_ActionButton>
         done =
             await schedulePlatform.invokeMethod<bool>('chargeHaptic', {
               'phase': phase,
-              if (phase == 'start') 'tune': chargeTune.value.toMap(),
+              if (phase == 'start')
+                'tune': chargeTune.value.toMap(
+                  rhythm: androidChargeRhythm.value,
+                ),
             }) ??
             false;
       } catch (_) {}
