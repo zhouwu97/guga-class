@@ -108,7 +108,11 @@ jobs:
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
           for apk in build/editions/*-full-*.apk; do
             certs=$("$apksigner" verify --print-certs "$apk")
-            echo "$apk"; echo "$certs" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+            # 不同版本的 apksigner 签名者前缀不同（Signer #1 / Signer (minSdkVersion=…)），只按 certificate 行判断。
+            echo "$apk"; echo "$certs" | grep -E 'certificate (DN|SHA-256 digest):' || true
+            if ! echo "$certs" | grep -q 'certificate DN:'; then
+              echo "::error::$apk 读不到签名证书"; exit 1
+            fi
             if echo "$certs" | grep -q 'CN=Android Debug'; then
               echo "::error::$apk 用的是调试签名"; exit 1
             fi
