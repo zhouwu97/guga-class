@@ -158,7 +158,7 @@ class _DirectoryState extends State<SchoolDirectory> {
     try {
       final profile = await _profile(widget.store.book.active, row['id']);
       if (!mounted || revision != widget.store.revision) return;
-      final capture = await Navigator.push<(ImportDraft, int)>(
+      final saved = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (_) => CapturePage(
@@ -168,15 +168,6 @@ class _DirectoryState extends State<SchoolDirectory> {
             revision,
             snapshot: selectedSnapshot,
           ),
-        ),
-      );
-      if (!mounted || capture == null || widget.store.revision != capture.$2) {
-        return;
-      }
-      final saved = await Navigator.push<bool>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ImportPreview(capture.$1, widget.store, capture.$2),
         ),
       );
       if (mounted && saved == true) widget.onImported?.call();
@@ -1151,9 +1142,17 @@ class _CaptureState extends State<CapturePage> {
             entry['title'],
             school: entry['id'],
           );
-          if (mounted && current(gen)) {
-            Navigator.pop(context, (draft, revision));
-          }
+          if (!mounted || !current(gen)) return;
+          // 预览盖在浏览器页上面：返回就回到教务页面（登录状态还在），可以重新选学期再采集；
+          // 确认导入后浏览器页一起关掉。
+          setState(() => working = false);
+          final saved = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ImportPreview(draft, widget.store, revision),
+            ),
+          );
+          if (saved == true && mounted) Navigator.pop(context, true);
           return;
         }
         final toast = state['toast'];
