@@ -71,21 +71,20 @@ class SettingsTab extends StatelessWidget {
       : IosGroup(header: '关于', children: children);
 
   /// 学校：学号密码自动填入。开关直接在这里，开着时下面一行进去填学号密码。
-  Widget schoolGroup(BuildContext context, String school) {
+  Widget schoolGroup(BuildContext context, String? current) {
     unawaited(schoolAutofill.load());
-    Future<void> openLogin() => Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => SchoolLoginPage(store: store, school: school),
-      ),
-    );
     return ListenableBuilder(
       listenable: schoolAutofill,
       builder: (context, _) {
-        final login = schoolAutofill.login?.school == school
-            ? schoolAutofill.login
-            : null;
-        final on = schoolAutofill.loginFor(school) != null;
+        final login = schoolAutofill.login;
+        final on = schoolAutofill.loginFor(login?.school) != null;
+        Future<void> openLogin() => Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                SchoolLoginPage(store: store, school: login?.school ?? current),
+          ),
+        );
         return IosGroup(
           header: '学校',
           children: [
@@ -94,7 +93,7 @@ class SettingsTab extends StatelessWidget {
               tint: const Color(0xFF34C759),
               title: '自动填入学号密码',
               subtitle: login == null
-                  ? '只在当前课表的学校登录页填入'
+                  ? '选好自己的学校，只在它的登录页填入'
                   : '只在${login.name}的登录页填入',
               trailing: IosSwitch(
                 key: const ValueKey('guga-autofill-switch'),
@@ -452,7 +451,7 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
-          if (term.school case final school?) schoolGroup(context, school),
+          schoolGroup(context, term.school),
           aboutGroup([
             // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
             ValueListenableBuilder(

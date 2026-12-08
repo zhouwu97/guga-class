@@ -20,13 +20,27 @@ Future<String> schoolName(WorkspaceStore store, String id) async {
   return id;
 }
 
-/// 设置 → 学号密码：学校固定为当前课表连接的学校，保存时绑定它。
+/// 可选的学校：自定义学校在前，然后是目录里有脚本的学校。
+Future<List<Json>> schoolChoices(WorkspaceStore store) async {
+  final rows = <Json>[...store.book.customSchools];
+  try {
+    await adapterRepository.initialize();
+    rows.addAll(
+      adapterRepository.current.catalog
+          .where((r) => r['status'] != 'unsupported')
+          .cast<Json>(),
+    );
+  } catch (_) {}
+  return rows;
+}
+
+/// 设置 → 学号密码：选自己的学校，保存时绑定它；只在这所学校的登录页填。
 class SchoolLoginPage extends StatefulWidget {
-  const SchoolLoginPage({super.key, required this.store, required this.school});
+  const SchoolLoginPage({super.key, required this.store, this.school});
   final WorkspaceStore store;
 
-  /// 当前课表连接的学校 id。
-  final String school;
+  /// 默认选中的学校 id：已保存的学校，没有就是当前课表连接的学校。
+  final String? school;
 
   @override
   State<SchoolLoginPage> createState() => _SchoolLoginPageState();
@@ -34,6 +48,7 @@ class SchoolLoginPage extends StatefulWidget {
 
 class _SchoolLoginPageState extends State<SchoolLoginPage> {
   final user = TextEditingController(), password = TextEditingController();
+  late String? school = widget.school;
   String? name;
   bool hidden = true;
 
@@ -42,18 +57,43 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
     super.initState();
     () async {
       await schoolAutofill.load();
-      final n = await schoolName(widget.store, widget.school);
-      if (!mounted) return;
       final saved = schoolAutofill.login;
+      school ??= saved?.school;
+      final id = school;
+      final n = id == null ? null : await schoolName(widget.store, id);
+      if (!mounted) return;
       setState(() {
         name = n;
-        // 换了学校就不带出旧学校的学号密码。
-        if (saved != null && saved.school == widget.school) {
+        if (saved != null && saved.school == id) {
           user.text = saved.user;
           password.text = saved.password;
         }
       });
     }();
+  }
+
+  Future<void> pickSchool() async {
+    FocusScope.of(context).unfocus();
+    final rows = await schoolChoices(widget.store);
+    if (!mounted) return;
+    final picked = await showModalBottomSheet<Json>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: IosColors.of(context).page,
+      builder: (_) => _SchoolSheet(rows: rows, selected: school),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      // 换了学校就不带出旧学校的学号密码。
+      if (picked['id'] != school) {
+        user.clear();
+        password.clear();
+      }
+      school = picked['id'] as String;
+      name = picked['school'] as String? ?? school;
+    });
   }
 
   @override
@@ -65,10 +105,12 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
 
   Future<void> save() async {
     final u = user.text.trim(), p = password.text;
+    final id = school;
+    if (id == null) return showDockToast(context, '请先选择学校');
     if (u.isEmpty || p.isEmpty) return showDockToast(context, '请填入学号和密码');
     await schoolAutofill.save((
-      school: widget.school,
-      name: name ?? widget.school,
+      school: id,
+      name: name ?? id,
       user: u,
       password: p,
     ));
@@ -128,7 +170,7 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final saved = schoolAutofill.login?.school == widget.school;
+    final saved = school != null && schoolAutofill.login?.school == school;
     return Scaffold(
       backgroundColor: ios.page,
       appBar: AppBar(
@@ -143,8 +185,15 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
         children: [
           IosGroup(
             header: '只用于这所学校',
-            footer: '跟着当前课表连接的学校走。在导入页选了别的学校，不会填。',
-            children: [IosRow(title: '学校', value: name ?? '…')],
+            footer: '只在这所学校的教务登录页填入。在导入页选了别的学校，不会填。',
+            children: [
+              IosRow(
+                title: '学校',
+                value: name ?? (school == null ? '请选择' : '…'),
+                chevron: true,
+                onTap: pickSchool,
+              ),
+            ],
           ),
           IosGroup(
             header: '账号',
@@ -167,6 +216,123 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _SchoolSheet extends StatefulWidget {
+  const _SchoolSheet({required this.rows, required this.selected});
+  final List<Json> rows;
+  final String? selected;
+
+  @override
+  State<_SchoolSheet> createState() => _SchoolSheetState();
+}
+
+class _SchoolSheetState extends State<_SchoolSheet> {
+  String query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final q = query.trim().toLowerCase();
+    final shown = [
+      for (final r in widget.rows)
+        if (q.isEmpty ||
+            '${r['school']} ${r['title']} ${r['aliases'] ?? ''}'
+                .toLowerCase()
+                .contains(q))
+          r,
+    ];
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.75,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '选择学校',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: TextField(
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (v) => setState(() => query = v),
+                decoration: InputDecoration(
+                  hintText: '搜索学校名称或简称',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  isDense: true,
+                  filled: true,
+                  fillColor: ios.cell,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: shown.isEmpty
+                  ? Center(
+                      child: Text(
+                        '没有匹配的学校',
+                        style: TextStyle(color: ios.secondary),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      itemCount: shown.length,
+                      itemBuilder: (_, i) {
+                        final r = shown[i];
+                        final on = r['id'] == widget.selected;
+                        return Material(
+                          color: ios.cell,
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(i == 0 ? 14 : 0),
+                            bottom: Radius.circular(
+                              i == shown.length - 1 ? 14 : 0,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            dense: true,
+                            title: Text(
+                              '${r['school'] ?? r['id']}',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: on
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                            subtitle: r['title'] == r['school']
+                                ? null
+                                : Text('${r['title']}'),
+                            trailing: on
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  )
+                                : null,
+                            onTap: () => Navigator.pop(context, r),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

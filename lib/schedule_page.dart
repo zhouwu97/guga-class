@@ -15,7 +15,6 @@ import 'package:timetable/timetable.dart';
 import 'ai_import.dart';
 import 'appearance_page.dart';
 import 'course_sheet.dart';
-import 'features/school_import/autofill.dart';
 import 'features/school_import/preview.dart';
 import 'features/school_import/school_import.dart';
 import 'features/workspaces/archives.dart';
@@ -491,9 +490,7 @@ class _SchedulePageState extends State<SchedulePage>
 
   Future<void> disconnect() async {
     final stamp = revision;
-    final school = term.school;
     await forgetSchool(term);
-    if (school != null) await schoolAutofill.clear(school: school);
     await edit((t) => t.school = null, expected: stamp);
     if (mounted) message('本课表的学校会话已清除');
   }

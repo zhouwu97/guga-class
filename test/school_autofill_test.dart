@@ -78,6 +78,17 @@ void main() {
     );
     expect(script, contains('password = ${jsonEncode(sylu.password)}'));
     expect(script, isNot(contains(sylu.password)));
-    expect(script, contains(r'/^(text|tel|number|email)?$/i'));
+    expect(script, contains(r'/^(text|tel|number|email|password)?$/i'));
+    // 沈理等教务页带老脚本库，会改写数组展开、find、includes 和部分元素方法，脚本只用下标循环。
+    for (final fragile in [
+      '...',
+      '.find(',
+      '.includes(',
+      'getClientRects',
+      'compareDocumentPosition',
+      '=>',
+    ]) {
+      expect(script, isNot(contains(fragile)), reason: '不要用 $fragile');
+    }
   });
 }

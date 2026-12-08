@@ -907,23 +907,34 @@ class _CaptureState extends State<CapturePage> {
         !current(gen)) {
       return;
     }
-    try {
-      final result = await channel!.invokeMethod<String>(
-        'evaluate',
-        autofillScript(origin, login),
-      );
-      if (result == 'filled' && mounted && current(gen)) {
-        ScaffoldMessenger.of(context)
-          ..removeCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('已填入学号密码，输入验证码后登录'),
-              duration: Duration(seconds: 3),
-            ),
-          );
+    // 有的登录页加载完还要再跑一会儿脚本才放出输入框，没找到就隔一会儿再试。
+    for (final wait in const [0, 600, 1500]) {
+      if (wait > 0) await Future<void>.delayed(Duration(milliseconds: wait));
+      if (!mounted || !current(gen) || pageOrigin != origin) return;
+      String? result;
+      try {
+        result = await channel!.invokeMethod<String>(
+          'evaluate',
+          autofillScript(origin, login),
+        );
+      } catch (_) {
+        // 页面已经跳走或不让执行脚本，就让用户自己输。
+        return;
       }
-    } catch (_) {
-      // 页面已经跳走或不让执行脚本，就让用户自己输。
+      if (result == 'skip') return;
+      if (result == 'filled') {
+        if (mounted && current(gen)) {
+          ScaffoldMessenger.of(context)
+            ..removeCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('已填入学号密码，点登录即可'),
+                duration: Duration(seconds: 3),
+              ),
+            );
+        }
+        return;
+      }
     }
   }
 
