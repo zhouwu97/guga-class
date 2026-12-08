@@ -12,6 +12,9 @@ jobs:
   flutter:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # pubspec.lock 是在国内镜像下生成的，用同一个源，--enforce-lockfile 才对得上。
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
     steps:
       - uses: actions/checkout@v4
         with:

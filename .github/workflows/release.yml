@@ -28,6 +28,8 @@ jobs:
       contents: write
     env:
       TAG: ${{ github.ref_name }}
+      # pubspec.lock 是在国内镜像下生成的，用同一个源，--enforce-lockfile 才对得上。
+      PUB_HOSTED_URL: https://pub.flutter-io.cn
     steps:
       - uses: actions/checkout@v4
         with:
