@@ -159,7 +159,8 @@ jobs:
   # iOS 与安卓并行构建未签名 IPA（与 ios.yml 相同的构建方式），安卓发布完成后再附到同一个 Release。
   # 没有付费开发者账号，安装前需用户自行重签（如 AltStore、Sideloadly）。
   ios:
-    runs-on: macos-15
+    # Apple 芯片的 macos-15 常因容量不足排不上队，用 Intel 机器打包，产物同样是 arm64 的 iPhone 安装包。
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       TAG: ${{ github.ref_name }}
