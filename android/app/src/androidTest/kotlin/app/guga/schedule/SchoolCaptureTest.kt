@@ -102,11 +102,28 @@ class SchoolCaptureTest {
         }
     }
 
+    /** 沈理选学期是一张从本学期往前数的列表；按今天的日期算出选到 [year] 年 [term] 学期要点哪几下。 */
+    private fun syluTermAnswers(year: Int, term: String): MutableList<String> {
+        val now = java.util.Calendar.getInstance()
+        val month = now.get(java.util.Calendar.MONTH) + 1
+        var y = now.get(java.util.Calendar.YEAR) - if (month <= 7) 1 else 0
+        var t = if (month in 2..7) "12" else "3"
+        val list = (0 until 13).map {
+            val item = y to t
+            if (t == "12") t = "3" else { t = "12"; y-- }
+            item
+        }
+        val i = list.indexOf(year to term)
+        check(i >= 0) { "$year-$term 已不在可选范围内" }
+        // 前 5 个直接在第一张列表里；更早的在「更早的学期」里，排在 3 个小学期后面。
+        return if (i < 5) mutableListOf("$i") else mutableListOf("5", "${i - 5 + 3}")
+    }
+
     private fun syluFixture(
         response: String = "",
         problem: Boolean = false,
         path: String = "/xtgl/index_initMenu.html",
-        termIndex: Int = 1,
+        answers: MutableList<String> = syluTermAnswers(2025, "12"),
         page: String = "",
         afterStart: ((WebView) -> Unit)? = null,
     ): JSONObject = runFixture(
@@ -117,7 +134,7 @@ class SchoolCaptureTest {
         problem = problem,
         pageOrigin = "https://jxw.sylu.edu.cn",
         pagePath = path,
-        answers = mutableListOf("\"2025\"", termIndex.toString()),
+        answers = answers,
         captureOptions = JSONObject(
             """{"periods":[["08:00","08:45"],["08:55","09:40"],["10:00","10:45"],["10:55","11:40"],
                 ["13:00","13:45"],["13:55","14:40"],["14:50","15:35"],["15:45","16:30"],
@@ -169,7 +186,7 @@ class SchoolCaptureTest {
     @Test fun syluDistinguishesEmptyScheduleFromExpiredAndMalformedResponses() {
         val empty = syluFixture("""if (url.includes('Zccx')) return '<!doctype html>';
             if (options.body.get('xqm') !== '16') throw Error('short term was not selected');
-            return {kbList:[]};""", termIndex=2)
+            return {kbList:[]};""", answers=mutableListOf("5", "0"))
         assertEquals(0, empty.getJSONArray("rows").length())
         assertTrue(empty.getJSONObject("config").getBoolean("confirmSemesterStart"))
         assertTrue(empty.getString("term").contains("短学期"))

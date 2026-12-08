@@ -41,8 +41,6 @@ void main() {
       expect(beats.last.$2, lessThan(tune.hit.$1), reason: '轻点要给重击留落差');
 
       final map = tune.toMap();
-      expect(map['style'], 'rhythm');
-      expect(tune.toMap(rhythm: false)['style'], 'smooth');
       expect((map['beats']! as List).length, beats.length * 3);
       expect((map['ramp']! as List).length, tune.ramp.length * 3);
       expect(map['end'], (chargeMs + chargeGuardMs).toDouble());

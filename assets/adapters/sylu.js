@@ -10,23 +10,37 @@ if (location.origin !== portal || location.pathname === loginPath ||
 
 const yearValue = value => /^(?:20\d{2}|2100)$/.test(value);
 const labels = {'3': '第一学期', '12': '第二学期', '16': '第三学期（短学期）'};
+const names = {'3': '上学期', '12': '下学期', '16': '小学期'};
+const label = ([y, t]) => `${y}–${Number(y) + 1} ${names[t]}`;
+const order = ([y, t]) => Number(y) * 2 + (t === '3' ? 0 : 1);
 const now = new Date();
-// 与客户端 CourseTermCatalog 使用相同月份边界。
-const inferredYear = now.getFullYear() - (now.getMonth() + 1 <= 7 ? 1 : 0);
-const inferredTerm = now.getMonth() + 1 >= 2 && now.getMonth() + 1 <= 7 ? '12' : '3';
+// 与客户端 CourseTermCatalog 使用相同月份边界：8 月到次年 1 月是上学期，2 到 7 月是下学期。
+let anchor = [String(now.getFullYear() - (now.getMonth() + 1 <= 7 ? 1 : 0)),
+  now.getMonth() + 1 >= 2 && now.getMonth() + 1 <= 7 ? '12' : '3'];
 const pageYear = document.querySelector('#xnm,[name=xnm]')?.value;
 const pageTerm = document.querySelector('#xqm,[name=xqm]')?.value;
-window.validateSyluAcademicYear = value => yearValue(value) ? null : '请输入四位学年起始年份';
-const year = await bridge.showPrompt(
-  '选择学年', '输入学年的起始年份，例如 2026–2027 学年输入 2026',
-  yearValue(pageYear) ? pageYear : String(inferredYear), 'validateSyluAcademicYear');
-if (year == null) throw Error('已取消采集');
-const codes = Object.keys(labels);
-const index = await bridge.showSingleSelection(
-  '选择学期', JSON.stringify(Object.values(labels)),
-  codes.indexOf(codes.includes(pageTerm) ? pageTerm : inferredTerm));
-if (index == null) throw Error('已取消采集');
-const term = codes[index];
+const pageChoice = yearValue(pageYear) && (pageTerm === '3' || pageTerm === '12') ? [pageYear, pageTerm] : null;
+// 教务已经切到比日期推算更新的学期，就从它开始列。
+if (pageChoice && order(pageChoice) > order(anchor)) anchor = pageChoice;
+// 从本学期往前数的上下学期，不用再手输学年。
+const regular = [];
+for (let [y, t] = [Number(anchor[0]), anchor[1]]; regular.length < 13;) {
+  regular.push([String(y), t]);
+  if (t === '12') t = '3'; else { t = '12'; y--; }
+}
+const recent = regular.slice(0, 5);
+const earlier = [0, 1, 2].map(k => [String(Number(anchor[0]) - k), '16']).concat(regular.slice(5));
+async function choose(title, items, selected) {
+  const index = await bridge.showSingleSelection(title, JSON.stringify(items), selected);
+  if (index == null || !(index >= 0 && index < items.length)) throw Error('已取消采集');
+  return index;
+}
+const same = ([y, t]) => pageChoice && y === pageChoice[0] && t === pageChoice[1];
+const first = await choose('导入哪个学期',
+  [...recent.map((s, i) => label(s) + (i === 0 ? '（本学期）' : '')), '更早的学期 / 小学期…'],
+  Math.max(0, recent.findIndex(same)));
+const [year, term] = first < recent.length ? recent[first]
+  : earlier[await choose('更早的学期', earlier.map(label), 0)];
 
 async function request(path, fields, signal) {
   const response = await fetch(portal + path, {

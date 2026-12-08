@@ -20,6 +20,7 @@ import '../../glass_dock.dart';
 import '../../ios.dart';
 import '../../updates/adapters.dart';
 import '../workspaces/workspace.dart';
+import 'autofill.dart';
 import 'import_draft.dart';
 import 'preview.dart';
 
@@ -892,6 +893,40 @@ class _CaptureState extends State<CapturePage> {
     }
   }
 
+  /// 打开的是自己学校的登录页、设置里开了自动填入，就把学号密码填上；
+  /// 别的学校、别的网址一律不填。验证码和「登录」留给用户。
+  Future<void> autofill(String? origin) async {
+    await schoolAutofill.load();
+    final login = schoolAutofill.loginFor(widget.entry['id'] as String?);
+    final gen = generation;
+    if (login == null ||
+        origin == null ||
+        !(widget.entry['captureOrigins'] as List? ?? const []).contains(
+          origin,
+        ) ||
+        !current(gen)) {
+      return;
+    }
+    try {
+      final result = await channel!.invokeMethod<String>(
+        'evaluate',
+        autofillScript(origin, login),
+      );
+      if (result == 'filled' && mounted && current(gen)) {
+        ScaffoldMessenger.of(context)
+          ..removeCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('已填入学号密码，输入验证码后登录'),
+              duration: Duration(seconds: 3),
+            ),
+          );
+      }
+    } catch (_) {
+      // 页面已经跳走或不让执行脚本，就让用户自己输。
+    }
+  }
+
   void bind(int id) {
     channel = MethodChannel('guga/school/$id')
       ..setMethodCallHandler((call) async {
@@ -915,6 +950,7 @@ class _CaptureState extends State<CapturePage> {
           if (call.method == 'page') {
             pageOrigin = call.arguments as String?;
             stopClock();
+            unawaited(autofill(pageOrigin));
           }
           if (call.method == 'error') {
             generation++;

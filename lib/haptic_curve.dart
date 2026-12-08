@@ -71,8 +71,8 @@ class ChargeTune {
   }
 
   /// 发给原生的格式：全是数字列表，两端解析都简单。
-  /// [rhythm] 只有 Android 看：true 播 [beats] 轻点串，false 播连续曲线。
-  Map<String, Object> toMap({bool rhythm = true}) => {
+  /// iOS 用 ramp 播连续曲线，Android 用 beats 播节奏轻点。
+  Map<String, Object> toMap() => {
     'press': [press.$1, press.$2],
     'ramp': [
       for (final (ms, i, s) in ramp) ...[ms.toDouble(), i, s],
@@ -80,7 +80,6 @@ class ChargeTune {
     'beats': [
       for (final (ms, scale, s) in beats) ...[ms.toDouble(), scale, s],
     ],
-    'style': rhythm ? 'rhythm' : 'smooth',
     'hit': [hit.$1, hit.$2],
     'after': [afterMs.toDouble(), after.$1, after.$2],
     'end': (chargeMs + chargeGuardMs).toDouble(),
@@ -124,6 +123,3 @@ const chargeTuneSoft = ChargeTune(
 
 /// 当前用哪组：开发者分组里切换，只在内存里，重启回到 A。调完手感后连同开关一起删掉。
 final chargeTune = ValueNotifier<ChargeTune>(chargeTuneStrong);
-
-/// Android 蓄力用节奏轻点（默认）还是连续曲线：开发者分组里切换对照，只在内存里。
-final androidChargeRhythm = ValueNotifier<bool>(true);

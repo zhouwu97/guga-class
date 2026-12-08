@@ -1,5 +1,6 @@
 import 'app_info.dart';
 export 'app_info.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,8 @@ import 'haptic_curve.dart';
 import 'ios.dart';
 import 'startup_page.dart' show startupFullEdition;
 import 'edition.dart';
+import 'features/school_import/autofill.dart';
+import 'features/school_import/school_login_page.dart';
 import 'updates/adapter_page.dart';
 import 'updates/badge.dart';
 
@@ -66,6 +69,57 @@ class SettingsTab extends StatelessWidget {
   Widget aboutGroup(List<Widget> children) => fullEdition && !Platform.isIOS
       ? UpdateSettingsGroup(children: children)
       : IosGroup(header: '关于', children: children);
+
+  /// 学校：学号密码自动填入。开关直接在这里，开着时下面一行进去填学号密码。
+  Widget schoolGroup(BuildContext context, String school) {
+    unawaited(schoolAutofill.load());
+    Future<void> openLogin() => Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SchoolLoginPage(store: store, school: school),
+      ),
+    );
+    return ListenableBuilder(
+      listenable: schoolAutofill,
+      builder: (context, _) {
+        final login = schoolAutofill.login?.school == school
+            ? schoolAutofill.login
+            : null;
+        final on = schoolAutofill.loginFor(school) != null;
+        return IosGroup(
+          header: '学校',
+          children: [
+            IosRow(
+              icon: Icons.key_rounded,
+              tint: const Color(0xFF34C759),
+              title: '自动填入学号密码',
+              subtitle: login == null
+                  ? '只在当前课表的学校登录页填入'
+                  : '只在${login.name}的登录页填入',
+              trailing: IosSwitch(
+                key: const ValueKey('guga-autofill-switch'),
+                value: on,
+                onChanged: (value) => guard(() async {
+                  // 还没填过这所学校的学号密码：先去填，保存即打开。
+                  if (value && login == null) return openLogin();
+                  await schoolAutofill.setEnabled(value);
+                }),
+              ),
+            ),
+            if (on)
+              IosRow(
+                icon: Icons.badge_rounded,
+                tint: const Color(0xFF8E8E93),
+                title: '学号密码',
+                value: login?.user,
+                chevron: true,
+                onTap: () => guard(openLogin),
+              ),
+          ],
+        );
+      },
+    );
+  }
 
   Future<void> edit(void Function(LocalTerm) change) =>
       guard(() => store.change((b) => change(b.active)));
@@ -398,6 +452,7 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
+          if (term.school case final school?) schoolGroup(context, school),
           aboutGroup([
             // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
             ValueListenableBuilder(
@@ -463,24 +518,6 @@ class SettingsTab extends StatelessWidget {
                     },
                   ),
                 ),
-                if (Platform.isAndroid)
-                  ValueListenableBuilder(
-                    valueListenable: androidChargeRhythm,
-                    builder: (context, rhythm, _) => IosRow(
-                      icon: Icons.graphic_eq_rounded,
-                      tint: const Color(0xFFFF9F0A),
-                      title: '安卓蓄力方式',
-                      subtitle: '节奏：越来越密的轻点；连续：一条渐强的震动',
-                      value: rhythm ? '节奏' : '连续',
-                      onTap: () {
-                        androidChargeRhythm.value = !rhythm;
-                        showDockToast(
-                          context,
-                          '蓄力震动改成「${rhythm ? '连续' : '节奏'}」，长按右下圆钮试试',
-                        );
-                      },
-                    ),
-                  ),
                 IosRow(
                   key: const ValueKey('guga-developer-off'),
                   icon: Icons.code_off_rounded,
