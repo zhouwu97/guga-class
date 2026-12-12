@@ -1,0 +1,38 @@
+name: Gitee mirror
+
+# main 分支推送后同步到 Gitee，国内 App 读取的公告（runtime/notice.json）就在这里。
+# 需要 secrets.GITEE_TOKEN；仓库路径默认 chunhezi/guga-class，可用 vars.GITEE_REPO 覆盖。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Push main to Gitee
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || 'chunhezi/guga-class' }}
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::warning::未配置 secrets.GITEE_TOKEN，跳过 Gitee 同步"; exit 0
+          fi
+          owner=${GITEE_REPO%%/*}
+          # 只做快进推送：Gitee 上有 GitHub 没有的提交时失败，交给维护者处理，不强推覆盖。
+          git push "https://$owner:$GITEE_TOKEN@gitee.com/$GITEE_REPO.git" "HEAD:refs/heads/main"

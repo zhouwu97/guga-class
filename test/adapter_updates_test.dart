@@ -12,6 +12,10 @@ import 'package:guga_schedule/updates/checker.dart';
 import 'package:guga_schedule/updates/strict_json.dart';
 import 'package:guga_schedule/updates/transport.dart';
 
+/// 默认不让公告检查联网；专门的公告测试自己注入。
+Future<Uint8List> offlineNotice({DownloadCancel? cancel}) async =>
+    throw const SocketException('offline');
+
 class MemoryAssets extends CachingAssetBundle {
   MemoryAssets(this.values);
   final Map<String, String> values;
@@ -581,6 +585,7 @@ void main() {
     var appCalls = 0;
     var fail = false;
     final checker = UpdateChecker(
+      fetchNotice: offlineNotice,
       adapters: repo(),
       stateFile: () async => File('${temp.path}/checks.json'),
       enabled: true,
@@ -595,6 +600,8 @@ void main() {
           date: null,
           size: null,
           download: null,
+          sums: null,
+          source: 'Gitee',
         );
       },
     );
@@ -639,6 +646,7 @@ void main() {
     DownloadCancel? request;
     var count = 0;
     final checker = UpdateChecker(
+      fetchNotice: offlineNotice,
       adapters: repo(),
       stateFile: () async => File('${temp.path}/checks.json'),
       enabled: true,

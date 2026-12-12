@@ -16,7 +16,17 @@ typedef Release = ({
 
   /// 完整版 APK 的直接下载地址；Release 没有附带安装包时为空，改开 [url]。
   String? download,
+
+  /// 同一个 Release 里 SHA256SUMS.txt 的下载地址，应用内安装前用它校验。
+  String? sums,
+
+  /// 发布源的名字（Gitee 或 GitHub），只用于界面说明安装包来自哪里。
+  String source,
 });
+
+/// 国内访问更稳的 Gitee 镜像仓库，Release 由发布流程从 GitHub 同步过去。
+const giteeRepo = 'chunhezi/guga-class';
+const githubRepo = 'zhouwu97/guga-class';
 
 /// 比较 1.2.0、v1.2、1.1.0-beta.1 这类版本号：数字段逐段比较，缺的段按 0；
 /// 数字相同时带「-后缀」的预发布版低于正式版；「+」后的构建号不参与比较。
@@ -68,26 +78,82 @@ int _comparePre(String a, String b) {
 /// adapter-stable-v1）即使没有标成预发布，也不会被当成 App 版本。
 final _appTag = RegExp(r'^[vV]?\d+\.\d+\.\d+$');
 
-/// 从仓库最近的 Release 里挑出版本号最高的 App 正式版；没有则返回 null。
+/// 先查 Gitee，查不到或连不上再查 GitHub；两边都失败时抛出 GitHub 的错误。
 /// 请求合并与进入后台后的取消由调用者负责。
 Future<Release?> fetchLatestRelease({DownloadCancel? cancel}) async {
-  final List<Map<String, dynamic>> releases;
+  try {
+    final gitee = await fetchGiteeRelease(cancel: cancel);
+    if (gitee != null) return gitee;
+  } on UpdateCancelled {
+    rethrow;
+  } catch (_) {
+    /* Gitee 不可用时退回 GitHub。 */
+  }
+  cancel?.check();
+  return fetchGithubRelease(cancel: cancel);
+}
+
+Future<List<Map<String, dynamic>>?> _releaseList(
+  Uri uri, {
+  DownloadCancel? cancel,
+  String? accept,
+}) async {
   try {
     final bytes = await downloadUpdate(
-      Uri.parse(
-        'https://api.github.com/repos/zhouwu97/guga-class/releases?per_page=30',
-      ),
+      uri,
       limit: 4 * 1048576,
       timeout: const Duration(seconds: 20),
       cancel: cancel,
-      accept: 'application/vnd.github+json',
+      accept: accept,
     );
-    releases = (jsonDecode(utf8.decode(bytes)) as List)
+    return (jsonDecode(utf8.decode(bytes)) as List)
         .cast<Map<String, dynamic>>();
   } on UpdateHttpException catch (e) {
     if (e.statusCode == HttpStatus.notFound) return null;
     rethrow;
   }
+}
+
+Future<Release?> fetchGithubRelease({DownloadCancel? cancel}) async {
+  final releases = await _releaseList(
+    Uri.parse('https://api.github.com/repos/$githubRepo/releases?per_page=30'),
+    cancel: cancel,
+    accept: 'application/vnd.github+json',
+  );
+  return releases == null
+      ? null
+      : pickRelease(
+          releases,
+          source: 'GitHub',
+          page: (r) => r['html_url'] as String,
+        );
+}
+
+/// Gitee 的接口与 GitHub 相似，但没有 html_url、附件不带大小，发布时间叫 created_at。
+Future<Release?> fetchGiteeRelease({DownloadCancel? cancel}) async {
+  final releases = await _releaseList(
+    Uri.parse(
+      'https://gitee.com/api/v5/repos/$giteeRepo/releases?page=1&per_page=30&direction=desc',
+    ),
+    cancel: cancel,
+    accept: 'application/json',
+  );
+  return releases == null
+      ? null
+      : pickRelease(
+          releases,
+          source: 'Gitee',
+          page: (r) =>
+              'https://gitee.com/$giteeRepo/releases/tag/${Uri.encodeComponent(r['tag_name'] as String)}',
+        );
+}
+
+/// 从 Release 列表里挑出版本号最高的 App 正式版；没有则返回 null。
+Release? pickRelease(
+  List<Map<String, dynamic>> releases, {
+  required String source,
+  required String Function(Map<String, dynamic>) page,
+}) {
   Map<String, dynamic>? best;
   for (final r in releases) {
     final tag = r['tag_name'];
@@ -98,8 +164,9 @@ Future<Release?> fetchLatestRelease({DownloadCancel? cancel}) async {
     }
   }
   if (best == null) return null;
-  final apks = (best['assets'] as List? ?? const [])
-      .cast<Map<String, dynamic>>()
+  final assets = (best['assets'] as List? ?? const [])
+      .cast<Map<String, dynamic>>();
+  final apks = assets
       .where((a) => (a['name'] as String? ?? '').endsWith('.apk'))
       .toList();
   // 完整版用户只该装完整版：优先 full-arm64，其次任意完整版，最后任意 APK。
@@ -109,14 +176,30 @@ Future<Release?> fetchLatestRelease({DownloadCancel? cancel}) async {
           .firstOrNull ??
       apks.where((a) => (a['name'] as String).contains('-full-')).firstOrNull ??
       apks.firstOrNull;
+  final sums = assets
+      .where((a) => a['name'] == 'SHA256SUMS.txt')
+      .firstOrNull?['browser_download_url'];
   return (
     version: (best['tag_name'] as String).replaceFirst(RegExp('^[vV]'), ''),
-    url: best['html_url'] as String,
+    url: page(best),
     notes: (best['body'] as String? ?? '').trim(),
-    date: DateTime.tryParse(best['published_at'] as String? ?? '')?.toLocal(),
+    date: DateTime.tryParse(
+      best['published_at'] as String? ?? best['created_at'] as String? ?? '',
+    )?.toLocal(),
     size: apk?['size'] as int?,
     download: apk?['browser_download_url'] as String?,
+    sums: sums is String ? sums : null,
+    source: source,
   );
+}
+
+/// 从 SHA256SUMS.txt 里找出某个文件的摘要（小写十六进制）；没有这一行返回 null。
+String? checksumFor(String sums, String fileName) {
+  for (final line in const LineSplitter().convert(sums)) {
+    final m = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(.+)$').firstMatch(line.trim());
+    if (m != null && m[2]!.trim() == fileName) return m[1]!.toLowerCase();
+  }
+  return null;
 }
 
 /// 把 Release 的 Markdown 说明整理成弹窗里的纯文本：去掉标题井号、

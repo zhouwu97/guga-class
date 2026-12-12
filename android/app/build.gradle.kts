@@ -8,6 +8,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Flutter 把 --dart-define 以 Base64、逗号分隔的形式传给 Gradle。
+val guGaFullEdition = (project.findProperty("dart-defines") as? String).orEmpty()
+    .split(',').filter { it.isNotEmpty() }
+    .mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
+    .any { it == "GUGA_EDITION=full" }
+
 android {
     namespace = "app.guga.schedule"
     compileSdk = flutter.compileSdkVersion
@@ -50,6 +56,13 @@ android {
                 keyAlias = keyProperties.getProperty("keyAlias")
                 keyPassword = keyProperties.getProperty("keyPassword")
             }
+        }
+    }
+
+    // 完整版才合并应用内更新所需的安装权限与 provider（src/full/AndroidManifest.xml），商店版不带。
+    if (guGaFullEdition) {
+        for (type in listOf("debug", "profile", "release")) {
+            sourceSets.maybeCreate(type).manifest.srcFile("src/full/AndroidManifest.xml")
         }
     }
 

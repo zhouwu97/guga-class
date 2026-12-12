@@ -13,8 +13,9 @@ import 'schedule_page.dart';
 import 'startup_page.dart';
 import 'theme_reveal.dart';
 import 'edition.dart';
+import 'updates/app_install.dart' show clearDownloadedUpdates;
 import 'updates/checker.dart';
-import 'about_page.dart' show showAppUpdateSheet;
+import 'about_page.dart' show showAnnouncement, showAppUpdateSheet;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -38,6 +39,7 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
     if (fullEdition && !Platform.isIOS) {
       WidgetsBinding.instance.addObserver(this);
       updateChecker.addListener(promptUpdate);
+      unawaited(clearDownloadedUpdates());
       WidgetsBinding.instance.addPostFrameCallback((_) {
         updateTimer = Timer(const Duration(seconds: 5), () {
           if (mounted) unawaited(updateChecker.checkDue().catchError((_) {}));
@@ -76,16 +78,31 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
   /// 自动检查发现没看过的新版本时弹一次更新面板。只在停在首页、没有打开
   /// 其他页面或弹层时弹，不打断正在进行的操作；没弹成的下次回到前台再试，
   /// 设置里的红点一直保留到进关于页查看。
+  /// 没有新版本要提醒时，再弹一次没看过的维护者公告，一次只弹一条。
   void promptUpdate() {
     if (prompting || !mounted || !updateChecker.foreground) return;
-    if (!updateChecker.appPromptDue) return;
+    final announcement = updateChecker.pendingAnnouncement;
+    if (!updateChecker.appPromptDue && announcement == null) return;
     final nav = navigator.currentState;
     final context = nav?.overlay?.context;
     if (nav == null || context == null || nav.canPop()) return;
-    final release = updateChecker.appRelease!;
     prompting = true;
-    unawaited(updateChecker.markAppPrompted().catchError((_) {}));
-    showAppUpdateSheet(context, release).whenComplete(() => prompting = false);
+    if (updateChecker.appPromptDue) {
+      final release = updateChecker.appRelease!;
+      unawaited(updateChecker.markAppPrompted().catchError((_) {}));
+      showAppUpdateSheet(
+        context,
+        release,
+      ).whenComplete(() => prompting = false);
+    } else {
+      unawaited(
+        updateChecker.markAnnouncementSeen(announcement!.id).catchError((_) {}),
+      );
+      showAnnouncement(
+        context,
+        announcement,
+      ).whenComplete(() => prompting = false);
+    }
   }
 
   late Future<WorkspaceStore> load = open();
