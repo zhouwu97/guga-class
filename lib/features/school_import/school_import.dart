@@ -18,7 +18,9 @@ import 'package:timetable/timetable_core.dart'
 
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import '../../edition.dart';
 import '../../updates/adapters.dart';
+import '../../updates/notice.dart';
 import '../workspaces/workspace.dart';
 import 'autofill.dart';
 import 'import_draft.dart';
@@ -523,6 +525,28 @@ class _CustomSchoolFormState extends State<_CustomSchoolForm> {
   }
 }
 
+/// 学校目录行的副标题：维护者下发了这所学校的故障提示（例如教务维护中）时，
+/// 在原副标题下多一行橙色提示；公告更新后自动刷新。
+Widget _issueSubtitle(String id, String line) =>
+    ValueListenableBuilder<RemoteNotice?>(
+      valueListenable: remoteNotice,
+      builder: (context, notice, _) {
+        final issue = notice?.schoolIssues[id];
+        if (issue == null) return Text(line);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(line),
+            Text(
+              '⚠ $issue',
+              maxLines: 2,
+              style: const TextStyle(color: Color(0xFFFF9500)),
+            ),
+          ],
+        );
+      },
+    );
+
 /// 学校目录里的一行；整列学校按一个圆角分组画，首尾行带圆角。
 class _SchoolRow extends StatelessWidget {
   const _SchoolRow(
@@ -542,6 +566,12 @@ class _SchoolRow extends StatelessWidget {
     const radius = Radius.circular(iosCellRadius);
     final school = r['school'] as String, family = r['family'] as String?;
     final system = (r['title'] as String).replaceFirst(school, '').trim();
+    final line = [
+      if (!enabled) '暂不支持 · ${r['reason']}',
+      if (r['source'] == 'custom') '自定义',
+      system.isEmpty ? '教务系统' : system,
+      ?family,
+    ].join(' · ');
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
       clipBehavior: Clip.antiAlias,
@@ -566,12 +596,11 @@ class _SchoolRow extends StatelessWidget {
               localOnly: r['source'] == 'custom',
             ),
             title: school,
-            subtitle: [
-              if (!enabled) '暂不支持 · ${r['reason']}',
-              if (r['source'] == 'custom') '自定义',
-              system.isEmpty ? '教务系统' : system,
-              ?family,
-            ].join(' · '),
+            subtitle: line,
+            // 故障提示只在完整版显示，商店版不带远程内容。
+            subtitleWidget: fullEdition
+                ? _issueSubtitle(r['id'] as String, line)
+                : null,
             trailing: r['status'] == 'synthetic'
                 ? Container(
                     padding: const EdgeInsets.symmetric(

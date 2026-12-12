@@ -1,10 +1,17 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'edition.dart';
 import 'updates/adapters.dart';
+import 'updates/app_install.dart';
 import 'updates/app_release.dart';
+import 'updates/transport.dart' show DownloadCancel, UpdateCancelled;
 import 'updates/checker.dart';
+import 'updates/notice.dart';
 export 'updates/app_release.dart'
     show Release, newerVersion, isNewerVersion, fetchLatestRelease;
 import 'ios.dart';
@@ -73,6 +80,10 @@ class _AboutPageState extends State<AboutPage> {
     setState(() => checking = true);
     Release? release;
     var failed = false;
+    // 手动检查时顺带刷新公告，公告失败不影响版本检查的结果。
+    unawaited(
+      updateChecker.checkNotice().then<void>((_) {}).catchError((_) {}),
+    );
     try {
       release = await updateChecker.checkApp();
       await updateChecker.markAppSeen();
@@ -85,7 +96,7 @@ class _AboutPageState extends State<AboutPage> {
       toast(
         Icons.cloud_off_rounded,
         const Color(0xFFFF9F0A),
-        '连不上 GitHub，稍后再试',
+        '连不上 Gitee 和 GitHub，稍后再试',
       );
     } else if (release == null ||
         !isNewerVersion(release.version, appVersion)) {
@@ -146,6 +157,40 @@ class _AboutPageState extends State<AboutPage> {
     );
   }
 
+  /// 维护者下发的公告与常用链接；没有内容的分组不显示。
+  List<Widget> _noticeGroups(RemoteNotice notice) => [
+    if (notice.announcements.isNotEmpty)
+      IosGroup(
+        header: '公告',
+        children: [
+          for (final a in notice.announcements)
+            IosRow(
+              icon: Icons.campaign_rounded,
+              tint: const Color(0xFFFF9500),
+              title: a.title,
+              subtitle: a.body.split('\n').first,
+              chevron: true,
+              onTap: () => showAnnouncement(context, a),
+            ),
+        ],
+      ),
+    if (notice.links.isNotEmpty)
+      IosGroup(
+        header: '常用链接',
+        children: [
+          for (final link in notice.links)
+            IosRow(
+              icon: Icons.link_rounded,
+              tint: const Color(0xFF007AFF),
+              title: link.title,
+              subtitle: Uri.parse(link.url).host,
+              chevron: true,
+              onTap: () => openExternalLink(context, link.url),
+            ),
+        ],
+      ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
@@ -195,6 +240,8 @@ class _AboutPageState extends State<AboutPage> {
               ),
             ),
           ),
+          if (fullEdition && updateChecker.notice != null)
+            ..._noticeGroups(updateChecker.notice!),
           IosGroup(
             header: '软件信息',
             children: [
@@ -530,6 +577,36 @@ void showGugaToast(
     );
 }
 
+/// 维护者公告：标题、正文，附带链接时多一个按钮。首页自动弹和关于页查看共用。
+Future<void> showAnnouncement(BuildContext context, Announcement a) {
+  final outer = context;
+  return showCupertinoDialog<void>(
+    context: context,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: Text(a.title),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(a.body, textAlign: TextAlign.left),
+      ),
+      actions: [
+        if (a.link != null)
+          CupertinoDialogAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              openExternalLink(outer, a.link!.url);
+            },
+            child: Text(a.link!.title),
+          ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('知道了'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// 用系统浏览器打开链接；没有可用浏览器时给出提示。
 Future<void> openExternalLink(BuildContext context, String url) async {
   try {
@@ -544,7 +621,8 @@ Future<void> openExternalLink(BuildContext context, String url) async {
   }
 }
 
-/// 发现新版本的底部面板：版本、日期、大小、更新说明，直接下载完整版安装包。
+/// 发现新版本的底部面板：版本、日期、大小、更新说明。
+/// 安卓完整版在面板里直接下载、校验并调起系统安装；其他情况用浏览器打开下载地址。
 /// 关于页手动检查和启动后的自动提醒共用。
 Future<void> showAppUpdateSheet(BuildContext context, Release r) {
   final outer = context;
@@ -554,7 +632,7 @@ Future<void> showAppUpdateSheet(BuildContext context, Release r) {
     backgroundColor: Colors.transparent,
     builder: (context) => _UpdateSheet(
       r,
-      onDownload: () {
+      openBrowser: () {
         Navigator.pop(context);
         openExternalLink(outer, r.download ?? r.url);
       },
@@ -562,10 +640,144 @@ Future<void> showAppUpdateSheet(BuildContext context, Release r) {
   );
 }
 
-class _UpdateSheet extends StatelessWidget {
-  const _UpdateSheet(this.r, {required this.onDownload});
+/// 面板里的安装进度：空闲、下载中、等待安装授权、已交给系统安装器。
+enum _InstallStage { idle, downloading, needsPermission, started }
+
+class _UpdateSheet extends StatefulWidget {
+  const _UpdateSheet(this.r, {required this.openBrowser});
   final Release r;
-  final VoidCallback onDownload;
+  final VoidCallback openBrowser;
+  @override
+  State<_UpdateSheet> createState() => _UpdateSheetState();
+}
+
+class _UpdateSheetState extends State<_UpdateSheet> {
+  Release get r => widget.r;
+  bool get inApp => Platform.isAndroid && r.download != null;
+  var stage = _InstallStage.idle;
+  int received = 0;
+  int? total;
+  String? error;
+  File? apk;
+  DownloadCancel? cancel;
+
+  @override
+  void dispose() {
+    cancel?.cancel();
+    super.dispose();
+  }
+
+  Future<void> start() async {
+    if (!inApp) return widget.openBrowser();
+    setState(() {
+      error = null;
+      received = 0;
+      total = r.size;
+    });
+    try {
+      if (apk == null || !await apk!.exists()) {
+        setState(() => stage = _InstallStage.downloading);
+        final token = cancel = DownloadCancel();
+        apk = await downloadAppUpdate(
+          r,
+          cancel: token,
+          progress: (n, t) {
+            if (mounted) {
+              setState(() {
+                received = n;
+                total = t ?? r.size;
+              });
+            }
+          },
+        );
+        cancel = null;
+      }
+      final result = await installAppUpdate(apk!);
+      if (!mounted) return;
+      setState(
+        () => stage = result == InstallResult.started
+            ? _InstallStage.started
+            : _InstallStage.needsPermission,
+      );
+    } on UpdateCancelled {
+      if (mounted) setState(() => stage = _InstallStage.idle);
+    } catch (e) {
+      cancel = null;
+      if (!mounted) return;
+      setState(() {
+        stage = _InstallStage.idle;
+        error = switch (e) {
+          InstallCheckFailed(:final message) => message,
+          SocketException() || HttpException() => '${r.source} 暂时连不上，可以改用浏览器下载',
+          TimeoutException() => '下载超时，可以重试或改用浏览器下载',
+          FileSystemException() => '存储空间不足或无法保存安装包',
+          _ => '下载失败，可以重试或改用浏览器下载',
+        };
+      });
+    }
+  }
+
+  Widget primaryButton(BuildContext context, IosColors ios) {
+    final scheme = Theme.of(context).colorScheme;
+    if (stage == _InstallStage.downloading) {
+      final fraction = total == null || total! <= 0
+          ? null
+          : (received / total!).clamp(0.0, 1.0).toDouble();
+      return Column(
+        children: [
+          Text(
+            fraction == null
+                ? '正在下载 ${(received / 1048576).toStringAsFixed(1)} MB'
+                : '正在下载 ${(fraction * 100).round()}%',
+            style: TextStyle(fontSize: 15, color: ios.secondary),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: fraction,
+              minHeight: 6,
+              color: scheme.primary,
+              backgroundColor: ios.fill,
+            ),
+          ),
+        ],
+      );
+    }
+    final (icon, label) = switch (stage) {
+      _ when !inApp => (
+        r.download == null ? Icons.open_in_new_rounded : Icons.download_rounded,
+        r.download == null ? '前往下载' : '下载安装包',
+      ),
+      _InstallStage.needsPermission => (
+        Icons.install_mobile_rounded,
+        '允许后再点一次安装',
+      ),
+      _InstallStage.started => (Icons.install_mobile_rounded, '重新打开安装界面'),
+      _ => (Icons.download_rounded, error == null ? '下载并安装' : '重试'),
+    };
+    return SizedBox(
+      height: 52,
+      child: FilledButton.icon(
+        style: FilledButton.styleFrom(
+          shape: const StadiumBorder(),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        ),
+        onPressed: start,
+        icon: Icon(icon, size: 21),
+        label: Text(label),
+      ),
+    );
+  }
+
+  /// 按钮下方的一行状态说明，出错时给出原因。
+  String? get status =>
+      error ??
+      switch (stage) {
+        _InstallStage.needsPermission => '需要在系统设置里允许咕嘎课程表安装应用',
+        _InstallStage.started => '已打开系统安装界面，按提示完成更新',
+        _ => null,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -648,10 +860,7 @@ class _UpdateSheet extends StatelessWidget {
                   const Text(
                     '$appName有新版本',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -739,27 +948,30 @@ class _UpdateSheet extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  SizedBox(
-                    height: 52,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        shape: const StadiumBorder(),
-                        textStyle: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                        ),
+                  primaryButton(context, ios),
+                  if (status != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      status!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: error != null
+                            ? const Color(0xFFFF3B30)
+                            : ios.secondary,
                       ),
-                      onPressed: onDownload,
-                      icon: Icon(
-                        r.download == null
-                            ? Icons.open_in_new_rounded
-                            : Icons.download_rounded,
-                        size: 21,
-                      ),
-                      label: Text(r.download == null ? '前往下载' : '下载安装包'),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 4),
+                  if (inApp && error != null)
+                    TextButton(
+                      onPressed: widget.openBrowser,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        textStyle: const TextStyle(fontSize: 16),
+                      ),
+                      child: const Text('改用浏览器下载'),
+                    ),
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     style: TextButton.styleFrom(
@@ -767,10 +979,12 @@ class _UpdateSheet extends StatelessWidget {
                       foregroundColor: ios.secondary,
                       textStyle: const TextStyle(fontSize: 16),
                     ),
-                    child: const Text('以后再说'),
+                    child: Text(
+                      stage == _InstallStage.downloading ? '取消下载' : '以后再说',
+                    ),
                   ),
                   Text(
-                    '安装包来自 GitHub，安装后课表和设置都会保留',
+                    '安装包来自 ${r.source}，安装后课表和设置都会保留',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: ios.secondary),
                   ),

@@ -9,6 +9,8 @@ name: Release
 #   secrets.ANDROID_KEY_ALIAS         密钥别名
 #   secrets.ANDROID_KEY_PASSWORD      密钥密码
 #   vars.GUGA_ADAPTER_PUBLIC_KEY      学校适配更新的 Ed25519 公钥（Base64），与 iOS 构建共用
+#   secrets.GITEE_TOKEN               可选：Gitee 私人令牌（需 projects 权限），配置后同步 Release 到 Gitee
+#   vars.GITEE_REPO                   可选：Gitee 仓库路径，默认 chunhezi/guga-class
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
@@ -151,6 +153,50 @@ jobs:
           if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$TAG" build/editions/*-full-*.apk build/editions/SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag "${args[@]}"
+
+      # 国内用户的 App 优先从 Gitee 检查和下载更新。同步失败只告警，不影响 GitHub Release。
+      # 仓库路径要与 lib/updates/app_release.dart 里的 giteeRepo 一致。
+      - name: Sync release to Gitee
+        continue-on-error: true
+        shell: bash
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || 'chunhezi/guga-class' }}
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::warning::未配置 secrets.GITEE_TOKEN，跳过 Gitee 同步"; exit 0
+          fi
+          set -euo pipefail
+          api="https://gitee.com/api/v5/repos/$GITEE_REPO"
+          owner=${GITEE_REPO%%/*}
+          commit=$(git rev-parse "$TAG^{commit}")
+          # Release 要挂在 Gitee 上已有的标签上：连同所需提交一起推过去，已存在时忽略。
+          git push "https://$owner:$GITEE_TOKEN@gitee.com/$GITEE_REPO.git" "$commit:refs/tags/$TAG" \
+            || echo "::warning::推送标签到 Gitee 失败（可能已存在），继续创建 Release"
+          id=$(curl -sS "$api/releases/tags/$TAG?access_token=$GITEE_TOKEN" | jq -r '.id // empty' || true)
+          if [ -z "$id" ]; then
+            pre=false; if [[ "$TAG" == *-* ]]; then pre=true; fi
+            id=$(curl -sS --fail-with-body -X POST "$api/releases" \
+              --form-string "access_token=$GITEE_TOKEN" \
+              --form-string "tag_name=$TAG" \
+              --form-string "name=咕嘎课程表 ${TAG#v}" \
+              -F "body=<$RUNNER_TEMP/notes.md" \
+              --form-string "prerelease=$pre" \
+              --form-string "target_commitish=$commit" | jq -r '.id')
+          fi
+          echo "Gitee release id: $id"
+          existing=$(curl -sS "$api/releases/$id/attach_files?access_token=$GITEE_TOKEN&per_page=100" \
+            | jq -r '.[]?.name' || true)
+          # 安装包先传，校验清单最后传：App 看到清单时安装包一定已经在了。
+          for f in build/editions/*-full-arm64*.apk build/editions/*-full-*.apk build/editions/SHA256SUMS.txt; do
+            name=$(basename "$f")
+            if grep -qxF "$name" <<<"$existing"; then continue; fi
+            echo "上传 $name"
+            curl -sS --fail-with-body -X POST "$api/releases/$id/attach_files" \
+              --form-string "access_token=$GITEE_TOKEN" -F "file=@$f" > /dev/null
+            existing+=$'\n'"$name"
+          done
+          echo "已同步到 https://gitee.com/$GITEE_REPO/releases/tag/$TAG"
 
       - name: Remove signing material
         if: always()

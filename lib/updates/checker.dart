@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
@@ -11,8 +12,10 @@ import 'adapters.dart';
 import 'app_release.dart';
 import 'transport.dart';
 import 'lifecycle.dart';
+import 'notice.dart';
 
 typedef AppReleaseCheck = Future<Release?> Function({DownloadCancel? cancel});
+typedef NoticeFetch = Future<Uint8List> Function({DownloadCancel? cancel});
 
 class UpdateChecker extends ChangeNotifier {
   UpdateChecker({
@@ -23,6 +26,8 @@ class UpdateChecker extends ChangeNotifier {
     this.loadInstallStamp,
     DateTime Function()? now,
     this.fetchApp = fetchLatestRelease,
+    this.fetchNotice = fetchNoticeEnvelope,
+    this.build = appBuild,
   }) : now = now ?? DateTime.now;
   final AdapterRepository adapters;
   final Future<File> Function() stateFile;
@@ -31,6 +36,17 @@ class UpdateChecker extends ChangeNotifier {
   final Future<String> Function()? loadInstallStamp;
   final DateTime Function() now;
   final AppReleaseCheck fetchApp;
+  final NoticeFetch fetchNotice;
+  final int build;
+  Future<RemoteNotice?>? _noticeTask;
+  RemoteNotice? notice;
+
+  /// 还没看过的第一条公告；首页据此弹一次。
+  Announcement? get pendingAnnouncement {
+    final seen = (_state['seenNotices'] as List? ?? const []).toSet();
+    return notice?.announcements.where((a) => !seen.contains(a.id)).firstOrNull;
+  }
+
   AdapterJson _state = {};
   Future<void>? _loading;
   Future<void> _writing = Future.value();
@@ -43,6 +59,7 @@ class UpdateChecker extends ChangeNotifier {
   bool get appUnread =>
       appRelease != null &&
       isNewerVersion(appRelease!.version, _state['seenApp'] as String? ?? '0');
+
   /// 自动弹窗：每个新版本只弹一次；在关于页看过的也不再弹，红点照常由 [appUnread] 管。
   bool get appPromptDue =>
       appUnread &&
@@ -68,7 +85,7 @@ class UpdateChecker extends ChangeNotifier {
     final stamp = await loadInstallStamp?.call() ?? installStamp;
     if (_state['install'] != stamp) {
       _state['install'] = stamp;
-      for (final kind in ['app', 'adapter']) {
+      for (final kind in ['app', 'adapter', 'notice']) {
         _state['${kind}NotBefore'] = now()
             .add(const Duration(hours: 24))
             .toUtc()
@@ -88,6 +105,8 @@ class UpdateChecker extends ChangeNotifier {
           date: DateTime.tryParse(saved['date'] as String? ?? ''),
           size: saved['size'] as int?,
           download: saved['download'] as String?,
+          sums: saved['sums'] as String?,
+          source: saved['source'] as String? ?? 'GitHub',
         );
       }
       final raw = _state['adapterIndex'] as String?;
@@ -120,6 +139,12 @@ class UpdateChecker extends ChangeNotifier {
     } catch (_) {
       /* 缓存只用于展示提示，安装时仍需完整校验。 */
     }
+    try {
+      final raw = _state['noticeEnvelope'] as String?;
+      if (raw != null) notice = await _verifyNotice(base64Decode(raw));
+    } catch (_) {
+      /* 缓存的公告验不过就当没有，下次检查再取。 */
+    }
     _publish();
   }
 
@@ -138,6 +163,7 @@ class UpdateChecker extends ChangeNotifier {
 
   void _publish() {
     newerVersion.value = appUnread ? appRelease!.version : null;
+    remoteNotice.value = notice;
     notifyListeners();
   }
 
@@ -170,6 +196,58 @@ class UpdateChecker extends ChangeNotifier {
     _state['promptedApp'] = appRelease!.version;
     await _save();
     _publish();
+  }
+
+  Future<void> markAnnouncementSeen(String id) async {
+    await initialize();
+    if (!enabled) return;
+    final seen = [...(_state['seenNotices'] as List? ?? const []), id];
+    // 只留最近 100 条，旧公告早已过期。
+    _state['seenNotices'] = seen.length > 100
+        ? seen.sublist(seen.length - 100)
+        : seen;
+    await _save();
+    _publish();
+  }
+
+  Future<RemoteNotice> _verifyNotice(Uint8List raw) =>
+      verifyNotice(raw, keys: adapters.keys, build: build, now: now());
+
+  Future<RemoteNotice?> checkNotice({bool automatic = false}) {
+    if (_noticeTask != null) return _noticeTask!;
+    return _noticeTask = _checkNotice(
+      automatic,
+    ).whenComplete(() => _noticeTask = null);
+  }
+
+  Future<RemoteNotice?> _checkNotice(bool auto) async {
+    await initialize();
+    if (!enabled || !foreground || adapters.keys.isEmpty) return null;
+    final token = DownloadCancel();
+    _tokens.add(token);
+    if (auto) _automaticTokens.add(token);
+    _state['noticeAttempt'] = now().toUtc().toIso8601String();
+    _state['noticeFailed'] = true;
+    await _save();
+    try {
+      final raw = await fetchNotice(cancel: token);
+      token.check();
+      final fresh = await _verifyNotice(raw);
+      // 下载源回退到旧文件时保留手上更新的那份。
+      if (fresh.sequence >= (_state['noticeSequence'] as int? ?? 0)) {
+        notice = fresh;
+        _state['noticeSequence'] = fresh.sequence;
+        _state['noticeEnvelope'] = base64Encode(raw);
+      }
+      _state['noticeSuccess'] = now().toUtc().toIso8601String();
+      _state['noticeFailed'] = false;
+      await _save();
+      _publish();
+      return notice;
+    } finally {
+      _tokens.remove(token);
+      _automaticTokens.remove(token);
+    }
   }
 
   Future<void> markAdapterSeen() async {
@@ -229,6 +307,8 @@ class UpdateChecker extends ChangeNotifier {
         checkApp(automatic: true).then<void>((_) {}).catchError((_) {}),
       if (due('adapter'))
         checkAdapters(automatic: true).then<void>((_) {}).catchError((_) {}),
+      if (due('notice'))
+        checkNotice(automatic: true).then<void>((_) {}).catchError((_) {}),
     ]);
   }
 
@@ -262,6 +342,8 @@ class UpdateChecker extends ChangeNotifier {
               'date': release.date?.toUtc().toIso8601String(),
               'size': release.size,
               'download': release.download,
+              'sums': release.sums,
+              'source': release.source,
             };
       _state['appSuccess'] = now().toUtc().toIso8601String();
       _state['appFailed'] = false;

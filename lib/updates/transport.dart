@@ -42,6 +42,68 @@ Future<Uint8List> downloadUpdate(
   DownloadCancel? cancel,
   void Function(int)? progress,
   String? accept,
+}) {
+  final bytes = BytesBuilder(copy: false);
+  return _fetch(
+    uri,
+    limit: limit,
+    timeout: timeout,
+    cancel: cancel,
+    progress: progress,
+    accept: accept,
+    onChunk: bytes.add,
+  ).then((_) => bytes.takeBytes());
+}
+
+/// 和 [downloadUpdate] 同样的 HTTPS、跳转与大小限制，但边下边写进 [file]，
+/// 适合几十 MB 的安装包。任何失败都会删掉写了一半的文件。
+/// [idle] 内收不到新数据就按超时处理，总时长另由 [timeout] 限制。
+Future<void> downloadUpdateToFile(
+  Uri uri,
+  File file, {
+  required int limit,
+  required Duration timeout,
+  Duration idle = const Duration(seconds: 30),
+  DownloadCancel? cancel,
+  void Function(int received, int? total)? progress,
+  void Function(List<int> chunk)? onChunk,
+}) async {
+  await file.parent.create(recursive: true);
+  final sink = file.openWrite();
+  int? total;
+  var ok = false;
+  try {
+    await _fetch(
+      uri,
+      limit: limit,
+      timeout: timeout,
+      idle: idle,
+      cancel: cancel,
+      total: (n) => total = n,
+      progress: (n) => progress?.call(n, total),
+      onChunk: (chunk) {
+        sink.add(chunk);
+        onChunk?.call(chunk);
+      },
+    );
+    await sink.flush();
+    ok = true;
+  } finally {
+    await sink.close().catchError((_) {});
+    if (!ok) await file.delete().catchError((_) => file);
+  }
+}
+
+Future<void> _fetch(
+  Uri uri, {
+  required int limit,
+  required Duration timeout,
+  required void Function(List<int>) onChunk,
+  Duration? idle,
+  DownloadCancel? cancel,
+  void Function(int)? progress,
+  void Function(int?)? total,
+  String? accept,
 }) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   void abort() => client.close(force: true);
@@ -77,16 +139,25 @@ Future<Uint8List> downloadUpdate(
         if (response.statusCode != 200) {
           throw UpdateHttpException(response.statusCode);
         }
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response) {
+        final length = response.contentLength;
+        if (length > limit) {
+          throw const FormatException('更新资源超过大小限制');
+        }
+        total?.call(length > 0 ? length : null);
+        var received = 0;
+        final Stream<List<int>> body = idle == null
+            ? response
+            : response.timeout(idle);
+        await for (final chunk in body) {
           cancel?.check();
-          if (bytes.length + chunk.length > limit) {
+          if (received + chunk.length > limit) {
             throw const FormatException('更新资源超过大小限制');
           }
-          bytes.add(chunk);
-          progress?.call(bytes.length);
+          received += chunk.length;
+          onChunk(chunk);
+          progress?.call(received);
         }
-        return bytes.takeBytes();
+        return;
       }
       throw const HttpException('更新地址跳转过多');
     })().timeout(timeout);

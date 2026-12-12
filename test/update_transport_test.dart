@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/updates/transport.dart';
 import 'package:guga_schedule/updates/app_release.dart';
 import 'package:guga_schedule/app_info.dart';
+import 'package:guga_schedule/updates/app_install.dart';
 
 class Headers implements HttpHeaders {
   Headers([this.location]);
@@ -31,6 +32,8 @@ class Response extends Stream<List<int>> implements HttpClientResponse {
   @override
   final HttpHeaders headers;
   final List<List<int>> chunks;
+  @override
+  int get contentLength => -1;
   @override
   StreamSubscription<List<int>> listen(
     void Function(List<int>)? onData, {
@@ -92,7 +95,7 @@ void main() {
     final client = Client([Response(404)]);
     expect(
       await HttpOverrides.runZoned(
-        () => fetchLatestRelease(),
+        () => fetchGithubRelease(),
         createHttpClient: (_) => client,
       ),
       isNull,
@@ -105,7 +108,7 @@ void main() {
     final failure = Client([Response(500)]);
     await expectLater(
       HttpOverrides.runZoned(
-        () => fetchLatestRelease(),
+        () => fetchGithubRelease(),
         createHttpClient: (_) => failure,
       ),
       throwsA(isA<HttpException>()),
@@ -114,7 +117,7 @@ void main() {
       ..failure = const HttpException('proxy error contains HTTP 404');
     await expectLater(
       HttpOverrides.runZoned(
-        () => fetchLatestRelease(),
+        () => fetchGithubRelease(),
         createHttpClient: (_) => proxy,
       ),
       throwsA(isA<HttpException>()),
@@ -147,7 +150,7 @@ void main() {
         Response(200, chunks: [utf8.encode(jsonEncode(list))]),
       ]);
       return HttpOverrides.runZoned(
-        () => fetchLatestRelease(),
+        () => fetchGithubRelease(),
         createHttpClient: (_) => client,
       );
     }
@@ -176,6 +179,205 @@ void main() {
     expect((await fetch([release('v1.3.0')]))?.download, isNull);
     expect(await fetch([release('adapter-stable-v1')]), isNull);
     expect(await fetch([]), isNull);
+  });
+
+  group('Gitee 优先', () {
+    Map<String, Object?> gitee(String tag, {List<String> files = const []}) => {
+      'tag_name': tag,
+      'prerelease': false,
+      'name': '咕嘎课程表 $tag',
+      'body': '说明 $tag',
+      'created_at': '2026-12-01T08:00:00+08:00',
+      'assets': [
+        for (final name in files)
+          {
+            'name': name,
+            'browser_download_url':
+                'https://gitee.com/chunhezi/guga-class/releases/download/$tag/$name',
+          },
+        {
+          'name': '$tag.zip',
+          'browser_download_url': 'https://gitee.com/x/archive/$tag.zip',
+        },
+      ],
+    };
+    Response json(Object body) =>
+        Response(200, chunks: [utf8.encode(jsonEncode(body))]);
+
+    test('解析 Gitee Release：没有大小，拼出页面地址并带上校验清单', () async {
+      final client = Client([
+        json([
+          gitee('v1.1.0'),
+          gitee(
+            'v1.2.0',
+            files: [
+              'guga-1.2.0-3-full-universal.apk',
+              'guga-1.2.0-3-full-arm64.apk',
+              'SHA256SUMS.txt',
+            ],
+          ),
+        ]),
+      ]);
+      final r = await HttpOverrides.runZoned(
+        () => fetchLatestRelease(),
+        createHttpClient: (_) => client,
+      );
+      expect(client.targets.single.host, 'gitee.com');
+      expect(r?.source, 'Gitee');
+      expect(r?.version, '1.2.0');
+      expect(r?.size, isNull);
+      expect(r?.date, DateTime.utc(2026, 12, 1).toLocal());
+      expect(
+        r?.url,
+        'https://gitee.com/chunhezi/guga-class/releases/tag/v1.2.0',
+      );
+      expect(r?.download, endsWith('/guga-1.2.0-3-full-arm64.apk'));
+      expect(r?.sums, endsWith('/SHA256SUMS.txt'));
+    });
+
+    test('Gitee 出错或没有 App 版本时退回 GitHub', () async {
+      for (final first in [
+        Response(500),
+        json([gitee('adapter-stable-v1')]),
+      ]) {
+        final client = Client([
+          first,
+          json([
+            {
+              'tag_name': 'v2.0.0',
+              'html_url':
+                  'https://github.com/zhouwu97/guga-class/releases/tag/v2.0.0',
+              'assets': [],
+            },
+          ]),
+        ]);
+        final r = await HttpOverrides.runZoned(
+          () => fetchLatestRelease(),
+          createHttpClient: (_) => client,
+        );
+        expect(client.targets.map((u) => u.host), [
+          'gitee.com',
+          'api.github.com',
+        ]);
+        expect(r?.source, 'GitHub');
+        expect(r?.version, '2.0.0');
+      }
+    });
+
+    test('两边都失败时抛出错误，取消不会退回 GitHub', () async {
+      await expectLater(
+        HttpOverrides.runZoned(
+          () => fetchLatestRelease(),
+          createHttpClient: (_) => Client([Response(500), Response(502)]),
+        ),
+        throwsA(isA<HttpException>()),
+      );
+      final cancelled = Client([]);
+      await expectLater(
+        HttpOverrides.runZoned(
+          () => fetchLatestRelease(cancel: DownloadCancel()..cancel()),
+          createHttpClient: (_) => cancelled,
+        ),
+        throwsA(isA<UpdateCancelled>()),
+      );
+      expect(cancelled.targets, isEmpty);
+    });
+  });
+
+  test('从 SHA256SUMS 找到对应文件的摘要', () {
+    final a = 'A' * 64, b = 'b' * 64;
+    final sums = '$a  guga-full-arm64.apk\r\n$b *guga-full-universal.apk\n';
+    expect(checksumFor(sums, 'guga-full-arm64.apk'), 'a' * 64);
+    expect(checksumFor(sums, 'guga-full-universal.apk'), b);
+    expect(checksumFor(sums, 'other.apk'), isNull);
+  });
+
+  test('安装包文件名只接受安全的 .apk 名字', () {
+    expect(
+      apkFileName('https://x.invalid/d/guga-1.2.0-full-arm64.apk'),
+      'guga-1.2.0-full-arm64.apk',
+    );
+    expect(apkFileName('https://x.invalid/d/..%2F..%2Fevil.apk'), 'update.apk');
+    expect(apkFileName('https://x.invalid/d/setup.exe'), 'update.apk');
+  });
+
+  group('应用内下载安装包', () {
+    late Directory temp;
+    setUp(() async => temp = await Directory.systemTemp.createTemp('guga'));
+    tearDown(() => temp.delete(recursive: true));
+    const apk = [1, 2, 3, 4, 5];
+    // sha256 of bytes 1..5
+    const digest =
+        '74f81fe167d99b4cb41d6d0ccda82278caee9f3e2f25d5e5a3936ff3dcec60d0';
+    Release release({String? sums}) => (
+      version: '9.0.0',
+      url: 'https://gitee.com/x',
+      notes: '',
+      date: null,
+      size: 5,
+      download:
+          'https://gitee.com/x/releases/download/v9.0.0/guga-full-arm64.apk',
+      sums: sums,
+      source: 'Gitee',
+    );
+    Future<File> download(Client client, Release r) => HttpOverrides.runZoned(
+      () => downloadAppUpdate(r, directory: () async => temp),
+      createHttpClient: (_) => client,
+    );
+
+    test('校验通过时写入 updates 目录，并汇报进度', () async {
+      final client = Client([
+        Response(200, chunks: [utf8.encode('$digest  guga-full-arm64.apk\n')]),
+        Response(200, chunks: [apk.sublist(0, 2), apk.sublist(2)]),
+      ]);
+      final file = await download(client, release(sums: 'https://gitee.com/s'));
+      expect(file.path, endsWith('updates/guga-full-arm64.apk'));
+      expect(await file.readAsBytes(), apk);
+    });
+
+    test('摘要不符或清单缺这一行时拒绝，并删掉下载的文件', () async {
+      final wrong = Client([
+        Response(
+          200,
+          chunks: [utf8.encode('${'0' * 64}  guga-full-arm64.apk')],
+        ),
+        Response(200, chunks: [apk]),
+      ]);
+      await expectLater(
+        download(wrong, release(sums: 'https://gitee.com/s')),
+        throwsA(isA<InstallCheckFailed>()),
+      );
+      expect(
+        File('${temp.path}/updates/guga-full-arm64.apk').existsSync(),
+        isFalse,
+      );
+      final missing = Client([
+        Response(200, chunks: [utf8.encode('$digest  other.apk')]),
+      ]);
+      await expectLater(
+        download(missing, release(sums: 'https://gitee.com/s')),
+        throwsA(isA<InstallCheckFailed>()),
+      );
+    });
+
+    test('超过大小限制时删掉写了一半的文件', () async {
+      final file = File('${temp.path}/part.apk');
+      await expectLater(
+        HttpOverrides.runZoned(
+          () => downloadUpdateToFile(
+            Uri.parse('https://x.invalid/a.apk'),
+            file,
+            limit: 4,
+            timeout: const Duration(seconds: 1),
+          ),
+          createHttpClient: (_) => Client([
+            Response(200, chunks: [apk.sublist(0, 3), apk.sublist(3)]),
+          ]),
+        ),
+        throwsFormatException,
+      );
+      expect(file.existsSync(), isFalse);
+    });
   });
 
   test('更新说明去掉 Markdown 记号和 GitHub 对比链接', () {

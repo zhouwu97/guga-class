@@ -21,6 +21,7 @@ class MainActivity : FlutterActivity() {
     private var permission: MethodChannel.Result? = null
     private var archive: MethodChannel.Result? = null
     private var calendarPermission: MethodChannel.Result? = null
+    private var installRequest: Pair<MethodChannel.Result, java.io.File>? = null
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -88,6 +89,22 @@ class MainActivity : FlutterActivity() {
                     }
                     "autostartSettings" -> result.success(openAutostart())
                     // 关于页的 GitHub 链接：交给系统浏览器打开，没有浏览器时返回 false。
+                    "installApk" -> {
+                        val apk = AppUpdate.resolve(this, call.arguments as String)
+                        val problem = if (apk == null) "找不到下载好的安装包" else AppUpdate.check(this, apk)
+                        when {
+                            problem != null -> result.error("install_check", problem, null)
+                            installRequest != null -> result.error("busy", "正在等待安装授权", null)
+                            AppUpdate.canInstall(this) -> {
+                                AppUpdate.launch(this, apk!!)
+                                result.success("started")
+                            }
+                            else -> {
+                                installRequest = result to apk!!
+                                startActivityForResult(AppUpdate.permissionIntent(this), 728)
+                            }
+                        }
+                    }
                     "openUrl" -> result.success(try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String)))
                         true
@@ -206,6 +223,18 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Flutter 的 Activity 仍走这条回调")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 728) {
+            val (result, apk) = installRequest ?: return
+            installRequest = null
+            if (!AppUpdate.canInstall(this)) result.success("permission")
+            else try {
+                AppUpdate.launch(this, apk)
+                result.success("started")
+            } catch (_: Exception) {
+                result.error("install_check", "无法打开系统安装界面", null)
+            }
+            return
+        }
         if (requestCode != 726) return
         val tree = data?.data
         try {
