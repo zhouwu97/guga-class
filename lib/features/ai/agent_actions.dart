@@ -45,6 +45,42 @@ class AgentActions {
 
   static bool writes(String name) => name == change || name == plan;
 
+  /// 每个工具最近一次提交没有写入的原因。用户答复过就算有了结论。
+  /// 模型怎么说都不算，回答收尾前以这里为准。
+  final _unwritten = <String, String>{};
+  bool get settled => _unwritten.isEmpty;
+  bool _applied = false;
+
+  void settle(String tool, String result) {
+    final data = jsonDecode(result);
+    final status = data is Map ? data['status'] : null;
+    if (tool == change && status == 'applied') _applied = true;
+    if (status == null) {
+      _unwritten[tool] = data is Map ? '${data['error'] ?? ''}' : '';
+    } else {
+      _unwritten.remove(tool);
+    }
+  }
+
+  /// 没写入就要收尾时退给模型的话。
+  String? get unfinished => settled
+      ? null
+      : [
+          for (final MapEntry(:key, :value) in _unwritten.entries)
+            '应用核对：刚才的 $key 没有写入。原因：$value',
+          '已有资料足够就现在改正后重新提交；缺信息或做不了，就告诉用户没有改成和原因。'
+              '上一段回答没有采用，不要提到这条核对。',
+        ].join('\n');
+
+  /// 到最后仍没写入时由应用注明，不依赖模型如实转述。
+  String? get disclosure => settled
+      ? null
+      : [
+          if (_unwritten.containsKey(change))
+            _applied ? '还有修改没有写入课表。' : '课表没有改动。',
+          if (_unwritten.containsKey(plan)) '复习计划没有保存。',
+        ].join();
+
   /// 读取此刻的课表。确认写入后，后面的查询和核对都以新课表为准。
   final LocalTerm Function() read;
   LocalTerm get term => read();
@@ -92,7 +128,7 @@ class AgentActions {
                       'restore 把这次调课、停课、换教室恢复原样，delete 删除整门手动课',
               ].join('，'),
             },
-            'name': text(adjust ? '已有课程写课表里的全名' : null),
+            'name': text(adjust ? '已有课程写课表里的全名，不知道先查课表' : null),
             'date': text('原来或新增的上课日期 YYYY-MM-DD，可代替 weekday 和 weeks'),
             'weekday': whole('1 到 7'),
             'weeks': {

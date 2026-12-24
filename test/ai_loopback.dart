@@ -58,7 +58,7 @@ class ModelLoopback {
     replies.add((res) => res.write(jsonEncode(answer(text, usage: usage))));
   }
 
-  void tool(String name, Data args, {Data? usage}) {
+  void tool(String name, Object args, {Data? usage}) {
     replies.add(
       (res) => res.write(
         jsonEncode({
@@ -69,7 +69,10 @@ class ModelLoopback {
                   {
                     'id': 'call-1',
                     'type': 'function',
-                    'function': {'name': name, 'arguments': jsonEncode(args)},
+                    'function': {
+                      'name': name,
+                      'arguments': args is String ? args : jsonEncode(args),
+                    },
                   },
                 ],
               },

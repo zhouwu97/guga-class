@@ -546,8 +546,11 @@ void main() {
       bool actions = true,
       AgentBudget? budget,
       Future<void> Function()? wait,
+      void Function(Completion)? update,
+      void Function(_Host)? prepare,
     }) async {
       final host = _Host(reply)..wait = wait;
+      prepare?.call(host);
       final model = await HttpOverrides.runWithHttpOverrides(
         ModelLoopback.start,
         LoopbackHttp(),
@@ -565,7 +568,7 @@ void main() {
           [
             {'role': 'user', 'content': text},
           ],
-          update: (_) {},
+          update: update ?? (_) {},
           onTool: (_) {},
           budget: 32000,
           run: run,
@@ -614,6 +617,99 @@ void main() {
         ('查冲突', StepStatus.done),
       ]);
       expect(run.state.processSteps[1].count, '已改 1 项');
+    }, skip: !aiBuiltinEnabled);
+
+    /// 课名没写对，本机退回。
+    const wrong = {
+      'courses': [
+        {
+          'op': 'cancel',
+          'name': '',
+          'weekday': 1,
+          'weeks': [3],
+        },
+      ],
+    };
+
+    test('没写入就收尾时退回去，改正后以实际结果为准', () async {
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', wrong)
+          ..tool('get_schedule', {})
+          ..reply('已经停课了。')
+          ..tool('change_schedule', _move)
+          ..reply('调好了。');
+      });
+      expect(answer.text, '调好了。');
+      expect(host.asked, hasLength(1));
+      expect(host.term.overrides, hasLength(1));
+      final back = (model.bodies[3]['messages'] as List).last as Map;
+      expect(back['role'], 'user');
+      expect(back['content'], allOf(contains('没有写入'), contains('缺少名称')));
+      expect(offered(model, 3), contains('change_schedule'));
+    }, skip: !aiBuiltinEnabled);
+
+    test('退回一次仍没写入，由应用注明课表没有改动', () async {
+      final shown = <String>[];
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', wrong)
+          ..reply('已经停课了。')
+          ..reply('停课已经处理。');
+      }, update: (c) => shown.add(c.text));
+      expect(answer.text, '停课已经处理。\n\n课表没有改动。');
+      expect(host.asked, isEmpty);
+      expect(host.term.overrides, isEmpty);
+      expect(model.bodies, hasLength(3), reason: '只退回一次');
+      expect(shown.join(), isNot(contains('已经停课了')), reason: '没核对的话不先给用户看');
+    }, skip: !aiBuiltinEnabled);
+
+    test('参数坏到没能执行，也算没写入', () async {
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', '{"courses":[')
+          ..reply('已经停课了。')
+          ..tool('change_schedule', _move)
+          ..reply('调好了。');
+      });
+      expect(answer.text, '调好了。');
+      expect(host.term.overrides, hasLength(1));
+      expect(
+        (model.bodies[2]['messages'] as List).last['content'],
+        contains('没有写入'),
+      );
+    }, skip: !aiBuiltinEnabled);
+
+    test('写入失败后可以原样再交，仍要用户再点一次', () async {
+      late _Host host;
+      final (answer, _, played, _) = await play(
+        (m) => m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', _move)
+          ..reply('调好了。'),
+        reply: ActionReply.failed,
+        prepare: (h) {
+          host = h;
+          h.wait = () async {
+            if (host.asked.length == 2) host.reply = ActionReply.applied;
+          };
+        },
+      );
+      expect(answer.text, '调好了。');
+      expect(played.asked, hasLength(2));
+      expect(played.term.overrides, hasLength(1));
+    }, skip: !aiBuiltinEnabled);
+
+    test('前面写入过、后面一次没成，说明还有没写入的', () async {
+      final (answer, _, host, _) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', wrong)
+          ..reply('都改好了。')
+          ..reply('都改好了。');
+      });
+      expect(host.term.overrides, hasLength(1));
+      expect(answer.text, endsWith('还有修改没有写入课表。'));
     }, skip: !aiBuiltinEnabled);
 
     test('自动记忆开着时说明它不算动手，关着时不提', () {

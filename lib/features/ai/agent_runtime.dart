@@ -220,6 +220,8 @@ class AgentRuntime {
     this.unopened,
     this.beforeTool,
     this.stepLimit,
+    this.unfinished,
+    this.onRefused,
     this.onStuck,
     this.patience,
     this.budget,
@@ -242,6 +244,12 @@ class AgentRuntime {
   final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
+
+  /// 该做的写入没做成时返回要退给模型的话。每轮最多退一次。
+  final String? Function()? unfinished;
+
+  /// 请求没能执行就被拦下时调用。
+  final void Function(String name, String error)? onRefused;
 
   /// 连续两轮工具都没有结果时调用。调用方撤下工具，下一次请求只接受答案。
   final void Function()? onStuck;
@@ -268,7 +276,7 @@ class AgentRuntime {
     final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
-    var referenceRound = false, unopenedRound = false;
+    var referenceRound = false, unopenedRound = false, returned = false;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
@@ -306,8 +314,10 @@ class AgentRuntime {
           try {
             limits.tool(tool.name, tool.maximum);
             final unsafe = tool.mayWrite || tool.source == ToolSource.remote;
-            if (unsafe &&
-                !mutations.add(jsonEncode([tool.name, canonical(args)]))) {
+            final request = unsafe
+                ? jsonEncode([tool.name, canonical(args)])
+                : null;
+            if (request != null && !mutations.add(request)) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
               return toolError('该操作已提交过，不能自动重复');
@@ -337,6 +347,8 @@ class AgentRuntime {
               run?.activity('$action没有得到同意');
             } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
+              // 本机确定没有写入，再交仍要用户确认，不算重复。
+              if (tool.source == ToolSource.action) mutations.remove(request);
               run?.toolResult(data);
               run?.toolError('rejected');
               run?.activity('$action未完成');
@@ -377,6 +389,7 @@ class AgentRuntime {
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
         refusedNames.add(name);
+        onRefused?.call(name, error);
         toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
@@ -437,13 +450,30 @@ class AgentRuntime {
       }
       hasObservation = false;
       referenceRound = unopenedRound = false;
-      final answer = await model(history, [
-        for (final tool in _registry.values) tool.schema,
-      ], round++);
+      final schemas = [for (final tool in _registry.values) tool.schema];
+      var answer = await model(history, schemas, round++);
       _checkActive();
+      var query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
+      validate(answer, answer.calls.isNotEmpty || query != null);
+      if (answer.calls.isEmpty && query == null && !returned) {
+        // 至少还能再提交一次并收尾才退回，否则由应用注明没有写入。
+        final note =
+            round + 1 < (stepLimit?.call() ?? maxSteps) &&
+                limits.remainingModels > 2
+            ? unfinished?.call()
+            : null;
+        if (note != null) {
+          returned = true;
+          history
+            ..add({'role': 'assistant', 'content': answer.text})
+            ..add({'role': 'user', 'content': note});
+          answer = await model(history, schemas, round++);
+          _checkActive();
+          query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
+          validate(answer, answer.calls.isNotEmpty || query != null);
+        }
+      }
       final calls = answer.calls.values;
-      final query = calls.isEmpty ? queryFromText(answer.text) : null;
-      validate(answer, calls.isNotEmpty || query != null);
       if (calls.isEmpty && query == null) {
         return [
           lc.AgentFinish(returnValues: {'output': answer}),

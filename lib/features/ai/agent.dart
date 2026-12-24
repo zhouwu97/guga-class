@@ -403,8 +403,10 @@ Future<Completion> runAgent(
     final name = schema['function']['name'] as String;
     return AgentTool(schema, label, (args) async {
       acted = true;
-      if (!canAct(name)) return toolError('本轮不能做这个操作，请说明原因并让用户另行提出');
-      final result = await submit(args);
+      final result = canAct(name)
+          ? await submit(args)
+          : toolError('本轮不能做这个操作，请说明原因并让用户另行提出');
+      actions!.settle(name, result);
       if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
       return result;
     });
@@ -1082,7 +1084,8 @@ Future<Completion> runAgent(
                     validReferences(value.text)) {
                   update(Completion()..text = appendReport(value.text));
                 }
-              } else if (!forceWeb) {
+              } else if (!forceWeb && actions?.settled != false) {
+                // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
               if (canSupplement && !forceWeb) partial = value;
@@ -1390,6 +1393,14 @@ Future<Completion> runAgent(
       }
     },
     validate: validate,
+    onRefused: (name, error) {
+      if (acting && AgentActions.writes(name)) {
+        acted = true;
+        actions.settle(name, toolError(error));
+      }
+    },
+    unfinished: () =>
+        offered.any(AgentActions.writes) ? actions?.unfinished : null,
     run: run,
   );
   final answer = await limits.withinDeadline(
@@ -1399,6 +1410,9 @@ Future<Completion> runAgent(
   for (final action in pending) {
     run?.requestApproval('memory');
     onPendingMemoryConfirmation?.call(action);
+  }
+  if (actions?.disclosure case final note?) {
+    answer.text = '${answer.text.trimRight()}\n\n$note'.trim();
   }
   return answer;
 }
