@@ -16,6 +16,7 @@ import 'session.dart';
 import 'tool_history.dart';
 import 'turn_decision.dart';
 import 'turn_shape.dart';
+import 'web_history.dart';
 
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
 class TurnHistory {
@@ -243,7 +244,7 @@ class TurnHistory {
           messageId: 'm$previous',
           cardId: 'ui$block',
         );
-        previousRow['content'] =
+        final projected =
             toolHistoryPrefix(completedToolLabels(a)) +
             figureContext(
               body,
@@ -255,6 +256,9 @@ class TurnHistory {
               vectorLabels: (block, doc, id) =>
                   figures.vectorLabels(scope(block), doc, id),
             );
+        previousRow['content'] = hasWebHistory(a)
+            ? webHistoryText(a, projected)
+            : projected;
         final anchor = anchors.length == 1
             ? anchors.single.followUp(question)
             : null;

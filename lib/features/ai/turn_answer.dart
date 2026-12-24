@@ -250,6 +250,10 @@ class TurnAnswer {
     var candidate = history.edit;
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
+    if (turn.sources.chatsCurrent case final valid?) {
+      checks.add(valid);
+      reply.historyCurrent = historyCurrent;
+    }
     final files = [
       for (final row in turn.sources.visibleHistory) ...[
         if (row['libraryRefs'] case final List refs) ...refs,
@@ -469,7 +473,7 @@ class TurnAnswer {
     // 只读过文件的回答仍可用于追问，由文件的当前状态决定能否再发送。
     final contextRead = _search?.usedArchive == true;
     final libraryRefs = _search?.libraryRefs(content) ?? const [];
-    // 已核实的公开检索仍由 webQuery / webSources 隔离普通历史和自动审查。
+    // 已核实的公开检索仍由 webQuery / webSources 隔离自动审查。
     // 不覆盖输入侧已有的排除标记，主动回查还要逐项核验实际工具来源。
     final exclude = _remote || _attempted && (!_researched || _insufficient);
     if (exclude || state.tools.contains(contextRequestLabel)) {
@@ -517,8 +521,11 @@ class TurnAnswer {
       'tools': state.tools,
       // tools 只有成功步骤的展示名。保留实际派发的编号，含等待确认和未完成的调用。
       if (state.toolNames.isNotEmpty) 'toolNames': state.toolNames,
+      if (turn.sources.hasWeb &&
+          (changes.isNotEmpty || state.toolNames.contains(AgentActions.change)))
+        'webInContext': true,
       if (proposed.isNotEmpty) 'pendingMemory': true,
-      if (contextRead) 'contextRead': true,
+      if (contextRead || fields['readChats'] != null) 'contextRead': true,
       if (libraryRefs.isNotEmpty) 'libraryRefs': libraryRefs,
       if (state.activities.isNotEmpty) 'activities': state.activities,
       'runMetrics': run.metrics,

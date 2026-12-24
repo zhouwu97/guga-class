@@ -232,7 +232,41 @@ class ChatDispatch {
     if (decision.refusesMemory && available.isNotEmpty) {
       turn.sources.locateEvidence(session, decision.scene.from);
     }
+    final from =
+        session.conversationStart(decision.scene.from) ?? session.historyFrom;
+    final wanted = {
+      if (policy.canReferenceChats)
+        for (final row in session.messages.skip(from)) ...chatSources(row),
+    }..removeWhere((ref) => ref.$1 == session.id);
+    final checks = <(String, int), bool Function()>{};
+    if (wanted.isNotEmpty && archive != null && origin != null) {
+      try {
+        checks.addAll(await archive!.checkChatSources(wanted, term.id, origin));
+      } on Exception {
+        // 读不到来源时只撤下依赖它的回答。
+      }
+      _check();
+    }
+    bool chatsAllowed() {
+      final live = currentPolicy();
+      return live != null &&
+          live.canReferenceChats &&
+          !live.storeReadOnlyProtected &&
+          live.activeSessionId == session.id &&
+          live.activeWorkspaceId == term.id &&
+          live.providerUrl == policy.providerUrl &&
+          policy.credentials.containsAll(live.credentials);
+    }
+
     bool memoryAllowed(Data row) {
+      if (row['chatReferences'] != null || row['readChats'] != null) {
+        final refs = chatSources(row);
+        if (refs.isEmpty ||
+            !refs.every((r) => checks[r]?.call() == true) ||
+            !chatsAllowed()) {
+          return false;
+        }
+      }
       for (final refs in [row['libraryRefs'], row['inheritedLibraryRefs']]) {
         if (refs != null &&
             library?.allowsRefs(refs, term.id, policy.providerOrigin) != true) {
@@ -285,6 +319,11 @@ class ChatDispatch {
       privacy: turn.research?.privacy,
       credentials: settings.reservedTokens,
     );
+    final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
+    if (chats.isNotEmpty) {
+      turn.sources.chatsCurrent = () =>
+          chatsAllowed() && chats.every((r) => checks[r]?.call() == true);
+    }
     if (historyStart != null) {
       run.diagnostics?.historyUs =
           (run.budget.elapsed - historyStart).inMicroseconds;

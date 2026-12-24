@@ -1167,6 +1167,7 @@ Future<Completion> runAgent(
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
         if (hasReadContext() ||
             edit?.sent == true ||
+            answerSources?.chatsCurrent != null ||
             answerSources?.hasMemory == true) {
           checkSources();
         }
@@ -1415,6 +1416,7 @@ Future<Completion> runAgent(
     beforeTool: () {
       if (hasReadContext() ||
           figureEdit?.call()?.sent == true ||
+          answerSources?.chatsCurrent != null ||
           answerSources?.hasMemory == true) {
         checkSources();
       }

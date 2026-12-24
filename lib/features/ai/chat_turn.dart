@@ -210,6 +210,8 @@ class ChatTurn {
       }
     }
     final history = target.historyRows(
+      // 摘要尚无网页来源登记，沿用压缩原有范围。
+      includeWeb: false,
       start: from,
       permits: (text) => RepairPrivacy.permitsFigure(
         text,

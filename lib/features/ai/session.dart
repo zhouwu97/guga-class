@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'tool_history.dart';
+import 'web_history.dart';
 
 export 'tool_history.dart' show contextRequestLabel;
 
@@ -77,6 +78,11 @@ Set<(String, int)> sourceReferences(Object? raw, String field) => {
           row[field] is int &&
           row[field] > 0)
         (row['id'] as String, row[field] as int),
+};
+
+Set<(String, int)> chatSources(Data row) => {
+  ...sourceReferences(row['chatReferences'], 'sentAt'),
+  ...sourceReferences(row['readChats'], 'sentAt'),
 };
 
 bool _sanitizeSources(Data message) {
@@ -214,6 +220,21 @@ class ChatSession {
     for (final m in rows) {
       if (m is! Map) continue;
       final row = Data.from(m);
+      // 旧版不认识继承来源。只在读回完整登记时解除落盘的兼容限制。
+      if (row['role'] == 'assistant') {
+        if (row.remove('compatWebQuery') == true &&
+            row['inheritedWebSources'] is List &&
+            row['webQuery'] == true) {
+          row.remove('webQuery');
+        }
+        if (row.remove('compatChatReferences') == true &&
+            row['contextRead'] == true &&
+            sourceReferences(row['readChats'], 'sentAt').isNotEmpty &&
+            row['chatReferences'] is List &&
+            (row['chatReferences'] as List).isEmpty) {
+          row.remove('chatReferences');
+        }
+      }
       if (_sanitizeSources(row)) _cleanedSourcesOnRead = true;
       messages.add(row);
     }
@@ -360,6 +381,7 @@ class ChatSession {
     if (i < accessFrom || i + 1 >= messages.length) return false;
     final q = messages[i], a = messages[i + 1];
     if (q['role'] != 'user' || a['role'] != 'assistant') return false;
+    if (a['contextRead'] == true || hasWebHistory(a)) return false;
     for (final row in [q, a]) {
       if (row['content'] is! String ||
           privateInput(row) ||
@@ -384,32 +406,53 @@ class ChatSession {
   _HistoryAccess _historyAccess(
     int index,
     int from,
-    bool Function(Data)? memoryAllowed,
-  ) {
+    bool Function(Data)? memoryAllowed, {
+    bool includeWeb = true,
+  }) {
     if (index < from || index >= messages.length) return _HistoryAccess.hidden;
     final m = messages[index];
-    if (!inConversation(m)) return _HistoryAccess.hidden;
+    if (m['failed'] == true) return _HistoryAccess.hidden;
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') {
-      return _HistoryAccess.full;
+      return inConversation(m) ? _HistoryAccess.full : _HistoryAccess.hidden;
     }
     final a = messages[i], q = i > from ? messages[i - 1] : null;
-    // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
-    if (a['contextRead'] == true) return _HistoryAccess.hidden;
-    if (a['tools'] case final List tools
-        when tools.contains(contextRequestLabel)) {
-      return _HistoryAccess.hidden;
+    final paired =
+        q != null &&
+        q['role'] == 'user' &&
+        q['failed'] != true &&
+        a['failed'] != true;
+    final chats = a['chatReferences'] != null || a['readChats'] != null;
+    final oneShot =
+        a['tools'] is List &&
+        (a['tools'] as List).contains(contextRequestLabel);
+    final unknownArchive =
+        a['contextRead'] == true && !chats && a['exposedMemories'] is! Map;
+    if (unknownArchive ||
+        oneShot ||
+        a['externalTool'] == true ||
+        q?['externalTool'] == true) {
+      return paired && memoryAllowed != null && !privateInput(q)
+          ? _HistoryAccess.userOnly
+          : _HistoryAccess.hidden;
     }
+    final web =
+        paired &&
+        (a['inheritedWebSources'] is List ||
+            a['webSources'] is List && (a['webSources'] as List).isNotEmpty ||
+            a['webQuery'] == true && a['insufficientEvidence'] == true);
+    if (web && !includeWeb) return _HistoryAccess.hidden;
+    if (!web && !inConversation(m)) return _HistoryAccess.hidden;
     final restrictedPair =
         q == null ||
         q['role'] != 'user' ||
-        !inConversation(q) ||
+        !web && !inConversation(q) ||
         privateInput(q) ||
         q['status'] != null ||
         q['story'] == true ||
         q['scene'] == 'enter' ||
         q['scene'] == 'story' ||
-        !inConversation(a) ||
+        !web && !inConversation(a) ||
         privateInput(a) ||
         a['story'] == true ||
         a['status'] != null;
@@ -419,16 +462,17 @@ class ChatSession {
         a['memoryRevisions'] != null ||
         a['exposedMemories'] is Map && a['exposedMemories'].isNotEmpty;
     final files = a['libraryRefs'] != null || a['inheritedLibraryRefs'] != null;
-    if (a['chatReferences'] != null ||
-        (memory || files) && memoryAllowed?.call(a) != true) {
+    if ((chats || memory || files) && memoryAllowed?.call(a) != true) {
       // 只有普通出站请求做逐条核验。旧记忆、受限输入和回查仍整对隔离。
       if (memoryAllowed == null ||
           restrictedPair ||
-          memory && !a.containsKey('exposedMemories')) {
+          !web && !chats && memory && !a.containsKey('exposedMemories')) {
         return _HistoryAccess.hidden;
       }
       return _HistoryAccess.userOnly;
     }
+    // 网页只能作正文，不能提供可编辑原件、实时读数或工具成功记录。
+    if (web && a['webSources'] is List) return _HistoryAccess.proseOnly;
     // 没有图时沿用正文口径。只有图源受限时，保留原问和图块之外的回答。
     if ((!restrictedPair && !restrictsFigures(a)) ||
         HistoryFigure.inMessage(a).isEmpty) {
@@ -477,6 +521,9 @@ class ChatSession {
             permits: permits,
           )
         : _withImages(m, text);
+    if (m['role'] == 'assistant' && hasWebHistory(m)) {
+      return {'role': 'assistant', 'content': webHistoryText(m, prose)};
+    }
     return {
       'role': m['role'],
       'content': m['status'] == null
@@ -518,6 +565,7 @@ class ChatSession {
   /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
   Iterable<({int? index, Data row, Set<String> tools})> historyRows({
     bool Function(Data)? memoryAllowed,
+    bool includeWeb = true,
     Set<Data>? withheld,
     int? start,
     HistoryFigure? source,
@@ -532,7 +580,12 @@ class ChatSession {
       i < messages.length;
       i++
     ) {
-      final access = _historyAccess(i, historyFrom, memoryAllowed);
+      final access = _historyAccess(
+        i,
+        historyFrom,
+        memoryAllowed,
+        includeWeb: includeWeb,
+      );
       if (access == _HistoryAccess.hidden) continue;
       if (access == _HistoryAccess.userOnly &&
           messages[i]['role'] == 'assistant') {
@@ -587,7 +640,10 @@ class ChatSession {
       if (total > 2) total++; // ,
       final role = m['role'], body = m['content'];
       final prefix = toolHistoryPrefix(completedToolLabels(m));
-      if (role is! String || body is! String || m['status'] != null) {
+      if (role is! String ||
+          body is! String ||
+          m['status'] != null ||
+          hasWebHistory(m)) {
         total += _tokenWeight(
           jsonEncode(_contextRow(m, access, prefix: prefix)),
         );
@@ -621,7 +677,8 @@ class ChatSession {
     var rounds = 0;
     for (var i = messages.length - 1; i >= compactedTo; i--) {
       if (messages[i]['role'] == 'user' &&
-          _historyAccess(i, historyFrom, null) != _HistoryAccess.hidden &&
+          _historyAccess(i, historyFrom, null, includeWeb: false) !=
+              _HistoryAccess.hidden &&
           ++rounds == 2) {
         return i;
       }
@@ -684,14 +741,25 @@ class ChatSession {
   // 搜索摘录和原文片段只在当前会话内存中可见，持久化保留出处、日期和回答引用。
   static Data _persistentMessage(Data message) {
     final sources = message['webSources'];
-    if (sources is! List) return message;
+    final web =
+        message['inheritedWebSources'] is List &&
+        message['webQuery'] == null &&
+        sources == null;
+    final chats =
+        message['contextRead'] == true &&
+        message['readChats'] is List &&
+        message['chatReferences'] == null;
+    if (sources is! List && !web && !chats) return message;
     return {
       ...message,
-      'webSources': [
-        for (final source in sources)
-          if (source is Map)
-            Map<String, dynamic>.from(source)..remove('evidence'),
-      ],
+      if (web) ...{'webQuery': true, 'compatWebQuery': true},
+      if (chats) ...{'chatReferences': const [], 'compatChatReferences': true},
+      if (sources is List)
+        'webSources': [
+          for (final source in sources)
+            if (source is Map)
+              Map<String, dynamic>.from(source)..remove('evidence'),
+        ],
     };
   }
 
@@ -1222,6 +1290,50 @@ class ChatStorage {
       } catch (_) {}
     }
     return removed;
+  }
+
+  // 只解密登记过的来源，用实际目录项定位文件，不用存档中的编号拼路径。
+  Future<Map<(String, int), bool Function()>> checkChatSources(
+    Set<(String, int)> wanted,
+    String term,
+    String origin,
+  ) async {
+    final checks = <(String, int), bool Function()>{};
+    final names = {for (final (id, _) in wanted) '$id.json': id};
+    await _tail;
+    final dir = await directory();
+    if (!await dir.exists()) return checks;
+    await for (final file in dir.list(followLinks: false)) {
+      if (file is! File) continue;
+      final id = names.remove(file.uri.pathSegments.last);
+      if (id == null) continue;
+      final version = versionOf(id);
+      bool current() => !_resetting.containsKey(id) && versionOf(id) == version;
+      try {
+        final source = await _openForSearch(file, await file.stat());
+        if (source == null ||
+            !current() ||
+            source.term != term ||
+            source.provider != origin) {
+          continue;
+        }
+        final rows = source.messages;
+        for (var i = source.accessFrom; i + 1 < rows.length; i++) {
+          final q = rows[i], stamp = q['sentAt'];
+          if (q['role'] == 'user' &&
+              rows[i + 1]['role'] == 'assistant' &&
+              (q['historyOrigin'] ?? q['reviewOrigin']) == origin &&
+              stamp is int &&
+              wanted.contains((id, stamp))) {
+            checks[(id, stamp)] = current;
+          }
+        }
+      } catch (_) {
+        // 无法认证的存档不作依据。
+      }
+      if (names.isEmpty) break;
+    }
+    return checks;
   }
 
   // 不把会话正文或课表归属另建明文索引。调用方取满合格会话后立即停止解密。

@@ -351,20 +351,29 @@ void _contextRequestTests() {
       ]);
       await flow.ask(4, '取样间隔该怎么定？');
       await flow.complete(4, '先测量截线长度。');
-      // b8d9b19 的五份完整 UTF-8 请求，第 3、4 包按 M3 保留联网工具后重录。只固定系统日期和本轮随机签发的句柄，
+      // 第 3、4 包保留联网工具，第 5 包保留回查本对话的问答。只固定系统日期和本轮随机签发的句柄，
       // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
       const hashes = [
         'ndVBVlqGz8SD/4Q4HhBkWcY1+myu2C3Rz55uQWEWdsA=',
         'PfoS/S93+82WuWK9xvA/1xpGC2CFX84Ztj9q+y1X6fw=',
         'zGFMO/9tml3COwuFeof92twy9C8yqDg7z0tJy0VaUvc=',
         '0FhjMbxVSDlA4Wd+H3TEODEHn+S+vec8kMUUUi5JAVQ=',
-        'lyesxucKEI4Zi/UVpj3Ba/uEiHZEsCZZFbvo7CGB9PA=',
+        'Tt/GpImaZgX3OPeZ31HrBb9c+IkW9Sxptt1XuY8bNFU=',
       ];
       expect(flow.client.requests, hasLength(hashes.length));
       for (final (i, req) in flow.client.requests.indexed) {
         final raw = utf8.decode(req.wire);
         expect(raw, isNot(contains('processSteps')));
         expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
+        if (i == 4) {
+          final rows = req.body['messages'] as List;
+          expect(
+            rows[rows.length - 3]['content'],
+            sentText('请解释断面抽样，并结合先前提到的铁杉举例。'),
+          );
+          expect(rows[rows.length - 2]['content'], endsWith('沿截线按固定间隔取样。'));
+          expect(raw, isNot(contains('无匹配词锟鹢')));
+        }
         // M3 起读过历史仍可联网，工具轮之间的系统提示和工具定义不再变化。
         if (i < 4) {
           final first = flow.client.requests.first.body;

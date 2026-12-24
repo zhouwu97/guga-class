@@ -23,14 +23,22 @@ class TimedUserMessage extends MapView<String, dynamic> {
     return TimedUserMessage._(row, stamp);
   }
 
-  late final String prefix = _prefix();
+  late final String prefix = _prefix(
+    schoolTime(DateTime.fromMillisecondsSinceEpoch(sentAt, isUtc: true)),
+  );
 
-  String _prefix() {
-    final time = schoolTime(
-      DateTime.fromMillisecondsSinceEpoch(sentAt, isUtc: true),
-    );
+  static String _prefix(DateTime time) {
     final weekday = timetableWeekdayNames[time.weekday - 1];
     return '〔${calendarDate(time)} 周$weekday ${slotClock(time.hour * 60 + time.minute)}〕 ';
+  }
+
+  static int echoedPrefixLength(String text) {
+    if (text.length < 21 || text[0] != '〔' || text[20] != '〕') return 0;
+    final time = DateTime.tryParse(
+      '${text.substring(1, 11)}T${text.substring(15, 20)}Z',
+    );
+    if (time == null || !text.startsWith(_prefix(time).trimRight())) return 0;
+    return 21;
   }
 
   String get text {

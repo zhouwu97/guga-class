@@ -2,8 +2,9 @@ import 'memory/memory_model.dart';
 import 'memory/memory_recall.dart';
 import 'research.dart';
 import 'session.dart';
+import 'web_history.dart';
 
-/// 只随本轮保留，出站消息不附带来源。
+/// 按实际发出的消息登记本轮依赖。
 class AnswerSources {
   final history = Map<Data, Data>.identity();
   final withheld = Set<Data>.identity();
@@ -11,6 +12,8 @@ class AnswerSources {
       .where((e) => !withheld.contains(e.key))
       .map((e) => e.value);
   final _sent = <(String, Data)>[];
+  bool hasWeb = false;
+  bool Function()? chatsCurrent;
   final _exposed = <String, int>{};
   bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};
@@ -140,7 +143,11 @@ class AnswerSources {
     }
     return () {
       for (final (row, original) in rows) {
-        if (row['content'] case final String text) _sent.add((text, original));
+        if (row['content'] case final String text) {
+          final web = hasWebHistory(original);
+          if (web) hasWeb = true;
+          _sent.add((web ? webHistoryBody(text) : text, original));
+        }
         _exposed.addAll(
           sourceRevisions(
             original.containsKey('exposedMemories')
@@ -172,6 +179,7 @@ class AnswerSources {
     final used = {..._evidence};
     final files = <(String, int)>{};
     final chats = {..._chats};
+    final web = <String, Data>{};
     if (_exposed.isNotEmpty) {
       final terms = memorySearchTerms(body);
       for (final m in available) {
@@ -189,18 +197,25 @@ class AnswerSources {
         ...sourceReferences(row['libraryRefs'], 'version'),
         ...sourceReferences(row['inheritedLibraryRefs'], 'version'),
       };
-      final references = {
-        ...sourceReferences(row['chatReferences'], 'sentAt'),
-        ...sourceReferences(row['readChats'], 'sentAt'),
-      };
-      if (revisions.isEmpty && refs.isEmpty && references.isEmpty) continue;
+      final references = chatSources(row);
+      final online = hasWebHistory(row);
+      if (!online && revisions.isEmpty && refs.isEmpty && references.isEmpty) {
+        continue;
+      }
       if (!copied(text)) continue;
+      if (online) {
+        for (final ref in webReferences(row)) {
+          if (web.length == 16) break;
+          web[ref['url']] = ref;
+        }
+      }
       used.addAll(revisions.keys);
       files.addAll(refs);
       chats.addAll(references);
     }
     final exposed = sourceRevisions(_exposed);
     return {
+      if (web.isNotEmpty) 'inheritedWebSources': web.values.toList(),
       'exposedMemories': exposed,
       if (exposed.isNotEmpty) 'memoryRevisions': exposed,
       'usedMemories': {

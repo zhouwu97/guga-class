@@ -1,4 +1,7 @@
+import '../message_time.dart';
+import '../session.dart' show unavailableAnswer;
 import '../tool_history.dart' show toolHistoryMarker;
+import '../web_history.dart' show webHistoryMarker, webSourcesHeading;
 
 const String gugaUiDecisionMarker = '[[GUGA_UI_CANDIDATE]]';
 
@@ -21,9 +24,31 @@ String _stripToolHistory(String text) {
   return out.toString();
 }
 
+String _stripHistoryPrefix(String text) {
+  while (text.startsWith('〔')) {
+    var end = TimedUserMessage.echoedPrefixLength(text);
+    for (final marker in const [
+      webHistoryMarker,
+      webSourcesHeading,
+      unavailableAnswer,
+    ]) {
+      if (text.startsWith(marker)) {
+        end = marker.length;
+        break;
+      }
+    }
+    if (end == 0) break;
+    if (text.startsWith(' ', end)) end++;
+    if (text.startsWith('\r', end)) end++;
+    if (text.startsWith('\n', end)) end++;
+    text = text.substring(end);
+  }
+  return text;
+}
+
 String stripGugaUiDecisionMarker(String text, {bool streaming = false}) {
-  final clean = _stripToolHistory(
-    text.replaceAll(gugaUiDecisionMarker, ''),
+  final clean = _stripHistoryPrefix(
+    _stripToolHistory(text.replaceAll(gugaUiDecisionMarker, '')),
   ).trimRight();
   // 流中隐藏逐字到达的前缀。中断保存时只剥离可辨认的协议残片，保留普通方括号。
   final index = clean.lastIndexOf('[');
