@@ -117,6 +117,17 @@ class _LocalSearch extends EvalProfiles implements SearchProvider {
   }
 }
 
+class _TestStore extends MemoryStore {
+  _TestStore({required super.root, required super.keyProvider});
+  bool failRead = false;
+
+  @override
+  Future<MemoryLoadResult> loadDetailed({DateTime? now}) async {
+    if (failRead) throw const FileSystemException('读取失败');
+    return super.loadDetailed(now: now);
+  }
+}
+
 class _Fixture {
   _Fixture(this.root, this.model);
   final Directory root;
@@ -144,7 +155,7 @@ class _Fixture {
     root: Directory('${root.path}/chats'),
     keyProvider: key,
   );
-  late final store = MemoryStore(
+  late final store = _TestStore(
     root: Directory('${root.path}/mem'),
     keyProvider: key,
   );
@@ -197,6 +208,8 @@ class _Fixture {
     String? webQuery,
     LibraryStore? library,
     void Function()? onPolicyCheck,
+    Future<void> Function()? beforeWrite,
+    void Function(String)? notice,
     AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
     ContextSource? approve,
     String basis = _basis,
@@ -259,6 +272,9 @@ class _Fixture {
       ),
       LoopbackHttp(),
     );
+    if (beforeWrite != null) {
+      running.run.checkpoint = ({required bool unsafe}) => beforeWrite();
+    }
     final task = checkpoint
         ? (TaskRecovery(storage, running, endpoint, input.question, term)
             ..install())
@@ -289,7 +305,7 @@ class _Fixture {
           return r.source == approve && r.basis == basis;
         },
         onSent: () {},
-        notice: fail,
+        notice: notice ?? fail,
         currentPolicy: () {
           if (!running.active()) return null;
           onPolicyCheck?.call();
@@ -1233,7 +1249,8 @@ void main() {
       });
     }
 
-    test('CTX1a 六种多轮请求与 7bf1c6f 逐字节相同', () async {
+    const unavailable = '〔这条回答依据的资料已删除或不再可用，内容未提供。需要时请用户重新说明〕';
+    test('CTX1a 六种多轮请求仅附件和拒绝轮的历史与 7bf1c6f 不同', () async {
       allow();
       f.term.start = DateTime(2025, 1, 6);
       for (final mode in ['普通', '常驻', '工具', '附件', '临时', '拒绝']) {
@@ -1275,12 +1292,20 @@ void main() {
       final weekday = timetableWeekdayNames[day.weekday - 1];
       expect(f.model.bytes, hasLength(baseline.length - 2));
       for (final (i, bytes) in f.model.bytes.indexed) {
-        final expected = baseline[i + 2]
+        var expected = baseline[i + 2]
             .replaceFirst(
               '今天是 ${baseline[0]}，周${baseline[1]}。',
               '今天是 $date，周$weekday。',
             )
             .replaceFirst('今天是 ${baseline[0]}。', '今天是 $date。');
+        if (i == 8 || i == 12) {
+          final answer = i == 8 ? '青色陶瓷花瓶放在木架最上层' : unavailable;
+          expected = expected.replaceFirst(
+            '{"role":"user","content":',
+            '{"role":"user","content":"花瓶摆在哪里？"},'
+                '{"role":"assistant","content":"$answer"},{"role":"user","content":',
+          );
+        }
         expect(
           bytes,
           orderedEquals(utf8.encode(expected)),
@@ -1295,12 +1320,770 @@ void main() {
     Future<MemoryItem> topic() =>
         f.remember(fact, category: MemoryCategory.topic);
 
+    List<dynamic> packet([ModelLoopback? provider]) =>
+        (provider ?? f.model).bodies.last['messages'] as List;
+
+    test('CTX1b 改内容、置顶和锁定保留回答，仅允许注入时补入新值', () async {
+      allow();
+      var m = await topic();
+      f.model.reply(line);
+      await f.send(question: '请介绍雪松盆景');
+      const revised = '我偏爱深蓝釉面茶壶';
+      m = await f.store.updateItem(m.copyWith(text: revised));
+      for (final q in ['不要用记忆，接着说', '不要调用工具，接着说', '请描述附件', '嗯。']) {
+        f.model.reply('好的。');
+        await f.send(
+          question: q,
+          files: [
+            if (q == '请描述附件')
+              (
+                name: 'a.txt',
+                content: '画册',
+                mime: null,
+                image: null,
+                view: null,
+              ),
+          ],
+        );
+        final raw = utf8.decode(f.model.bytes.last);
+        expect(packet()[1]['content'], '请介绍雪松盆景');
+        expect(
+          packet()[2]['content'],
+          q.startsWith('不要用记忆') ? unavailable : line,
+        );
+        expect(raw, q == '嗯。' ? contains(revised) : isNot(contains(revised)));
+      }
+      expect(utf8.decode(f.model.bytes.last), contains('与前面对话不一致时以此处为准'));
+      for (final lock in [false, true]) {
+        m = await f.store.updateItem(m.copyWith(pinned: true, locked: lock));
+        f.model.reply('好的。');
+        await f.send(question: '继续说说');
+        expect(packet()[2]['content'], line);
+      }
+    });
+
     void checkSources(Map<String, int> exposed, [Map<String, int>? used]) {
       final rows = f.session.messages;
       expect(rows[rows.length - 2], isNot(contains('exposedMemories')));
       expect(rows.last['exposedMemories'], exposed);
       expect(rows.last['usedMemories'], used ?? exposed);
     }
+
+    const localFact = '我对芝麻过敏';
+    const sourceQuestion = '$localFact，晚餐怎么搭配？';
+    const refuse = '不要用记忆，根据我刚才说的，比较一下这两道菜';
+    const dinner = '可以做香菇豆腐和清炒芦笋。';
+    Future<MemoryItem> saveLocal() async {
+      f.model.reply('$dinner\n${_candidate(localFact)}');
+      await f.send(question: sourceQuestion, autoMemory: true);
+      final m = f.dispatch.answer!.saved.single.item;
+      expect(m.evidence?.sessionId, f.session.id);
+      expect(m.evidence?.timestamp, f.session.messages.first['sentAt']);
+      checkSources({m.id: m.revision});
+      return m;
+    }
+
+    test('CTX1b-r3 自动保存两条后隔轮拒绝记忆，原话和两轮回答完整，无读写', () async {
+      allow();
+      const first = '我是素食者', second = '我平时自己做饭';
+      const question = '$first，$second，请推荐两道简单的晚饭';
+      f.model.reply('$dinner\n${_candidate(first)}\n${_candidate(second)}');
+      await f.send(question: question, autoMemory: true);
+      final saved = f.dispatch.answer!.saved;
+      expect(saved, hasLength(2));
+      final refs = {for (final s in saved) s.item.id: s.item.revision};
+      checkSources(refs);
+      const next = '需要哪些配料？', answer = '备好姜片和葱花。';
+      f.model.reply(answer);
+      await f.send(question: next, autoMemory: true);
+      f.session = await f.disk(f.session);
+      final generation = f.store.generation;
+      f.model.reply('第一道更软嫩。\n${_candidate(first)}');
+      await f.send(question: refuse, autoMemory: true);
+      expect(packet().skip(1), [
+        {'role': 'user', 'content': question},
+        {'role': 'assistant', 'content': dinner},
+        {'role': 'user', 'content': next},
+        {'role': 'assistant', 'content': answer},
+        {'role': 'user', 'content': refuse},
+      ]);
+      final raw = utf8.decode(f.model.bytes.last);
+      for (final value in [first, second]) {
+        expect(value.allMatches(raw), hasLength(1));
+      }
+      expect(raw, isNot(contains('memory_candidates')));
+      expect(f.dispatch.answer!.cache, isEmpty);
+      expect(f.dispatch.answer!.saved, isEmpty);
+      expect(f.store.generation, generation);
+      checkSources(refs, {});
+    });
+
+    for (final mode in ['本对话', '其他对话', '混合', '清空', '换题', '隐藏', '选窗']) {
+      test('CTX1b-r3 拒绝记忆时逐条核对实际发出的原话 $mode', () async {
+        allow();
+        final m = await saveLocal();
+        if (mode == '其他对话') f.session = ChatSession(f.term.id);
+        if (mode == '清空') f.session.reset();
+        if (mode == '换题') {
+          f.model.reply('好的。');
+          await f.send(question: '换个话题，介绍一下湖泊');
+          expect(f.session.messages[2]['switchesTopic'], isTrue);
+        }
+        if (mode == '隐藏') f.session.messages.last['contextRead'] = true;
+        if (mode == '选窗') {
+          f.session.messages.last['content'] = '杉' * 12000;
+          for (var i = 0; i < 36; i++) {
+            f.session.record('user', '第$i次记录');
+            f.session.record('assistant', '云' * 360);
+          }
+        }
+        final refs = {m.id: m.revision};
+        if (mode == '混合') {
+          final here = f.session;
+          f.session = ChatSession(f.term.id);
+          const other = '我对核桃过敏';
+          f.model.reply('收到。\n${_candidate(other)}');
+          await f.send(question: other, autoMemory: true);
+          final n = f.dispatch.answer!.saved.single.item;
+          refs[n.id] = n.revision;
+          f.session = here;
+        }
+        const follow = '再推荐两道菜。';
+        final response = mode == '混合' ? '芝麻和核桃都要避开。' : '要避开芝麻。';
+        f.model.reply(response);
+        await f.send(question: follow);
+        expect(f.session.messages.last['usedMemories'], refs);
+        f.model.reply('明白。');
+        await f.send(question: refuse, autoMemory: true);
+        final rows = packet();
+        expect(rows[rows.length - 3]['content'], follow);
+        expect(
+          rows[rows.length - 2]['content'],
+          mode == '本对话' ? response : unavailable,
+        );
+        final raw = utf8.decode(f.model.bytes.last);
+        if (mode == '本对话' || mode == '混合') {
+          expect(rows[1]['content'], sourceQuestion);
+          expect(rows[2]['content'], dinner);
+        } else {
+          expect(raw, isNot(contains(sourceQuestion)));
+          expect(raw, isNot(contains(localFact)));
+        }
+        if (mode != '本对话') expect(raw, isNot(contains(response)));
+      });
+    }
+
+    for (final mode in ['删除', '撤权', '只读', '读取失败', '手填', '导入', '时间不符', '合并']) {
+      test('CTX1b-r3 本对话证据不能绕过$mode', () async {
+        allow();
+        final m = await saveLocal();
+        switch (mode) {
+          case '删除':
+            await f.store.remove(m.id);
+          case '撤权':
+            f.consents.revokeOrigin(origin());
+          case '只读':
+            await (await f.store.file()).writeAsString('{');
+          case '读取失败':
+            f.store.failRead = true;
+          case '手填':
+          case '导入':
+            await f.store.commitImported([
+              m.copyWith(
+                source: mode == '手填'
+                    ? MemorySource.manual
+                    : MemorySource.imported,
+              ),
+            ]);
+          case '时间不符':
+            f.session.messages.first['sentAt'] = 1;
+          case '合并':
+            await f.store.upsert(
+              MemoryDraft(
+                category: MemoryCategory.profile,
+                scope: MemoryScope.workspace,
+                workspaceId: f.term.id,
+                source: MemorySource.auto,
+                text: localFact,
+              ),
+              sessionId: ChatSession(f.term.id).id,
+            );
+            expect((await f.store.load()).single.revision, greaterThan(1));
+        }
+        f.model.reply('收到。');
+        await f.send(question: refuse, autoMemory: true, notice: (_) {});
+        expect(packet()[1]['content'], sourceQuestion);
+        expect(packet()[2]['content'], unavailable);
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(dinner)));
+        checkSources({});
+      });
+    }
+
+    test('CTX1b-r3 含图历史缩窗重发，原话出窗后相关回答改为占位', () async {
+      allow();
+      final m = await saveLocal();
+      f.session.messages.last['content'] = '竹' * 12000;
+      draw();
+      const response = '要避开芝麻。';
+      f.model.reply(response);
+      await f.send(question: '再推荐两道菜。');
+      expect(f.session.messages.last['usedMemories'], {m.id: m.revision});
+      f.model.replies.add((res) {
+        res.statusCode = 400;
+        res.write('maximum context length is 9000 tokens');
+      });
+      f.model.reply('明白。');
+      await f.send(question: refuse);
+      final before = utf8.decode(f.model.bytes[f.model.bytes.length - 2]);
+      expect(before, contains(sourceQuestion));
+      expect(before, contains(response));
+      final after = utf8.decode(f.model.bytes.last);
+      expect(after, isNot(contains(sourceQuestion)));
+      expect(after, isNot(contains(response)));
+      final rows = packet();
+      expect(rows[rows.length - 2]['content'], unavailable);
+    });
+
+    for (final change in ['修改', '同编号导入', '同时间不同会话']) {
+      test('CTX1b-r3 拒绝记忆时写出前$change，不能发出旧投影', () async {
+        allow();
+        final m = await saveLocal();
+        f.model.reply('好的。');
+        await expectLater(
+          f.send(
+            question: refuse,
+            beforeWrite: () async {
+              if (change == '修改') {
+                await f.store.update(m.copyWith(text: '我对花生过敏'));
+              } else {
+                await f.store.commitImported([
+                  change == '同编号导入'
+                      ? m.copyWith(source: MemorySource.imported)
+                      : m.copyWith(
+                          evidence: MemoryEvidence(
+                            sessionId: ChatSession(f.term.id).id,
+                            messageId: m.evidence!.messageId,
+                            timestamp: m.evidence!.timestamp,
+                          ),
+                        ),
+                ]);
+              }
+            },
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(1));
+      });
+    }
+
+    test('CTX1b-r3 别的对话自动纠正偏好后，拒绝记忆仍遮住旧回答', () async {
+      allow();
+      const original = '我喜欢在回答中使用表格';
+      const correction = '以后别再用表格回答了';
+      final here = f.session;
+      for (final q in [original, correction]) {
+        final candidate = _candidate(q).replaceFirst('profile', 'preference');
+        f.model.reply('$dinner\n$candidate');
+        await f.send(question: q, autoMemory: true);
+        f.session = ChatSession(f.term.id);
+      }
+      final item = (await f.store.load()).single;
+      expect(item.revision, 2);
+      expect(item.evidence?.sessionId, isNot(here.id));
+      f.session = here;
+      f.model.reply('好的。');
+      await f.send(question: refuse);
+      expect(packet()[1]['content'], original);
+      expect(packet()[2]['content'], unavailable);
+      expect(utf8.decode(f.model.bytes.last), isNot(contains(correction)));
+    });
+
+    test('CTX1b 自动纠正回复偏好后保留两轮原话与回答', () async {
+      allow();
+      const old = '我喜欢在回答中使用表格';
+      const correction = '以后别再用表格回答了';
+      for (final q in [old, correction]) {
+        final candidate = _candidate(q).replaceFirst('profile', 'preference');
+        f.model.reply('已收到。\n$candidate');
+        await f.send(question: q, autoMemory: true);
+      }
+      final item = (await f.store.load()).single;
+      expect(item.revision, 2);
+      expect(item.text, contains('别再用表格'));
+      f.model.reply(line);
+      await f.send(question: '谈谈山谷');
+      expect(packet().skip(1).take(4).map((m) => m['content']), [
+        old,
+        '已收到。',
+        correction,
+        '已收到。',
+      ]);
+    });
+
+    for (final mode in ['常驻', '话题', '工具']) {
+      test('CTX1b 删除$mode记忆后仅替换依赖它的回答，后续每包均不泄露', () async {
+        allow();
+        final m = mode == '常驻' ? await f.remember(fact) : await topic();
+        if (mode == '工具') f.model.tool('get_memory', {'id': m.id});
+        final q = mode == '话题' ? '雪松盆景怎么养？' : '介绍那项爱好';
+        f.model.reply('你提过：$fact。');
+        await f.send(question: q);
+        checkSources({m.id: m.revision});
+        expect(f.session.messages.last['memoryRevisions'], {m.id: m.revision});
+        const second = '溪流旁有什么？';
+        f.model.reply(line);
+        await f.send(question: second);
+        checkSources({m.id: m.revision}, {});
+        final start = f.model.bytes.length;
+        await f.store.remove(m.id);
+        final file = File('${f.storage.root!.path}/${f.session.id}.json');
+        final old = await c1.Archive(await f.key()).read(file);
+        final snapshot = await f.store.loadDetailed();
+        bool legacyAllowed(Data row) =>
+            row['memoryOrigin'] == origin() &&
+            row['memoryAt'] > snapshot.reviewAfter &&
+            (row['memoryRevisions'] as Map).entries.every(
+              (e) => snapshot.items.any(
+                (m) => m.id == e.key && m.revision == e.value,
+              ),
+            );
+        expect(old.messages[3]['memoryRevisions'], {m.id: m.revision});
+        for (var i = 0; i < 4; i++) {
+          expect(old.inHistory(i, memoryAllowed: legacyAllowed), isFalse);
+        }
+        f.model.tool('search_context', {
+          'query': '雪松',
+          'sources': ['memory'],
+        });
+        for (final follow in ['继续讲', '然后呢？']) {
+          f.model.reply('好的。');
+          await f.send(question: follow);
+        }
+        expect(f.model.bytes.length - start, 3);
+        for (final body in f.model.bodies.skip(start)) {
+          expect(jsonEncode(body), isNot(contains(fact)));
+          expect((body['messages'] as List).skip(1).take(4), [
+            {'role': 'user', 'content': q},
+            {'role': 'assistant', 'content': unavailable},
+            {'role': 'user', 'content': second},
+            {'role': 'assistant', 'content': line},
+          ]);
+        }
+      });
+    }
+
+    test('CTX1b 追问、指代、不用工具和发图都保留前文并核对新回答依据', () async {
+      allow();
+      final m = await f.remember(fact);
+      f.model.reply(line);
+      await f.send(question: '山谷里有什么？');
+      final earlier = <String>['山谷里有什么？', line];
+      for (final q in [
+        '为什么？',
+        '根据我刚才说的，接着讲',
+        '结合前面聊的，继续',
+        '不要调用工具',
+        '看图',
+        '然后呢？',
+      ]) {
+        const answer = '雪松。';
+        f.model.reply(answer);
+        await f.send(
+          question: q,
+          files: [
+            if (q == '看图')
+              (
+                name: 'p',
+                image: utf8.encode('photo'),
+                mime: 'jpeg',
+                content: null,
+                view: null,
+              ),
+          ],
+        );
+        expect(packet().skip(1).take(earlier.length).map((r) => r['content']), [
+          for (final s in earlier) endsWith(s),
+        ]);
+        if (q == '根据我刚才说的，接着讲' || q == '不要调用工具' || q == '看图') {
+          expect(f.dispatch.input.decision.memory, isFalse);
+          expect(utf8.decode(f.model.bytes.last), isNot(contains(fact)));
+        }
+        checkSources({m.id: m.revision});
+        expect(f.session.messages.last['memoryRevisions'], {m.id: m.revision});
+        earlier.addAll([q, answer]);
+      }
+    });
+
+    for (final mode in ['关记忆', '撤授权', '换接口', '不要用记忆', '只读保护', '读取失败']) {
+      test('CTX1b $mode 只影响本次投影，恢复后存档原样可见', () async {
+        allow();
+        final m = await f.remember(fact);
+        f.model.reply(line);
+        await f.send(question: '第一问');
+        checkSources({m.id: m.revision}, {});
+        f.model.reply('请看雪松。');
+        await f.send(question: '第二问');
+        checkSources({m.id: m.revision});
+        final before = (await f.disk(f.session)).messages;
+        const updated = '我喜欢种植蓝花楹';
+        await f.store.updateItem(m.copyWith(text: updated));
+        final file = await f.store.file();
+        final bytes = await file.readAsBytes();
+        if (mode == '只读保护') await file.writeAsString('{');
+        f.store.failRead = mode == '读取失败';
+        if (mode == '撤授权') f.consents.revokeOrigin(origin());
+        final provider = mode == '换接口' ? await ModelLoopback.start() : f.model;
+        provider.reply('蓝花楹。');
+        await f.send(
+          question: mode == '不要用记忆' ? mode : '再讲讲',
+          memoryEnabled: mode != '关记忆',
+          provider: provider,
+          notice: (_) {},
+        );
+        final revoked = ['关记忆', '撤授权', '换接口'].contains(mode);
+        final raw = utf8.decode(provider.bytes.last);
+        expect(raw, isNot(contains(updated)));
+        expect(raw, isNot(contains('请看雪松')));
+        expect(packet(provider).skip(1).take(4).map((r) => r['content']), [
+          '第一问',
+          revoked ? unavailable : line,
+          '第二问',
+          unavailable,
+        ]);
+        if (revoked) checkSources({});
+        if (mode == '不要用记忆') checkSources({m.id: m.revision});
+        expect((await f.disk(f.session)).messages.take(4), before);
+        f.store.failRead = false;
+        if (mode == '只读保护') await file.writeAsBytes(bytes);
+        allow();
+        f.model.reply('好。');
+        await f.send(question: '继续');
+        expect(packet().skip(1).take(4).map((r) => r['content']), [
+          '第一问',
+          line,
+          '第二问',
+          '请看雪松。',
+        ]);
+      });
+    }
+
+    for (final change in [
+      '新增无关',
+      '置顶',
+      '锁定',
+      '改分类',
+      '改内容',
+      '删除无关',
+      '删除',
+      '过期',
+      '移出会话',
+    ]) {
+      test('CTX1b-r1 回答在途时$change按实际注入编号核对', () async {
+        allow();
+        final m = await f.remember(fact);
+        final other = await f.remember(
+          '我在学制作铜版画',
+          category: MemoryCategory.topic,
+        );
+        f.model.replies.add((res) async {
+          switch (change) {
+            case '新增无关':
+              await f.remember('我喜欢绘制星图');
+            case '置顶':
+              await f.store.update(m.copyWith(pinned: true));
+            case '锁定':
+              await f.store.update(m.copyWith(locked: true));
+            case '改分类':
+              await f.store.update(m.copyWith(category: MemoryCategory.topic));
+            case '改内容':
+              await f.store.update(m.copyWith(text: '我喜爱水杉盆景'));
+            case '删除无关':
+              await f.store.remove(other.id);
+            case '删除':
+              await f.store.remove(m.id);
+            case '过期':
+              await f.store.update(m.copyWith(expires: 1));
+            case '移出会话':
+              await f.store.update(m.copyWith(sessionId: 'another'));
+          }
+          res.write(jsonEncode(ModelLoopback.answer('雪松可以这样养护。')));
+        });
+        final request = f.send(question: '怎样浇水？');
+        if (['删除', '过期', '移出会话'].contains(change)) {
+          await expectLater(request, throwsA(isA<AiEndpointException>()));
+          expect(f.dispatch.message, isNull);
+        } else {
+          await request;
+          expect(f.dispatch.message!['content'], '雪松可以这样养护。');
+          checkSources({m.id: m.revision});
+        }
+        final raw = utf8.decode(f.model.bytes.single);
+        expect(raw, contains(fact));
+        expect(raw, isNot(contains(other.text)));
+      });
+    }
+
+    for (final legacy in [false, true]) {
+      test(
+        'CTX1b-r1 首包写出前删除无关记忆，${legacy ? "旧格式沿用删除时间线" : "新格式仍带历史"}',
+        () async {
+          allow();
+          final m = await topic();
+          final other = await f.remember('我喜欢棉布灯罩');
+          f.session.record('user', '盆景有什么讲究？');
+          final refs = {m.id: m.revision};
+          f.session.record('assistant', line).addAll({
+            'memoryOrigin': origin(),
+            'memoryAt': 1,
+            'memoryRevisions': refs,
+            if (!legacy) 'exposedMemories': refs,
+            if (!legacy) 'usedMemories': refs,
+          });
+          f.model.reply('好的。');
+          final request = f.send(
+            question: '不要调用工具，继续',
+            beforeWrite: () async {
+              await f.store.remove(other.id);
+            },
+          );
+          if (legacy) {
+            await expectLater(request, throwsA(isA<AiEndpointException>()));
+            expect(f.model.bytes, isEmpty);
+          } else {
+            await request;
+            expect(packet()[2]['content'], line);
+            expect(
+              utf8.decode(f.model.bytes.single),
+              isNot(contains(other.text)),
+            );
+          }
+        },
+      );
+    }
+
+    test('CTX1b-r1 已授权新接口保留新格式问答，旧格式仍需同源', () async {
+      allow();
+      final m = await f.remember(fact);
+      f.model.reply('雪松种在白瓷盆里。');
+      await f.send(question: '盆景用什么容器？');
+      checkSources({m.id: m.revision});
+      f.session.record('user', '旧版提问');
+      f.session.record('assistant', '旧版说明').addAll({
+        'memoryOrigin': origin(),
+        'memoryAt': 1,
+        'memoryRevisions': {m.id: m.revision},
+      });
+      final other = await ModelLoopback.start();
+      f.consents.record(
+        other.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      other.reply('好的。');
+      await f.send(provider: other, question: '不要调用工具，继续');
+      expect(packet(other).skip(1).map((r) => r['content']), [
+        '盆景用什么容器？',
+        '雪松种在白瓷盆里。',
+        '不要调用工具，继续',
+      ]);
+      expect(utf8.decode(other.bytes.single), isNot(contains(fact)));
+      checkSources({m.id: m.revision}, {});
+    });
+
+    for (final tool in ['get_memory', 'read_memory_path', 'search_context']) {
+      for (final change in ['删除无关', '删除依赖', '收到前删除依赖']) {
+        test('CTX1b-r1 $tool 多次请求间$change', () async {
+          allow();
+          final m = await topic();
+          final other = await f.remember(
+            '我每周整理石雕目录',
+            category: MemoryCategory.routine,
+          );
+          f.model.tool(tool, switch (tool) {
+            'get_memory' => {'id': m.id},
+            'read_memory_path' => {'path': m.path},
+            _ => {
+              'query': '雪松',
+              'sources': ['memory'],
+            },
+          });
+          f.model.replies.add((res) async {
+            if (change == '收到前删除依赖') await f.store.remove(m.id);
+            res.write(jsonEncode(ModelLoopback.answer('花盆应当留孔。')));
+          });
+          final request = f.send(
+            question: '嗯。',
+            beforeWrite: () async {
+              if (f.turn.run.budget.counts['modelRequests'] != 2) return;
+              if (change == '删除无关') await f.store.remove(other.id);
+              if (change == '删除依赖') await f.store.remove(m.id);
+            },
+          );
+          if (change == '删除无关') {
+            await request;
+            expect(f.dispatch.message!['content'], '花盆应当留孔。');
+            checkSources({m.id: m.revision});
+          } else {
+            await expectLater(request, throwsA(isA<AiEndpointException>()));
+            expect(f.dispatch.message, isNull);
+          }
+          expect(utf8.decode(f.model.bytes.first), isNot(contains(fact)));
+          expect(utf8.decode(f.model.bytes.first), isNot(contains(other.text)));
+          expect(f.model.bytes, hasLength(change == '删除依赖' ? 1 : 2));
+          if (change != '删除依赖') {
+            expect(packet().last['content'], contains(fact));
+            expect(
+              utf8.decode(f.model.bytes.last),
+              isNot(contains(other.text)),
+            );
+          }
+        });
+      }
+    }
+
+    test('CTX1b-r1 目录和历史候选不因其他记忆置顶而中断', () async {
+      allow();
+      final m = await topic();
+      await f.storage.save(archivePair('玻璃风铃', '风铃挂在走廊。'));
+      retrieve('玻璃风铃', 'history');
+      f.model.replies.add((res) async {
+        await f.store.update(m.copyWith(pinned: true));
+        res.write(jsonEncode(ModelLoopback.answer('风铃在廊下。')));
+      });
+      await f.send(question: '嗯。', referenceChats: true);
+      expect(utf8.decode(f.model.bytes.first), contains('最近会话目录'));
+      expect(observed()['data']['answer'], '风铃挂在走廊。');
+      expect(f.dispatch.message!['content'], '风铃在廊下。');
+    });
+
+    test('CTX1b-r1 只随历史带上的依据删除后拒收，原文没有再次注入', () async {
+      allow();
+      final m = await topic();
+      f.model.reply(line);
+      await f.send(question: '雪松盆景摆在哪里？');
+      checkSources({m.id: m.revision});
+      f.model.replies.add((res) async {
+        await f.store.remove(m.id);
+        res.write(jsonEncode(ModelLoopback.answer('迟到的补充')));
+      });
+      await expectLater(
+        f.send(question: '根据我刚才说的继续讲'),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(packet()[2]['content'], line);
+      expect(utf8.decode(f.model.bytes.last), isNot(contains(fact)));
+      expect(f.dispatch.message, isNull);
+    });
+
+    for (final revoke in [true, false]) {
+      test('CTX1b 首包在途时${revoke ? "撤权" : "删除"}拒收迟到回答', () async {
+        allow();
+        final m = await f.remember(fact);
+        f.model.reply('请看雪松。');
+        await f.send(question: '第一问');
+        f.model.replies.add((res) async {
+          if (revoke) {
+            f.consents.revokeOrigin(origin());
+          } else {
+            await f.store.remove(m.id);
+          }
+          res.write(jsonEncode(ModelLoopback.answer('迟到的回答')));
+        });
+        await expectLater(
+          f.send(question: '不要调用工具'),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.dispatch.message, isNull);
+        expect(f.model.bytes, hasLength(2));
+      });
+
+      test('CTX1b 禁用工具时首包写出前${revoke ? "撤权" : "删除"}拒发旧投影', () async {
+        allow();
+        final m = await f.remember(fact);
+        f.model.reply('请看雪松。');
+        await f.send(question: '第一问');
+        f.model.reply('收到。');
+        await expectLater(
+          f.send(
+            question: '不要调用工具',
+            beforeWrite: () async {
+              if (revoke) {
+                f.consents.revokeOrigin(origin());
+              } else {
+                await f.store.remove(m.id);
+              }
+            },
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(1));
+      });
+    }
+
+    test('CTX1b 缺少依据按全部用到，旧格式只核对编号和删除时间线', () async {
+      allow();
+      f.session = archivePair('旧提问', line);
+      final m = await topic();
+      final other = await f.remember('我喜欢棉布灯罩');
+      f.session.messages.last.addAll({
+        'memoryOrigin': origin(),
+        'memoryAt': 1,
+        'memoryRevisions': {m.id: 1},
+      });
+      f.session.record('user', '新提问');
+      f.session.record('assistant', '旧树根')['exposedMemories'] = {other.id: 1};
+      await f.store.updateItem(m.copyWith(pinned: true));
+      f.model.reply('收到。');
+      await f.send(question: '嗯。');
+      expect(packet()[2]['content'], line);
+      await f.store.remove(other.id);
+      f.model.reply('收到。');
+      await f.send(question: '不要调用工具');
+      expect(packet()[1]['content'], '新提问');
+      expect(packet()[2]['content'], unavailable);
+      expect(utf8.decode(f.model.bytes.last), isNot(contains('旧树根')));
+    });
+
+    test('CTX1b 占位不继承来源，受限输入仍整对排除', () async {
+      allow();
+      final m = await topic();
+      f.model.reply(line);
+      await f.send(question: '介绍雪松盆景');
+      final row = f.session.messages.last;
+      row.remove('usedMemories');
+      f.session.record('user', '附件原话')['hasAttachments'] = true;
+      f.session.messages.add(Data.from(row));
+      f.session.record('user', '会话原话');
+      f.session.record('assistant', '不应传出的会话资料')['chatReferences'] = [
+        {'id': 'other', 'sentAt': 1},
+      ];
+      f.model.reply(line);
+      await f.send(question: '不要用记忆，继续');
+      expect(packet().skip(1).take(4).map((r) => r['content']), [
+        '介绍雪松盆景',
+        unavailable,
+        '会话原话',
+        unavailable,
+      ]);
+      final raw = utf8.decode(f.model.bytes.last);
+      for (final text in [line, fact, '附件原话', '不应传出的会话资料', m.id]) {
+        expect(raw, isNot(contains(text)));
+      }
+      checkSources({});
+    });
+
+    test('CTX1b 过期后保留用户原话并遮住依据过期记忆的回答', () async {
+      allow();
+      final m = await topic();
+      f.model.reply(line);
+      await f.send(question: '介绍雪松盆景');
+      await f.store.update(m.copyWith(expires: 1));
+      f.model.reply('好的。');
+      await f.send(question: '然后呢？');
+      expect(packet()[1]['content'], '介绍雪松盆景');
+      expect(packet()[2]['content'], unavailable);
+      expect(utf8.decode(f.model.bytes.last), isNot(contains(line)));
+      checkSources({});
+    });
 
     for (final tool in [
       'get_memory',
@@ -1474,18 +2257,61 @@ void main() {
       await f.send(question: '继续。', library: library);
       expect(f.session.messages.last['inheritedLibraryRefs'], [file]);
       f.model.reply(line);
-      await f.send(question: '然后呢？');
+      await f.send(question: '然后呢？', library: library);
       final row = (await f.disk(f.session)).messages.last;
       expect(row['inheritedLibraryRefs'], [file]);
       expect(row['readChats'], [chat]);
       expect(row, isNot(contains('libraryRefs')));
       expect(row, isNot(contains('chatReferences')));
+      f.model.reply('收到。');
+      await expectLater(
+        f.send(
+          question: '不要调用工具',
+          library: library,
+          beforeWrite: () => library.setAllowed(origin(), false),
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(f.model.replies, hasLength(1));
+      f.model.replies.clear();
+      for (final remove in [false, true]) {
+        await library.setAllowed(origin(), remove);
+        if (remove) await library.remove(added.id);
+        f.model.reply('收到。');
+        await f.send(question: '再看看', library: library);
+        expect(packet()[1]['content'], '看看');
+        expect(packet()[2]['content'], unavailable);
+        expect(packet()[4]['content'], unavailable);
+        expect(packet()[6]['content'], unavailable);
+        expect(utf8.decode(f.model.bytes.last), isNot(contains('山谷.md')));
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(line)));
+        expect(
+          f.session.messages.last,
+          isNot(contains('inheritedLibraryRefs')),
+        );
+        expect(f.session.messages.last, isNot(contains('readChats')));
+      }
     });
 
     test('CTX1a 失败和中断快照保留来源，主动停止回滚', () async {
       allow();
       final m = await f.remember(fact);
       final refs = {m.id: m.revision};
+      Future<void> checkLegacy(ChatSession snapshot) async {
+        expect(snapshot.messages.last['memoryRevisions'], refs);
+        await f.storage.save(snapshot);
+        final file = File('${f.storage.root!.path}/${snapshot.id}.json');
+        final old = await c1.Archive(await f.key()).read(file);
+        expect(old.messages, hasLength(snapshot.messages.length));
+        expect(old.messages.last['content'], snapshot.messages.last['content']);
+        expect(old.messages.last['memoryRevisions'], refs);
+        for (final row in old.messages.skip(old.messages.length - 2)) {
+          expect(row['failed'], isTrue);
+        }
+        // 即使授权仍有效，旧版也不会发送失败或中断的问答。
+        expect(old.outbound(memoryAllowed: (_) => true), isEmpty);
+      }
+
       f.model.replies.add((r) {
         r.write(
           jsonEncode({
@@ -1505,6 +2331,7 @@ void main() {
       expect(f.session.messages.last['failed'], isTrue);
       expect(f.session.messages.last['content'], contains('雪松'));
       checkSources(refs);
+      await checkLegacy(f.session);
       final count = f.session.messages.length;
       ChatSession? copy;
       f.model.replies.add((r) {
@@ -1514,6 +2341,106 @@ void main() {
       await expectLater(f.send(question: '继续。'), throwsA(anything));
       expect(copy!.messages.last['exposedMemories'], refs);
       expect(f.session.messages, hasLength(count));
+      await checkLegacy(copy!);
+    });
+
+    test('CTX1b-r2 照抄文件回答后跨会话搜读只返回原问', () async {
+      allow();
+      final library = LibraryStore(
+        root: Directory('${f.root.path}/library'),
+        keyProvider: f.key,
+      );
+      await library.load();
+      await library.setAllowed(origin(), true);
+      final added = await library.add(
+        '山路.md',
+        SelectedDocument.restore({
+          'unit': '页',
+          'parts': [
+            [1, line],
+          ],
+        }),
+      );
+      final file = {'id': added.id, 'version': added.version};
+      f.session = archivePair('读一下手册', line);
+      f.session.messages.last['libraryRefs'] = [file];
+      const question = '再说一遍琥珀花圃的介绍。';
+      f.model.reply(line);
+      await f.send(question: question, library: library);
+      expect(packet()[2]['content'], line);
+      final copied = (await f.disk(f.session)).messages.last;
+      expect(copied['content'], line);
+      expect(copied['inheritedLibraryRefs'], [file]);
+      expect(copied, isNot(contains('libraryRefs')));
+
+      f.session = ChatSession(f.term.id);
+      retrieve('琥珀花圃', 'history');
+      f.model.reply('收到。');
+      await f.send(question: '继续。', referenceChats: true, library: library);
+      expect(f.model.bytes, hasLength(4));
+      final candidates = observed(1)['candidates'] as List;
+      expect(candidates, hasLength(1));
+      final hit = candidates.single;
+      expect(hit['snippet'], question);
+      expect(observed()['id'], hit['id']);
+      expect(observed()['data'], {'question': question});
+      for (final bytes in f.model.bytes.skip(1)) {
+        expect(utf8.decode(bytes), isNot(contains(line)));
+      }
+    });
+
+    for (final revoke in [false, true]) {
+      test('CTX1b-r2 报告补写在途时${revoke ? "撤权" : "删除依据"}，首稿和补写都不交付', () async {
+        allow();
+        final m = await f.remember(fact);
+        const draft = '## 一、核算结果\n花盆共三只。';
+        f.model.reply(draft);
+        f.model.replies.add((response) async {
+          if (revoke) {
+            f.consents.revokeOrigin(origin());
+          } else {
+            await f.store.remove(m.id);
+          }
+          response.write(
+            jsonEncode(ModelLoopback.answer('## 核验清单\n- 已核对花盆数量')),
+          );
+        });
+        await expectLater(
+          f.send(question: '请写一份盆景核算报告，附核验清单'),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(2));
+        expect(utf8.decode(f.model.bytes.first), contains(fact));
+        final rows = packet();
+        expect(rows[rows.length - 2], {'role': 'assistant', 'content': draft});
+        expect(f.dispatch.message, isNull);
+        expect(f.session.messages.last['failed'], isTrue);
+      });
+    }
+
+    test('CTX1b-r2 首包收完后工具执行前删除依据，不能执行工具或交付', () async {
+      allow();
+      final m = await f.remember(fact);
+      f.model.tool('describe_numbers', {
+        'values': [7, 9],
+      });
+      final first = f.model.replies.removeLast();
+      var removed = false;
+      f.model.replies.add((response) {
+        f.turn.run.checkpoint = ({required bool unsafe}) async {
+          await f.store.remove(m.id);
+          removed = true;
+        };
+        return first(response);
+      });
+      await expectLater(
+        f.send(question: '请计算这两个数的平均值。'),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(removed, isTrue);
+      expect(utf8.decode(f.model.bytes.single), contains(fact));
+      expect(f.turn.run.state.tools, isEmpty);
+      expect(f.dispatch.message, isNull);
     });
 
     test('CTX1a 单次搜索、附件、临时对话写空映射', () async {
@@ -1534,19 +2461,50 @@ void main() {
       checkSources({});
     });
 
+    Future<void> seedRevisions(Map<String, int> refs) async {
+      for (final entry in refs.entries) {
+        await f.store.update(
+          MemoryItem.fromJson({
+            'id': entry.key,
+            'revision': entry.value,
+            'category': 'topic',
+            'text': '我喜欢收集琉璃弹珠',
+          }),
+        );
+      }
+    }
+
     test('CTX1a 非标准编号照抄继承并经加密存档往返', () async {
       allow();
       final refs = {'旧表-1': 3, 'x' * 64: 1};
-      final file = {'id': 'doc-1', 'version': 2};
+      await seedRevisions(refs);
+      final library = LibraryStore(
+        root: Directory('${f.root.path}/library'),
+        keyProvider: f.key,
+      );
+      await library.load();
+      await library.setAllowed(origin(), true);
+      final added = await library.add(
+        '旧档.md',
+        SelectedDocument.restore({
+          'unit': '页',
+          'parts': [
+            [1, line],
+          ],
+        }),
+      );
+      final file = {'id': added.id, 'version': added.version};
       final chat = {'id': '旧会话', 'sentAt': 100};
       f.session = archivePair('介绍石桥', line);
       f.session.messages.last.addAll({
+        'memoryOrigin': origin(),
+        'memoryAt': 1,
         'memoryRevisions': refs,
         'inheritedLibraryRefs': [file],
         'readChats': [chat],
       });
       f.model.reply(line);
-      await f.send(question: '再说一遍。');
+      await f.send(question: '再说一遍。', library: library);
       checkSources(refs);
       final row = (await f.disk(f.session)).messages.last;
       expect(row['exposedMemories'], refs);
@@ -1563,13 +2521,13 @@ void main() {
         final id = ChatSession(f.term.id).id;
         refs[id] = 1;
         f.session.record('user', '段落$i');
-        f.session.record(
-          'assistant',
-          '$line 第$i段${'山' * 360}',
-        )['memoryRevisions'] = {
-          id: 1,
-        };
+        f.session.record('assistant', '$line 第$i段${'山' * 360}').addAll({
+          'memoryOrigin': origin(),
+          'memoryAt': 1,
+          'memoryRevisions': {id: 1},
+        });
       }
+      await seedRevisions(refs);
       f.model.reply(line);
       var copied = false;
       await f.send(
@@ -1599,7 +2557,10 @@ void main() {
         final text = '石桥第$i段${'山' * 360}';
         final id = ids[text] = ChatSession(f.term.id).id;
         f.session.record('user', '段落$i');
-        f.session.record('assistant', text)['exposedMemories'] = {id: 1};
+        f.session.record('assistant', text).addAll({
+          'exposedMemories': {id: 1},
+          'usedMemories': {},
+        });
       }
       f.model.reply('收到。');
       await f.send(question: '然后呢？');
@@ -1649,6 +2610,7 @@ void main() {
       f.session.record('assistant', line)['exposedMemories'] = {
         m.id: m.revision,
       };
+      f.session.messages.last['usedMemories'] = {};
       final updated = await f.store.updateItem(m.copyWith(text: '我喜欢培育水杉盆景'));
       expect(updated.revision, greaterThan(m.revision));
       f.model.reply('水杉。');
@@ -5850,7 +6812,12 @@ void main() {
         } on AiEndpointException catch (e) {
           stopped = e;
         }
-        expect(f.dispatch.answer!.memorySnapshot, isNull);
+        expect(f.dispatch.answer!.memorySnapshot, isNotNull);
+        expect(f.dispatch.answer!.cache, isEmpty);
+        expect(
+          utf8.decode(f.model.bytes.single),
+          isNot(contains('CANARY-LIVE-POLICY')),
+        );
         expect(f.approvals, isEmpty);
         expect(f.turn.run.state.tools, ['查找记忆']);
         expect(f.livePolicy, isNotNull);

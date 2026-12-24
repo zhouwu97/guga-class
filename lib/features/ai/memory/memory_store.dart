@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../security/memory_policy.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
 
@@ -128,6 +129,54 @@ class MemoryStore {
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
+
+  // 写出请求前不能再异步读盘。只保留范围、期限和证据标识，不缓存正文。
+  final _access =
+      <
+        String,
+        ({
+          MemoryScope scope,
+          String? workspace,
+          String? session,
+          int? expires,
+          MemoryEvidenceKey? evidence,
+        })
+      >{};
+  int _reviewAfter = 0;
+  int get reviewAfter => _reviewAfter;
+
+  void _indexAccess(List<MemoryItem> active, int reviewAfter) {
+    _reviewAfter = reviewAfter;
+    _access.clear();
+    for (final m in active) {
+      if (!usableMemory(m)) continue;
+      _access[m.id] = (
+        scope: m.scope,
+        workspace: m.workspaceId,
+        session: m.sessionId,
+        expires: m.expires,
+        evidence: m.originalUserEvidence,
+      );
+    }
+  }
+
+  bool accessible(
+    String id,
+    MemoryPolicy policy, {
+    MemoryEvidenceKey? evidence,
+  }) {
+    final item = _access[id];
+    return !readOnlyProtected &&
+        item != null &&
+        (evidence == null || item.evidence == evidence) &&
+        (item.expires == null ||
+            item.expires! > DateTime.now().millisecondsSinceEpoch) &&
+        policy.canAccessScope(
+          scope: item.scope.name,
+          itemWorkspaceId: item.workspace,
+          itemSessionId: item.session,
+        );
+  }
 
   Future<File> file() async {
     final dir =
@@ -418,6 +467,7 @@ class MemoryStore {
     _lastStatus = state.status;
     _lastError = state.errorMessage;
     _readOnlyProtected = state.status.isFailure;
+    _indexAccess(state.items, state.reviewAfter);
     if (throwOnFailure && state.status.isFailure) {
       throw MemoryStoreException(
         state.status,
@@ -537,6 +587,7 @@ class MemoryStore {
         snap.deleteSync();
       }
       pending.renameSync(f.path);
+      _indexAccess(active, reviewAfter);
       _generation++;
       if (!usageOnly) _contentGeneration++;
     } finally {

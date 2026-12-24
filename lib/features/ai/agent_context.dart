@@ -125,6 +125,7 @@ class AgentContext {
     required List<Data> schemas,
     required bool first,
     required bool focused,
+    void Function(List<Data>, List<Data>)? onSelected,
     bool named = false,
     required void Function(String) stage,
     required void Function(String) activity,
@@ -173,11 +174,13 @@ class AgentContext {
         final remaining = room - required - (room ~/ 12).clamp(64, 1024);
         stage('正在选取相关历史');
         final window = HistoryWindow(question, _prior);
+        final prior = prompt.sublist(1, 1 + _prior);
         final selected = await window.select(
-          prompt.sublist(1, 1 + _prior),
+          prior,
           remaining: selectForRelevance && remaining > 8192 ? 8192 : remaining,
         );
         if (!active()) throw const AiEndpointException('已停止');
+        onSelected?.call(prior, selected);
         prompt.replaceRange(1, 1 + _prior, selected);
         if (first) activity('长对话选取了 ${selected.length} / $_prior 条历史消息，原记录保留');
         _prior = selected.length;

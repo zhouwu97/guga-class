@@ -598,6 +598,9 @@ Future<Completion> runAgent(
   }
 
   void checkSources() {
+    if (memoryCurrent?.call() == false) {
+      deny(ReplanReason.authorizationChanged, '记忆授权或内容已变化，请重新发送');
+    }
     if (contextSearch?.authorized == false) {
       deny(ReplanReason.authorizationChanged, '资料授权已变化，请重新发送');
     }
@@ -844,6 +847,11 @@ Future<Completion> runAgent(
           schemas: schemas,
           first: first,
           focused: focused,
+          onSelected: (prior, selected) => answerSources?.narrowHistory(
+            prior,
+            selected,
+            figurePrivacy?.withholdAnswer,
+          ),
           named: named != null && !supplement,
           stage: stage,
           activity: (message) => run?.activity(message),
@@ -918,9 +926,6 @@ Future<Completion> runAgent(
             )) {
           deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
         }
-        if (withMemory && memoryCurrent?.call() == false) {
-          deny(ReplanReason.authorizationChanged, '记忆授权或内容已变化，请重新发送');
-        }
         checkSources();
         if (editing && !edit!.current()) {
           deny(ReplanReason.sourceInvalidated, '图解原件已变化，请重新发送');
@@ -932,6 +937,10 @@ Future<Completion> runAgent(
       }
 
       Future<void> write(HttpClientRequest req, bool transientRetry) async {
+        final sent = answerSources?.prepare(
+          prompt,
+          injected: !story && memorySection.isNotEmpty,
+        );
         authorize();
         limits.model(
           input: size,
@@ -951,10 +960,7 @@ Future<Completion> runAgent(
         await run?.beforeDispatch();
         authorize();
         writeStreamingBytes(req, e, bytes);
-        answerSources?.sent(
-          prompt,
-          injected: !story && memorySection.isNotEmpty,
-        );
+        sent?.call();
         if (diagnostics != null) {
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
           diagnostics.systemBytes ??= utf8
@@ -1154,7 +1160,11 @@ Future<Completion> runAgent(
       if (result != null) {
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
-        if (hasReadContext() || edit?.sent == true) checkSources();
+        if (hasReadContext() ||
+            edit?.sent == true ||
+            answerSources?.hasMemory == true) {
+          checkSources();
+        }
         return result;
       }
       retry = !transportReplan;
@@ -1350,7 +1360,7 @@ Future<Completion> runAgent(
       // 取消、超时和授权变化仍由主流程处理。预算不足或补充接口失败不丢首稿。
       if (invalidated ||
           !active() ||
-          (withMemory && memoryCurrent?.call() == false) ||
+          memoryCurrent?.call() == false ||
           sourceCurrent?.call() == false) {
         rethrow;
       }
@@ -1398,7 +1408,9 @@ Future<Completion> runAgent(
     offered: (name) => offered.contains(name),
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
-      if (hasReadContext() || figureEdit?.call()?.sent == true) {
+      if (hasReadContext() ||
+          figureEdit?.call()?.sent == true ||
+          answerSources?.hasMemory == true) {
         checkSources();
       }
     },

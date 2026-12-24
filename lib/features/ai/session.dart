@@ -17,9 +17,10 @@ export 'tool_history.dart' show contextRequestLabel;
 
 typedef Data = Map<String, dynamic>;
 
-enum _HistoryAccess { hidden, proseOnly, full }
+enum _HistoryAccess { hidden, userOnly, proseOnly, full }
 
 const pendingOperationStatus = '待确认';
+const unavailableAnswer = '〔这条回答依据的资料已删除或不再可用，内容未提供。需要时请用户重新说明〕';
 
 const _sessionVault = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -61,6 +62,12 @@ Map<String, int> sourceRevisions(Object? raw) => {
     for (final entry in raw.entries)
       if (_validRevision(entry)) entry.key as String: entry.value as int,
 };
+
+Map<String, int> usedRevisions(Data row) => sourceRevisions(
+  row.containsKey('exposedMemories')
+      ? row['usedMemories'] ?? row['exposedMemories']
+      : row['memoryRevisions'],
+);
 
 Set<(String, int)> sourceReferences(Object? raw, String field) => {
   if (raw is List)
@@ -393,14 +400,6 @@ class ChatSession {
         when tools.contains(contextRequestLabel)) {
       return _HistoryAccess.hidden;
     }
-    // 省略已失效的整个问答，避免重发被遗忘的原话或用回答把它带出。
-    if (a['chatReferences'] != null ||
-        (a['memoryOrigin'] != null ||
-                a['memories'] != null ||
-                a['libraryRefs'] != null) &&
-            memoryAllowed?.call(a) != true) {
-      return _HistoryAccess.hidden;
-    }
     final restrictedPair =
         q == null ||
         q['role'] != 'user' ||
@@ -414,6 +413,22 @@ class ChatSession {
         privateInput(a) ||
         a['story'] == true ||
         a['status'] != null;
+    final memory =
+        a['memoryOrigin'] != null ||
+        a['memories'] != null ||
+        a['memoryRevisions'] != null ||
+        a['exposedMemories'] is Map && a['exposedMemories'].isNotEmpty;
+    final files = a['libraryRefs'] != null || a['inheritedLibraryRefs'] != null;
+    if (a['chatReferences'] != null ||
+        (memory || files) && memoryAllowed?.call(a) != true) {
+      // 只有普通出站请求做逐条核验。旧记忆、受限输入和回查仍整对隔离。
+      if (memoryAllowed == null ||
+          restrictedPair ||
+          memory && !a.containsKey('exposedMemories')) {
+        return _HistoryAccess.hidden;
+      }
+      return _HistoryAccess.userOnly;
+    }
     // 没有图时沿用正文口径。只有图源受限时，保留原问和图块之外的回答。
     if ((!restrictedPair && !restrictsFigures(a)) ||
         HistoryFigure.inMessage(a).isEmpty) {
@@ -503,6 +518,7 @@ class ChatSession {
   /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
   Iterable<({int? index, Data row, Set<String> tools})> historyRows({
     bool Function(Data)? memoryAllowed,
+    Set<Data>? withheld,
     int? start,
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
@@ -518,6 +534,16 @@ class ChatSession {
     ) {
       final access = _historyAccess(i, historyFrom, memoryAllowed);
       if (access == _HistoryAccess.hidden) continue;
+      if (access == _HistoryAccess.userOnly &&
+          messages[i]['role'] == 'assistant') {
+        final row = <String, dynamic>{
+          'role': 'assistant',
+          'content': unavailableAnswer,
+        };
+        withheld?.add(row);
+        yield (index: i, row: row, tools: const <String>{});
+        continue;
+      }
       final tools = completedToolLabels(messages[i]);
       yield (
         index: i,

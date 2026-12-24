@@ -231,13 +231,16 @@ class MemoryRecallResult {
     required this.contextMemories,
     required this.estimatedTokens,
     this.overflow = false,
+    this.hasUpdates = false,
   });
 
   final List<MemoryItem> userMemories;
   final List<MemoryItem> contextMemories;
   final int estimatedTokens;
   final bool overflow;
+  final bool hasUpdates;
   String get section => [
+    if (hasUpdates) '与前面对话不一致时以此处为准。',
     if (userMemories.isNotEmpty) _profile(userMemories),
     if (contextMemories.isNotEmpty) formatMemorySection(contextMemories),
   ].join('\n');
@@ -406,6 +409,7 @@ MemoryRecallResult recallMemoriesHierarchical(
   String? workspaceId,
   String? sessionId,
   Map<String, int> alreadyInjectedRevisions = const {},
+  Set<(String, int)> previouslyUsed = const {},
   int maxItems = 12,
   int maxTokens = 1000,
   double minContextScore = 0.35,
@@ -422,6 +426,7 @@ MemoryRecallResult recallMemoriesHierarchical(
   }
   final allowedCategories = memoryCategoriesFor(skill);
   final core = <MemoryItem>[], related = <MemoryItem>[];
+  final updated = <MemoryItem>[];
   for (final m in all) {
     if (!m.isActive ||
         m.isExpired(clock) ||
@@ -429,6 +434,9 @@ MemoryRecallResult recallMemoriesHierarchical(
         !_matchesScope(m, workspaceId: workspaceId, sessionId: sessionId) ||
         !usableMemory(m)) {
       continue;
+    }
+    if (previouslyUsed.any((r) => r.$1 == m.id && r.$2 < m.revision)) {
+      updated.add(m);
     }
     if (_isCore(m)) {
       core.add(m);
@@ -462,20 +470,24 @@ MemoryRecallResult recallMemoriesHierarchical(
     return score != 0 ? score : a.item.id.compareTo(b.item.id);
   });
   final selected = <MemoryItem>[];
+  final missing = updated.where((m) => !resident.contains(m)).toSet();
   final fixed = _profile(resident);
   var tokens = estimateTokens(fixed);
-  for (final entry in scored) {
+  for (final item in {...missing, for (final entry in scored) entry.item}) {
     if (resident.length + selected.length >= maxItems) break;
-    final trial = formatMemorySection([...selected, entry.item]);
+    final trial = formatMemorySection([...selected, item]);
     final cost = estimateTokens(fixed.isEmpty ? trial : '$fixed\n$trial');
     if (cost <= maxTokens) {
-      selected.add(entry.item);
+      selected.add(item);
       tokens = cost;
     }
   }
   return MemoryRecallResult(
     userMemories: resident,
     contextMemories: selected,
+    hasUpdates: updated.any(
+      (m) => resident.contains(m) || selected.contains(m),
+    ),
     estimatedTokens: tokens,
     overflow: core.length > resident.length,
   );

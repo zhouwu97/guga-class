@@ -91,6 +91,14 @@ class TurnAnswer {
   int? _historyRevision;
   bool get _evidenceCurrent =>
       evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
+  bool _memoriesCurrent() => turn.sources.memoriesCurrent(
+    service.store.reviewAfter,
+    (id) => service.store.accessible(
+      id,
+      policy,
+      evidence: turn.sources.localOrigins[id]?.evidence,
+    ),
+  );
   final List<AgentTool> extraTools;
 
   /// 本轮可以动手时提供。确认写入后课表以它为准。
@@ -167,7 +175,10 @@ class TurnAnswer {
     if (loaded == null) return;
     _check();
     _historyRevision = archive?.historyRevision;
-    if (loaded.readOnlyProtected) notice('记忆库处于只读保护态，已暂停记忆写入');
+    if (loaded.readOnlyProtected) {
+      notice('记忆库处于只读保护态，已暂停记忆写入');
+      return;
+    }
     final available = loaded.items
         .where((m) => MemoryService.canShare(m, policy))
         .toList();
@@ -176,6 +187,11 @@ class TurnAnswer {
       skill: decision.effectiveSkill,
       query: question,
       recentContext: history.recent,
+      previouslyUsed: {
+        for (final row in turn.sources.visibleHistory)
+          for (final entry in usedRevisions(row).entries)
+            (entry.key, entry.value),
+      },
       requireRelevanceForUnpinnedUser: true,
       workspaceId: term.id,
       sessionId: _session.id,
@@ -185,7 +201,6 @@ class TurnAnswer {
     if (disk != null &&
         policy.referenceChats &&
         decision.recallsChats &&
-        !loaded.readOnlyProtected &&
         ChatEvidence.needed(question) &&
         !TurnInput.containsCredential(settings, question)) {
       final watch = Stopwatch()..start();
@@ -218,15 +233,7 @@ class TurnAnswer {
         result.userMemories.isNotEmpty &&
         result.contextMemories.isEmpty &&
         evidence.sources.isEmpty;
-    turn.sources
-      ..available = available.where(
-        (m) => policy.canAccessScope(
-          scope: m.scope.name,
-          itemWorkspaceId: m.workspaceId,
-          itemSessionId: m.sessionId,
-        ),
-      )
-      ..recalled = result;
+    turn.sources.recalled = result;
     _recalled = result.all;
     turn.run.activity('检索记忆 · ${_recalled.length} 条相关记录');
     for (final m in _recalled) {
@@ -243,16 +250,26 @@ class TurnAnswer {
     var candidate = history.edit;
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
+    final files = [
+      for (final row in turn.sources.visibleHistory) ...[
+        if (row['libraryRefs'] case final List refs) ...refs,
+        if (row['inheritedLibraryRefs'] case final List refs) ...refs,
+      ],
+    ];
+    if (files.isNotEmpty) {
+      checks.add(
+        () =>
+            library?.allowsRefs(files, term.id, policy.providerOrigin) == true,
+      );
+      reply.historyCurrent = historyCurrent;
+    }
     if (candidate case final target?) {
       // 发送前由 runAgent 对入窗原件核验。缩窗重发不再引用它时解除依赖。
       checks.add(() => !target.sent || target.current());
       reply.historyCurrent = historyCurrent;
     }
     bool sourcesCurrent() =>
-        historyCurrent() &&
-        (memorySnapshot == null ||
-            service.store.generation == memorySnapshot!.generation) &&
-        _evidenceCurrent;
+        historyCurrent() && _memoriesCurrent() && _evidenceCurrent;
     final credentials = settings.reservedTokens;
     final search =
         settings.endpoint == null ||
@@ -323,6 +340,7 @@ class TurnAnswer {
                     live.providerUrl == endpoint.url &&
                     live.activeWorkspaceId == term.id &&
                     live.activeSessionId == _session.id &&
+                    policy.credentials.containsAll(live.credentials) &&
                     live.evaluate(MemoryOperation.autoRecall).isAllowed &&
                     (evidence.section.isEmpty || live.referenceChats);
               },
@@ -465,10 +483,11 @@ class TurnAnswer {
     if (_canPropose) {
       _session.messages.last['autoOrigin'] = policy.providerOrigin;
     }
+    final fields = turn.sources.fields(content);
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
-      ...turn.sources.fields(content),
+      ...fields,
       ...state.processRecord(),
       if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
@@ -508,7 +527,8 @@ class TurnAnswer {
         'reasoning': withoutMemoryPayload(
           stripGugaUiDecisionMarker(state.reasoning),
         ),
-      if (_recalled.isNotEmpty ||
+      if (turn.sources.hasMemory ||
+          _recalled.isNotEmpty ||
           hadMemory ||
           proposed.isNotEmpty ||
           state.toolNames.any((name) => name.contains('memor'))) ...{
@@ -517,6 +537,7 @@ class TurnAnswer {
         'memoryRevisions': {
           for (final item in _recalled) item.id: item.revision,
           for (final change in saved) change.item.id: change.item.revision,
+          ...sourceRevisions(fields['exposedMemories']),
         },
         if (_coreOnly) 'coreOnly': true,
       },
@@ -610,8 +631,7 @@ class TurnAnswer {
                 turn.active() &&
                     _session.term == term.id &&
                     settings.endpoint == endpoint &&
-                    (_recalled.isEmpty ||
-                        service.store.generation == memorySnapshot?.generation)
+                    _memoriesCurrent()
                 ? currentPolicy()
                 : null,
             sources: {...sources, ...turn.reply.repairSources},

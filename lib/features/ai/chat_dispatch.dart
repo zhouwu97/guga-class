@@ -202,15 +202,22 @@ class ChatDispatch {
     }
     run.diagnostics?.newTopic = decision.startsTopic;
     onSent();
+    final authorized = policy.evaluate(MemoryOperation.autoRecall).isAllowed;
     MemoryLoadResult? snapshot;
-    if (decision.memory &&
-        !input.contextual &&
-        policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
-      turn.reply.stage('正在检索记忆');
-      snapshot = await service.store.loadDetailed();
+    if (authorized) {
+      if (decision.memory) turn.reply.stage('正在检索记忆');
+      try {
+        snapshot = await service.store.loadDetailed();
+      } on Exception {
+        snapshot = MemoryLoadResult(
+          status: MemoryStoreStatus.readError,
+          generation: service.store.generation,
+          items: const [],
+        );
+      }
       _check();
     }
-    final versions = {
+    final available = {
       if (snapshot != null && !snapshot.readOnlyProtected)
         for (final m in snapshot.items)
           if (policy.canAccessScope(
@@ -219,32 +226,53 @@ class ChatDispatch {
                 itemSessionId: m.sessionId,
               ) &&
               MemoryService.canShare(m, policy))
-            m.id: m.revision,
+            m.id: m,
     };
+    turn.sources.available = available.values;
+    if (decision.refusesMemory && available.isNotEmpty) {
+      turn.sources.locateEvidence(session, decision.scene.from);
+    }
     bool memoryAllowed(Data row) {
-      // 引用过文件的回答，要求每份文件仍在、未换版本、仍允许这个接口查找。
-      if (row['libraryRefs'] case final refs?) {
-        if (library?.allowsRefs(refs, term.id, policy.providerOrigin) != true) {
+      for (final refs in [row['libraryRefs'], row['inheritedLibraryRefs']]) {
+        if (refs != null &&
+            library?.allowsRefs(refs, term.id, policy.providerOrigin) != true) {
           return false;
         }
-        if (row['memoryOrigin'] == null && row['memories'] == null) return true;
+      }
+      if (row['exposedMemories'] case final Map exposed) {
+        if (exposed.isEmpty) return true;
+        if (!authorized) return false;
+        final used = usedRevisions(row);
+        return decision.refusesMemory
+            ? used.entries.every(
+                (e) =>
+                    e.value == 1 &&
+                    turn.sources.localOrigins.containsKey(e.key),
+              )
+            : used.keys.every(available.containsKey);
       }
       final revisions = row['memoryRevisions'], stamp = row['memoryAt'];
+      if (row['memoryOrigin'] == null &&
+          row['memories'] == null &&
+          revisions == null) {
+        return true;
+      }
       return snapshot != null &&
           !snapshot.readOnlyProtected &&
+          !decision.refusesMemory &&
           row['memoryOrigin'] == policy.providerOrigin &&
           stamp is int &&
           stamp > snapshot.reviewAfter &&
           revisions is Map &&
           revisions.entries.every(
-            (entry) => entry.value is int && versions[entry.key] == entry.value,
+            (entry) => entry.value is int && available.containsKey(entry.key),
           );
     }
 
     final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
     final prepared = TurnHistory.prepare(
       memoryAllowed: memoryAllowed,
-      originals: turn.sources.history,
+      sources: turn.sources,
       session: session,
       decision: decision,
       term: term,

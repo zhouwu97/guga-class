@@ -1,5 +1,6 @@
 import '../workspaces/workspace.dart';
 import 'answer.dart' show fences;
+import 'answer_sources.dart';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'components/card_state.dart';
@@ -44,7 +45,7 @@ class TurnHistory {
     required CardStateStore? Function() cards,
     required bool allowAvailability,
     bool Function(Data)? memoryAllowed,
-    Map<Data, Data>? originals,
+    AnswerSources? sources,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
@@ -159,10 +160,12 @@ class TurnHistory {
     }
 
     final rows = <Data>[];
+    final userPositions = <int, int>{};
     var hasFigures = false;
     Data? targetRow, previousRow;
     for (final (:index, :row, tools: _) in session.historyRows(
       memoryAllowed: memoryAllowed,
+      withheld: sources?.withheld,
       start: start,
       live: live,
       source: source,
@@ -170,12 +173,27 @@ class TurnHistory {
     )) {
       rows.add(row);
       if (index == null) continue;
-      if (row['role'] == 'assistant') originals?[row] = original[index];
-      if (index == reply?.index) targetRow = row;
-      if (index == previous) previousRow = row;
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
+      if (row['role'] == 'assistant') {
+        sources?.history[row] = original[index];
+        if (sources != null &&
+            sources.localOrigins.isNotEmpty &&
+            !sources.withheld.contains(row)) {
+          sources.requireOriginals(rows.length - 1, row, {
+            for (final id in usedRevisions(original[index]).keys)
+              userPositions[sources.localOrigins[id]?.index] ?? -1,
+          });
+          if (sources.withheld.contains(row)) continue;
+        }
+      } else if (sources?.localOrigins.isNotEmpty == true &&
+          row['role'] == 'user' &&
+          row['content'] == original[index]['content']) {
+        userPositions[index] = rows.length - 1;
+      }
+      if (index == reply?.index) targetRow = row;
+      if (index == previous) previousRow = row;
     }
     rows.last['content'] = content;
     FigureEditTarget? target;

@@ -6,13 +6,87 @@ import 'session.dart';
 /// 只随本轮保留，出站消息不附带来源。
 class AnswerSources {
   final history = Map<Data, Data>.identity();
+  final withheld = Set<Data>.identity();
+  Iterable<Data> get visibleHistory => history.entries
+      .where((e) => !withheld.contains(e.key))
+      .map((e) => e.value);
   final _sent = <(String, Data)>[];
   final _exposed = <String, int>{};
+  bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};
   final _chats = <(String, int)>{};
-  final _results = <String, void Function()>{};
+  final _results =
+      <String, ({Map<String, int> revisions, Iterable<(String, int)> chats})>{};
+  final _dependencies = <String>{};
+  int? _oldestLegacy;
+  bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
+      (_oldestLegacy == null || _oldestLegacy! > reviewAfter) &&
+      _dependencies.every(accessible);
   Iterable<MemoryItem> available = const [];
   MemoryRecallResult? recalled;
+
+  // 仅拒绝记忆时使用。自动保存和周期整理的证据时间是用户发言时间。
+  final localOrigins = <String, ({int index, MemoryEvidenceKey evidence})>{};
+  void locateEvidence(ChatSession session, int? scene) {
+    final start = session.conversationStart(scene) ?? session.historyFrom;
+    final byTime = <(int, String?), int>{};
+    for (var i = start; i < session.messages.length - 1; i++) {
+      final row = session.messages[i];
+      final stamp = row['sentAt'];
+      if (row['role'] == 'user' && stamp is int && stamp > 0) {
+        byTime[(stamp, 'm$i')] = i;
+        // 未登记消息编号时，同一毫秒有多条原话就无法确定来源。
+        byTime.update((stamp, null), (_) => -1, ifAbsent: () => i);
+      }
+    }
+    for (final m in available) {
+      final evidence = m.originalUserEvidence;
+      if (evidence == null || evidence.sessionId != session.id) continue;
+      final index = byTime[(evidence.timestamp, evidence.messageId)];
+      if (index != null && index >= 0) {
+        localOrigins[m.id] = (index: index, evidence: evidence);
+      }
+    }
+  }
+
+  // 后续包会重新解码首包，跨包只保留历史区内的位置。
+  final _required = <int, ({int original, Set<int> users})>{};
+  void requireOriginals(int position, Data row, Set<int> users) {
+    if (users.contains(-1)) {
+      _withhold(row);
+    } else if (users.isNotEmpty) {
+      _required[position] = (original: position, users: users);
+    }
+  }
+
+  void _withhold(Data row) {
+    row['content'] = unavailableAnswer;
+    withheld.add(row);
+  }
+
+  void narrowHistory(
+    List<Data> prior,
+    List<Data> selected,
+    void Function(int)? withholdFigure,
+  ) {
+    if (_required.isEmpty) return;
+    final positions = {for (final (i, row) in selected.indexed) row: i};
+    final previous = Map.of(_required);
+    _required.clear();
+    for (final entry in previous.entries) {
+      final row = prior[entry.key];
+      final position = positions[row];
+      if (position == null) continue;
+      final (:original, :users) = entry.value;
+      final retained = {for (final i in users) ?positions[prior[i]]};
+      if (retained.length != users.length) {
+        _withhold(row);
+        withholdFigure?.call(original);
+      } else {
+        _required[position] = (original: original, users: retained);
+      }
+    }
+  }
 
   void changed(Map<String, int> revisions) {
     _exposed.addAll(revisions);
@@ -25,21 +99,47 @@ class AnswerSources {
     Iterable<MemoryItem> items, [
     Iterable<(String, int)> chats = const [],
   ]) {
-    _results[output] = () {
-      changed({for (final m in items) m.id: m.revision});
-      _chats.addAll(chats);
-    };
+    _results[output] = (
+      revisions: {for (final m in items) m.id: m.revision},
+      chats: chats,
+    );
   }
 
-  void sent(List<Data> prompt, {required bool injected}) {
-    if (history.isNotEmpty) {
-      // 选窗通常保留原对象，首包有无法对应的回答时保留全部候选来源。
-      final unknown = prompt.any(
-        (row) => row['role'] == 'assistant' && !history.containsKey(row),
-      );
-      for (final row in unknown ? history.keys : prompt) {
-        final original = history[row];
-        if (original == null) continue;
+  // 发送前绑定实际入窗的依据。仅接触过的历史记忆仍参与撤权核验。
+  void Function() prepare(List<Data> prompt, {required bool injected}) {
+    final unknown =
+        history.isNotEmpty &&
+        prompt.any(
+          (row) => row['role'] == 'assistant' && !history.containsKey(row),
+        );
+    final rows = [
+      for (final row in unknown ? history.keys : prompt)
+        if (history[row] case final original? when !withheld.contains(row))
+          (row, original),
+    ];
+    for (final (_, original) in rows) {
+      _dependencies.addAll(usedRevisions(original).keys);
+      final stamp = original['memoryAt'];
+      if (!original.containsKey('exposedMemories') &&
+          original['memoryRevisions'] != null &&
+          stamp is int &&
+          (_oldestLegacy == null || stamp < _oldestLegacy!)) {
+        _oldestLegacy = stamp;
+      }
+    }
+    final recall = injected ? recalled : null;
+    if (recall != null) _dependencies.addAll(recall.all.map((m) => m.id));
+    final results = {
+      for (final row in prompt)
+        if (row['role'] == 'tool')
+          if (_results[row['content']] case final result?)
+            row['content']: result,
+    };
+    for (final result in results.values) {
+      _dependencies.addAll(result.revisions.keys);
+    }
+    return () {
+      for (final (row, original) in rows) {
         if (row['content'] case final String text) _sent.add((text, original));
         _exposed.addAll(
           sourceRevisions(
@@ -50,18 +150,22 @@ class AnswerSources {
         );
       }
       history.clear();
-    }
-    if (injected && recalled != null) {
-      for (final item in recalled!.userMemories) {
-        _exposed[item.id] = item.revision;
+      withheld.clear();
+      if (recall != null) {
+        for (final item in recall.userMemories) {
+          _exposed[item.id] = item.revision;
+        }
+        changed({for (final m in recall.contextMemories) m.id: m.revision});
+        recalled = null;
       }
-      changed({for (final m in recalled!.contextMemories) m.id: m.revision});
-      recalled = null;
-    }
-    if (_results.isEmpty) return;
-    for (final row in prompt) {
-      if (row['role'] == 'tool') _results.remove(row['content'])?.call();
-    }
+      for (final result in results.values) {
+        changed(result.revisions);
+        _chats.addAll(result.chats);
+      }
+      for (final key in results.keys) {
+        _results.remove(key);
+      }
+    };
   }
 
   Data fields(String body) {
@@ -80,11 +184,7 @@ class AnswerSources {
     }
     late final copied = SearchPrivacy.passageMatcher(body);
     for (final (text, row) in _sent) {
-      final revisions = sourceRevisions(
-        row.containsKey('exposedMemories')
-            ? row['usedMemories']
-            : row['memoryRevisions'],
-      );
+      final revisions = usedRevisions(row);
       final refs = {
         ...sourceReferences(row['libraryRefs'], 'version'),
         ...sourceReferences(row['inheritedLibraryRefs'], 'version'),
@@ -102,6 +202,7 @@ class AnswerSources {
     final exposed = sourceRevisions(_exposed);
     return {
       'exposedMemories': exposed,
+      if (exposed.isNotEmpty) 'memoryRevisions': exposed,
       'usedMemories': {
         for (final id in used)
           if (exposed[id] case final version?) id: version,

@@ -1087,7 +1087,12 @@ void _memoryFlows() {
     await f.complete(1, _candidate(fact));
     expect(await f.records(), isEmpty);
     await f.ask(2, '上次说的偏好是什么？');
-    expect(jsonEncode(f.client.requests[2].body), isNot(contains(fact)));
+    final body = f.client.requests[2].body;
+    final originals = (body['messages'] as List).where(
+      (row) => row['role'] == 'user' && row['content'] == fact,
+    );
+    expect(originals, hasLength(2));
+    expect(fact.allMatches(jsonEncode(body)), hasLength(2));
     await f.complete(2, _candidate(fact));
     expect(await f.records(), isEmpty);
     await f.fresh();

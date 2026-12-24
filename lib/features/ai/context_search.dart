@@ -119,10 +119,11 @@ class ContextSearch {
   // 只承认自己的这次提交，不能用当前版本覆盖其他已经失效的快照。
   int? _beforeSave;
   void didSaveMemory(int generation) => _beforeSave = generation;
-  bool _memoryCurrent(int version) =>
+  bool _historyCurrent(int version, int reviewAfter) =>
       !service.store.readOnlyProtected &&
-      service.store.contentGeneration ==
-          (version == _beforeSave ? version + 1 : version);
+      (service.store.reviewAfter == reviewAfter ||
+          version == _beforeSave &&
+              service.store.contentGeneration == version + 1);
   bool get hasDirectory => _directoryCurrent != null;
   bool get authorized =>
       (!hasDirectory || _canReadOtherChats) &&
@@ -279,7 +280,7 @@ class ContextSearch {
     final generation = service.store.contentGeneration;
     final snapshot = await service.store.loadDetailed();
     final scan = _scan();
-    bool valid() => _memoryCurrent(generation);
+    bool valid() => !service.store.readOnlyProtected;
     if (snapshot.readOnlyProtected || !valid() || !allowed()) return _invalid();
     final matches = <_Entry>[];
     if (selected.contains('memory')) {
@@ -310,7 +311,7 @@ class ContextSearch {
               'category': m.category.name,
               'scope': m.scope.name,
             },
-            () => valid() && !m.isExpired(DateTime.now()),
+            () => service.store.accessible(m.id, policy),
             memory: m,
           ),
         );
@@ -330,7 +331,7 @@ class ContextSearch {
         scan,
         snapshot,
         selected,
-        () => valid() && permitted(),
+        () => _historyCurrent(generation, snapshot.reviewAfter) && permitted(),
         match,
         likely: (raw) => terms.any((t) => historyContains(raw, t)),
       );
@@ -504,17 +505,21 @@ class ContextSearch {
     bool Function() active,
   ) async {
     final disk = archive;
-    if (disk == null || !_canReadOtherChats) return '';
+    if (disk == null ||
+        !_canReadOtherChats ||
+        !active() ||
+        service.store.readOnlyProtected) {
+      return '';
+    }
     _projection ??= ContextRedaction(policy.credentials, privacy);
     final generation = service.store.contentGeneration;
     final revision = disk.historyRevision;
+    final snapshot = await service.store.loadDetailed();
     bool valid() =>
         active() &&
         _canReadOtherChats &&
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision;
-    if (!valid()) return '';
-    final snapshot = await service.store.loadDetailed();
     if (snapshot.readOnlyProtected || !valid()) return '';
     final lines = <String>[];
     final titles = <String>[];
@@ -530,7 +535,7 @@ class ContextSearch {
       return lines.length < 8;
     }, directory: true);
     bool unchanged() =>
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision &&
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
@@ -722,7 +727,8 @@ class ContextSearch {
     if (pending) return (omission: _Omission.pending, workspace: const {});
     if (a['contextRead'] == true ||
         a['chatReferences'] != null ||
-        a['libraryRefs'] != null) {
+        a['libraryRefs'] != null ||
+        a['inheritedLibraryRefs'] != null) {
       return (omission: _Omission.referenced, workspace: const {});
     }
     final tools = _answerTools(q, a);

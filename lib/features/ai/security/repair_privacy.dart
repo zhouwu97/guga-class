@@ -6,6 +6,7 @@ import '../generative_ui/lang/handbook.dart' show gugaSyntax;
 import '../memory/memory_filter.dart';
 import '../memory/memory_model.dart';
 import '../research.dart' show SearchPrivacy;
+import '../session.dart' show unavailableAnswer;
 import 'memory_policy.dart';
 
 /// 不能从混合来源的模型输出中可靠地反推某个字的出处。
@@ -30,6 +31,13 @@ class FigureHistoryPrivacy {
     : _approved = [for (final row in rows) (row['role'], row['content'])];
 
   final List<(Object?, Object?)> _approved;
+
+  // 选窗移除了证据时，同一位置只再允许固定占位。
+  void withholdAnswer(int index) {
+    if (_approved[index].$1 == 'assistant') {
+      _approved[index] = ('assistant', unavailableAnswer);
+    }
+  }
 
   bool permits(String serialized, {required int trailing}) {
     final body = jsonDecode(serialized) as Map;
