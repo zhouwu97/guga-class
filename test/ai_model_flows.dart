@@ -63,6 +63,188 @@ Future<Completion> _sendModel(
 );
 
 void _modelTests() {
+  test('CTX2a 通用请求错误提到思考也不撤销参数，具体字段拒绝仍有效', () async {
+    _seed(model: 'deepseek-v4-pro');
+    final profiles = await AiProfiles.load();
+    final e = profiles.endpoint!;
+    for (final code in ['invalid_request_error', 'invalid_request']) {
+      final body = jsonEncode({
+        'error': {'code': code, 'type': code, 'message': 'thinking is enabled'},
+        'request': {'reasoning_effort': 'unsupported'},
+      });
+      final adapter = profiles.adapterFor(e);
+      for (final probe in [true, false]) {
+        final client = _Client(_gatewayFailures(400, body, count: 1));
+        await expectLater(
+          probe
+              ? testAiConnection(client, e, adapter: adapter)
+              : askAiEndpoint(client, e, '整理书签', adapter: adapter),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(client.requests, hasLength(1));
+        expect(adapter.snapshot, isEmpty);
+      }
+      expect(rejectsEffort(400, '$code thinking is enabled'), isFalse);
+      final repair = _Client(_gatewayFailures(422, body, count: 1));
+      expect(
+        await repairUiCompletion(
+          repair,
+          e,
+          '修正纸船',
+          () => true,
+          privacy: RepairPrivacy(
+            endpoint: e,
+            adapter: adapter,
+            prompt: '修正纸船',
+            workspace: 'w',
+            session: 's',
+            current: () => MemoryPolicy(
+              providerUrl: e.url,
+              activeWorkspaceId: 'w',
+              activeSessionId: 's',
+            ),
+          ),
+        ),
+        isEmpty,
+      );
+      expect(repair.requests, hasLength(1));
+      expect(adapter.snapshot, isEmpty);
+    }
+    for (final code in [
+      'invalid_parameter',
+      'unsupported_parameter',
+      'unknown_parameter',
+    ]) {
+      final adapter = profiles.adapterFor(e);
+      expect(
+        adapter.rejectEffort(
+          422,
+          jsonEncode({
+            'error': {'code': code, 'message': 'reasoning_effort'},
+          }),
+        ),
+        isTrue,
+      );
+      expect(adapter.snapshot['reasoning_effort'], isFalse);
+      expect(adapter.effort, contains('thinking'));
+    }
+  });
+
+  test('CTX2a 首包照旧，改为补齐时恢复不可变行的原文并忽略空白', () async {
+    const history = [
+      {'role': 'user', 'content': '记录航向'},
+      {'role': 'assistant', 'content': '向北', 'reasoning_content': ' 方向核对 '},
+      {'role': 'user', 'content': '记录水深'},
+      {'role': 'assistant', 'content': '两米', 'reasoning_content': '\t '},
+      {'role': 'user', 'content': '再读一遍记录'},
+    ];
+    final client = _Client([
+      ..._gatewayFailures(
+        400,
+        '{"error":{"param":"reasoning_content","code":"invalid_request_error","message":"missing"}}',
+        count: 1,
+      ),
+      _ok(),
+    ]);
+    final e = AiProfiles([
+      {..._profile, 'model': 'ordinary'},
+    ]).endpoint!;
+    await runAgent(
+      client,
+      e,
+      LocalTerm.create('航行'),
+      history,
+      budget: 32000,
+      update: (_) {},
+      onTool: (_) {},
+      figurePrivacy: FigureHistoryPrivacy(history.take(4)),
+    );
+    expect(client.requests, hasLength(2));
+    final rows = client.requests.first.body['messages'] as List;
+    expect(rows[2], {'role': 'assistant', 'content': '向北'});
+    expect(rows[4], {'role': 'assistant', 'content': '两米'});
+    final retry = client.requests.last.body['messages'] as List;
+    expect(retry[2], history[1]);
+    expect(retry[4]['reasoning_content'], ' ');
+  });
+
+  test('CTX2a 旧思考拒绝仅重判一次，具体参数拒绝可持久保存', () async {
+    _seed(model: 'deepseek-v4-pro');
+    final p = await AiProfiles.load();
+    final e = p.endpoint!;
+    p.items.first['observations'] = {
+      p.adapterFor(e).id: {
+        'thinking': false,
+        'stream_options': false,
+        'toolAttempts': 7,
+      },
+    };
+    final adapter = p.adapterFor(e);
+    expect(adapter.effort, contains('thinking'));
+    expect(adapter.snapshot['stream_options'], isFalse);
+    expect(adapter.snapshot['toolAttempts'], 7);
+    final rejected = _gatewayFailures(
+      400,
+      '{"error":{"param":"thinking","code":"invalid_request_error"}}',
+      count: 1,
+    );
+    await expectLater(
+      testAiConnection(_Client(rejected), e, adapter: adapter),
+      throwsA(isA<AiEndpointException>()),
+    );
+    await p.remember(e, adapter);
+    final saved = (await AiProfiles.load()).adapterFor(e);
+    expect(saved.snapshot['thinking'], isFalse);
+    expect(saved.effort, isNot(contains('thinking')));
+    expect(saved.snapshot['stream_options'], isFalse);
+    expect(saved.snapshot['toolAttempts'], 7);
+  });
+
+  test('CTX2a 无思考参数的连接复核也能清掉唯一的拒绝记录', () async {
+    _seed(model: 'ordinary-chat');
+    final profiles = await AiProfiles.load();
+    final e = profiles.endpoint!;
+    profiles.active['observations'] = {
+      profiles.adapterFor(e).id: {'reasoning_content': false},
+    };
+    await profiles.persist();
+    final adapter = profiles.adapterFor(e);
+    expect(adapter.effort, isEmpty);
+    expect(adapter.snapshot['reasoning_content'], isFalse);
+    await testAiConnection(_Client([_ok()]), e, adapter: adapter);
+    await profiles.remember(e, adapter);
+    expect((await AiProfiles.load()).adapterFor(e).snapshot, isEmpty);
+  });
+
+  test('CTX2a 图解历史只可加入本行原值或单空格', () {
+    const row = {
+      'role': 'assistant',
+      'content': '纸船示意',
+      'reasoning_content': '原值',
+    };
+    final privacy = FigureHistoryPrivacy([row]);
+    bool permits(Data fields) => privacy.permits(
+      jsonEncode({
+        'messages': [
+          {'role': 'system', 'content': '说明'},
+          {...row, ...fields},
+        ],
+      }),
+      trailing: 0,
+    );
+    expect(permits({}), isTrue);
+    expect(permits({'reasoning_content': ' '}), isTrue);
+    expect(permits({'reasoning_content': '伪造'}), isFalse);
+    expect(permits({'content': '篡改'}), isFalse);
+    expect(permits({'extra': true}), isFalse);
+    privacy.withholdAnswer(0);
+    expect(permits({'content': unavailableAnswer}), isFalse);
+    expect(
+      permits({'content': unavailableAnswer, 'reasoning_content': ' '}),
+      isTrue,
+    );
+  });
+
   Future<void> flushModel(WidgetTester t) async {
     for (var i = 0; i < 5; i++) {
       await t.pump();

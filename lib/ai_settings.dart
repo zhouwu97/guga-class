@@ -132,7 +132,7 @@ class AiProfiles {
 
   /// 只合并画像，不把迟到的设置快照写回已删除或更换的接口。
   Future<void> remember(AiEndpoint e, ModelAdapter adapter) {
-    if (adapter.snapshot.isEmpty || !_cache(e, adapter)) return Future.value();
+    if (!adapter.shouldRemember || !_cache(e, adapter)) return Future.value();
     return _enqueue(() async {
       final current = await AiProfiles.load();
       if (current._cache(e, adapter)) {

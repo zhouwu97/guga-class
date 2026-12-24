@@ -35,15 +35,16 @@ class FigureHistoryPrivacy {
             row['role'],
             row['content'],
             row is TimedUserMessage ? row.prefix : '',
+            row['reasoning_content'],
           ),
       ];
 
-  final List<(Object?, Object?, String)> _approved;
+  final List<(Object?, Object?, String, Object?)> _approved;
 
   // 选窗移除了证据时，同一位置只再允许固定占位。
   void withholdAnswer(int index) {
     if (_approved[index].$1 == 'assistant') {
-      _approved[index] = ('assistant', unavailableAnswer, '');
+      _approved[index] = ('assistant', unavailableAnswer, '', null);
     }
   }
 
@@ -55,11 +56,25 @@ class FigureHistoryPrivacy {
     var next = 0;
     for (var i = 1; i < end; i++) {
       final row = messages[i];
-      if (row is! Map || row.length != 2) return false;
+      if (row is! Map ||
+          !row.containsKey('role') ||
+          !row.containsKey('content')) {
+        return false;
+      }
+      final hasReasoning = row.containsKey('reasoning_content');
+      if (row.length != (hasReasoning ? 3 : 2)) return false;
       bool matches(int index) {
-        final (role, original, prefix) = _approved[index];
+        final (role, original, prefix, reasoning) = _approved[index];
         final content = row['content'];
         if (role != row['role']) return false;
+        if (hasReasoning) {
+          final value = row['reasoning_content'];
+          if (role != 'assistant' ||
+              value is! String ||
+              value != ' ' && value != reasoning) {
+            return false;
+          }
+        }
         if (prefix.isEmpty) return content == original;
         return content is String &&
             content.startsWith(prefix) &&
@@ -143,7 +158,9 @@ class RepairPrivacy {
     final expected = jsonEncode({
       'model': endpoint.model,
       'stream': true,
-      if (!retry || adapter != null)
+      if (adapter?.disabled == true)
+        'thinking': {'type': 'disabled'}
+      else if (!retry || adapter != null)
         for (final entry in effortFields(endpoint).entries)
           if (adapter?.offers(entry.key) ?? true) entry.key: entry.value,
       'max_tokens': maxTokens,

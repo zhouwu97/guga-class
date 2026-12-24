@@ -155,6 +155,7 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     // 建连、等待响应和读完正文共用一次超时，流式分块不会重置计时。
     final result = await probe().timeout(const Duration(seconds: 5));
     adapter?.accepted(probeModel.effort);
+    adapter?.connectionAccepted();
     return result;
   } on TimeoutException {
     client.close(force: true);

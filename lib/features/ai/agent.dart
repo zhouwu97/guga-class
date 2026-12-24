@@ -652,6 +652,7 @@ Future<Completion> runAgent(
     if (acted) plan.steps = _actingSteps;
     adapter.metrics['stepLimit'] = plan.steps;
     final exchange = ModelExchange(client, limits);
+    final triedHistory = <ReasoningHistory>{};
     var bodyStarted = false;
     var retry = false;
     var transportReplan = false;
@@ -802,6 +803,7 @@ Future<Completion> runAgent(
       );
       lastFunctions = functions;
       final prompt = context.prompt;
+      context.reasoning = adapter.reasoningHistory;
       contextSearch?.refreshPreviews(prompt);
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
@@ -885,6 +887,11 @@ Future<Completion> runAgent(
           diagnostics?.skillFallbackReason = 'budget';
         }
         schemas.removeWhere((s) => !offered.contains(s['function']['name']));
+        size = context.size(schemas, contextLimit);
+      }
+      if (adapter.rejectsSpace && context.padded) {
+        adapter.disableThinking();
+        context.reasoning = adapter.reasoningHistory;
         size = context.size(schemas, contextLimit);
       }
       final requested = (maxTokens ?? plan.output).clamp(1, capacity - size);
@@ -1018,11 +1025,24 @@ Future<Completion> runAgent(
             return null;
           }
           if ([400, 422].contains(status)) {
+            final detail = ModelAdapter.rejectionDetail(error);
+            if (adapter.disabled &&
+                (detail.contains('reasoning') || detail.contains('thinking'))) {
+              throw const AiEndpointException(ModelAdapter.historyError);
+            }
+            if (detail.contains('reasoning_content')) {
+              adapter.rejectHistory(
+                detail,
+                triedHistory,
+                padded: context.padded,
+              );
+              diagnostics?.replan(ReplanReason.parameterFallback);
+              return null;
+            }
             if (adapter.rejectEffort(status, error)) {
               diagnostics?.replan(ReplanReason.parameterFallback);
               return null;
             }
-            final detail = ModelAdapter.rejectionDetail(error);
             if (fields.containsKey('stream_options') &&
                 detail.contains('stream_options')) {
               adapter.fallback('stream_options', '取消用量选项后重试');
@@ -1059,7 +1079,7 @@ Future<Completion> runAgent(
               adapter.fallback('tools', '改用文本协议重试');
               return null;
             }
-            if (error.contains('reasoning') || error.contains('thinking')) {
+            if (rejectsEffort(status, detail)) {
               throw const AiEndpointException('模型拒绝了思考参数，请检查模型或更换档位');
             }
           }
@@ -1327,7 +1347,12 @@ Future<Completion> runAgent(
       final extra = await model(
         [
           ...history,
-          {'role': 'assistant', 'content': last},
+          {
+            'role': 'assistant',
+            'content': last,
+            if (first.reasoning.isNotEmpty)
+              'reasoning_content': first.reasoning,
+          },
           hostInstruction(gap.prompt),
         ],
         const [],

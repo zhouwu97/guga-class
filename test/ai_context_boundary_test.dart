@@ -12,6 +12,8 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/completion.dart'
+    show testAiConnection;
 import 'package:guga_schedule/features/ai/context_request.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/library_store.dart';
@@ -155,6 +157,7 @@ class _Fixture {
     auto: auto,
   );
   final ModelLoopback model;
+  EvalProfiles? savedProfiles;
   final term = LocalTerm.create('测试学期');
   late ChatSession session = ChatSession(term.id);
   final consents = ProviderConsentStore();
@@ -236,10 +239,12 @@ class _Fixture {
     DateTime? at,
   }) async {
     final target = session;
-    final endpoint = (provider ?? model).endpoint;
-    final profiles = web
-        ? _LocalSearch(endpoint)
-        : EvalProfiles(endpoint, mcpMode: mcp ? 'discover' : null);
+    final endpoint = savedProfiles?.endpoint ?? (provider ?? model).endpoint;
+    final profiles =
+        savedProfiles ??
+        (web
+            ? _LocalSearch(endpoint)
+            : EvalProfiles(endpoint, mcpMode: mcp ? 'discover' : null));
     final wire = mcp ? EvalMcp(Uri.parse(endpoint.url), padKB: 32) : null;
     final carried = <ChatAttachment>[];
     if (carry) {
@@ -816,6 +821,467 @@ void main() {
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    group('CTX2a', () {
+      const field = 'reasoning_content';
+      const missing = {
+        'error': {
+          'message':
+              'The `reasoning_content` in the thinking mode must be passed back to the API.',
+          'type': 'invalid_request_error',
+          'param': null,
+          'code': 'invalid_request_error',
+        },
+      };
+      const hint = '接口要求带回历史思考内容，这段对话无法继续，请新建对话或更换模型';
+      List<Data> assistants(Data body) => (body['messages'] as List)
+          .cast<Data>()
+          .where((row) => row['role'] == 'assistant')
+          .toList();
+      void configure({bool ordinary = false}) {
+        final e = f.model.endpoint;
+        f.savedProfiles = EvalProfiles(
+          ordinary
+              ? e
+              : (
+                  url: e.url,
+                  key: e.key,
+                  model: 'deepseek-v4-pro',
+                  effort: 'low',
+                ),
+        );
+      }
+
+      void respond(
+        String answer, {
+        Data error = missing,
+        bool rejectSpace = false,
+        bool rejectField = false,
+        bool always = false,
+        String reasoning = '',
+        Data? call,
+      }) {
+        var attempts = 0;
+        void reply(HttpResponse response) {
+          final body = f.model.bodies.last;
+          final rows = assistants(body);
+          if (always ||
+              body['thinking']?['type'] != 'disabled' &&
+                  body.containsKey('tools') &&
+                  rows.any(
+                    (r) => rejectField
+                        ? r.containsKey(field)
+                        : !r.containsKey(field) ||
+                              rejectSpace && r[field] == ' ',
+                  )) {
+            response.statusCode = error.containsKey('detail') ? 422 : 400;
+            response.write(jsonEncode(error));
+            if (++attempts < 4) f.model.replies.insert(0, reply);
+            return;
+          }
+          final message = <String, dynamic>{'content': answer};
+          if (reasoning.isNotEmpty) message[field] = reasoning;
+          if (call != null) {
+            message['tool_calls'] = [
+              {
+                'id': 'call-1',
+                'type': 'function',
+                'function': {
+                  'name': call.keys.single,
+                  'arguments': jsonEncode(call.values.single),
+                },
+              },
+            ];
+          }
+          response.write(
+            jsonEncode({
+              'choices': [
+                {'message': message},
+              ],
+            }),
+          );
+        }
+
+        f.model.replies.add(reply);
+      }
+
+      Future<void> first() async {
+        respond('河岸有三座木桥。');
+        await f.send(question: '河岸有几座木桥？');
+      }
+
+      test('未发送 thinking 仍被明确拒绝时提示检查档位', () async {
+        configure(ordinary: true);
+        respond(
+          '',
+          always: true,
+          error: const {
+            'error': {'message': 'Unsupported parameter: thinking'},
+          },
+        );
+        await expectLater(
+          f.send(question: '请数一数窗边的纸鹤。'),
+          throwsA(
+            isA<AiEndpointException>().having(
+              (e) => e.message,
+              '提示',
+              '模型拒绝了思考参数，请检查模型或更换档位',
+            ),
+          ),
+        );
+        expect(f.model.bodies.single, isNot(contains('thinking')));
+      });
+
+      test('普通 400 顺带提到 thinking 仍提示请求格式错误', () async {
+        configure();
+        respond(
+          '',
+          always: true,
+          error: const {
+            'error': {
+              'code': 'invalid_request_error',
+              'message': 'A page number is required while thinking is enabled.',
+            },
+          },
+        );
+        await expectLater(
+          f.send(question: '请给纸鹤图册编页码。'),
+          throwsA(
+            isA<AiEndpointException>()
+                .having((e) => e.statusCode, '状态码', 400)
+                .having((e) => e.message, '提示', '接口返回 400，请检查模型和请求格式'),
+          ),
+        );
+        expect(f.model.bodies.single['thinking']['type'], 'enabled');
+        expect(f.turn.run.adapter!.snapshot['thinking'], isNot(isFalse));
+      });
+
+      for (final rejected in ['thinking', 'reasoning_effort']) {
+        test('嵌套拒绝 $rejected 只去掉该参数重试并跨轮记住', () async {
+          configure();
+          f.model.replies.add((response) {
+            response.statusCode = 422;
+            response.write(
+              jsonEncode({
+                'detail': [
+                  {
+                    'type': 'missing',
+                    'loc': ['body', 'page'],
+                    'msg': 'A page is required.',
+                  },
+                  {
+                    'type': 'extra_forbidden',
+                    'loc': ['body', rejected, 0],
+                    'msg': 'This entry cannot be included.',
+                  },
+                ],
+              }),
+            );
+          });
+          f.model.reply('窗边有四只纸鹤。');
+          await f.send(question: '窗边放了几只纸鹤？');
+          expect(f.turn.run.metrics['compatibilityRetries'], 1);
+          f.model.reply('还剩三只。');
+          await f.send(question: '拿走一只还剩几只？');
+          final bodies = f.model.bodies;
+          expect(bodies, hasLength(3));
+          expect(bodies.first['thinking'], {'type': 'enabled'});
+          expect(bodies.first['reasoning_effort'], 'low');
+          final kept = rejected == 'thinking' ? 'reasoning_effort' : 'thinking';
+          for (final body in bodies.skip(1)) {
+            expect(body, isNot(contains(rejected)));
+            expect(body[kept], bodies.first[kept]);
+          }
+        });
+      }
+
+      test('五轮保留前文、工具思考和未写入退回的思考', () async {
+        configure();
+        for (var i = 0; i < 5; i++) {
+          if (i == 2) {
+            respond(
+              '',
+              reasoning: '核对节次',
+              call: const {
+                'change_schedule': {
+                  'courses': [
+                    {
+                      'op': 'cancel',
+                      'name': '',
+                      'weekday': 1,
+                      'weeks': [3],
+                    },
+                  ],
+                },
+              },
+            );
+            respond('已取消。', reasoning: '检查回执');
+          }
+          respond('答复第$i条。');
+          await f.send(
+            question: i == 2 ? '帮我取消第三周周一的那节课。' : '继续核对第$i条记录。',
+            actions: i == 2
+                ? AgentActions(
+                    read: () => f.term,
+                    confirmChanges: (_) async => fail('缺少名称'),
+                  )
+                : null,
+          );
+          expect(f.turn.run.adapter!.snapshot['thinking'], isTrue);
+          for (var j = 0; j < i; j++) {
+            expect(jsonEncode(f.model.bodies.last), contains('答复第$j条。'));
+          }
+        }
+        expect(f.model.bytes, hasLength(7));
+        for (final row in f.model.bodies.expand(assistants)) {
+          expect(
+            row[field],
+            row.containsKey('tool_calls')
+                ? '核对节次'
+                : row['content'] == '已取消。'
+                ? '检查回执'
+                : ' ',
+          );
+        }
+        expect(assistants(f.model.bodies[4]).last['content'], '已取消。');
+        expect(jsonEncode(f.session.toJson()), isNot(contains(field)));
+      });
+
+      for (final alternate in [false, true]) {
+        test('普通接口首次补齐后跨轮记住，错误格式 $alternate', () async {
+          configure(ordinary: true);
+          await first();
+          respond(
+            '东边有一座。',
+            error: alternate
+                ? const {
+                    'error': {
+                      'message':
+                          'thinking is enabled but reasoning_content is missing in assistant tool call message at index 3',
+                    },
+                  }
+                : missing,
+          );
+          await f.send(question: '东边有几座？');
+          expect(f.turn.run.metrics['compatibilityRetries'], 1);
+          respond('还有两座。');
+          await f.send(question: '还剩几座？');
+          expect(f.model.bytes, hasLength(4));
+          expect(assistants(f.model.bodies[1]).single, isNot(contains(field)));
+          for (final body in f.model.bodies.skip(2)) {
+            expect(body, contains('tools'));
+            expect(assistants(body).map((r) => r[field]), everyElement(' '));
+          }
+        });
+      }
+
+      for (final rejectField in [false, true]) {
+        for (final structured in rejectField ? [false, true] : [false]) {
+          test(
+            '记住拒绝${rejectField ? "字段" : "空格"}，连接成功后复核 $structured',
+            () async {
+              configure();
+              await first();
+              void next(String answer) => respond(
+                answer,
+                rejectField: rejectField,
+                rejectSpace: !rejectField,
+                error: !rejectField
+                    ? missing
+                    : structured
+                    ? const {
+                        'detail': [
+                          {
+                            'type': 'extra_forbidden',
+                            'loc': ['body', 'messages', 1, 'assistant', field],
+                            'msg': 'Extra inputs are not permitted',
+                          },
+                        ],
+                      }
+                    : const {
+                        'error': {'message': 'unsupported reasoning_content'},
+                      },
+              );
+              next('一座石桥。');
+              await f.send(question: '旁边是什么？');
+              if (!rejectField) {
+                expect(
+                  f.turn.run.state.activities.join(),
+                  contains('历史缺少思考内容，本次关闭思考'),
+                );
+                expect(
+                  f.turn.run.state.activities.join(),
+                  contains('thinking.type=disabled'),
+                );
+              }
+              next('一条小溪。');
+              await f.send(question: '桥下有什么？');
+              expect(f.model.bytes, hasLength(4));
+              for (final body in f.model.bodies.skip(2)) {
+                expect(
+                  body['thinking']['type'],
+                  rejectField ? 'enabled' : 'disabled',
+                );
+                if (!rejectField) {
+                  expect(body, isNot(contains('reasoning_effort')));
+                }
+                expect(assistants(body), everyElement(isNot(contains(field))));
+              }
+              final profiles = f.savedProfiles!;
+              final adapter = profiles.adapterFor(profiles.endpoint);
+              expect(adapter.snapshot['thinking'], isNot(isFalse));
+              final old = f.session;
+              f.session = ChatSession(f.term.id);
+              await first();
+              expect(f.model.bodies.last['thinking']['type'], 'enabled');
+              final client = HttpOverrides.runWithHttpOverrides(
+                HttpClient.new,
+                LoopbackHttp(),
+              );
+              addTearDown(() => client.close(force: true));
+              f.model.reply('收到');
+              await testAiConnection(
+                client,
+                profiles.endpoint,
+                adapter: adapter,
+              );
+              await profiles.remember(profiles.endpoint, adapter);
+              f.session = old;
+              respond('桥面平整。');
+              await f.send(question: '桥面怎样？');
+              expect(f.model.bodies.last['thinking']['type'], 'enabled');
+              expect(assistants(f.model.bodies.last).first[field], ' ');
+            },
+          );
+        }
+      }
+
+      test('关闭后仍拒绝即停止', () async {
+        configure();
+        await first();
+        respond('', always: true);
+        await expectLater(
+          f.send(question: '桥在哪里？'),
+          throwsA(
+            isA<AiEndpointException>().having((e) => e.message, '提示', hint),
+          ),
+        );
+        expect(f.model.bytes, hasLength(3));
+        expect(f.model.bodies.last['thinking']['type'], 'disabled');
+        expect(f.turn.run.adapter!.snapshot['thinking'], isNot(isFalse));
+      });
+
+      test('不认识字段时同轮工具行也去掉原值', () async {
+        configure();
+        respond(
+          '',
+          reasoning: '重算均值',
+          call: const {
+            'describe_numbers': {
+              'values': [6, 8],
+            },
+          },
+        );
+        respond(
+          '均值是七。',
+          rejectField: true,
+          error: const {
+            'error': {'code': 'unsupported_parameter', 'param': field},
+          },
+        );
+        await f.send(question: '核算六和八的平均数。');
+        expect(f.model.bytes, hasLength(3));
+        final original = assistants(f.model.bodies[1]).single;
+        expect(original.remove(field), '重算均值');
+        expect(assistants(f.model.bodies[2]).single, original);
+        expect(f.turn.run.state.toolNames, ['describe_numbers']);
+      });
+
+      test('关闭后工具往返保持关闭，新对话真实内容齐全时正常发送', () async {
+        configure();
+        await first();
+        const query = {
+          'describe_numbers': {
+            'values': [3, 5],
+          },
+        };
+        respond('', rejectSpace: true, reasoning: '复核两数', call: query);
+        respond('平均为四。', rejectSpace: true);
+        await f.send(question: '计算三和五的平均数。');
+        expect(f.model.bytes, hasLength(4));
+        for (final body in f.model.bodies.skip(2)) {
+          expect(body['thinking']['type'], 'disabled');
+          expect(body, isNot(contains('reasoning_effort')));
+          expect(assistants(body).first, isNot(contains(field)));
+        }
+        expect(assistants(f.model.bodies.last).last[field], '复核两数');
+        f.session = ChatSession(f.term.id);
+        respond('', reasoning: ' 再算一次 ', call: query, rejectSpace: true);
+        respond('仍是四。', rejectSpace: true);
+        await f.send(question: '核算三和五的均值。');
+        expect(f.model.bytes, hasLength(6));
+        expect(f.model.bodies.last['thinking']['type'], 'enabled');
+        expect(assistants(f.model.bodies.last).single[field], ' 再算一次 ');
+      });
+
+      test('补齐和去掉交替被拒不重复尝试', () async {
+        configure();
+        await first();
+        for (final error in [
+          const {
+            'error': {'message': 'unsupported reasoning_content'},
+          },
+          missing,
+        ]) {
+          f.model.replies.add((response) {
+            response.statusCode = 400;
+            response.write(jsonEncode(error));
+          });
+        }
+        await expectLater(
+          f.send(question: '木桥的朝向呢？'),
+          throwsA(
+            isA<AiEndpointException>().having((e) => e.message, '提示', hint),
+          ),
+        );
+        expect(f.model.bytes, hasLength(3));
+      });
+
+      test('附件工具、断线重发和报告补写保留各次原文', () async {
+        configure();
+        await first();
+        respond(
+          '',
+          reasoning: '读取样本',
+          call: const {
+            'read_file': {'file': 1},
+          },
+        );
+        f.model.replies.add(
+          (r) async => (await r.detachSocket(writeHeaders: false)).destroy(),
+        );
+        respond('## 一、样本计数\n共五枚。', reasoning: '统计数量');
+        await f.send(
+          question: '读取附件并核算样本。',
+          files: [
+            (
+              name: 'data.txt',
+              content: SelectedDocument.parse('txt', utf8.encode('五枚')),
+              image: null,
+              mime: null,
+              view: null,
+            ),
+          ],
+        );
+        expect(f.model.bytes[2], orderedEquals(f.model.bytes[3]));
+        expect(assistants(f.model.bodies.last).last[field], '读取样本');
+        respond('## 一、样本计数\n共五枚。', reasoning: '整理计数');
+        respond('## 核验清单\n- 已核对');
+        await f.send(question: '请写一份样本报告，附核验清单');
+        expect(assistants(f.model.bodies.last).last[field], '整理计数');
+        expect(f.model.bodies.last, isNot(contains('tools')));
+      });
+    });
+
     final startTime = DateTime.utc(2026, 12, 24, 3, 58);
     for (final (label, minutes, acting) in [
       ('纯文字', 0, false),
@@ -3343,6 +3809,45 @@ void main() {
         checkSources({});
       });
     }
+
+    test('CTX2a 受限图与缩窗撤回的回答仅补空格', () async {
+      allow();
+      final e = f.model.endpoint;
+      f.savedProfiles = EvalProfiles((
+        url: e.url,
+        key: e.key,
+        model: 'deepseek-v4-pro',
+        effort: 'low',
+      ));
+      await saveLocal();
+      f.session.messages.last['content'] = '杉' * 12000;
+      draw();
+      f.session.messages.last['privateFigures'] = true;
+      f.model.reply('还要避开芝麻。');
+      await f.send(question: '再推荐两种点心。');
+      f.model.replies.add((res) {
+        res.statusCode = 400;
+        res.write('maximum context length is 9000 tokens');
+      });
+      f.model.reply('已核对。');
+      await f.send(question: refuse);
+      final before = utf8.decode(f.model.bytes[f.model.bytes.length - 2]);
+      expect(before, contains('〔图解〕'));
+      expect(before, isNot(contains('Math.sin(k*x)')));
+      expect(before, contains('还要避开芝麻。'));
+      expect(utf8.decode(f.model.bytes.last), isNot(contains('还要避开芝麻。')));
+      final rows = packet();
+      expect(rows[rows.length - 2], {
+        'role': 'assistant',
+        'content': unavailable,
+        'reasoning_content': ' ',
+      });
+      for (final body in f.model.bodies.skip(1)) {
+        for (final row in body['messages'] as List) {
+          if (row['role'] == 'assistant') expect(row['reasoning_content'], ' ');
+        }
+      }
+    });
 
     test('CTX1b-r3 含图历史缩窗重发，原话出窗后相关回答改为占位', () async {
       allow();

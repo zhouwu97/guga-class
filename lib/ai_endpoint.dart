@@ -400,10 +400,12 @@ bool rejectsEffort(int status, String body) =>
       r'\b(reasoning(?:[_ ]effort)?|thinking)\b',
       caseSensitive: false,
     ).hasMatch(body) &&
-    RegExp(
-      r'unsupported|not (supported|allowed|permitted)|does not support|only supports?|unknown|unrecognized|invalid|unexpected|extra inputs|不支持|无效|不允许',
-      caseSensitive: false,
-    ).hasMatch(body);
+    rejectsParameter(body);
+
+bool rejectsParameter(String body) => RegExp(
+  r'unsupported|not (supported|allowed|permitted)|does not support|only supports?|unknown|unrecognized|invalid|unexpected|extra inputs|不支持|无效|不允许',
+  caseSensitive: false,
+).hasMatch(body.toLowerCase().replaceAll('invalid_request', ''));
 
 Map<String, dynamic> effortFields(AiEndpoint e) {
   final v = selectedEffort(e);

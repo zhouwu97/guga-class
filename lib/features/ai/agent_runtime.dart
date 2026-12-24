@@ -463,7 +463,12 @@ class AgentRuntime {
         if (note != null) {
           returned = true;
           history
-            ..add({'role': 'assistant', 'content': answer.text})
+            ..add({
+              'role': 'assistant',
+              'content': answer.text,
+              if (answer.reasoning.isNotEmpty)
+                'reasoning_content': answer.reasoning,
+            })
             ..add(hostInstruction(note));
           answer = await model(history, schemas, round++);
           _checkActive();

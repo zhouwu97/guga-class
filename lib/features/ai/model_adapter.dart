@@ -7,13 +7,25 @@ import '../../ai_endpoint.dart';
 import 'reply_intent.dart';
 import 'report.dart';
 
+enum ReasoningHistory { normal, fill, omit }
+
 /// 本轮只持有白名单字段。索引包括兼容网关的路径，不包括密钥或会话。
 class ModelAdapter {
   ModelAdapter(AiEndpoint endpoint, {Object? saved, this.activity})
     : id = identity(endpoint),
       _initial = effortFields(endpoint) {
     if (saved is! Map) return;
-    for (final key in _flags) {
+    for (final key in const [
+      ..._flags,
+      'reasoning_content',
+      'reasoningSpace',
+    ]) {
+      // 旧记录可能把通用请求错误当成了参数拒绝。
+      if (key == 'thinking' &&
+          saved[key] == false &&
+          saved['thinkingRejected'] != true) {
+        continue;
+      }
       if (saved[key] case final bool value) _profile[key] = value;
     }
     for (final key in _numbers) {
@@ -50,7 +62,12 @@ class ModelAdapter {
   final void Function(String)? activity;
   final _profile = <String, Object>{};
   final metrics = <String, int>{};
-  Map<String, Object> get snapshot => Map.unmodifiable(_profile);
+  bool _clearedRejection = false;
+  bool get shouldRemember => _profile.isNotEmpty || _clearedRejection;
+  Map<String, Object> get snapshot => Map.unmodifiable({
+    ..._profile,
+    if (_profile['thinking'] == false) 'thinkingRejected': true,
+  });
   int? firstContentMs;
 
   bool offers(String field) => _profile[field] != false;
@@ -59,10 +76,69 @@ class ModelAdapter {
   bool sendOutputLimit({required bool capped, required bool requested}) =>
       capped ||
       (offers('max_tokens') && (requested || _profile['max_tokens'] == true));
-  Map<String, dynamic> get effort => {
-    for (final entry in _initial.entries)
-      if (offers(entry.key)) entry.key: entry.value,
-  };
+
+  bool _disabled = false;
+  bool get disabled => _disabled;
+  Map<String, dynamic> get effort => _disabled
+      ? const {
+          'thinking': {'type': 'disabled'},
+        }
+      : {
+          for (final entry in _initial.entries)
+            if (offers(entry.key)) entry.key: entry.value,
+        };
+
+  ReasoningHistory get reasoningHistory {
+    if (_disabled) return ReasoningHistory.normal;
+    if (_profile['reasoning_content'] == false) return ReasoningHistory.omit;
+    if (_profile['reasoning_content'] == true ||
+        effort['thinking']?['type'] == 'enabled') {
+      return ReasoningHistory.fill;
+    }
+    return ReasoningHistory.normal;
+  }
+
+  bool get rejectsSpace => _profile['reasoningSpace'] == false;
+
+  void disableThinking() {
+    _disabled = true;
+    activity?.call('历史缺少思考内容，本次关闭思考');
+  }
+
+  void connectionAccepted() {
+    // 清掉最后一条拒绝记录时也要把空画像写回。
+    _clearedRejection = rejectsSpace || _profile['reasoning_content'] == false;
+    _profile.remove('reasoningSpace');
+    if (_profile['reasoning_content'] == false) {
+      _profile.remove('reasoning_content');
+    }
+  }
+
+  static const historyError = '接口要求带回历史思考内容，这段对话无法继续，请新建对话或更换模型';
+
+  void rejectHistory(
+    String detail,
+    Set<ReasoningHistory> tried, {
+    required bool padded,
+  }) {
+    final current = reasoningHistory;
+    tried.add(current);
+    final unsupported = rejectsParameter(detail);
+    final next = unsupported ? ReasoningHistory.omit : ReasoningHistory.fill;
+    if (!unsupported && current == ReasoningHistory.fill) {
+      _profile['reasoning_content'] = true;
+      if (padded) _profile['reasoningSpace'] = false;
+      disableThinking();
+      return;
+    }
+    if (tried.contains(next)) throw const AiEndpointException(historyError);
+    _profile['reasoning_content'] = !unsupported;
+    activity?.call(
+      unsupported
+          ? '接口不接受 reasoning_content，去掉后重试'
+          : '接口要求 reasoning_content，补齐后重试',
+    );
+  }
 
   void _count(String key) =>
       metrics.update(key, (n) => n + 1, ifAbsent: () => 1);
@@ -74,7 +150,7 @@ class ModelAdapter {
     final detail = [
       if (level != null)
         "${responses ? 'reasoning.effort' : 'reasoning_effort'}=$level",
-      if (thought) 'thinking.type=enabled',
+      if (thought) 'thinking.type=${fields['thinking']['type']}',
       if (level == null && !thought) '未发送思考参数',
     ];
     final skipped = [
@@ -98,6 +174,7 @@ class ModelAdapter {
 
   void accepted(Map<String, dynamic> fields) {
     for (final key in _flags) {
+      if (key == 'thinking' && fields[key]?['type'] == 'disabled') continue;
       if (fields.containsKey(key)) _profile[key] = true;
     }
   }
@@ -107,17 +184,33 @@ class ModelAdapter {
     try {
       final data = jsonDecode(body);
       final error = data is Map ? data['error'] ?? data : data;
+      if (error is String) return error.toLowerCase();
       if (error is Map) {
         final param = error['param'];
-        if (param is String && param.isNotEmpty) {
+        if (param is String &&
+            param.isNotEmpty &&
+            !param.contains('reasoning_content')) {
           return 'unsupported ${param.toLowerCase()}';
         }
+        final parts = [
+          if (error['detail'] case final List issues)
+            for (final issue in issues)
+              if (issue case {'loc': final List loc})
+                if (loc.whereType<String>().lastOrNull case final name?)
+                  issue['type'] == 'extra_forbidden'
+                      ? 'unsupported $name'
+                      : '$name ${issue['type']} ${issue['msg']}',
+        ];
+        if (parts.isNotEmpty) return parts.join(' ').toLowerCase();
         return [
+          param,
           error['code'],
           error['type'],
           error['message'],
-        ].join(' ').toLowerCase();
+          error['detail'],
+        ].whereType<String>().join(' ').toLowerCase();
       }
+      return '';
     } on FormatException {
       // 兼容纯文本错误。
     }
@@ -129,7 +222,11 @@ class ModelAdapter {
     final sent = effort;
     if (sent.isEmpty || status != 400 && status != 422) return false;
     body = rejectionDetail(body);
-    if (!rejectsEffort(status, body)) return false;
+    if (_disabled ||
+        body.contains('reasoning_content') ||
+        !rejectsEffort(status, body)) {
+      return false;
+    }
     final thinking = RegExp(
       r'\bthinking\b',
       caseSensitive: false,

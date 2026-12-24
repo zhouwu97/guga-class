@@ -6,6 +6,7 @@ import 'generative_ui/lang/handbook.dart';
 import 'history_window.dart';
 import 'host_message.dart';
 import 'message_time.dart';
+import 'model_adapter.dart';
 import 'session.dart';
 
 /// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
@@ -41,18 +42,52 @@ class AgentContext {
   // 隔离调用者可变的消息和多模态内容，简单问答不复制历史。
   String? _firstPayload;
   final _timed = <int, ({int stamp, String text})>{};
+  final _omitted = <int, String>{};
   void freeze(String payload) {
     _firstPayload = payload;
     // 工具往返还原未加时间的行，不从用户文字中识别或删除时间。
     for (final (i, row) in prompt.indexed) {
       if (row is TimedUserMessage) {
         _timed[i] = (stamp: row.sentAt, text: row.text);
+      } else if (row['role'] == 'assistant' &&
+          !_missing(row) &&
+          !_includeReasoning(row)) {
+        // 首包未发的原值仍可用于同一轮的兼容重试。
+        _omitted[i] = row['reasoning_content'];
       }
     }
   }
 
+  ReasoningHistory reasoning = ReasoningHistory.normal;
+
+  static bool _missing(Data row) {
+    final value = row['reasoning_content'];
+    return value is! String || value.trim().isEmpty;
+  }
+
+  bool get padded =>
+      reasoning == ReasoningHistory.fill &&
+      prompt.any((row) => row['role'] == 'assistant' && _missing(row));
+
+  bool _includeReasoning(Data row) =>
+      row['role'] == 'assistant' &&
+      switch (reasoning) {
+        ReasoningHistory.normal => row['tool_calls'] != null && !_missing(row),
+        ReasoningHistory.fill => true,
+        ReasoningHistory.omit => false,
+      };
+
+  Data _project(Data row) {
+    if (_includeReasoning(row)) {
+      return _missing(row) ? {...row, 'reasoning_content': ' '} : row;
+    }
+    if (!row.containsKey('reasoning_content')) return row;
+    return {...row}..remove('reasoning_content');
+  }
+
   List<Data> get outgoing => [
-    for (final row in prompt) row is TimedUserMessage ? row.outgoing : row,
+    for (final row in prompt)
+      _project(row is TimedUserMessage ? row.outgoing : row),
   ];
 
   Data _header() {
@@ -94,6 +129,10 @@ class AgentContext {
           prompt[index] = TimedUserMessage.attach(row, saved.stamp);
         });
         _timed.clear();
+        _omitted.forEach((index, value) {
+          prompt[index]['reasoning_content'] = value;
+        });
+        _omitted.clear();
         _firstPayload = null;
       }
       // 主请求沿用已发出的消息。只有协议降级或报告补写等撤掉指引时才移除。
@@ -125,7 +164,7 @@ class AgentContext {
 
   int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
     jsonEncode([
-          messages,
+          messages.map(_project).toList(),
           schemas,
         ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]') +
         messages.whereType<TimedUserMessage>().map((row) => row.prefix).join(),
