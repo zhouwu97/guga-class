@@ -97,4 +97,14 @@ class WatchLinkTest {
         assertEquals("OPPO Watch 2", back.name)
         assertThrows(IOException::class.java) { WatchLink.Hello.parse(byteArrayOf(9) + hello.bytes().drop(1)) }
     }
+
+    /** iPhone 版用 Dart 另写了一份约定，这里解开它加密的课表；反方向由 test/watch_link_test.dart 核对。 */
+    @Test fun 解得开iPhone送来的课表() {
+        val v = org.json.JSONObject(java.io.File("../../test/fixtures/watch_link.json").readText())
+        fun hex(key: String) = v.getString(key).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val session = WatchLink.Session(hex("secret"), WatchLink.Hello.parse(hex("hello")).nonce)
+        val plain = String(WatchLink.gunzip(session.open(WatchLink.SCHEDULE, hex("schedule"))))
+        assertEquals("""{"monday":"2026-09-07","name":"高等数学"}""", plain)
+        assertTrue(WatchLink.isMine(hex("beacon"), hex("secret")))
+    }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:timetable/timetable.dart';
 import '../accent.dart';
 import '../features/workspaces/workspace.dart';
+import 'watch_sync.dart';
 
 const schedulePlatform = MethodChannel('guga/platform');
 
@@ -130,18 +131,18 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
         ),
       },
   ];
-  await schedulePlatform.invokeMethod(
-    'project',
-    jsonEncode({
-      // 第一周的周一和总周数，小组件据此显示「第 N 周」。
-      'monday': calendarDate(monday),
-      'weeks': term.weeks,
-      'days': days,
-      'exams': exams,
-      'reminders': reminders,
-      'keepAlive': keepAlive,
-    }),
-  );
+  final snapshot = {
+    // 第一周的周一和总周数，小组件据此显示「第 N 周」。
+    'monday': calendarDate(monday),
+    'weeks': term.weeks,
+    'days': days,
+    'exams': exams,
+    'reminders': reminders,
+    'keepAlive': keepAlive,
+  };
+  // 先于系统投影：自签的 iPhone 包没配好 App Group 时投影会失败，不该连累手表。
+  WatchSync.instance.project(snapshot);
+  await schedulePlatform.invokeMethod('project', jsonEncode(snapshot));
   return reminders.length;
 }
 

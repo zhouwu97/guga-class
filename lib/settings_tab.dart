@@ -498,7 +498,7 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
-          if (Platform.isAndroid)
+          if (Platform.isAndroid || Platform.isIOS)
             IosGroup(
               header: '手表',
               children: [

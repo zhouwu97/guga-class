@@ -14,6 +14,7 @@ import WidgetKit
     private let reminderDelegate = ReminderNotificationDelegate()
     private let calendar = CalendarSync()
     private let haptics = ChargeHaptics()
+    private let watch = WatchGatt()
 
     func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
         GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
@@ -35,7 +36,7 @@ import WidgetKit
         registrar.register(HtmlPreviewFactory(), withId: "guga/html_preview")
         registrar.register(SchoolViewFactory(messenger), withId: "guga/school")
         FlutterMethodChannel(name: "guga/platform", binaryMessenger: messenger)
-            .setMethodCallHandler { [calendar = self.calendar, haptics = self.haptics] call, result in
+            .setMethodCallHandler { [calendar = self.calendar, haptics = self.haptics, watch = self.watch] call, result in
                 let center = UNUserNotificationCenter.current()
                 func finish(_ value: Any?) { DispatchQueue.main.async { result(value) } }
                 switch call.method {
@@ -96,7 +97,7 @@ import WidgetKit
                     result(haptics.handle(phase: args["phase"] as? String ?? "", tune: args["tune"] as? [String: Any]))
                 case "exact": result(true)
                 case "pinWidget": result(false)
-                default: result(FlutterMethodNotImplemented)
+                default: if !watch.handle(call, result) { result(FlutterMethodNotImplemented) }
                 }
             }
     }
