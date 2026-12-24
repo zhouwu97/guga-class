@@ -39,13 +39,93 @@ int _tokenWeight(String text) {
   return quarters;
 }
 
+bool validSourceId(Object? id) {
+  if (id is! String || id.isEmpty) return false;
+  var length = 0;
+  for (final r in id.runes) {
+    if (++length > 64 ||
+        r < 0x20 ||
+        r >= 0x7f && r <= 0x9f ||
+        String.fromCharCode(r).trim().isEmpty) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _validRevision(MapEntry entry) =>
+    validSourceId(entry.key) && entry.value is int && entry.value > 0;
+
+Map<String, int> sourceRevisions(Object? raw) => {
+  if (raw is Map)
+    for (final entry in raw.entries)
+      if (_validRevision(entry)) entry.key as String: entry.value as int,
+};
+
+Set<(String, int)> sourceReferences(Object? raw, String field) => {
+  if (raw is List)
+    for (final row in raw)
+      if (row is Map &&
+          validSourceId(row['id']) &&
+          row[field] is int &&
+          row[field] > 0)
+        (row['id'] as String, row[field] as int),
+};
+
+bool _sanitizeSources(Data message) {
+  var changed = false;
+  final assistant = message['role'] == 'assistant';
+  if (message.containsKey('exposedMemories') ||
+      message.containsKey('usedMemories')) {
+    final exposed = message['exposedMemories'];
+    final used = message.containsKey('usedMemories')
+        ? message['usedMemories']
+        : const {};
+    if (!assistant ||
+        exposed is! Map ||
+        used is! Map ||
+        !exposed.entries.every(_validRevision) ||
+        !used.entries.every(_validRevision) ||
+        !used.keys.every(exposed.containsKey)) {
+      // 新格式标记必须和完整的来源一起保留，否则退回旧版核验。
+      message.remove('exposedMemories');
+      message.remove('usedMemories');
+      changed = true;
+    } else if (used.keys.any((id) => used[id] != exposed[id])) {
+      message['usedMemories'] = {
+        for (final id in used.keys) id as String: exposed[id] as int,
+      };
+      changed = true;
+    }
+  }
+  for (final (field, key) in const [
+    ('inheritedLibraryRefs', 'version'),
+    ('readChats', 'sentAt'),
+  ]) {
+    if (!message.containsKey(field)) continue;
+    final raw = message[field];
+    final refs = sourceReferences(raw, key);
+    if (!assistant || refs.isEmpty) {
+      message.remove(field);
+      changed = true;
+    } else if (raw is List &&
+        (refs.length != raw.length || raw.any((r) => r.length != 2))) {
+      message[field] = [
+        for (final (id, value) in refs) {'id': id, key: value},
+      ];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /// 清理单条消息中的敏感记忆引用正文与可选的内部协议块。
 /// 记忆引用仅持久化 ID 与非敏感元信息（类别/作用域/类型），展示时按 ID 从加密记忆库读取。
 bool sanitizeSessionMessage(
   Data message, {
   String Function(String)? stripInternalProtocol,
 }) {
-  var changed = false;
+  var changed = _sanitizeSources(message);
   if (message['role'] == 'assistant' &&
       message['content'] is String &&
       stripInternalProtocol != null) {
@@ -125,7 +205,10 @@ class ChatSession {
     // 与旧版一样保留所有对象。跳过非对象会使原下标失去依据，整段只供本地查看。
     final rows = data['messages'] as List? ?? const [];
     for (final m in rows) {
-      if (m is Map) messages.add(Data.from(m));
+      if (m is! Map) continue;
+      final row = Data.from(m);
+      if (_sanitizeSources(row)) _cleanedSourcesOnRead = true;
+      messages.add(row);
     }
     // 旧摘要即使非空，也可能经历过重置后再次压缩。旧起点一律不可跨越。
     final hasRanges =
@@ -176,6 +259,7 @@ class ChatSession {
   bool _invalidBounds = false;
   bool _legacyTaskNeedsMatch = false;
   bool _droppedTaskOnRead = false;
+  bool _cleanedSourcesOnRead = false;
   void Function(String)? _onReset;
 
   /// 不可跨越的访问下限。压缩永远不移动它。
@@ -1021,7 +1105,9 @@ class ChatStorage {
           final sanitized = s.sanitize(
             stripInternalProtocol: stripInternalProtocol,
           );
-          if (parsed.wasLegacyPlaintext || sanitized) {
+          if (parsed.wasLegacyPlaintext ||
+              sanitized ||
+              s._cleanedSourcesOnRead) {
             final encoded = await _encodeEncrypted(
               s.id,
               utf8.encode(jsonEncode(s.toJson())),

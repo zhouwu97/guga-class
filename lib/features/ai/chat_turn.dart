@@ -10,6 +10,7 @@ import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
 import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
 import 'agent_reply.dart';
+import 'answer_sources.dart';
 import 'agent_run.dart';
 import 'generative_ui/lang/delivery_text.dart';
 import 'notice_review.dart';
@@ -50,6 +51,7 @@ class ChatTurn {
 
   final ChatSession target;
   final AgentRun run;
+  final sources = AnswerSources();
   final ChatCheckpoint _before;
   final bool Function() isCurrent;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -344,6 +346,7 @@ class ChatTurn {
           if (partial.isNotEmpty) partial,
           reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
         ].join('\n'),
+        ...sources.fields(partial),
         'runId': run.runId,
         ...run.state.processRecord(interrupted: true),
         if (run.state.processSteps.any((s) => !s.thought)) ...{

@@ -157,7 +157,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
 /// 单次用户请求中的所有工具轮次共享同一份输出预算。
 class MemoryToolBudget {
   int _rows = 12, _tokens = 1600;
-  String encode(Object output, int rows) {
+  String encode(Object output, int rows, {void Function(String)? onEncoded}) {
     final encoded = jsonEncode(output);
     final cost = estimateTokens(encoded);
     if (rows > _rows || cost > _tokens) {
@@ -165,6 +165,7 @@ class MemoryToolBudget {
     }
     _tokens -= cost;
     _rows -= rows;
+    onEncoded?.call(encoded);
     return encoded;
   }
 }
@@ -184,17 +185,22 @@ Future<String> executeMemoryTool({
   void Function(String label)? onTool,
   void Function(PendingMemoryConfirmation pending)? onPendingConfirmation,
   void Function(int count)? onMemorySaved,
+  void Function(String, Iterable<MemoryItem>)? onRead,
   DateTime? now,
 }) async {
   final quota = budget ?? MemoryToolBudget();
-  String encode(Object output) {
+  String encode(Object output, [Iterable<MemoryItem>? items]) {
     if (!(stillActive?.call() ?? true)) return jsonEncode({'error': '请求已取消'});
     final count = output is List
         ? output.length
         : output is Map && output['paths'] is Map
         ? (output['paths'] as Map).length
         : 1;
-    return quota.encode(output, count);
+    return quota.encode(
+      output,
+      count,
+      onEncoded: items == null ? null : (value) => onRead?.call(value, items),
+    );
   }
 
   String err(String reason) => jsonEncode({'error': reason});
@@ -228,17 +234,20 @@ Future<String> executeMemoryTool({
         final item = await service.getById(policy: policy, id: id, now: now);
         onTool?.call(memoryToolNames[name]!);
         if (item == null) return encode({'found': false});
-        return encode({
-          'found': true,
-          'id': item.id,
-          'type': item.type.name,
-          'category': item.category.name,
-          'path': item.path,
-          'scope': item.scope.name,
-          'text': item.text,
-          'pinned': item.pinned,
-          'locked': item.locked,
-        });
+        return encode(
+          {
+            'found': true,
+            'id': item.id,
+            'type': item.type.name,
+            'category': item.category.name,
+            'path': item.path,
+            'scope': item.scope.name,
+            'text': item.text,
+            'pinned': item.pinned,
+            'locked': item.locked,
+          },
+          [item],
+        );
 
       case 'list_memory_paths':
         final scope = MemoryScope.byName(args['scope'] as String?);
@@ -263,15 +272,16 @@ Future<String> executeMemoryTool({
           now: now,
         );
         onTool?.call(memoryToolNames[name]!);
+        final shown = items.take(8);
         return encode([
-          for (final m in items.take(8))
+          for (final m in shown)
             {
               'id': m.id,
               'category': m.category.name,
               'path': m.path,
               'text': m.text,
             },
-        ]);
+        ], shown);
 
       case 'update_memory':
         final rawOps = args['operations'];

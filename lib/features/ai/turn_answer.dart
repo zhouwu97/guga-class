@@ -218,6 +218,15 @@ class TurnAnswer {
         result.userMemories.isNotEmpty &&
         result.contextMemories.isEmpty &&
         evidence.sources.isEmpty;
+    turn.sources
+      ..available = available.where(
+        (m) => policy.canAccessScope(
+          scope: m.scope.name,
+          itemWorkspaceId: m.workspaceId,
+          itemSessionId: m.sessionId,
+        ),
+      )
+      ..recalled = result;
     _recalled = result.all;
     turn.run.activity('检索记忆 · ${_recalled.length} 条相关记录');
     for (final m in _recalled) {
@@ -261,6 +270,7 @@ class TurnAnswer {
             credentials: credentials,
             decision: decision,
             evidence: evidence,
+            answerSources: turn.sources,
             // 只在实际拿到候选或目录后绑定可见会话。仅发布工具不应中断后台回答。
             onAccess: () => reply.historyCurrent = historyCurrent,
             onFigure: (source) =>
@@ -296,6 +306,7 @@ class TurnAnswer {
           _excludeFromReview();
         },
         contextSearch: search,
+        answerSources: turn.sources,
         actions: actions,
         persona: persona,
         hasAttachments: contextualInput,
@@ -457,6 +468,7 @@ class TurnAnswer {
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
+      ...turn.sources.fields(content),
       ...state.processRecord(),
       if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
@@ -692,6 +704,9 @@ class TurnAnswer {
           currentIndex: index,
         );
         saved = outcome.saved;
+        turn.sources.changed({
+          for (final change in saved) change.item.id: change.item.revision,
+        });
         if (saved.isNotEmpty) _search?.didSaveMemory(beforeSave);
         _savedCount += saved.length;
         for (final change in saved) {

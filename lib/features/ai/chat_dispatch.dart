@@ -185,6 +185,7 @@ class ChatDispatch {
       await turn.searchOnce(query);
       _check();
       final result = session.record('assistant', run.state.body);
+      result.addAll(turn.sources.fields(run.state.body));
       if (turn.review.missing) result['insufficientEvidence'] = true;
       result['excludeFromReview'] = true;
       result['webSources'] = turn.singleSources;
@@ -243,6 +244,7 @@ class ChatDispatch {
     final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
     final prepared = TurnHistory.prepare(
       memoryAllowed: memoryAllowed,
+      originals: turn.sources.history,
       session: session,
       decision: decision,
       term: term,
@@ -370,6 +372,7 @@ class ChatDispatch {
       'assistant',
       '${kept.text}\n$cutoff$reason'.trim(),
     );
+    failed.addAll(turn.sources.fields(kept.text));
     failed['uiLanguage'] = 'v2';
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;

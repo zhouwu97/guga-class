@@ -7,6 +7,7 @@ import '../workspaces/workspace.dart';
 import 'answer.dart' show changePayload;
 import 'completion.dart';
 import 'agent_actions.dart';
+import 'answer_sources.dart';
 import 'agent_run.dart';
 import 'model_adapter.dart';
 import 'model_exchange.dart';
@@ -151,6 +152,7 @@ Future<Completion> runAgent(
   void Function(String)? onFreeTime,
   List<AgentTool> extraTools = const [],
   ContextSearch? contextSearch,
+  AnswerSources? answerSources,
   bool hasAttachments = false,
   bool hybridSkills = hybridSkillsEnabled,
   List<UserSkill> selected = const [],
@@ -471,7 +473,11 @@ Future<Completion> runAgent(
               budget: quota,
               stillActive: active,
               sessionId: sessionId,
-              onPendingConfirmation: pending.add,
+              onPendingConfirmation: (action) {
+                pending.add(action);
+                answerSources?.changed(action.proposedRevisions);
+              },
+              onRead: answerSources?.result,
               onMemorySaved: onMemorySaved,
             ).then((result) {
               if (!writes(name)) privacy.protectText(result);
@@ -945,6 +951,10 @@ Future<Completion> runAgent(
         await run?.beforeDispatch();
         authorize();
         writeStreamingBytes(req, e, bytes);
+        answerSources?.sent(
+          prompt,
+          injected: !story && memorySection.isNotEmpty,
+        );
         if (diagnostics != null) {
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
           diagnostics.systemBytes ??= utf8

@@ -3,6 +3,7 @@ import 'dart:math';
 
 import '../workspaces/workspace.dart' show calendarDate;
 import 'agent_runtime.dart';
+import 'answer_sources.dart';
 import 'context_redaction.dart';
 import 'files/library_store.dart';
 import 'files/library_text.dart';
@@ -11,6 +12,7 @@ import 'history_lookup.dart';
 import 'history_window.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_filter.dart';
+import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
@@ -35,12 +37,14 @@ class ContextSearch {
     required this.evidence,
     required this.onFigure,
     this.onAccess,
+    this.answerSources,
     this.scanTimeout = const Duration(milliseconds: 1500),
     this.fileTimeout = const Duration(seconds: 4),
     required this.decision,
   });
 
   final MemoryPolicy policy;
+  final AnswerSources? answerSources;
   final MemoryPolicy? Function() live;
   final MemoryService service;
   final ChatSession session;
@@ -307,6 +311,7 @@ class ContextSearch {
               'scope': m.scope.name,
             },
             () => valid() && !m.isExpired(DateTime.now()),
+            memory: m,
           ),
         );
       }
@@ -394,8 +399,21 @@ class ContextSearch {
         'note': '有的文件没有查完，没有列出不代表不存在。可换更具体的词再查一次',
       },
     });
+    _track(result, ordered);
     if (workspace.isNotEmpty) _previews[result] = workspace;
     return result;
+  }
+
+  void _track(String result, Iterable<_Entry> entries) {
+    answerSources?.result(
+      result,
+      [for (final entry in entries) ?entry.memory],
+      [
+        for (final entry in entries)
+          if (entry.sessionId case final id? when id != session.id)
+            (id, entry.stamp),
+      ],
+    );
   }
 
   /// 在允许查找的文件里找命中段落，按稀有词优先排序。超过时限就先返回已找到的。
@@ -638,6 +656,7 @@ class ContextSearch {
       result['candidates'] = candidates;
       final revised = jsonEncode(result);
       row['content'] = revised;
+      _track(revised, [for (final c in candidates) ?_issued[c['id']]]);
       if (remaining.isNotEmpty) _previews[revised] = remaining;
       _previewWorkspace.addAll(remaining);
     }
@@ -1073,6 +1092,8 @@ class ContextSearch {
     for (final k in const ['question', 'answer', 'text', 'source', 'excerpt']) {
       if (data[k] case final String text) _protect(privacy, entry, text);
     }
+    // 读取沿用候选编号，仍按本包实际返回的原文登记。
+    _track(result, [entry]);
     return result;
   }
 
@@ -1170,6 +1191,7 @@ class _Entry {
     this.data,
     this.current, {
     this.sessionId,
+    this.memory,
     this.workspace = const {},
     this.omission,
     this.indexTitle = false,
@@ -1180,6 +1202,7 @@ class _Entry {
   }) : _search = search;
   final String source, title, text;
   final _Spot? spot;
+  final MemoryItem? memory;
   final String? _search;
   late final String searchable =
       _search ??

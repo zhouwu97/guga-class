@@ -44,6 +44,7 @@ class TurnHistory {
     required CardStateStore? Function() cards,
     required bool allowAvailability,
     bool Function(Data)? memoryAllowed,
+    Map<Data, Data>? originals,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
@@ -169,6 +170,7 @@ class TurnHistory {
     )) {
       rows.add(row);
       if (index == null) continue;
+      if (row['role'] == 'assistant') originals?[row] = original[index];
       if (index == reply?.index) targetRow = row;
       if (index == previous) previousRow = row;
       // 只有占位的历史也要防止序列化前被换回原图。
