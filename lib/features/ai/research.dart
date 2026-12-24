@@ -41,10 +41,12 @@ class SearchPrivacy {
   // 会话标题和记忆名。单独一个名称可以联网检索，远程工具仍不能带。
   final _names = <String>{};
   String _said = '';
-  static final _other = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+  static final _lettersAndNumbers = RegExp(r'[\p{L}\p{N}]+', unicode: true);
 
-  static String _plain(String value) =>
-      value.toLowerCase().replaceAll(_other, '');
+  static String _plain(String value) => _lettersAndNumbers
+      .allMatches(value.toLowerCase())
+      .map((m) => m[0]!)
+      .join();
   void protectTerm(LocalTerm term) {
     for (final course in term.courses) {
       protectValues([course.name], quotable: true);
@@ -171,42 +173,57 @@ class SearchPrivacy {
     return true;
   }
 
-  bool permits(String value) =>
-      _clear(_plain(value), _values, _passages) &&
-      _clear(_plain(value), _quotableValues, _quotablePassages) &&
-      !_names.any(_plain(value).contains);
+  bool permits(String value) {
+    final plain = _plain(value);
+    return _clear(plain, _values, _passages) &&
+        _clear(plain, _quotableValues, _quotablePassages) &&
+        !_names.any(plain.contains);
+  }
 
   /// 联网检索专用。远程工具参数和修图仍用 [permits]，不接受本轮原话豁免。
   bool permitsSearch(String value) {
     final plain = _plain(value);
     return _clear(plain, _values, _passages) &&
         _clear(plain, _quotableValues, const [], said: _said) &&
-        !_copies(value);
+        !_copies(value, plain);
   }
 
   /// 与历史或记忆原文连续相同的长度达到上限才算照抄。
   /// 汉字按 1 计，一个外文词或一串数字按 2 计，全称一般到不了这个长度。
   static const copyLimit = 10;
   static final _units = RegExp(r'[a-z0-9]+|[\p{L}\p{N}]', unicode: true);
-  bool _copies(String value) {
+  bool _copies(String value, String plain) {
     if (_quotablePassages.isEmpty) return false;
     // 很短的记忆条目，整条出现也算照抄。
-    final plain = _plain(value);
     if (_quotablePassages.any(
       (s) => s.length < 7 && plain.contains(s) && !_said.contains(s),
     )) {
       return true;
     }
-    return _copyRuns(value).any(
-      (text) =>
-          !_said.contains(text) &&
-          _quotablePassages.any((source) => source.contains(text)),
+    return _quotablePassages.any(
+      _plainMatcher(_copyRuns(value).where((text) => !_said.contains(text))),
     );
   }
 
   static bool Function(String) passageMatcher(String value) {
-    final runs = _copyRuns(value).toSet();
-    return (source) => runs.any(_plain(source).contains);
+    final matches = _plainMatcher(_copyRuns(value));
+    return (source) => matches(_plain(source));
+  }
+
+  static bool Function(String) _plainMatcher(Iterable<String> runs) {
+    final groups = <int, Set<String>>{};
+    for (final run in runs) {
+      (groups[run.length] ??= <String>{}).add(run);
+    }
+    return (source) {
+      for (final group in groups.entries) {
+        final width = group.key;
+        for (var i = 0; i <= source.length - width; i++) {
+          if (group.value.contains(source.substring(i, i + width))) return true;
+        }
+      }
+      return false;
+    };
   }
 
   static Iterable<String> _copyRuns(String value) sync* {
@@ -239,11 +256,16 @@ class SearchPrivacy {
   }) {
     if (values.any((v) => plain.contains(v) && !said.contains(v))) return false;
     // 短字段整项匹配，长正文拦截连续复制，忽略模型插入的标点、空格和大小写差异。
+    late final copied = _plainMatcher(
+      [
+        for (var i = 0; i <= plain.length - 7; i++) plain.substring(i, i + 7),
+      ].where((part) => !said.contains(part)),
+    );
     for (final source in passages) {
-      final width = source.length < 7 ? source.length : 7;
-      for (var i = 0; i <= plain.length - width; i++) {
-        final part = plain.substring(i, i + width);
-        if (source.contains(part) && !said.contains(part)) return false;
+      if (source.length < 7) {
+        if (plain.contains(source) && !said.contains(source)) return false;
+      } else if (copied(source)) {
+        return false;
       }
     }
     return true;
