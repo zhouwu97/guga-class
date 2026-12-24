@@ -937,7 +937,7 @@ void _figureHistoryTests() {
       });
     }
 
-    for (final private in [false, true])
+    for (final private in [false, true]) {
       test('CTX1c 网页可保留正文和来源，图解只留占位 private=$private', () async {
         chat.pair(
           'web',
@@ -962,6 +962,7 @@ void _figureHistoryTests() {
           expect(text, isNot(contains(hidden)));
         }
       });
+    }
 
     test('CTX1c 继承网页来源的旧式图卡重新投影后仍带标记和来源', () async {
       chat.pair(

@@ -47,12 +47,13 @@ class TurnHistory {
     required CardStateStore? Function() cards,
     required bool allowAvailability,
     bool Function(Data)? memoryAllowed,
+    int? sceneFrom,
     AnswerSources? sources,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
-    final start = session.conversationStart(decision.scene.from);
+    final start = session.conversationStart(sceneFrom ?? decision.scene.from);
     final from = start ?? session.historyFrom;
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
@@ -178,7 +179,12 @@ class TurnHistory {
             ? row
             : TimedUserMessage.attach(row, original[index]['sentAt']),
       );
-      if (index == null) continue;
+      if (index == null) {
+        if (session.summarySources.isNotEmpty) {
+          sources?.history[row] = session.summarySources;
+        }
+        continue;
+      }
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;

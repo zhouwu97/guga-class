@@ -23,6 +23,7 @@ import 'security/memory_policy.dart';
 import 'session.dart';
 import 'skills.dart';
 import 'turn_answer.dart';
+import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
 import 'turn_shape.dart';
@@ -79,6 +80,203 @@ class ChatDispatch {
     }
   }
 
+  Future<
+    ({
+      MemoryLoadResult? snapshot,
+      SourceAccess Function(Data) access,
+      bool Function(Iterable<Data>) current,
+      bool Function(Iterable<(String, int)>) chatsCurrent,
+    })
+  >
+  _loadSources(
+    MemoryPolicy? Function() currentPolicy, {
+    bool compacting = false,
+  }) async {
+    final decision = input.decision;
+    final origin = policy.providerOrigin;
+    final authorized = policy.evaluate(MemoryOperation.autoRecall).isAllowed;
+    MemoryLoadResult? snapshot;
+    if (authorized) {
+      if (!compacting && decision.memory) turn.reply.stage('正在检索记忆');
+      try {
+        snapshot = await service.store.loadDetailed();
+      } on Exception {
+        snapshot = MemoryLoadResult(
+          status: MemoryStoreStatus.readError,
+          generation: service.store.generation,
+          items: const [],
+        );
+      }
+      _check();
+    }
+    final available = {
+      if (snapshot != null && !snapshot.readOnlyProtected)
+        for (final m in snapshot.items)
+          if (policy.canAccessScope(
+                scope: m.scope.name,
+                itemWorkspaceId: m.workspaceId,
+                itemSessionId: m.sessionId,
+              ) &&
+              MemoryService.canShare(m, policy))
+            m.id: m,
+    };
+
+    final present = {
+      if (snapshot != null)
+        for (final m in snapshot.items) m.id,
+    };
+    final start = session.conversationStart(decision.scene.from);
+    final from = session.summarySources.isNotEmpty
+        ? session.accessFrom
+        : start ?? session.historyFrom;
+    final wanted = {
+      if (policy.canReferenceChats) ...[
+        ...chatSources(session.summarySources),
+        for (final row in session.messages.skip(from)) ...chatSources(row),
+      ],
+    }..removeWhere((ref) => ref.$1 == session.id);
+    final checks = <(String, int), bool Function()>{};
+    final deleted = <(String, int)>{};
+    if (wanted.isNotEmpty && archive != null && origin != null) {
+      try {
+        checks.addAll(
+          await archive!.checkChatSources(
+            wanted,
+            term.id,
+            origin,
+            deleted: deleted,
+          ),
+        );
+      } on Exception {
+        deleted.clear();
+      }
+      _check();
+    }
+    bool chatsAllowed() {
+      final live = currentPolicy();
+      return live != null &&
+          live.canReferenceChats &&
+          !live.storeReadOnlyProtected &&
+          live.activeSessionId == session.id &&
+          live.activeWorkspaceId == term.id &&
+          live.providerUrl == policy.providerUrl &&
+          policy.credentials.containsAll(live.credentials);
+    }
+
+    bool chatsCurrent(Iterable<(String, int)> refs) =>
+        chatsAllowed() && refs.every((r) => checks[r]?.call() == true);
+
+    SourceAccess access(Data row) {
+      const paused = SourceAccess.paused,
+          gone = SourceAccess.deleted,
+          ok = SourceAccess.available;
+      var state = ok;
+      if (row['chatReferences'] != null || row['readChats'] != null) {
+        final refs = chatSources(row);
+        if (refs.any(deleted.contains)) return gone;
+        if (refs.isEmpty || !chatsCurrent(refs)) state = paused;
+      }
+      for (final refs in [row['libraryRefs'], row['inheritedLibraryRefs']]) {
+        if (refs == null) continue;
+        if (library?.allowsRefs(refs, term.id, origin) != true) {
+          for (final (id, version) in sourceReferences(refs, 'version')) {
+            if (library?.versionGone(id, version) == true) return gone;
+          }
+          state = paused;
+        }
+      }
+      final exposed = row['exposedMemories'];
+      final legacy = exposed is! Map;
+      if (legacy
+          ? row['memoryOrigin'] == null &&
+                row['memories'] == null &&
+                row['memoryRevisions'] == null
+          : exposed.isEmpty) {
+        return state;
+      }
+      final used = usedRevisions(row);
+      final stamp = row['memoryAt'];
+      if (legacy) {
+        if (row['memoryOrigin'] != null && row['memoryOrigin'] != origin) {
+          return paused;
+        }
+        final revisions = row['memoryRevisions'];
+        if (stamp is! int ||
+            stamp <= 0 ||
+            revisions is! Map ||
+            used.length != revisions.length) {
+          return gone;
+        }
+      }
+      final isSummary = identical(row, session.summarySources);
+      if (!authorized || policy.storeReadOnlyProtected) return paused;
+      if (snapshot == null || snapshot.readOnlyProtected) {
+        // 普通回答只接触过的记忆不参与内容核验。
+        return !legacy && !isSummary && !compacting && used.isEmpty
+            ? state
+            : paused;
+      }
+      if (used.keys.any((id) => !present.contains(id))) return gone;
+      if (legacy) {
+        if (stamp <= snapshot.reviewAfter) return gone;
+        if (row['memoryOrigin'] != origin || decision.refusesMemory) {
+          return paused;
+        }
+      }
+      if (!used.keys.every(available.containsKey)) return paused;
+      if (decision.refusesMemory &&
+          used.isNotEmpty &&
+          (isSummary ||
+              compacting ||
+              !used.entries.every(
+                (e) =>
+                    e.value == 1 &&
+                    turn.sources.localOrigins.containsKey(e.key),
+              ))) {
+        return paused;
+      }
+      return state;
+    }
+
+    bool current(Iterable<Data> rows) {
+      final live = currentPolicy();
+      if (live == null ||
+          live.activeSessionId != session.id ||
+          live.activeWorkspaceId != term.id ||
+          live.providerUrl != endpoint.url ||
+          !policy.credentials.containsAll(live.credentials)) {
+        return false;
+      }
+      for (final row in rows) {
+        if (access(row) != SourceAccess.available) return false;
+        if ((row['exposedMemories'] ?? row['memoryRevisions'])
+            case final Map refs when refs.isNotEmpty) {
+          if (live.storeReadOnlyProtected ||
+              service.store.readOnlyProtected ||
+              !live.evaluate(MemoryOperation.autoRecall).isAllowed ||
+              !usedRevisions(
+                row,
+              ).keys.every((id) => service.store.accessible(id, live))) {
+            return false;
+          }
+          if (row['exposedMemories'] == null &&
+              row['memoryAt'] <= service.store.reviewAfter) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    if (!compacting) turn.sources.available = available.values;
+    return (
+      snapshot: snapshot,
+      access: access,
+      current: current,
+      chatsCurrent: chatsCurrent,
+    );
+  }
+
   Future<bool> execute({
     required bool allowTavily,
     required bool autoCompact,
@@ -113,11 +311,17 @@ class ChatDispatch {
     if (query == null &&
         (input.compress || autoCompact && !decision.switchesTopic)) {
       reply.stage('正在压缩上下文');
+      final loaded = await _loadSources(currentPolicy, compacting: true);
+      _check();
       compressed = await turn.compact(
         endpoint,
         settings.effectiveWindow,
         clean: visibleReply,
         manual: input.compress,
+        access: loaded.access,
+        currentSources: loaded.current,
+        reload: () async =>
+            (await _loadSources(currentPolicy, compacting: true)).current,
         credentials: settings.reservedTokens,
         scene: decision.scene,
       );
@@ -202,112 +406,34 @@ class ChatDispatch {
     }
     run.diagnostics?.newTopic = decision.startsTopic;
     onSent();
-    final authorized = policy.evaluate(MemoryOperation.autoRecall).isAllowed;
-    MemoryLoadResult? snapshot;
-    if (authorized) {
-      if (decision.memory) turn.reply.stage('正在检索记忆');
-      try {
-        snapshot = await service.store.loadDetailed();
-      } on Exception {
-        snapshot = MemoryLoadResult(
-          status: MemoryStoreStatus.readError,
-          generation: service.store.generation,
-          items: const [],
-        );
+    final loaded = await _loadSources(currentPolicy);
+    _check();
+    final snapshot = loaded.snapshot;
+    var history = session;
+    var sceneFrom = decision.scene.from;
+    if (session.summarySources.isNotEmpty) {
+      final access = loaded.access(session.summarySources);
+      if (access == SourceAccess.deleted) {
+        session.discardSummary();
+      } else if (access == SourceAccess.paused) {
+        history = session.originalHistory();
       }
-      _check();
+      if (access != SourceAccess.available) {
+        sceneFrom ??= ConversationScene.resolve(history, '').from;
+      }
     }
-    final available = {
-      if (snapshot != null && !snapshot.readOnlyProtected)
-        for (final m in snapshot.items)
-          if (policy.canAccessScope(
-                scope: m.scope.name,
-                itemWorkspaceId: m.workspaceId,
-                itemSessionId: m.sessionId,
-              ) &&
-              MemoryService.canShare(m, policy))
-            m.id: m,
-    };
-    turn.sources.available = available.values;
-    if (decision.refusesMemory && available.isNotEmpty) {
-      turn.sources.locateEvidence(session, decision.scene.from);
+    if (decision.refusesMemory && turn.sources.available.isNotEmpty) {
+      turn.sources.locateEvidence(history, sceneFrom);
     }
-    final from =
-        session.conversationStart(decision.scene.from) ?? session.historyFrom;
-    final wanted = {
-      if (policy.canReferenceChats)
-        for (final row in session.messages.skip(from)) ...chatSources(row),
-    }..removeWhere((ref) => ref.$1 == session.id);
-    final checks = <(String, int), bool Function()>{};
-    if (wanted.isNotEmpty && archive != null && origin != null) {
-      try {
-        checks.addAll(await archive!.checkChatSources(wanted, term.id, origin));
-      } on Exception {
-        // 读不到来源时只撤下依赖它的回答。
-      }
-      _check();
-    }
-    bool chatsAllowed() {
-      final live = currentPolicy();
-      return live != null &&
-          live.canReferenceChats &&
-          !live.storeReadOnlyProtected &&
-          live.activeSessionId == session.id &&
-          live.activeWorkspaceId == term.id &&
-          live.providerUrl == policy.providerUrl &&
-          policy.credentials.containsAll(live.credentials);
-    }
-
-    bool memoryAllowed(Data row) {
-      if (row['chatReferences'] != null || row['readChats'] != null) {
-        final refs = chatSources(row);
-        if (refs.isEmpty ||
-            !refs.every((r) => checks[r]?.call() == true) ||
-            !chatsAllowed()) {
-          return false;
-        }
-      }
-      for (final refs in [row['libraryRefs'], row['inheritedLibraryRefs']]) {
-        if (refs != null &&
-            library?.allowsRefs(refs, term.id, policy.providerOrigin) != true) {
-          return false;
-        }
-      }
-      if (row['exposedMemories'] case final Map exposed) {
-        if (exposed.isEmpty) return true;
-        if (!authorized) return false;
-        final used = usedRevisions(row);
-        return decision.refusesMemory
-            ? used.entries.every(
-                (e) =>
-                    e.value == 1 &&
-                    turn.sources.localOrigins.containsKey(e.key),
-              )
-            : used.keys.every(available.containsKey);
-      }
-      final revisions = row['memoryRevisions'], stamp = row['memoryAt'];
-      if (row['memoryOrigin'] == null &&
-          row['memories'] == null &&
-          revisions == null) {
-        return true;
-      }
-      return snapshot != null &&
-          !snapshot.readOnlyProtected &&
-          !decision.refusesMemory &&
-          row['memoryOrigin'] == policy.providerOrigin &&
-          stamp is int &&
-          stamp > snapshot.reviewAfter &&
-          revisions is Map &&
-          revisions.entries.every(
-            (entry) => entry.value is int && available.containsKey(entry.key),
-          );
-    }
+    bool memoryAllowed(Data row) =>
+        loaded.access(row) == SourceAccess.available;
 
     final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
     final prepared = TurnHistory.prepare(
       memoryAllowed: memoryAllowed,
       sources: turn.sources,
-      session: session,
+      session: history,
+      sceneFrom: sceneFrom,
       decision: decision,
       term: term,
       question: question,
@@ -321,8 +447,7 @@ class ChatDispatch {
     );
     final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
     if (chats.isNotEmpty) {
-      turn.sources.chatsCurrent = () =>
-          chatsAllowed() && chats.every((r) => checks[r]?.call() == true);
+      turn.sources.chatsCurrent = () => loaded.chatsCurrent(chats);
     }
     if (historyStart != null) {
       run.diagnostics?.historyUs =

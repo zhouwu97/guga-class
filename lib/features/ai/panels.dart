@@ -894,7 +894,10 @@ extension _Panels on _AssistantState {
         IosGroup(
           children: [
             IosRow(title: '历史消息', value: '${session.messages.length} 条'),
-            IosRow(title: '参与对话', value: '${session.context.length} 条（含摘要）'),
+            IosRow(
+              title: '参与对话',
+              value: '${session.estimatedMessageCount} 条（含摘要）',
+            ),
             if (session.summary.isNotEmpty)
               IosRow(
                 title: '当前摘要',

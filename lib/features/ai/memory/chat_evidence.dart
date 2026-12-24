@@ -147,6 +147,8 @@ class ChatEvidence {
           session.pendingTask != null ||
           sensitive(session.title) ||
           sensitive(session.summary) ||
+          session.summarySources.isNotEmpty &&
+              sensitive(jsonEncode(session.summarySources)) ||
           session.historyFrom < 0 ||
           session.historyFrom >= session.messages.length ||
           session.messages.any(unsafe)) {
