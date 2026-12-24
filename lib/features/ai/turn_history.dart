@@ -1,4 +1,5 @@
 import '../workspaces/workspace.dart';
+import 'agent_context.dart';
 import 'answer.dart' show fences;
 import 'answer_sources.dart';
 import 'components/availability_binding.dart';
@@ -11,6 +12,8 @@ import 'generative_ui/state.dart';
 import 'history_lookup.dart';
 import 'host_message.dart';
 import 'message_time.dart';
+import 'model_adapter.dart';
+import 'reasoning_replay.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
@@ -25,6 +28,7 @@ class TurnHistory {
     this.messages,
     this.recent,
     this.lookup,
+    this.protected,
     bool hasFigures, [
     this.edit,
   ]) : figurePrivacy = hasFigures
@@ -34,6 +38,7 @@ class TurnHistory {
   final List<Data> messages;
   final List<String> recent;
   final LookupAnchor? lookup;
+  final SearchPrivacy protected;
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
 
@@ -50,6 +55,9 @@ class TurnHistory {
     bool Function(Data)? memoryAllowed,
     int? sceneFrom,
     AnswerSources? sources,
+    ModelAdapter? adapter,
+    int replayWindow = 0,
+    bool allowReplayMemory = false,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
@@ -164,6 +172,11 @@ class TurnHistory {
     }
 
     final rows = <Data>[];
+    final replay = ReasoningReplay();
+    late final available = {
+      if (allowReplayMemory && !decision.refusesMemory && sources != null)
+        for (final m in sources.available) m.id: m.revision,
+    };
     final userPositions = <int, int>{};
     var hasFigures = false;
     Data? targetRow, previousRow;
@@ -189,6 +202,7 @@ class TurnHistory {
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
       if (row['role'] == 'assistant') {
         sources?.history[row] = original[index];
+        final answer = original[index];
         if (sources != null &&
             sources.localOrigins.isNotEmpty &&
             !sources.withheld.contains(row)) {
@@ -197,6 +211,24 @@ class TurnHistory {
               userPositions[sources.localOrigins[id]?.index] ?? -1,
           });
           if (sources.withheld.contains(row)) continue;
+        }
+        if (answer.containsKey('replay') &&
+            index > from &&
+            sources != null &&
+            !sources.withheld.contains(row) &&
+            visible(index) &&
+            HistoryFigure.inMessage(answer).every(
+              (f) =>
+                  f.checkedSummary(permits: permits) != null &&
+                  permits(f.block.source),
+            )) {
+          replay.collect(
+            adapter: adapter,
+            row: row,
+            question: original[index - 1],
+            answer: answer,
+            available: (id, version) => available[id] == version,
+          );
         }
       } else if (sources?.localOrigins.isNotEmpty == true &&
           row['role'] == 'user' &&
@@ -210,6 +242,14 @@ class TurnHistory {
       }
       if (index == reply?.index) targetRow = row;
       if (index == previous) previousRow = row;
+    }
+    if (sources != null) {
+      replay.project(
+        sources: sources,
+        limit: AgentContext.replayLimit(replayWindow, rows.length - 1),
+        credentials: credentials,
+        protected: protected,
+      );
     }
     FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
@@ -271,7 +311,7 @@ class TurnHistory {
         final anchor = anchors.length == 1
             ? anchors.single.followUp(question)
             : null;
-        return TurnHistory._(rows, recent, anchor, hasFigures);
+        return TurnHistory._(rows, recent, anchor, protected, hasFigures);
       }
       if (allowAvailability &&
           decision.schedule &&
@@ -297,7 +337,7 @@ class TurnHistory {
         });
       }
     }
-    return TurnHistory._(rows, recent, null, hasFigures, target);
+    return TurnHistory._(rows, recent, null, protected, hasFigures, target);
   }
 
   // 图号在当前可见话题中按时间正序计数。标题、图号和指代必须指向同一块。

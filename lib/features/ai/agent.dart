@@ -602,7 +602,8 @@ Future<Completion> runAgent(
     if (memoryCurrent?.call() == false) {
       deny(ReplanReason.authorizationChanged, '记忆授权或内容已变化，请重新发送');
     }
-    if (contextSearch?.authorized == false) {
+    if (contextSearch?.authorized == false ||
+        answerSources?.replayCurrent == false) {
       deny(ReplanReason.authorizationChanged, '资料授权已变化，请重新发送');
     }
     if (sourceCurrent?.call() == false) {
@@ -808,6 +809,10 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
+      if ((size > contextLimit || first && !story && context.focus(size)) &&
+          context.dropReplay()) {
+        size = context.size(schemas, contextLimit);
+      }
       if (references != null &&
           references.pending &&
           (size > contextLimit || !limits.canAfford(size, 1))) {
@@ -940,6 +945,7 @@ Future<Completion> runAgent(
       Future<void> write(HttpClientRequest req, bool transientRetry) async {
         final sent = answerSources?.prepare(
           prompt,
+          replay: context.reasoning == ReasoningHistory.fill,
           injected: !story && memorySection.isNotEmpty,
         );
         authorize();

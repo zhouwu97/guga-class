@@ -224,6 +224,7 @@ class _Fixture {
     bool incognito = false,
     bool mcp = false,
     bool web = false,
+    Future<String> Function(SearchSource)? readPage,
     String? webQuery,
     LibraryStore? library,
     void Function()? onPolicyCheck,
@@ -331,6 +332,7 @@ class _Fixture {
         actions: actions,
         allowTavily: false,
         autoCompact: autoCompact,
+        readPage: readPage,
         approveMcp: mcp ? (_) async => true : null,
         informRecipient: () async => false,
         approveContext: (r) async {
@@ -909,6 +911,908 @@ void main() {
         await f.send(question: '河岸有几座木桥？');
       }
 
+      test('CTX2b 五轮逐字回传最终原文并保持请求前缀', () async {
+        configure();
+        final prior = <String>[];
+        List<int> prefix = [];
+        for (var i = 0; i < 6; i++) {
+          if (i == 5) f.session = await f.disk(f.session);
+          if (i == 2) {
+            respond(
+              '',
+              reasoning: '先核对数量',
+              call: const {
+                'describe_numbers': {
+                  'values': [2, 6],
+                },
+              },
+            );
+          }
+          final text = ' \n  木珠第$i串\t逐一核对。\r\n ';
+          respond('第$i串有四粒。', reasoning: text);
+          final index = f.model.bytes.length;
+          await f.send(question: i == 2 ? '计算二和六的平均数。' : '第$i串木珠有几粒？');
+          final bytes = f.model.bytes[index];
+          expect(bytes.take(prefix.length), orderedEquals(prefix));
+          final packet = f.model.bodies[index];
+          final end = jsonEncode(packet['messages'].last);
+          final body = utf8.decode(bytes);
+          expect(body, contains(end));
+          prefix = utf8.encode(
+            body.substring(0, body.indexOf(end) + end.length),
+          );
+          expect(assistants(packet).map((r) => r[field]), prior);
+          if (i == 2) {
+            expect(assistants(f.model.bodies.last).last[field], '先核对数量');
+          }
+          expect((await f.disk(f.session)).messages.last['replay'], {
+            'model': f.turn.run.adapter!.id,
+            'text': text,
+          });
+          prior.add(text);
+        }
+      });
+
+      test('CTX2b 损坏的回传字段只丢字段，问题和回答仍可发送', () async {
+        configure();
+        await first();
+        final id = f.turn.run.adapter!.id;
+        final saved = {'model': id, 'text': '越界的木刻'};
+        for (final value in <Object>[
+          [saved],
+          {'text': '越界的木刻'},
+          {'model': id},
+          {...saved, 'text': 3},
+          {...saved, 'text': '竹' * 8193},
+          {...saved, 'text': '竹' * 32769},
+          {...saved, 'text': '  '},
+          {...saved, 'extra': 1},
+        ]) {
+          f.session.record('user', '检查木刻')['replay'] = saved;
+          f.session.record('assistant', '木刻完好')['replay'] = value;
+        }
+        final before = f.session.messages.map((r) => r['content']).toList();
+        await f.storage.save(f.session);
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.map((r) => r['content']), before);
+        for (final row in f.session.messages) {
+          expect(row, isNot(contains('replay')));
+        }
+        respond('共九项。');
+        await f.send(question: '有几项？');
+        expect(assistants(f.model.bodies.last), hasLength(9));
+        expect(utf8.decode(f.model.bytes.last), isNot(contains('竹' * 8193)));
+        expect(utf8.decode(f.model.bytes.last), isNot(contains('越界的木刻')));
+      });
+
+      test('CTX2b 切换型号又切回，仅恢复原接口的原文', () async {
+        configure();
+        final p = f.savedProfiles!;
+        final e = p.endpoint;
+        respond('南窗有纸帆。', reasoning: '核对南窗');
+        await f.send(question: '南窗有什么？');
+        f.savedProfiles = EvalProfiles((
+          url: e.url,
+          key: e.key,
+          model: 'deepseek-v4-flash',
+          effort: e.effort,
+        ));
+        respond('北窗有纸舟。', reasoning: '核对北窗');
+        await f.send(question: '北窗呢？');
+        expect(assistants(f.model.bodies.last).single[field], ' ');
+        expect(utf8.decode(f.model.bytes.last), isNot(contains('核对南窗')));
+        f.savedProfiles = p;
+        respond('两扇窗。');
+        await f.send(question: '一共几扇窗？');
+        expect(assistants(f.model.bodies.last).map((r) => r[field]), [
+          '核对南窗',
+          ' ',
+        ]);
+      });
+
+      test('CTX2b 敏感来源即使补入原文也不能发送', () async {
+        configure();
+        await first();
+        final id = f.turn.run.adapter!.id;
+        const secret = '仅供核验的紫檀笔记';
+        void add(Data q, Data a) {
+          f.session.record('user', '木匣的材料？').addAll(q);
+          f.session.record('assistant', '硬木。').addAll({
+            ...a,
+            'replay': {'model': id, 'text': secret},
+          });
+        }
+
+        for (final key in [
+          'hasAttachments',
+          'hasImages',
+          'fromCard',
+          'webQuery',
+          'externalTool',
+        ]) {
+          add({key: true}, {});
+        }
+        for (final key in [
+          'failed',
+          'webQuery',
+          'externalTool',
+          'contextRead',
+          'privateFigures',
+          'insufficientEvidence',
+        ]) {
+          add({}, {key: true});
+        }
+        for (final key in [
+          'webSources',
+          'inheritedWebSources',
+          'libraryRefs',
+          'inheritedLibraryRefs',
+          'readChats',
+          'chatReferences',
+        ]) {
+          add({}, {key: []});
+        }
+        for (final name in [
+          'web_search',
+          'fetch_url',
+          'find_in_page',
+          'mcp_1',
+          'read_file',
+          'request_context',
+          'discover_tools',
+        ]) {
+          add({}, {
+            'toolNames': [name],
+          });
+        }
+        add({}, {
+          'tools': [contextRequestLabel],
+        });
+        add({}, {'tools': 42});
+        add({}, {
+          'toolNames': [1],
+        });
+        add({'hasImages': 1}, {});
+        add({}, {'exposedMemories': []});
+        add({}, {
+          'memoryRevisions': {id: '1'},
+        });
+        respond('已核验。');
+        await f.send(question: '合起来看呢？');
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(secret)));
+        for (final row in assistants(f.model.bodies.last)) {
+          expect(row[field], ' ');
+        }
+      });
+
+      test('CTX2b 联网和只在思考里照抄旧网页不保存，也不污染回答来源', () async {
+        configure();
+        f.savedProfiles = _LocalSearch(f.savedProfiles!.endpoint);
+        const passage = '沿岸柳树树梢栖息着十余只翠鸟';
+        f.model.tool('web_search', {'query': '河岸生态'});
+        f.model.tool('fetch_url', {'source': 1});
+        respond('$passage。[1]', reasoning: '核实翠鸟数量');
+        var read = false;
+        await f.send(
+          question: '查一下河岸生态。',
+          web: true,
+          readPage: (_) async {
+            read = true;
+            return passage;
+          },
+        );
+        expect(read, isTrue);
+        expect(f.session.messages.last['webSources'], isNotEmpty);
+        expect(
+          (await f.disk(f.session)).messages.last,
+          isNot(contains('replay')),
+        );
+        configure();
+        respond('水面平静。', reasoning: passage);
+        await f.send(question: '水面呢？');
+        final row = f.session.messages.last;
+        expect(row, isNot(contains('inheritedWebSources')));
+        expect(row, isNot(contains('replay')));
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last, isNot(contains('replay')));
+        f.session.messages[1]['replay'] = {
+          'model': f.turn.run.adapter!.id,
+          'text': passage,
+        };
+        respond('好的。');
+        await f.send(question: '知道了。');
+        expect(assistants(f.model.bodies.last).map((r) => r[field]), [
+          ' ',
+          ' ',
+        ]);
+      });
+
+      test('CTX2b 保存时只核对实际发送的正文，未发出的旧回答不影响后续回传', () async {
+        configure();
+        const passage = '晨雾散尽以后沿着石阶下山';
+        f.session.record('user', '记录山路。');
+        f.session.record('assistant', '旧册附注：$passage').addAll({
+          'libraryRefs': [
+            {'id': '旧册', 'version': 1},
+          ],
+        });
+        respond('建议上午出发。', reasoning: passage);
+        await f.send(question: '另拟一条下山路线。');
+        expect(
+          assistants(f.model.bodies.single).single['content'],
+          unavailableAnswer,
+        );
+        expect(utf8.decode(f.model.bytes.single), isNot(contains(passage)));
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last['replay']['text'], passage);
+        respond('走石阶。');
+        await f.send(question: '走哪条路？');
+        final rows = assistants(f.model.bodies.last);
+        expect(rows.first['content'], unavailableAnswer);
+        expect(rows.map((row) => row[field]), [' ', passage]);
+        expect(utf8.decode(f.model.bytes.last), isNot(contains('旧册附注')));
+      });
+
+      for (final mode in [
+        '正常',
+        '删除',
+        '修改',
+        '拒绝',
+        '暂停',
+        '读取失败',
+        '只读',
+        '撤权',
+        '写前删除',
+        '写前修改',
+      ]) {
+        test('CTX2b 仅接触的记忆 $mode', () async {
+          configure();
+          f.authorizeHistory();
+          const fact = '我喜欢培育雪松盆景';
+          final item = await f.remember(fact);
+          const thought = '先核验山林植被的颜色';
+          respond('木匣为白色。', reasoning: thought);
+          await f.send(question: '第一问');
+          f.session = await f.disk(f.session);
+          final original = f.session.messages.last;
+          expect(original['usedMemories'], isEmpty);
+          expect(original['exposedMemories'], {item.id: item.revision});
+          expect(original['replay']['text'], thought);
+          if (mode == '删除') await f.store.remove(item.id);
+          if (mode == '修改') {
+            await f.store.updateItem(item.copyWith(text: '我喜欢培育水杉盆景'));
+          }
+          if (mode == '读取失败') f.store.failRead = true;
+          if (mode == '只读') await (await f.store.file()).writeAsString('{');
+          if (mode == '撤权') {
+            f.consents.revokeOrigin(normalizeApiOrigin(f.model.endpoint.url)!);
+          }
+          respond('再看一遍。');
+          final next = f.send(
+            question: mode == '拒绝' ? '不要用记忆' : '第二问',
+            memoryEnabled: mode != '暂停',
+            notice: (_) {},
+            beforeWrite: switch (mode) {
+              '写前删除' => () => f.store.remove(item.id),
+              '写前修改' => () async {
+                await f.store.updateItem(item.copyWith(text: '我喜欢培育水杉盆景'));
+              },
+              _ => null,
+            },
+          );
+          if (mode == '写前删除' || mode == '写前修改') {
+            await expectLater(
+              next,
+              throwsA(
+                isA<AiEndpointException>().having(
+                  (e) => e.message,
+                  '提示',
+                  '资料授权已变化，请重新发送',
+                ),
+              ),
+            );
+            expect(f.model.bytes, hasLength(1));
+            return;
+          }
+          await next;
+          final packet = f.model.bodies.last;
+          expect(
+            assistants(packet).single[field],
+            mode == '正常' ? thought : ' ',
+          );
+          if (mode != '正常') {
+            expect(utf8.decode(f.model.bytes.last), isNot(contains(thought)));
+          }
+          if (mode == '删除') {
+            expect(assistants(packet).single['content'], '木匣为白色。');
+            expect(utf8.decode(f.model.bytes.last), isNot(contains(fact)));
+          }
+        });
+      }
+
+      for (final change in ['修改', '删除']) {
+        test('CTX2b 工具往返期间$change仅由历史思考带入的记忆', () async {
+          configure();
+          f.authorizeHistory();
+          final item = await f.remember(
+            '我在收集木版年画',
+            category: MemoryCategory.topic,
+          );
+          final p = f.savedProfiles!;
+          const thought = '先核对两只量杯的读数';
+          f.session.record('user', '记录两个读数。');
+          f.session.record('assistant', '分别是三和七。').addAll({
+            'exposedMemories': {item.id: item.revision},
+            'usedMemories': {},
+            'replay': {'model': p.adapterFor(p.endpoint).id, 'text': thought},
+          });
+          const args = {
+            'values': [3, 7],
+          };
+          respond(
+            '',
+            reasoning: '计算读数均值',
+            call: const {'describe_numbers': args},
+          );
+          respond('均值为五。');
+          const edited = '我在收集山水剪纸';
+          var changed = false;
+          final request = f.send(
+            question: '算一下平均值。',
+            beforeWrite: () async {
+              if (changed || f.turn.run.budget.counts['modelRequests'] != 2) {
+                return;
+              }
+              if (change == '删除') {
+                await f.store.remove(item.id);
+              } else {
+                await f.store.updateItem(item.copyWith(text: edited));
+              }
+              changed = true;
+            },
+          );
+          if (change == '删除') {
+            await expectLater(
+              request,
+              throwsA(
+                isA<AiEndpointException>().having(
+                  (e) => e.message,
+                  '提示',
+                  '记忆或历史资料已变化，请重新发送',
+                ),
+              ),
+            );
+            expect(f.dispatch.message, isNull);
+            expect(f.model.bytes, hasLength(1));
+          } else {
+            await request;
+            expect(f.model.bytes, hasLength(2));
+            expect(f.toolResult('describe_numbers', args), isNotEmpty);
+            expect(f.dispatch.message!['content'], '均值为五。');
+            expect(f.dispatch.message!['exposedMemories'], {
+              item.id: item.revision,
+            });
+          }
+          expect(changed, isTrue);
+          for (final body in f.model.bodies) {
+            expect(assistants(body).first[field], thought);
+            expect(jsonEncode(body), isNot(contains(item.text)));
+            expect(jsonEncode(body), isNot(contains(edited)));
+          }
+        });
+      }
+
+      for (final count in [4, 15, 16]) {
+        test('CTX2b $count 轮按候选总量决定是否检查凭据', () async {
+          configure();
+          final p = f.savedProfiles!;
+          final id = p.adapterFor(p.endpoint).id;
+          const note = '核对琉璃珠的颜色';
+          for (var i = 0; i < count; i++) {
+            f.session.record('user', '清点第$i盒。');
+            final row = f.session.record('assistant', '第$i盒是浅蓝色。');
+            if (i <= (count == 4 ? 3 : 2)) {
+              row['replay'] = {
+                'model': id,
+                'text': i == 0
+                    ? note
+                    : p.endpoint.key + '珠' * (count == 4 ? 8000 : 5000),
+              };
+            }
+          }
+          respond('已核对。');
+          await f.send(question: '第一盒是什么颜色？');
+          final rows = assistants(f.model.bodies.single);
+          expect(rows, hasLength(count));
+          expect(rows.first[field], count == 15 ? note : ' ');
+          expect(rows.skip(1).map((r) => r[field]), everyElement(' '));
+          expect(
+            utf8.decode(f.model.bytes.single),
+            isNot(contains(p.endpoint.key)),
+          );
+        });
+      }
+
+      for (final count in [4, 18, 120]) {
+        test('CTX2b 长思考先让位给历史 $count 轮，同轮工具保留', () async {
+          configure();
+          final e = f.savedProfiles!.endpoint;
+          final id = f.savedProfiles!.adapterFor(e).id;
+          Future<List<Data>> send(bool replay) async {
+            f.session = ChatSession(f.term.id);
+            for (var i = 0; i < count; i++) {
+              f.session.record('user', '木雕编号$i')['sentAt'] = 1;
+              final row = f.session.record(
+                'assistant',
+                '第$i件${'纹' * (count > 50 ? 100 : 1)}',
+              );
+              if (replay && i >= count - 4) {
+                row['replay'] = {
+                  'model': id,
+                  'text': '松纹。' * (count == 4 ? 2000 : 500),
+                };
+              }
+            }
+            final tokens = f.session.tokens;
+            final clean = f.session.forkBefore(count * 2);
+            for (final row in clean.messages) {
+              row.remove('replay');
+            }
+            expect(tokens, clean.tokens);
+            respond(
+              '',
+              reasoning: '计算两件的均值',
+              call: const {
+                'describe_numbers': {
+                  'values': [3, 7],
+                },
+              },
+            );
+            respond('平均为五。');
+            await f.send(question: '计算三和七的平均数。');
+            final packet = f.model.bodies.last;
+            expect(assistants(packet).last[field], '计算两件的均值');
+            expect(
+              utf8.decode(f.model.bytes.last),
+              isNot(contains('松纹。' * 30)),
+            );
+            expect(f.session.forkBefore(count * 2).tokens, tokens);
+            return assistants(packet);
+          }
+
+          final baseline = await send(false);
+          expect(await send(true), baseline);
+        });
+      }
+
+      test('CTX2b 普通接口有无存档原文的请求字节一致', () async {
+        configure(ordinary: true);
+        f.model.replies.add((res) {
+          final data = ModelLoopback.answer('白蜡木。');
+          data['choices'].single['message'][field] = '先核对树种';
+          res.write(jsonEncode(data));
+        });
+        await f.send(question: '台面用的什么木材？');
+        final disk = await f.disk(f.session);
+        expect(disk.messages.last, isNot(contains('replay')));
+        for (final withReplay in [false, true]) {
+          f.session = ChatSession.read(disk.toJson());
+          if (withReplay) {
+            f.session.messages.last['replay'] = {
+              'model': f.turn.run.adapter!.id,
+              'text': '先核对树种',
+            };
+          }
+          f.model.reply('浅色。');
+          await f.send(question: '颜色呢？', at: DateTime.utc(2026, 3, 2));
+        }
+        expect(f.model.bytes[1], orderedEquals(f.model.bytes[2]));
+        expect(assistants(f.model.bodies.last).single, isNot(contains(field)));
+      });
+
+      test('CTX2b 原文空白或超长不保存，边界长度原样保存', () async {
+        configure();
+        for (final text in [
+          ' \t ',
+          '杉' * 8193,
+          '杉' * 8192,
+          '杉' * 32768,
+          '杉' * 32769,
+        ]) {
+          f.session = ChatSession(f.term.id);
+          respond('木纹清楚。', reasoning: text);
+          await f.send(question: '观察木纹。');
+          f.session = await f.disk(f.session);
+          final row = f.session.messages.last;
+          if (text.length == 8192) {
+            expect(row['replay']['text'], text);
+          } else {
+            expect(row, isNot(contains('replay')));
+          }
+          respond('看清了。');
+          await f.send(question: '再看一眼。');
+          expect(
+            assistants(f.model.bodies.last).single[field],
+            text.length == 8192 ? text : ' ',
+          );
+        }
+      });
+
+      for (final mode in ['图片', '远程', '授权', '资料库', '对话']) {
+        test('CTX2b $mode 来源不保存，手工插入也不发', () async {
+          configure();
+          f.authorizeHistory();
+          final e = f.savedProfiles!.endpoint;
+          final origin = normalizeApiOrigin(e.url)!;
+          LibraryStore? library;
+          var question = '请结合我的练习记录，介绍装帧';
+          switch (mode) {
+            case '图片':
+              question = '画面里是什么？';
+            case '远程':
+              f.savedProfiles = EvalProfiles(e, mcpMode: 'discover');
+              f.model.tool('discover_tools', {'query': '馆藏'});
+              f.model.tool('mcp_000000000001_0', {'query': '云台工艺'});
+            case '授权':
+              f.model.tool('request_context', {
+                'source': 'courses',
+                'basis': _basis,
+              });
+            case '资料库':
+              library = LibraryStore(
+                root: Directory('${f.root.path}/library'),
+                keyProvider: f.key,
+              );
+              await library.load();
+              await library.setAllowed(origin, true);
+              await library.add(
+                '手工课件.md',
+                SelectedDocument.parse('txt', utf8.encode('装帧工序包括裁纸和打孔。')),
+              );
+              question = '课件里装帧工序是怎么写的？';
+              f.model.tool('search_context', {
+                'query': '装帧工序',
+                'sources': ['file'],
+              });
+            case '对话':
+              final old = ChatSession(f.term.id)..provider = origin;
+              old.record('user', '木刻装帧的工具')['historyOrigin'] = origin;
+              old.record('assistant', '准备锥子和棉线。');
+              await f.storage.save(old);
+              question = '如何装订书页？';
+              f.model.tool('search_context', {
+                'query': '木刻装帧的工具',
+                'sources': ['history'],
+              });
+              f.model.replies.add((response) {
+                final result = jsonDecode(
+                  f.model.bodies.last['messages'].last['content'],
+                );
+                expect(
+                  result['candidates'],
+                  isNotEmpty,
+                  reason: jsonEncode(result),
+                );
+                f.model.tool('read_context', {
+                  'id': result['candidates'].first['id'],
+                });
+                return f.model.replies.removeLast()(response);
+              });
+          }
+          const secret = '只在本次检查装订线的粗细';
+          respond('备好纸张。', reasoning: secret);
+          await f.send(
+            question: question,
+            mcp: mode == '远程',
+            approve: ContextSource.courses,
+            library: library,
+            referenceChats: true,
+            files: [
+              if (mode == '图片')
+                (
+                  name: 'photo',
+                  image: utf8.encode('photo'),
+                  mime: 'jpeg',
+                  content: null,
+                  view: null,
+                ),
+            ],
+          );
+          f.session = await f.disk(f.session);
+          final row = f.session.messages.last;
+          expect(row, isNot(contains('replay')));
+          switch (mode) {
+            case '图片':
+              expect(f.session.messages.first['hasImages'], true);
+            case '远程':
+              expect(row['externalTool'], true);
+            case '授权':
+              expect(row['tools'], contains(contextRequestLabel));
+            case '资料库':
+              expect(row['libraryRefs'], isNotEmpty);
+            case '对话':
+              expect(row['readChats'], isNotEmpty);
+          }
+          row['replay'] = {'model': f.turn.run.adapter!.id, 'text': secret};
+          configure();
+          respond('好。');
+          await f.send(
+            question: '继续吧。',
+            library: library,
+            referenceChats: true,
+          );
+          expect(utf8.decode(f.model.bytes.last), isNot(contains(secret)));
+        });
+      }
+
+      for (final restricted in [true, false]) {
+        test('CTX2b ${restricted ? "含记忆只留正文" : "无记忆保留图解和思考"}', () async {
+          configure();
+          f.authorizeHistory();
+          final item = await f.remember('我喜欢用木版印画');
+          final p = f.savedProfiles!;
+          const figure = '<card title="花瓶"><text>白釉细颈瓶</text></card>';
+          const note = '先描好瓶口再上色';
+          const prose = '瓶口向上。';
+          f.session.record('user', '画一个花瓶。');
+          f.session.record('assistant', '$prose\n```guga\n$figure\n```').addAll(
+            {
+              'uiLanguage': 'v2',
+              'exposedMemories': {item.id: item.revision},
+              'usedMemories': {},
+              if (restricted)
+                'memories': [
+                  {'id': item.id},
+                ],
+              'replay': {
+                'model': p.adapterFor(p.endpoint).id,
+                'text': '$note\n$figure',
+              },
+            },
+          );
+          respond('向上。');
+          await f.send(question: '瓶口朝哪里？');
+          final row = assistants(f.model.bodies.single).single;
+          expect(row['content'], contains(prose));
+          if (restricted) {
+            expect(row['content'], contains('〔图解〕'));
+            expect(row[field], ' ');
+            final packet = utf8.decode(f.model.bytes.single);
+            final encoded = jsonEncode(figure);
+            expect(
+              packet,
+              isNot(contains(encoded.substring(1, encoded.length - 1))),
+            );
+            expect(packet, isNot(contains('白釉细颈瓶')));
+            expect(packet, isNot(contains(note)));
+          } else {
+            expect(row['content'], contains(figure));
+            expect(row[field], '$note\n$figure');
+          }
+        });
+      }
+
+      test('CTX2b 敏感原文不保存也不回传', () async {
+        configure();
+        const text = '练习用的木箱密码是松塔七号';
+        respond('木箱是方的。', reasoning: text);
+        await f.send(question: '木箱是什么形状？');
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last, isNot(contains('replay')));
+        respond('方形。');
+        await f.send(question: '再说一次。');
+        expect(assistants(f.model.bodies.last).single[field], ' ');
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(text)));
+      });
+
+      test('CTX2b 保存后新增的凭据阻止原文回传', () async {
+        configure();
+        const key = 'cedar-loom-519';
+        const text = '先核对织机编号 $key 再选线';
+        respond('用棉线。', reasoning: text);
+        await f.send(question: '织布用什么线？');
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last['replay']['text'], text);
+        f.savedProfiles!.active['tavily_key'] = key;
+        respond('棉线。');
+        await f.send(question: '再说一次。');
+        final row = assistants(f.model.bodies.last).single;
+        expect(row['content'], '用棉线。');
+        expect(row[field], ' ');
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(key)));
+      });
+
+      test('CTX2b 图解核验只放行原值和空格，凭据与受限图不带', () async {
+        configure();
+        final p = f.savedProfiles!;
+        final id = p.adapterFor(p.endpoint).id;
+        expect(p.reservedTokens, contains(p.endpoint.key));
+        for (final text in ['只看横轴', p.endpoint.key, '受限的曲线']) {
+          f.session.record('user', '画图。');
+          f.session
+              .record(
+                'assistant',
+                '```guga\n<card title="横轴"><text>坐标</text></card>\n```',
+              )
+              .addAll({
+                'uiLanguage': 'v2',
+                'replay': {'model': id, 'text': text},
+                if (text == '受限的曲线') 'privateFigures': true,
+              });
+        }
+        respond('横轴向右。');
+        await f.send(question: '横轴朝哪里？');
+        final packet = f.model.bodies.last;
+        final rows = assistants(packet);
+        expect(rows.map((r) => r[field]), ['只看横轴', ' ', ' ']);
+        expect(
+          utf8.decode(f.model.bytes.last),
+          isNot(contains(p.endpoint.key)),
+        );
+        final guard = f.dispatch.answer!.history.figurePrivacy!;
+        expect(guard.permits(jsonEncode(packet), trailing: 1), isTrue);
+        rows.first[field] = ' ';
+        expect(guard.permits(jsonEncode(packet), trailing: 1), isTrue);
+        rows.first[field] = '替换的值';
+        expect(guard.permits(jsonEncode(packet), trailing: 1), isFalse);
+      });
+
+      test('CTX2b 标题、整理、压缩、旧版及回查只读正文', () async {
+        configure();
+        f.authorizeHistory();
+        const secret = '只在心里数白瓷扣子的数量';
+        respond('三颗。', reasoning: secret);
+        await f.send(question: '练习记录里的白瓷扣有几颗？', autoMemory: true);
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last['replay']['text'], secret);
+        expect(f.session.title, '练习记录里的白瓷扣有几颗？');
+        final old = await c1.Archive(
+          await f.key(),
+        ).read(File('${f.storage.root!.path}/${f.session.id}.json'));
+        expect(
+          jsonEncode(old.outbound(memoryAllowed: (_) => true)),
+          isNot(contains(secret)),
+        );
+        final origin = normalizeApiOrigin(f.model.endpoint.url)!;
+        for (var i = 0; i < 5; i++) {
+          f.session.record('user', '我喜欢蓝色纽扣 $i')['reviewOrigin'] = origin;
+          f.session.record('assistant', '使用蓝色 $i');
+        }
+        final policy = MemoryPolicy(
+          providerUrl: f.model.endpoint.url,
+          activeWorkspaceId: f.term.id,
+          activeSessionId: f.session.id,
+          consents: f.consents,
+          autoMemory: true,
+          periodicReviewTurns: 5,
+        );
+        f.model.reply('[]');
+        final review = await HttpOverrides.runWithHttpOverrides(
+          () => PeriodicMemoryReviewer(store: f.store).runIfDue(
+            session: f.session,
+            endpoint: f.model.endpoint,
+            policy: policy,
+            currentPolicy: () => policy,
+          ),
+          LoopbackHttp(),
+        );
+        expect(review.executed, true);
+        f.model.reply('扣子数量已核对。');
+        await f.send(question: '', compress: true);
+        expect(f.session.compactedTo, greaterThan(0));
+        expect(f.session.summary, isNot(contains(secret)));
+        final result = await f.lookup();
+        expect(result, isNot(contains(secret)));
+        for (final bytes in f.model.bytes.skip(1)) {
+          expect(utf8.decode(bytes), isNot(contains(secret)));
+        }
+      });
+
+      test('CTX2b 两份接触登记都要可用，换地址只带正文', () async {
+        configure();
+        f.authorizeHistory();
+        final e = f.savedProfiles!.endpoint;
+        final a = await f.remember('我喜欢春季观察兰花', category: MemoryCategory.topic);
+        final b = await f.remember('我喜欢秋季观察银杏', category: MemoryCategory.topic);
+        f.session.record('user', '枝条是什么颜色？');
+        f.session.record('assistant', '棕色。').addAll({
+          'exposedMemories': {a.id: a.revision},
+          'usedMemories': {},
+          'memoryRevisions': {b.id: b.revision},
+          'replay': {
+            'model': f.savedProfiles!.adapterFor(e).id,
+            'text': '推断枝条的颜色',
+          },
+        });
+        await f.storage.save(f.session);
+        f.session = await f.disk(f.session);
+        final other = await ModelLoopback.start();
+        f.consents.record(
+          other.endpoint.url,
+          ProviderConsentDecision.allowAlways,
+        );
+        f.savedProfiles = EvalProfiles((
+          url: other.endpoint.url,
+          key: e.key,
+          model: e.model,
+          effort: e.effort,
+        ));
+        other.reply('好。');
+        await f.send(question: '再看看。');
+        expect(assistants(other.bodies.single).single[field], ' ');
+        configure();
+        respond('好的。');
+        await f.send(question: '继续。');
+        expect(assistants(f.model.bodies.last).first[field], '推断枝条的颜色');
+        expect(f.session.messages.last['exposedMemories'], contains(b.id));
+        await f.store.remove(b.id);
+        respond('好的。');
+        await f.send(question: '然后呢？');
+        expect(assistants(f.model.bodies.last).first[field], ' ');
+      });
+
+      test('CTX2b 保护过的私密提问不保存，旧存档写入原文也不回传', () async {
+        configure();
+        const text = '琥珀展柜底层藏有白色瓷纽扣';
+        f.session.record('user', text)['hasAttachments'] = true;
+        f.session.record('assistant', '已读。');
+        respond('收到。', reasoning: text);
+        await f.send(question: '接着说。');
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last, isNot(contains('replay')));
+        f.session.messages.last['replay'] = {
+          'model': f.turn.run.adapter!.id,
+          'text': text,
+        };
+        respond('好。');
+        await f.send(question: '继续说。');
+        expect(assistants(f.model.bodies.last).last[field], ' ');
+      });
+
+      test('CTX2b 未写入退回后只保存最后答复的原文，独立于界面摘要', () async {
+        configure();
+        respond(
+          '',
+          reasoning: '先申请变更',
+          call: const {
+            'change_schedule': {
+              'courses': [
+                {
+                  'op': 'cancel',
+                  'name': '',
+                  'weekday': 1,
+                  'weeks': [3],
+                },
+              ],
+            },
+          },
+        );
+        respond('已取消。', reasoning: '核对申请结果');
+        const text = ' \n 最后核对写入状态。\t ';
+        f.model.replies.add((res) {
+          final data = ModelLoopback.answer('信息不全，未取消。');
+          data['choices'].single['message'].addAll({
+            field: text,
+            'reasoning_summary': '等待补充课程名',
+          });
+          res.write(jsonEncode(data));
+        });
+        await f.send(
+          question: '帮我取消第三周周一的那节课。',
+          actions: AgentActions(
+            read: () => f.term,
+            confirmChanges: (_) async => fail('缺少名称'),
+          ),
+        );
+        expect(assistants(f.model.bodies.last).last[field], '核对申请结果');
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last['replay']['text'], text);
+        expect(f.session.messages.last['reasoning'], isNot(contains(text)));
+        respond('等你补充。');
+        await f.send(question: '稍等。');
+        expect(assistants(f.model.bodies.last).single[field], text);
+      });
+
       test('未发送 thinking 仍被明确拒绝时提示检查档位', () async {
         configure(ordinary: true);
         respond(
@@ -1043,6 +1947,8 @@ void main() {
           );
         }
         expect(assistants(f.model.bodies[4]).last['content'], '已取消。');
+        final stored = (await f.disk(f.session)).messages;
+        expect(stored[5], isNot(contains('replay')));
         expect(jsonEncode(f.session.toJson()), isNot(contains(field)));
       });
 
@@ -1205,7 +2111,7 @@ void main() {
           },
         };
         respond('', rejectSpace: true, reasoning: '复核两数', call: query);
-        respond('平均为四。', rejectSpace: true);
+        respond('平均为四。', rejectSpace: true, reasoning: '关闭后返回的说明');
         await f.send(question: '计算三和五的平均数。');
         expect(f.model.bytes, hasLength(4));
         for (final body in f.model.bodies.skip(2)) {
@@ -1214,6 +2120,10 @@ void main() {
           expect(assistants(body).first, isNot(contains(field)));
         }
         expect(assistants(f.model.bodies.last).last[field], '复核两数');
+        expect(
+          (await f.disk(f.session)).messages.last,
+          isNot(contains('replay')),
+        );
         f.session = ChatSession(f.term.id);
         respond('', reasoning: ' 再算一次 ', call: query, rejectSpace: true);
         respond('仍是四。', rejectSpace: true);
@@ -1274,11 +2184,19 @@ void main() {
         );
         expect(f.model.bytes[2], orderedEquals(f.model.bytes[3]));
         expect(assistants(f.model.bodies.last).last[field], '读取样本');
+        expect(
+          (await f.disk(f.session)).messages.last,
+          isNot(contains('replay')),
+        );
         respond('## 一、样本计数\n共五枚。', reasoning: '整理计数');
-        respond('## 核验清单\n- 已核对');
+        respond('## 核验清单\n- 已核对', reasoning: ' 只补写清单 ');
         await f.send(question: '请写一份样本报告，附核验清单');
         expect(assistants(f.model.bodies.last).last[field], '整理计数');
         expect(f.model.bodies.last, isNot(contains('tools')));
+        expect(
+          (await f.disk(f.session)).messages.last['replay']['text'],
+          ' 只补写清单 ',
+        );
       });
     });
 
@@ -3044,6 +3962,35 @@ void main() {
       );
     });
 
+    test('CTX1c 中英混排跨词照抄只继承命中的网页，下一包保留对应来源', () async {
+      for (final (name, text) in [
+        ('east', '清晨 eastBay 霜É３𐐀林岸光'),
+        ('west', '黄昏 westBay 霜É３𐐀林岸雨'),
+      ]) {
+        f.session.record('user', '记录$name。');
+        f.session.record('assistant', text)['webSources'] = [
+          {'title': name, 'url': 'https://docs.example.org/$name'},
+        ];
+      }
+      const result = 'BAY，霜é３𐐨林岸光';
+      f.model.reply(result);
+      await f.send(question: '简写一段。');
+      final first = utf8.decode(f.model.bytes.single);
+      expect(first, contains('eastBay'));
+      expect(first, contains('westBay'));
+      expect(
+        f.session.messages.last['inheritedWebSources'].single['title'],
+        'east',
+      );
+      f.model.reply('已记录。');
+      await f.send(question: '再看一下。');
+      final rows = f.model.bodies.last['messages'] as List;
+      final sent = rows[rows.length - 2]['content'];
+      expect(sent, contains(result));
+      expect(sent, contains('https://docs.example.org/east'));
+      expect(sent, isNot(contains('https://docs.example.org/west')));
+    });
+
     test('CTX1c 只写出来源标题和网址，没有照抄正文，不继承来源', () async {
       await woodland();
       f.model.reply('出处是树木样册 https://docs.example.org/forest');
@@ -3823,8 +4770,11 @@ void main() {
       f.session.messages.last['content'] = '杉' * 12000;
       draw();
       f.session.messages.last['privateFigures'] = true;
+      final id = f.turn.run.adapter!.id;
+      f.session.messages.last['replay'] = {'model': id, 'text': '受限图的笔记'};
       f.model.reply('还要避开芝麻。');
       await f.send(question: '再推荐两种点心。');
+      f.session.messages.last['replay'] = {'model': id, 'text': '点心的笔记'};
       f.model.replies.add((res) {
         res.statusCode = 400;
         res.write('maximum context length is 9000 tokens');

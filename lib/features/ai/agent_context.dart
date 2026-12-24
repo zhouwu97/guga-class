@@ -180,8 +180,27 @@ class AgentContext {
     return _estimate(prompt, schemas);
   }
 
+  static const _focusSize = 12000;
+  static bool _longHistory(int prior) => prior >= 32;
+
+  static int replayLimit(int capacity, int prior) {
+    final room = limit(capacity);
+    return _longHistory(prior) && room > _focusSize ? _focusSize : room;
+  }
+
   /// 首包长历史预算只看条数和大小。工具往返仅在实际放不下时缩减。
-  bool focus(int size) => _prior >= 32 && size > 12000;
+  bool focus(int size) => _longHistory(_prior) && size > _focusSize;
+
+  bool dropReplay() {
+    var removed = false;
+    for (final row in prompt.skip(1).take(_prior)) {
+      if (row['role'] == 'assistant' && !_missing(row)) {
+        row.remove('reasoning_content');
+        removed = true;
+      }
+    }
+    return removed;
+  }
 
   Future<int> fit({
     required int input,
@@ -224,7 +243,7 @@ class AgentContext {
       if (!first) room = capacity - (capacity ~/ 12).clamp(128, 4096);
       input = size(schemas, room);
     }
-    final selectForRelevance = focused && input > 12000;
+    final selectForRelevance = focused && input > _focusSize;
     if ((input > room || selectForRelevance) && _prior > 0) {
       _selected = true;
       prompt[0] = _header();

@@ -22,6 +22,12 @@ class AnswerSources {
   final _results =
       <String, ({Map<String, int> revisions, Iterable<(String, int)> chats})>{};
   final _dependencies = <String>{};
+  final replayRevisions = Map<Data, Map<String, int>>.identity();
+  final _replayed = <String, int>{};
+  bool Function(String, int)? replayAllowed;
+  bool get replayCurrent => _replayed.entries.every(
+    (e) => replayAllowed?.call(e.key, e.value) == true,
+  );
   int? _oldestLegacy;
   bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
       (_oldestLegacy == null || _oldestLegacy! > reviewAfter) &&
@@ -64,6 +70,7 @@ class AnswerSources {
   }
 
   void _withhold(Data row) {
+    row.remove('reasoning_content');
     row['content'] = unavailableAnswer;
     withheld.add(row);
   }
@@ -110,7 +117,11 @@ class AnswerSources {
   }
 
   // 发送前绑定实际入窗的依据。仅接触过的历史记忆仍参与撤权核验。
-  void Function() prepare(List<Data> prompt, {required bool injected}) {
+  void Function() prepare(
+    List<Data> prompt, {
+    required bool injected,
+    bool replay = false,
+  }) {
     final unknown =
         history.isNotEmpty &&
         prompt.any(
@@ -121,7 +132,14 @@ class AnswerSources {
         if (history[row] case final original? when !withheld.contains(row))
           (row, original),
     ];
-    for (final (_, original) in rows) {
+    for (final (row, original) in rows) {
+      if (replay && row['reasoning_content'] != null) {
+        final refs = replayRevisions[row];
+        if (refs != null) {
+          _dependencies.addAll(refs.keys);
+          _replayed.addAll(refs);
+        }
+      }
       _dependencies.addAll(usedRevisions(original).keys);
       final stamp = original['memoryAt'];
       if (!original.containsKey('exposedMemories') &&
@@ -161,6 +179,11 @@ class AnswerSources {
         );
       }
       history.clear();
+      if (replayRevisions.isNotEmpty) {
+        _exposed.addAll(_replayed);
+        _replayed.clear();
+        replayRevisions.clear();
+      }
       withheld.clear();
       if (recall != null) {
         for (final item in recall.userMemories) {

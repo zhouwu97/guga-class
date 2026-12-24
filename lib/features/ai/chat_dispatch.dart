@@ -429,7 +429,22 @@ class ChatDispatch {
         loaded.access(row) == SourceAccess.available;
 
     final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
+    turn.sources.replayAllowed = (id, revision) {
+      final live = currentPolicy();
+      return live != null &&
+          live.activeSessionId == session.id &&
+          live.activeWorkspaceId == term.id &&
+          live.providerUrl == endpoint.url &&
+          policy.credentials.containsAll(live.credentials) &&
+          !live.storeReadOnlyProtected &&
+          live.evaluate(MemoryOperation.autoRecall).isAllowed &&
+          service.store.accessible(id, live, revision: revision);
+    };
     final prepared = TurnHistory.prepare(
+      adapter: run.adapter,
+      replayWindow: settings.effectiveWindow,
+      allowReplayMemory:
+          !policy.storeReadOnlyProtected && !service.store.readOnlyProtected,
       memoryAllowed: memoryAllowed,
       sources: turn.sources,
       session: history,

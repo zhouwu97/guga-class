@@ -136,6 +136,7 @@ class MemoryStore {
         String,
         ({
           MemoryScope scope,
+          int revision,
           String? workspace,
           String? session,
           int? expires,
@@ -152,6 +153,7 @@ class MemoryStore {
       if (!usableMemory(m)) continue;
       _access[m.id] = (
         scope: m.scope,
+        revision: m.revision,
         workspace: m.workspaceId,
         session: m.sessionId,
         expires: m.expires,
@@ -164,10 +166,12 @@ class MemoryStore {
     String id,
     MemoryPolicy policy, {
     MemoryEvidenceKey? evidence,
+    int? revision,
   }) {
     final item = _access[id];
     return !readOnlyProtected &&
         item != null &&
+        (revision == null || revision == item.revision) &&
         (evidence == null || item.evidence == evidence) &&
         (item.expires == null ||
             item.expires! > DateTime.now().millisecondsSinceEpoch) &&

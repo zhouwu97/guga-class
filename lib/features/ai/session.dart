@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
+import 'reasoning_replay.dart';
 import 'tool_history.dart';
 import 'web_history.dart';
 
@@ -192,7 +193,7 @@ bool _validSummarySources(Data data) {
 }
 
 bool _sanitizeSources(Data message) {
-  var changed = false;
+  var changed = ReasoningReplay.sanitize(message);
   final assistant = message['role'] == 'assistant';
   if (message.containsKey('exposedMemories') ||
       message.containsKey('usedMemories')) {
@@ -209,6 +210,7 @@ bool _sanitizeSources(Data message) {
       // 新格式标记必须和完整的来源一起保留，否则退回旧版核验。
       message.remove('exposedMemories');
       message.remove('usedMemories');
+      message.remove('replay');
       changed = true;
     } else if (used.keys.any((id) => used[id] != exposed[id])) {
       message['usedMemories'] = {
