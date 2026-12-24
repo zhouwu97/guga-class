@@ -2544,7 +2544,8 @@ class _AssistantState extends State<AssistantPage>
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
-          if (!currentDraft() || busy || _preparing) return false;
+          // _preparing 是这次发送自己设的，这里不能再查，否则追问永远发不出去。
+          if (!currentDraft() || busy) return false;
         }
       }
       final prepared = TurnInput.prepare(

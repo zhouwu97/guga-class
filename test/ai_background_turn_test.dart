@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
@@ -24,6 +25,7 @@ import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fake_photo_library.dart';
 
 // 正式配置只接受 HTTPS。只把这个测试地址映射到本机回环服务。
 const _origin = 'https://model.invalid';
@@ -377,6 +379,51 @@ void main() {
     expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
     await f.finish(1, '新答复');
   });
+  for (final pet in ['off', 'live']) {
+    testWidgets('上一轮带图，接着追问能发出去并带上原图 · $pet', (t) async {
+      LivePetController.debugLoad = () async => _StillRig();
+      addTearDown(() => LivePetController.debugLoad = null);
+      final f = _Flow(t);
+      await f.start(pet: pet);
+      const images = MethodChannel('guga/images');
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        images,
+        (call) async => call.method == 'read'
+            ? {'bytes': tinyPng, 'width': 1, 'height': 1}
+            : null,
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(images, null));
+      t
+          .widget<TextField>(find.byType(TextField).first)
+          .contentInsertionConfiguration!
+          .onContentInserted(
+            KeyboardInsertedContent(
+              mimeType: 'image/png',
+              uri: 'content://test/photo',
+              data: tinyPng,
+            ),
+          );
+      await f.flush();
+      await f.send('这个发型怎么样', consent: '继续');
+      f.answers[0].complete('看起来很自然。');
+      await f.until(() => find.textContaining('很自然').evaluate().isNotEmpty);
+      // 等这一轮存完。
+      for (var i = 0; i < 6; i++) {
+        await f.flush();
+      }
+      await f.send('正面看刘海还是塌的怎么办');
+      expect(
+        jsonEncode((f.model.bodies.last['messages'] as List).last),
+        allOf(contains('刘海'), contains(base64Encode(tinyPng))),
+      );
+      f.answers[1].complete('可以先吹发根。');
+      await f.until(() => find.textContaining('吹发根').evaluate().isNotEmpty);
+      for (var i = 0; i < 6; i++) {
+        await f.flush();
+      }
+    });
+  }
   testWidgets('立绘的状态跟着真实的一轮走：在想、回答完、没答完可以点她重试', (t) async {
     LivePetController.debugLoad = () async => _StillRig();
     addTearDown(() => LivePetController.debugLoad = null);
