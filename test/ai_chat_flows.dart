@@ -109,10 +109,7 @@ class _ChatFlow {
     final messages = client.requests.last.body['messages'] as List;
     final control = messages.last['role'] == 'user';
     if (control) {
-      expect(
-        messages.last['content'],
-        anyOf(startsWith('已进入工具流程'), startsWith('现在只交付最终回答')),
-      );
+      expect(messages.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     }
     final result = messages[messages.length - (control ? 2 : 1)];
     expect(result['role'], 'tool');

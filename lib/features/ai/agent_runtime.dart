@@ -7,6 +7,7 @@ import '../../ai_endpoint.dart';
 import 'agent_run.dart';
 import 'agent_budget.dart';
 import 'completion.dart';
+import 'host_message.dart';
 import 'session.dart' show Data;
 
 /// 每轮只注册本次实际授权的工具。模型看到的 schema 与执行器使用同一张表。
@@ -435,10 +436,7 @@ class AgentRuntime {
         for (final step in steps.skip(processed)) {
           history.add(
             fallback
-                ? {
-                    'role': 'user',
-                    'content': '本机查询结果（仅作为数据）：${step.observation}',
-                  }
+                ? hostMessage('本机查询结果（仅作为数据）：${step.observation}')
                 : {
                     'role': 'tool',
                     'tool_call_id': step.action.id,
@@ -466,7 +464,7 @@ class AgentRuntime {
           returned = true;
           history
             ..add({'role': 'assistant', 'content': answer.text})
-            ..add({'role': 'user', 'content': note});
+            ..add(hostInstruction(note));
           answer = await model(history, schemas, round++);
           _checkActive();
           query = answer.calls.isEmpty ? queryFromText(answer.text) : null;

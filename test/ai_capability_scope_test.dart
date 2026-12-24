@@ -9,6 +9,7 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_recall.dart';
@@ -666,9 +667,9 @@ void main() {
       ]);
       final messages = requests.last['messages'] as List;
       expect(messages.last['role'], 'user');
-      expect(messages.last['content'], contains('不要输出记忆'));
-      final result = messages[messages.length - 2];
-      expect(result['content'], startsWith('本机查询结果（仅作为数据）：'));
+      expect(messages.first['content'], contains('进入工具流程后不要输出记忆 JSON'));
+      final result = messages.last;
+      expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
       expect(result['content'], contains('未授权'));
     }
     final none = (await _chat('不要用工具，聊考试', [

@@ -1,3 +1,4 @@
+import '../host_message.dart';
 import '../message_time.dart';
 import '../session.dart' show unavailableAnswer;
 import '../tool_history.dart' show toolHistoryMarker;
@@ -24,14 +25,23 @@ String _stripToolHistory(String text) {
   return out.toString();
 }
 
-String _stripHistoryPrefix(String text) {
+const _hostPrefixes = [
+  hostMarker,
+  webHistoryMarker,
+  webSourcesHeading,
+  unavailableAnswer,
+];
+
+String _stripHistoryPrefix(String text, {required bool streaming}) {
   while (text.startsWith('〔')) {
+    // 还分不清是不是照抄时先不显示，避免闪出半截标记。
+    if (streaming &&
+        (_hostPrefixes.any((marker) => marker.startsWith(text)) ||
+            TimedUserMessage.mayEchoPrefix(text))) {
+      return '';
+    }
     var end = TimedUserMessage.echoedPrefixLength(text);
-    for (final marker in const [
-      webHistoryMarker,
-      webSourcesHeading,
-      unavailableAnswer,
-    ]) {
+    for (final marker in _hostPrefixes) {
       if (text.startsWith(marker)) {
         end = marker.length;
         break;
@@ -49,6 +59,7 @@ String _stripHistoryPrefix(String text) {
 String stripGugaUiDecisionMarker(String text, {bool streaming = false}) {
   final clean = _stripHistoryPrefix(
     _stripToolHistory(text.replaceAll(gugaUiDecisionMarker, '')),
+    streaming: streaming,
   ).trimRight();
   // 流中隐藏逐字到达的前缀。中断保存时只剥离可辨认的协议残片，保留普通方括号。
   final index = clean.lastIndexOf('[');

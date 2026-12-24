@@ -10,6 +10,7 @@ import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skill_manager.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
@@ -310,7 +311,7 @@ void main() {
     expect(requests[1]['messages'].last['content'], contains('error'));
     final last = requests[2]['messages'] as List;
     expect(last.last['role'], 'user');
-    expect(last.last['content'], startsWith('现在只交付最终回答'));
+    expect(last.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     expect(last[last.length - 2], {
       'role': 'tool',
       'tool_call_id': 'call2',

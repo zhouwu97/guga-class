@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'agent_runtime.dart';
 import 'decision_diagnostics.dart';
 import 'generative_ui/lang/handbook.dart';
+import 'host_message.dart';
 import 'session.dart' show Data;
 import 'user_skills.dart';
 
@@ -27,7 +28,7 @@ class PromptSkills {
         'name': s.name,
         'description': s.description,
       });
-      if (utf8.encode('$text\n$row').length > 1600) {
+      if (utf8.encode('$hostMarker\n$text\n$row').length > 1600) {
         diagnostics?.skillOmitted = sorted.length - i;
         break;
       }

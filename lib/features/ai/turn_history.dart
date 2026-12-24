@@ -9,6 +9,7 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
 import 'history_lookup.dart';
+import 'host_message.dart';
 import 'message_time.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
@@ -174,17 +175,15 @@ class TurnHistory {
       source: source,
       permits: permits,
     )) {
-      rows.add(
-        index == null
-            ? row
-            : TimedUserMessage.attach(row, original[index]['sentAt']),
-      );
       if (index == null) {
+        final summary = hostMessage(row['content']);
+        rows.add(summary);
         if (session.summarySources.isNotEmpty) {
-          sources?.history[row] = session.summarySources;
+          sources?.history[summary] = session.summarySources;
         }
         continue;
       }
+      rows.add(TimedUserMessage.attach(row, original[index]['sentAt']));
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
@@ -204,10 +203,14 @@ class TurnHistory {
           row['content'] == original[index]['content']) {
         userPositions[index] = rows.length - 1;
       }
+      if (row['role'] == 'user') {
+        row['content'] = quoteHostMarker(
+          index == original.length - 1 ? content : row['content'],
+        );
+      }
       if (index == reply?.index) targetRow = row;
       if (index == previous) previousRow = row;
     }
-    rows.last['content'] = content;
     FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
       final i = reply.index;

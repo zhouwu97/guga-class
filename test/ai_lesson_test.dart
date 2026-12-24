@@ -16,6 +16,7 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';

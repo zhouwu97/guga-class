@@ -32,6 +32,23 @@ class TimedUserMessage extends MapView<String, dynamic> {
     return '〔${calendarDate(time)} 周$weekday ${slotClock(time.hour * 60 + time.minute)}〕 ';
   }
 
+  /// 流式文字到目前为止仍可能是时间前缀。
+  static bool mayEchoPrefix(String text) {
+    const shape = '〔0000-00-00 周? 00:00〕';
+    if (text.length > shape.length) return false;
+    for (var i = 0; i < text.length; i++) {
+      final c = text.codeUnitAt(i);
+      if (switch (shape[i]) {
+        '0' => c < 0x30 || c > 0x39,
+        '?' => false,
+        final expected => text[i] != expected,
+      }) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static int echoedPrefixLength(String text) {
     if (text.length < 21 || text[0] != '〔' || text[20] != '〕') return 0;
     final time = DateTime.tryParse(

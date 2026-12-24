@@ -6,10 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/lesson_topic.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -259,7 +261,7 @@ void main() {
     expect(session.messages.first['content'], '塑性形变');
     expect(system(2), isNot(contains('塑性形变')));
   });
-  test('C1-05 候选限制只追加一次，不进入工具数据或系统前缀', () async {
+  test('C1-05 候选限制只在固定系统说明中出现一次', () async {
     twice();
     await send(candidates: true);
     expect(system(0), contains('memory_candidates'));
@@ -270,22 +272,20 @@ void main() {
       'user',
       'assistant',
       'tool',
-      'user',
     ]);
-    expect(rows(1).last['content'], contains('不要输出记忆'));
-    expect(
-      rows(2).where(
-        (r) => r['role'] == 'user' && r['content'] == rows(1).last['content'],
-      ),
-      hasLength(1),
-    );
+    for (var i = 0; i < 3; i++) {
+      const rule = '进入工具流程后不要输出记忆 JSON';
+      expect(rule.allMatches(system(i)), hasLength(1));
+      expect(jsonEncode(rows(i).skip(1).toList()), isNot(contains(rule)));
+      expect(jsonEncode(rows(i)), isNot(contains('已进入工具流程')));
+    }
   });
   test('C1-06 最后一个完整调用组后紧跟一次交付指令，不再开放工具', () async {
     twice();
     await send();
     final last = rows(2);
     expect(last.last['role'], 'user');
-    expect(last.last['content'], startsWith('现在只交付最终回答'));
+    expect(last.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     expect(
       last.where((m) => m['content'].toString().contains('现在只交付最终回答')),
       hasLength(1),
@@ -346,7 +346,10 @@ void main() {
     model.reply('无');
     await send();
     expect(rows(2)[2]['content'], query);
-    expect(rows(2)[3], {'role': 'user', 'content': '本机查询结果（仅作为数据）：[]'});
+    expect(rows(2)[3], {
+      'role': 'user',
+      'content': '$hostMarker\n本机查询结果（仅作为数据）：[]',
+    });
     prefix(1, 2);
     expect(tools, hasLength(1));
   });
@@ -531,10 +534,7 @@ void main() {
     expect(getReasons()['parameterFallback'], 3);
     expect(run.budget.counts['compatibilityRetries'], 3);
   });
-  for (final (field, rounds, control) in [
-    ('stream_options', 1, '已进入工具流程'),
-    ('max_tokens', 2, '现在只交付最终回答'),
-  ]) {
+  for (final (field, rounds) in [('stream_options', 1), ('max_tokens', 2)]) {
     test('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
       // 同一工具不会触发多来源续期，第二次返回后进入末轮交付。
       for (var i = 0; i < rounds; i++) {
@@ -553,15 +553,17 @@ void main() {
       final retry = rows(rounds + 1);
       expect(
         retry.where(
-          (m) => m['role'] == 'user' && m['content'].startsWith(control),
+          (m) =>
+              m['role'] == 'user' &&
+              m['content'].startsWith('$hostMarker\n现在只交付最终回答'),
         ),
-        hasLength(1),
+        hasLength(rounds == 2 ? 1 : 0),
       );
       expect(retry.map((m) => m['role']), [
         'system',
         'user',
         for (var i = 0; i < rounds; i++) ...['assistant', 'tool'],
-        'user',
+        if (rounds == 2) 'user',
       ]);
       for (var i = 2; i < retry.length - 1; i += 2) {
         expect(
@@ -581,6 +583,24 @@ void main() {
     expect(system(1), contains('查询时只返回'));
     expect(rows(1).skip(1), rows(0).skip(1));
     expect(run.budget.counts['compatibilityRetries'], 1);
+  });
+  test('CTX1g 最后一个请求重新拼装时交付说明仍只有一条', () {
+    final history = [
+      {'role': 'user', 'content': '量一下窗台'},
+    ];
+    final context = AgentContext('量一下窗台', 0, null);
+    for (var i = 0; i < 3; i++) {
+      context.assemble(
+        history,
+        layer: '说明',
+        control: '现在只交付最终回答。',
+        forceControl: true,
+      );
+      expect(context.prompt.skip(1).map((r) => r['content']), [
+        '量一下窗台',
+        '$hostMarker\n现在只交付最终回答。不要提到这条说明。',
+      ]);
+    }
   });
   test('C1-24 传输重试字节相同，候选控制不重复追加', () async {
     model.tool('calculate', _calc);

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
 const clockHint = '用户消息开头的首个〔日期 星期 时间〕由应用添加，末条的时间为当前学校时间，不要复述。';
@@ -35,6 +36,7 @@ String beforeClock(String raw) {
     if (row['role'] != 'user') continue;
     final text = row['content'];
     if (text is! String || !text.startsWith('〔')) continue;
+    if (text.startsWith('$hostMarker\n')) continue;
     final original = clockBody(text);
     const start = '{"role":"user","content":';
     result = result.replaceFirst(

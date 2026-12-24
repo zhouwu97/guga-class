@@ -1,3 +1,4 @@
+import 'host_message.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_recall.dart';
 import 'research.dart';
@@ -146,7 +147,10 @@ class AnswerSources {
         if (row['content'] case final String text) {
           final web = hasWebHistory(original);
           if (web) hasWeb = true;
-          _sent.add((web ? webHistoryBody(text) : text, original));
+          _sent.add((
+            web ? webHistoryBody(stripHostMarker(text)) : text,
+            original,
+          ));
         }
         _exposed.addAll(
           sourceRevisions(

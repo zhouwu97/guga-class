@@ -4,6 +4,7 @@ import '../../ai_endpoint.dart';
 import 'decision_diagnostics.dart';
 import 'generative_ui/lang/handbook.dart';
 import 'history_window.dart';
+import 'host_message.dart';
 import 'message_time.dart';
 import 'session.dart';
 
@@ -19,6 +20,7 @@ class AgentContext {
   bool _selected = false;
   bool _hasGuidance = false;
   bool _hasDirectory = false;
+  bool _hasControl = false;
   var _level = HandbookLevel.full;
   bool hybrid = false;
   String get handbook => _level.handbook(hybrid: hybrid);
@@ -75,7 +77,7 @@ class AgentContext {
       prompt = [_header(), ...history];
       // 目录是用户数据。放入本轮固定区，不参与历史选窗，也不提升到系统指令层。
       if (directory != null && directory.isNotEmpty) {
-        prompt.insert(questionIndex, {'role': 'user', 'content': directory});
+        prompt.insert(questionIndex, hostMessage(directory));
         _hasDirectory = true;
       }
     } else {
@@ -103,15 +105,12 @@ class AgentContext {
       }
     }
     // 最后一个请求可能是首包或同一步骤重试，此时没有新工具记录。
-    if (control != null &&
-        (append ||
-            forceControl &&
-                (prompt.last['role'] != 'user' ||
-                    prompt.last['content'] != control))) {
-      prompt.add({'role': 'user', 'content': control});
+    if (control != null && (append || forceControl) && !_hasControl) {
+      prompt.add(hostInstruction(control));
+      _hasControl = true;
     }
     if (guidance != null && !_hasGuidance) {
-      prompt.insert(questionIndex + 1, {'role': 'user', 'content': guidance});
+      prompt.insert(questionIndex + 1, hostMessage(guidance));
       _hasGuidance = true;
     }
     _consumed = history.length;
