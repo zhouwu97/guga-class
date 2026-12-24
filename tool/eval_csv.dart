@@ -1,3 +1,5 @@
+import 'package:guga_schedule/features/ai/token_usage.dart';
+
 // 追加在旧逐轮表末尾。reportedInputTokens 复用旧列，避免改变已有列的位置。
 const evalUsageFields = [
   'estimatedInputTokens',
@@ -13,6 +15,61 @@ const evalUsageFields = [
   'cacheHitRate',
   'requestUsage',
 ];
+
+const evalCacheFields = [
+  'cacheHitRequests',
+  'cacheZeroRequests',
+  'cacheUnknownRequests',
+  'cacheUnknownInputTokens',
+  'cacheEstimatedUnknownInputTokens',
+  'cacheCoverage',
+  'cacheRequestHitRate',
+  'cacheHitRateUnknownZero',
+  'cacheUnknownRate',
+];
+
+Map<String, double> evalCacheRates(Map<String, int> counts) {
+  int n(String key) => counts[key] ?? 0;
+  final total = n('usageRequests');
+  final hits = n('cacheHitRequests');
+  final valid = hits + n('cacheZeroRequests');
+  final input = n('cacheComparableInputTokens');
+  final read = n('cacheComparableReadTokens');
+  final withUnknown = input + n('cacheUnknownInputTokens');
+  return {
+    if (total > 0) 'cacheCoverage': valid / total,
+    if (valid > 0) 'cacheRequestHitRate': hits / valid,
+    if (input > 0) 'cacheHitRate': read / input,
+    if (withUnknown > 0) 'cacheHitRateUnknownZero': read / withUnknown,
+    if (total > 0) 'cacheUnknownRate': n('cacheUnknownRequests') / total,
+  };
+}
+
+// 旧表的可比列可能含异常值。只用当时保存的请求明细重算导出视图。
+void restoreEvalCache(Map turn) {
+  final rows = turn['requestUsage'];
+  if (rows is! List || turn.containsKey('cacheHitRequests')) return;
+  final requests = <Map<String, int>>[];
+  for (final row in rows.whereType<Map>()) {
+    final usage = TokenUsage(
+      input: row['reportedInputTokens'],
+      read: row['cacheReadTokens'],
+      ambiguous: row['cacheAnomalies'] == 1,
+    );
+    final counts = usage.counts..remove('reportedRequests');
+    row.remove('cacheComparableRequests');
+    row.remove('cacheComparableReadTokens');
+    row.remove('cacheComparableInputTokens');
+    row.addAll(counts);
+    requests.add(row.cast<String, int>());
+  }
+  final sums = TokenUsage.summarize(requests);
+  turn.remove('cacheHitRate');
+  turn.remove('cacheComparableReadTokens');
+  turn.remove('cacheComparableInputTokens');
+  turn.addAll(sums);
+  turn.addAll(evalCacheRates(sums));
+}
 
 // 评测输入和汇总共用同一套 CSV 转义。
 Iterable<List<String>> evalCsvRows(String csv) sync* {

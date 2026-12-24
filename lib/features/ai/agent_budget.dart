@@ -62,19 +62,8 @@ class AgentBudget {
   List<Map<String, int>> get requestUsage => [
     for (final row in _requests) Map.unmodifiable(row),
   ];
-  Map<String, int> get usageCounts {
-    if (!observeUsage) return const {};
-    final sums = {
-      'usageRequests': _requests.length,
-      'reportedRequests': 0,
-      'cacheComparableRequests': 0,
-      'cacheAnomalies': 0,
-    };
-    for (final row in _requests) {
-      row.forEach((key, value) => sums[key] = (sums[key] ?? 0) + value);
-    }
-    return sums;
-  }
+  Map<String, int> get usageCounts =>
+      observeUsage ? TokenUsage.summarize(_requests) : const {};
 
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
@@ -236,7 +225,12 @@ class AgentBudget {
 
   /// 主请求需先预留并写检查点，到实际写出时才计入观测分母。
   void sent() {
-    if (observeUsage) _requests.add({'estimatedInputTokens': _reservedInput!});
+    if (observeUsage) {
+      _requests.add({
+        'estimatedInputTokens': _reservedInput!,
+        'cacheUnknownRequests': 1,
+      });
+    }
   }
 
   void observe(TokenUsage? report) {
@@ -248,7 +242,9 @@ class AgentBudget {
         _requests.last.containsKey('reportedRequests')) {
       return;
     }
-    _requests.last.addAll(report.counts);
+    _requests.last
+      ..remove('cacheUnknownRequests')
+      ..addAll(report.counts);
   }
 
   /// 只在供应商返回拆分用量时结算预留。失败或没有计量的调用保留预估。

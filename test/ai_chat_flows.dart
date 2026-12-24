@@ -109,10 +109,7 @@ class _ChatFlow {
     final messages = client.requests.last.body['messages'] as List;
     final control = messages.last['role'] == 'user';
     if (control) {
-      expect(
-        messages.last['content'],
-        anyOf(startsWith('已进入工具流程'), startsWith('现在只交付最终回答')),
-      );
+      expect(messages.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     }
     final result = messages[messages.length - (control ? 2 : 1)];
     expect(result['role'], 'tool');
@@ -253,7 +250,7 @@ void _editSearchTests() {
       } else {
         expect(find.byTooltip('关闭搜索'), findsNothing);
         final request = flow.client.requests.single.body;
-        expect(request['messages'].last['content'], '现在只看本地信息');
+        expect(clockBody(request['messages'].last['content']), '现在只看本地信息');
         expect(jsonEncode(request), isNot(contains('原先的公开话题')));
         await flow.reply(0, '本地结果');
       }
@@ -351,20 +348,29 @@ void _contextRequestTests() {
       ]);
       await flow.ask(4, '取样间隔该怎么定？');
       await flow.complete(4, '先测量截线长度。');
-      // b8d9b19 的五份完整 UTF-8 请求，第 3、4 包按 M3 保留联网工具后重录。只固定系统日期和本轮随机签发的句柄，
+      // 第 3、4 包保留联网工具，第 5 包保留回查本对话的问答。只固定系统日期和本轮随机签发的句柄，
       // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
       const hashes = [
         'ndVBVlqGz8SD/4Q4HhBkWcY1+myu2C3Rz55uQWEWdsA=',
         'PfoS/S93+82WuWK9xvA/1xpGC2CFX84Ztj9q+y1X6fw=',
         'zGFMO/9tml3COwuFeof92twy9C8yqDg7z0tJy0VaUvc=',
         '0FhjMbxVSDlA4Wd+H3TEODEHn+S+vec8kMUUUi5JAVQ=',
-        'lyesxucKEI4Zi/UVpj3Ba/uEiHZEsCZZFbvo7CGB9PA=',
+        'Tt/GpImaZgX3OPeZ31HrBb9c+IkW9Sxptt1XuY8bNFU=',
       ];
       expect(flow.client.requests, hasLength(hashes.length));
       for (final (i, req) in flow.client.requests.indexed) {
         final raw = utf8.decode(req.wire);
         expect(raw, isNot(contains('processSteps')));
         expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
+        if (i == 4) {
+          final rows = req.body['messages'] as List;
+          expect(
+            rows[rows.length - 3]['content'],
+            sentText('请解释断面抽样，并结合先前提到的铁杉举例。'),
+          );
+          expect(rows[rows.length - 2]['content'], endsWith('沿截线按固定间隔取样。'));
+          expect(raw, isNot(contains('无匹配词锟鹢')));
+        }
         // M3 起读过历史仍可联网，工具轮之间的系统提示和工具定义不再变化。
         if (i < 4) {
           final first = flow.client.requests.first.body;
@@ -375,7 +381,7 @@ void _contextRequestTests() {
           );
         }
         final wire = utf8.encode(
-          beforeCursor(raw)
+          beforeCursor(beforeClock(raw))
               .replaceFirst(RegExp(r'今天是 [0-9-]+，周.。'), '今天是 2026-12-22，周二。')
               .replaceAll(id, '0123456789abcdef'),
         );
@@ -590,7 +596,7 @@ void _conversationScopeTests() {
       'Explain how display scale changes line height. Let me adjust that scale.',
     );
     final next = flow.client.requests.last.body['messages'] as List;
-    expect(next[1]['content'], '解释溶质浓度');
+    expect(clockBody(next[1]['content']), '解释溶质浓度');
     expect(next[2]['content'], contains('原始称量 {s}'));
     expect(next[2]['content'], contains('溶质质量'));
     await flow.reply(1, '''
@@ -910,7 +916,7 @@ void _draftSuggestionTests() {
       await flow.flush();
       expect(flow.client.requests, hasLength(1));
       final messages = flow.client.requests.last.body['messages'] as List;
-      expect(messages.last['content'], other);
+      expect(clockBody(messages.last['content']), other);
       expect(jsonEncode(messages), contains(prose));
       await flow.reply(0, '继续看振幅和相位关系。');
       expect(chat.saved!.messages, hasLength(4));
@@ -1021,14 +1027,14 @@ void _turnPolicyTests() {
     await flow.send('举个例子');
     final example = flow.client.requests[1].body['messages'] as List;
     expect(example, hasLength(4));
-    expect(example[1]['content'], initial);
+    expect(clockBody(example[1]['content']), initial);
     expect(example[2]['content'], contains('微小液滴'));
-    expect(example.last['content'], '举个例子');
+    expect(clockBody(example.last['content']), '举个例子');
     await flow.reply(1, '想象用波长为 537 纳米的光照向玻璃微珠，观察从侧面看到的亮斑。');
     await flow.send('那它为什么会这样？');
     final detail = flow.client.requests[2].body['messages'] as List;
     expect(detail, hasLength(6));
-    expect(detail[1]['content'], initial);
+    expect(clockBody(detail[1]['content']), initial);
     expect(detail[4]['content'], contains('玻璃微珠'));
     await flow.reply(2, '因为入射光激发了介质的极化，不同位置产生的散射波互相叠加。');
 
@@ -1069,8 +1075,8 @@ void _turnPolicyTests() {
     await flow.send('再举个例子');
     final follow = flow.client.requests[4].body['messages'] as List;
     expect(follow, hasLength(10));
-    expect(follow[1]['content'], initial);
-    expect(follow[7]['content'], second);
+    expect(clockBody(follow[1]['content']), initial);
+    expect(clockBody(follow[7]['content']), second);
     expect(follow[8]['content'], contains('空气分子'));
     expect(jsonEncode(follow), isNot(contains('仅供必要时对比')));
     await flow.reply(4, '落日变红也与此有关，因为阳光穿过更长的空气路径。');
@@ -1104,8 +1110,8 @@ void _turnPolicyTests() {
     await flow.send('Hooke 定律');
     final afterFailure = flow.client.requests[2].body;
     expect(afterFailure['messages'], hasLength(4));
-    expect(afterFailure['messages'].last['content'], 'Hooke 定律');
-    expect(afterFailure['messages'][1]['content'], 'Hertz 接触');
+    expect(clockBody(afterFailure['messages'].last['content']), 'Hooke 定律');
+    expect(clockBody(afterFailure['messages'][1]['content']), 'Hertz 接触');
     expect(jsonEncode(afterFailure), isNot(contains('这一步能具体讲讲吗')));
     await flow.reply(2, 'Hooke 定律描述弹性范围内力和位移的线性关系。例如弹簧拉得越长，回复力越大。');
     final old = chat.saved!.id;
@@ -1114,7 +1120,7 @@ void _turnPolicyTests() {
     await flow.send('Young 模量');
     final fresh = flow.client.requests[3].body;
     expect(fresh['messages'], hasLength(2));
-    expect(fresh['messages'].last['content'], 'Young 模量');
+    expect(clockBody(fresh['messages'].last['content']), 'Young 模量');
     expect(jsonEncode(fresh), isNot(contains('Hooke')));
     await flow.reply(3, 'Young 模量用来衡量材料在拉伸或压缩时抵抗变形的能力。');
     expect(chat.saved!.id, isNot(old));
@@ -1159,14 +1165,14 @@ void _turnPolicyTests() {
     final third = flow.client.requests[2].body;
     expect(third['messages'].last['content'], contains('相速度'));
     expect(third['messages'].last['content'], isNot(contains('群速度')));
-    expect(third['messages'][1]['content'], '请讲解群速度');
+    expect(clockBody(third['messages'][1]['content']), '请讲解群速度');
     expect(third['messages'][4]['content'], contains('水面'));
     await flow.reply(2, '色散关系描述频率与波数的对应关系。');
     await flow.send('能再详细解释一下吗');
     final follow = flow.client.requests[3].body['messages'] as List;
     expect(follow, hasLength(8));
-    expect(follow[3]['content'], '相速度');
-    expect(follow[5]['content'], '色散关系');
+    expect(clockBody(follow[3]['content']), '相速度');
+    expect(clockBody(follow[5]['content']), '色散关系');
     expect(jsonEncode(follow), isNot(contains('仅供必要时对比')));
     await flow.reply(3, '换个角度观察。');
     expect(flow.client.requests, hasLength(4));
@@ -1194,7 +1200,7 @@ void _turnPolicyTests() {
       expect(jsonEncode(body), isNot(contains('仅供必要时对比')));
       if (i == 3 || i == 5) {
         expect(body['messages'], hasLength(i * 2 + 2));
-        expect(body['messages'].last['content'], topic);
+        expect(clockBody(body['messages'].last['content']), topic);
       }
       await flow.reply(
         i,
@@ -1224,7 +1230,7 @@ void _turnPolicyTests() {
       expect(messages, hasLength(index * 2 + 2));
       expect(messages[2]['content'], '前一次业务摘要');
       expect(messages.first['content'], contains(gugaAnswerStrategy));
-      expect(messages.last['content'], title);
+      expect(clockBody(messages.last['content']), title);
       expect(jsonEncode(body['tools']), contains('get_schedule'));
       await flow.reply(index, '解释概念 $index。');
     }
@@ -1482,7 +1488,7 @@ void _conversationTests() {
     expect(packet.containsKey('tools'), isFalse);
     final sent = packet['messages'] as List;
     expect(estimateTokens(jsonEncode(sent)), lessThanOrEqualTo(8192));
-    expect(sent.last['content'], query);
+    expect(clockBody(sent.last['content']), query);
     expect(
       sent,
       containsAllInOrder([
@@ -1548,7 +1554,7 @@ void _conversationTests() {
     final body = flow.client.requests.single.body;
     final items = body['messages'] as List;
     expect(estimateTokens(jsonEncode(items)), lessThanOrEqualTo(4096));
-    expect(items.last['content'], '蜡封信箱的最后去向是？');
+    expect(clockBody(items.last['content']), '蜡封信箱的最后去向是？');
     final wire = jsonEncode(items);
     for (final required in ['ZY982', '星光谷', '青塘岛', '回执 79。']) {
       expect(wire, contains(required));

@@ -3,6 +3,7 @@ import 'dart:math';
 
 import '../workspaces/workspace.dart' show calendarDate;
 import 'agent_runtime.dart';
+import 'answer_sources.dart';
 import 'context_redaction.dart';
 import 'files/library_store.dart';
 import 'files/library_text.dart';
@@ -11,6 +12,7 @@ import 'history_lookup.dart';
 import 'history_window.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_filter.dart';
+import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
@@ -35,12 +37,14 @@ class ContextSearch {
     required this.evidence,
     required this.onFigure,
     this.onAccess,
+    this.answerSources,
     this.scanTimeout = const Duration(milliseconds: 1500),
     this.fileTimeout = const Duration(seconds: 4),
     required this.decision,
   });
 
   final MemoryPolicy policy;
+  final AnswerSources? answerSources;
   final MemoryPolicy? Function() live;
   final MemoryService service;
   final ChatSession session;
@@ -115,10 +119,11 @@ class ContextSearch {
   // 只承认自己的这次提交，不能用当前版本覆盖其他已经失效的快照。
   int? _beforeSave;
   void didSaveMemory(int generation) => _beforeSave = generation;
-  bool _memoryCurrent(int version) =>
+  bool _historyCurrent(int version, int reviewAfter) =>
       !service.store.readOnlyProtected &&
-      service.store.contentGeneration ==
-          (version == _beforeSave ? version + 1 : version);
+      (service.store.reviewAfter == reviewAfter ||
+          version == _beforeSave &&
+              service.store.contentGeneration == version + 1);
   bool get hasDirectory => _directoryCurrent != null;
   bool get authorized =>
       (!hasDirectory || _canReadOtherChats) &&
@@ -275,7 +280,7 @@ class ContextSearch {
     final generation = service.store.contentGeneration;
     final snapshot = await service.store.loadDetailed();
     final scan = _scan();
-    bool valid() => _memoryCurrent(generation);
+    bool valid() => !service.store.readOnlyProtected;
     if (snapshot.readOnlyProtected || !valid() || !allowed()) return _invalid();
     final matches = <_Entry>[];
     if (selected.contains('memory')) {
@@ -306,7 +311,8 @@ class ContextSearch {
               'category': m.category.name,
               'scope': m.scope.name,
             },
-            () => valid() && !m.isExpired(DateTime.now()),
+            () => service.store.accessible(m.id, policy),
+            memory: m,
           ),
         );
       }
@@ -325,7 +331,7 @@ class ContextSearch {
         scan,
         snapshot,
         selected,
-        () => valid() && permitted(),
+        () => _historyCurrent(generation, snapshot.reviewAfter) && permitted(),
         match,
         likely: (raw) => terms.any((t) => historyContains(raw, t)),
       );
@@ -394,8 +400,21 @@ class ContextSearch {
         'note': '有的文件没有查完，没有列出不代表不存在。可换更具体的词再查一次',
       },
     });
+    _track(result, ordered);
     if (workspace.isNotEmpty) _previews[result] = workspace;
     return result;
+  }
+
+  void _track(String result, Iterable<_Entry> entries) {
+    answerSources?.result(
+      result,
+      [for (final entry in entries) ?entry.memory],
+      [
+        for (final entry in entries)
+          if (entry.sessionId case final id? when id != session.id)
+            (id, entry.stamp),
+      ],
+    );
   }
 
   /// 在允许查找的文件里找命中段落，按稀有词优先排序。超过时限就先返回已找到的。
@@ -486,17 +505,21 @@ class ContextSearch {
     bool Function() active,
   ) async {
     final disk = archive;
-    if (disk == null || !_canReadOtherChats) return '';
+    if (disk == null ||
+        !_canReadOtherChats ||
+        !active() ||
+        service.store.readOnlyProtected) {
+      return '';
+    }
     _projection ??= ContextRedaction(policy.credentials, privacy);
     final generation = service.store.contentGeneration;
     final revision = disk.historyRevision;
+    final snapshot = await service.store.loadDetailed();
     bool valid() =>
         active() &&
         _canReadOtherChats &&
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision;
-    if (!valid()) return '';
-    final snapshot = await service.store.loadDetailed();
     if (snapshot.readOnlyProtected || !valid()) return '';
     final lines = <String>[];
     final titles = <String>[];
@@ -512,7 +535,7 @@ class ContextSearch {
       return lines.length < 8;
     }, directory: true);
     bool unchanged() =>
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision &&
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
@@ -638,6 +661,7 @@ class ContextSearch {
       result['candidates'] = candidates;
       final revised = jsonEncode(result);
       row['content'] = revised;
+      _track(revised, [for (final c in candidates) ?_issued[c['id']]]);
       if (remaining.isNotEmpty) _previews[revised] = remaining;
       _previewWorkspace.addAll(remaining);
     }
@@ -703,7 +727,8 @@ class ContextSearch {
     if (pending) return (omission: _Omission.pending, workspace: const {});
     if (a['contextRead'] == true ||
         a['chatReferences'] != null ||
-        a['libraryRefs'] != null) {
+        a['libraryRefs'] != null ||
+        a['inheritedLibraryRefs'] != null) {
       return (omission: _Omission.referenced, workspace: const {});
     }
     final tools = _answerTools(q, a);
@@ -1073,6 +1098,8 @@ class ContextSearch {
     for (final k in const ['question', 'answer', 'text', 'source', 'excerpt']) {
       if (data[k] case final String text) _protect(privacy, entry, text);
     }
+    // 读取沿用候选编号，仍按本包实际返回的原文登记。
+    _track(result, [entry]);
     return result;
   }
 
@@ -1170,6 +1197,7 @@ class _Entry {
     this.data,
     this.current, {
     this.sessionId,
+    this.memory,
     this.workspace = const {},
     this.omission,
     this.indexTitle = false,
@@ -1180,6 +1208,7 @@ class _Entry {
   }) : _search = search;
   final String source, title, text;
   final _Spot? spot;
+  final MemoryItem? memory;
   final String? _search;
   late final String searchable =
       _search ??

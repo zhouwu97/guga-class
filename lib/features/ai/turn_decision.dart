@@ -117,6 +117,7 @@ class TurnDecision {
     required this.memory,
     required this.avoidSchedule,
     required this.avoidMemory,
+    required this.refusesMemory,
     required this.recallsMemory,
     required this.recallsChats,
     required this.recallsSession,
@@ -160,6 +161,7 @@ class TurnDecision {
   final bool followsFigure;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
+  final bool refusesMemory;
 
   /// 本轮可以读取哪些旧资料。自动召回、最近会话目录、主动查找与读取原文
   /// 共用这三项，不各自解释用户的拒绝。依次为长期记忆、其他会话、本会话更早的
@@ -376,7 +378,8 @@ class TurnDecision {
             scope == OperationScope.additions ||
             scope == OperationScope.adjustments);
     final recalls = !noTools && !story && !contextualInput;
-    final recallsMemory = recalls && !_refusesReading(text, _memoryTarget);
+    final refusesMemory = _refusesReading(text, _memoryTarget);
+    final recallsMemory = recalls && !refusesMemory;
     // 只要求不保存时仍可读取，但本轮同样不写入，也不留作以后的证据。
     final avoidMemory =
         !recallsMemory ||
@@ -427,6 +430,7 @@ class TurnDecision {
       repeatedSubject: repeated,
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
+      refusesMemory: refusesMemory,
       recallsMemory: recallsMemory,
       recallsChats: recallsChats,
       recallsSession: recallsSession,

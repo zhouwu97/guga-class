@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -30,6 +31,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'eval_csv.dart';
 import 'eval_mcp.dart';
+import 'eval_probe.dart';
 
 typedef EvalAnswer = ({String original, String body, GugaReplyAudit? audit});
 const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
@@ -124,6 +126,65 @@ class _Adapter extends ModelAdapter {
 }
 
 class _Http extends HttpOverrides {}
+
+String evalSafeText(String text, AiEndpoint endpoint) {
+  for (final value in [endpoint.url.trim(), endpoint.key]) {
+    if (value.isNotEmpty) text = text.replaceAll(value, '***');
+  }
+  return text;
+}
+
+Object? _safeExport(Object? value, AiEndpoint endpoint) => switch (value) {
+  String() => evalSafeText(value, endpoint),
+  List() => [for (final item in value) _safeExport(item, endpoint)],
+  Map() => value.map((key, item) => MapEntry(key, _safeExport(item, endpoint))),
+  _ => value,
+};
+
+Future<TokenUsage?> sendEvalProbe(
+  AiEndpoint endpoint,
+  List<Map<String, String>> messages,
+) async {
+  final client = HttpOverrides.runWithHttpOverrides(HttpClient.new, _Http());
+  Future<(int, TokenUsage?)> post(Map<String, dynamic> options) async {
+    final request = await client.postUrl(chatCompletionsUri(endpoint.url));
+    request.followRedirects = false;
+    request.headers.contentType = ContentType.json;
+    request.headers.set(
+      HttpHeaders.authorizationHeader,
+      'Bearer ${endpoint.key}',
+    );
+    request.add(
+      utf8.encode(
+        jsonEncode({'model': endpoint.model, ...options, 'messages': messages}),
+      ),
+    );
+    final response = await request.close();
+    if (response.statusCode != 200) {
+      await response.drain<void>();
+      return (response.statusCode, null);
+    }
+    final data = jsonDecode(await response.transform(utf8.decoder).join());
+    return (
+      response.statusCode,
+      data is Map ? TokenUsage.parse(data['usage']) : null,
+    );
+  }
+
+  try {
+    final effort = endpoint.effort == 'none'
+        ? <String, dynamic>{}
+        : effortFields(endpoint);
+    return await probeWithRetry(
+      effort,
+      post,
+    ).timeout(const Duration(seconds: 30));
+  } on Exception {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
 
 // 在交付边界留存原始回复和同一次交付的诊断，不重复执行校验或记忆操作。
 class _Capture extends AgentReply {
@@ -477,13 +538,17 @@ Future<EvalAnswer> askEvalCase(
         );
         final message = dispatch.message!;
         final changes = dispatch.answer!.saved;
-        final body = message['content'] as String;
+        final body = evalSafeText(message['content'] as String, endpoint);
         final capture = turn.reply;
-        answer = (original: capture.original, body: body, audit: capture.audit);
+        answer = (
+          original: evalSafeText(capture.original, endpoint),
+          body: body,
+          audit: capture.audit,
+        );
         row.addAll({
           'answer': body,
           'face': turn.reply.face?.label,
-          if (body != capture.original) 'original': capture.original,
+          if (body != answer.original) 'original': answer.original,
           'memoryCount': (message['memories'] as List?)?.length ?? 0,
           'remembered': [for (final change in changes) change.item.text],
           if (library != null) 'libraryRefs': message['libraryRefs'],
@@ -510,7 +575,6 @@ Future<EvalAnswer> askEvalCase(
         final capture = turn.reply;
         final diagnostics = turn.run.diagnostics;
         final usage = budget.usageCounts;
-        final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
           'inputTokens': budget.snapshot['input'],
           if (EvalProfiles.webStub) ...{
@@ -554,8 +618,7 @@ Future<EvalAnswer> askEvalCase(
           if (budget.observeUsage) ...{
             ...usage,
             'requestUsage': budget.requestUsage,
-            if (denominator != null && denominator > 0)
-              'cacheHitRate': usage['cacheComparableReadTokens']! / denominator,
+            ...evalCacheRates(usage),
           } else
             'reportedInputTokens': m['inputTokens'],
           'firstTextMs': m['firstTextMs'],
@@ -586,6 +649,7 @@ Future<EvalAnswer> askEvalCase(
                 e.key: e.value,
           },
         });
+        row.updateAll((_, value) => _safeExport(value, endpoint));
       }
     }
     return answer;

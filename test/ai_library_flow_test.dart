@@ -649,6 +649,7 @@ void main() {
       expect(find.byKey(const ValueKey('library-save')), findsNothing);
       f.model.reply('全文讲三章。');
       await f.send('总结全文');
+      await f.see('继续');
       await f.tap(find.text('继续'));
       await f.see('全文讲三章。');
       expect(f.body(0), contains('模电课件.pdf'));
@@ -728,6 +729,7 @@ void main() {
       await f.tap(toggle);
       f.model.reply('收到。');
       await f.send('看看提纲');
+      await f.see('继续');
       await f.tap(find.text('继续'));
       await f.see('收到。');
       await f.until(() => f.library.files.isNotEmpty);

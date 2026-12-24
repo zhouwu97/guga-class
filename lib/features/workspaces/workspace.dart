@@ -12,10 +12,10 @@ typedef Json = Map<String, dynamic>;
 
 String localId() => const Uuid().v4();
 String calendarDate(DateTime date) => date.toIso8601String().split('T').first;
+DateTime schoolTime(DateTime instant) =>
+    instant.toUtc().add(const Duration(hours: 8));
 DateTime schoolToday([DateTime? instant]) {
-  final china = (instant ?? DateTime.now()).toUtc().add(
-    const Duration(hours: 8),
-  );
+  final china = schoolTime(instant ?? DateTime.now());
   return DateTime(china.year, china.month, china.day);
 }
 

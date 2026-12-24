@@ -275,9 +275,12 @@ void main() {
       'reportedInputTokens': 31,
       'reportedOutputTokens': 3,
       'cacheReadTokens': 15,
-      'cacheComparableRequests': 1,
-      'cacheComparableInputTokens': 10,
-      'cacheComparableReadTokens': 15,
+      'cacheComparableRequests': 0,
+      'cacheHitRequests': 0,
+      'cacheZeroRequests': 0,
+      'cacheUnknownRequests': 3,
+      'cacheUnknownInputTokens': 131,
+      'cacheEstimatedUnknownInputTokens': 110,
       'cacheAnomalies': 1,
     });
     expect(budget.snapshot['input'], 190);
@@ -299,6 +302,70 @@ void main() {
     expect(restored.counts, budget.counts);
     expect(restored.usageCounts['usageRequests'], 0);
     expect(restored.usageCounts['cacheReadTokens'], isNull);
+  });
+
+  test('流式和整包都区分命中、零、未知及异常，读取不叠加，写入只计一次', () async {
+    for (final stream in [true, false]) {
+      final budget = AgentBudget();
+      for (final fields in <Data>[
+        {'prompt_cache_hit_tokens': 8, 'cache_write_tokens': 2},
+        {
+          'prompt_cache_hit_tokens': 9,
+          'prompt_tokens_details': {
+            'cached_tokens': 0,
+            'cache_write_tokens': 4,
+          },
+        },
+        {},
+        {
+          'prompt_tokens_details': {'cached_tokens': 11},
+        },
+        {'cache_read_input_tokens': 2},
+      ]) {
+        final packet = ModelLoopback.answer(
+          '纸船在浅滩停下。',
+          usage: {'prompt_tokens': 10, 'completion_tokens': 1, ...fields},
+        );
+        budget.model();
+        await readCompletion(
+          stream
+              ? _events([packet])
+              : Stream.value(utf8.encode(jsonEncode(packet))),
+          (_) {},
+          onReport: budget.observe,
+        );
+      }
+      budget.model(input: 30);
+      final counts = budget.usageCounts;
+      expect(counts['cacheHitRequests'], 1);
+      expect(counts['cacheZeroRequests'], 1);
+      expect(counts['cacheUnknownRequests'], 2);
+      expect(counts['cacheAnomalies'], 2);
+      expect(counts['cacheComparableReadTokens'], 8);
+      expect(counts['cacheComparableInputTokens'], 20);
+      expect(counts['cacheUnknownInputTokens'], 40);
+      expect(counts['cacheWriteTokens'], 6);
+      expect(budget.requestUsage[1]['cacheReadTokens'], 0);
+      expect(budget.requestUsage.last['cacheUnknownRequests'], 1);
+    }
+  });
+
+  test('不同输入口径混报只留原值，错误读取类型不能触发备用字段', () {
+    final mixed = TokenUsage.parse({
+      'prompt_tokens': 10,
+      'input_tokens': 20,
+      'prompt_tokens_details': {'cached_tokens': 5},
+    })!;
+    expect(mixed.abnormal, isTrue);
+    expect(mixed.read, 5);
+    expect(mixed.counts['cacheComparableRequests'], isNull);
+    final invalid = TokenUsage.parse({
+      'prompt_tokens': 10,
+      'prompt_tokens_details': {'cached_tokens': '0'},
+      'prompt_cache_hit_tokens': 8,
+    })!;
+    expect(invalid.counts['cacheUnknownRequests'], 1);
+    expect(invalid.read, isNull);
   });
 
   test('未收到用量即取消，迟到的拆分、总量和缓存均不计入', () {

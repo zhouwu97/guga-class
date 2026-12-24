@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'message_time.dart';
 import 'session.dart';
 
 /// 接收的是按会话、重置边界、明确换题、失败和外部来源过滤之后的模型上下文。
@@ -31,6 +32,10 @@ class HistoryWindow {
         (
           user: history[i]['role'] == 'user',
           text: history[i]['content'].toString(),
+          extra: switch (history[i]) {
+            TimedUserMessage row => estimateTokens(row.prefix),
+            _ => 0,
+          },
         ),
     ];
     final input = (rows: source, query: query, budget: remaining);
@@ -46,7 +51,7 @@ class HistoryWindow {
 }
 
 typedef _Input = ({
-  List<({bool user, String text})> rows,
+  List<({bool user, String text, int extra})> rows,
   String query,
   int budget,
 });
@@ -190,7 +195,7 @@ List<int> _select(_Input input) {
     }
     var cost = 0;
     for (var i = start; i < end; i++) {
-      cost += estimateTokens(jsonEncode(rows[i].text)) + 10;
+      cost += estimateTokens(jsonEncode(rows[i].text)) + rows[i].extra + 10;
     }
     turns.add(_Turn(start, end, cost));
     start = end;

@@ -197,6 +197,19 @@ class SearchPrivacy {
     )) {
       return true;
     }
+    return _copyRuns(value).any(
+      (text) =>
+          !_said.contains(text) &&
+          _quotablePassages.any((source) => source.contains(text)),
+    );
+  }
+
+  static bool Function(String) passageMatcher(String value) {
+    final runs = _copyRuns(value).toSet();
+    return (source) => runs.any(_plain(source).contains);
+  }
+
+  static Iterable<String> _copyRuns(String value) sync* {
     final parts = [
       for (final m in _units.allMatches(value.toLowerCase())) m[0]!,
     ];
@@ -208,13 +221,8 @@ class SearchPrivacy {
         size += parts[j].length > 1 || parts[j].codeUnitAt(0) < 0x80 ? 2 : 1;
       }
       if (size < copyLimit) break;
-      final text = run.toString();
-      if (!_said.contains(text) &&
-          _quotablePassages.any((source) => source.contains(text))) {
-        return true;
-      }
+      yield run.toString();
     }
-    return false;
   }
 
   // 电话和编号常被空格、短横隔开。整串都是年份的（2026-2027 学年）不算。

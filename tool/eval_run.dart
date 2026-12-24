@@ -20,8 +20,11 @@ int evalMcpPadKB(String? value) {
 }
 
 String _safeLine(String line) {
-  final key = Platform.environment['GUGA_EVAL_API_KEY'];
-  return key == null || key.isEmpty ? line : line.replaceAll(key, '***');
+  for (final name in requiredSettings.take(2)) {
+    final value = Platform.environment[name];
+    if (value != null && value.isNotEmpty) line = line.replaceAll(value, '***');
+  }
+  return line;
 }
 
 Future<int> _worker(
@@ -134,6 +137,9 @@ Future<int> _parallel({
   };
   final warm = await _worker({
     ...common,
+    'GUGA_EVAL_PROBE_STAGE': pending.isEmpty ? 'skip' : 'start',
+    'GUGA_EVAL_PROBE_OUT': out.absolute.path,
+    'GUGA_EVAL_PROBE_RESUME': resume.toString(),
     'GUGA_EVAL_OUT': prepared.absolute.path,
     'GUGA_EVAL_RESUME': 'false',
     'GUGA_EVAL_METRICS_ONLY': 'true',
@@ -234,6 +240,7 @@ Future<int> _parallel({
   final metricStatus = await _worker(
     {
       ...common,
+      'GUGA_EVAL_PROBE_STAGE': pending.isEmpty ? 'reuse' : 'finish',
       'GUGA_EVAL_OUT': out.absolute.path,
       'GUGA_EVAL_RESUME': 'true',
       'GUGA_EVAL_METRICS_ONLY': 'true',
@@ -391,6 +398,12 @@ Future<void> main(List<String> args) async {
     return;
   }
   if (!replay) {
+    final baseline = env['GUGA_EVAL_BASELINE_EXTRA'];
+    if (baseline != null && (int.tryParse(baseline) ?? -1) < 0) {
+      stderr.writeln('GUGA_EVAL_BASELINE_EXTRA 需要非负整数');
+      exitCode = 64;
+      return;
+    }
     try {
       evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']);
     } on FormatException catch (e) {
@@ -440,6 +453,7 @@ Future<void> main(List<String> args) async {
     'GUGA_EVAL_OUT': out.path,
     'GUGA_EVAL_MODEL_TIMEOUT': timeout?.toString() ?? '',
     'GUGA_EVAL_SHARD': 'false',
+    'GUGA_EVAL_PROBE_STAGE': 'both',
     'GUGA_EVAL_METRICS_ONLY': 'false',
   };
   try {

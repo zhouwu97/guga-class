@@ -4,6 +4,8 @@ import '../../ai_endpoint.dart';
 import 'decision_diagnostics.dart';
 import 'generative_ui/lang/handbook.dart';
 import 'history_window.dart';
+import 'host_message.dart';
+import 'message_time.dart';
 import 'session.dart';
 
 /// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
@@ -18,6 +20,7 @@ class AgentContext {
   bool _selected = false;
   bool _hasGuidance = false;
   bool _hasDirectory = false;
+  bool _hasControl = false;
   var _level = HandbookLevel.full;
   bool hybrid = false;
   String get handbook => _level.handbook(hybrid: hybrid);
@@ -37,7 +40,20 @@ class AgentContext {
   // 首次发送直接复用已经序列化的请求。只在需要后续请求时解开一次，
   // 隔离调用者可变的消息和多模态内容，简单问答不复制历史。
   String? _firstPayload;
-  void freeze(String payload) => _firstPayload = payload;
+  final _timed = <int, ({int stamp, String text})>{};
+  void freeze(String payload) {
+    _firstPayload = payload;
+    // 工具往返还原未加时间的行，不从用户文字中识别或删除时间。
+    for (final (i, row) in prompt.indexed) {
+      if (row is TimedUserMessage) {
+        _timed[i] = (stamp: row.sentAt, text: row.text);
+      }
+    }
+  }
+
+  List<Data> get outgoing => [
+    for (final row in prompt) row is TimedUserMessage ? row.outgoing : row,
+  ];
 
   Data _header() {
     final content = _level.compose(_layer, hybrid: hybrid);
@@ -61,12 +77,23 @@ class AgentContext {
       prompt = [_header(), ...history];
       // 目录是用户数据。放入本轮固定区，不参与历史选窗，也不提升到系统指令层。
       if (directory != null && directory.isNotEmpty) {
-        prompt.insert(questionIndex, {'role': 'user', 'content': directory});
+        prompt.insert(questionIndex, hostMessage(directory));
         _hasDirectory = true;
       }
     } else {
       if (_firstPayload case final String payload) {
         prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
+        _timed.forEach((index, saved) {
+          final row = prompt[index];
+          final content = row['content'];
+          if (content is List) {
+            content.first['text'] = saved.text;
+          } else {
+            row['content'] = saved.text;
+          }
+          prompt[index] = TimedUserMessage.attach(row, saved.stamp);
+        });
+        _timed.clear();
         _firstPayload = null;
       }
       // 主请求沿用已发出的消息。只有协议降级或报告补写等撤掉指引时才移除。
@@ -78,15 +105,12 @@ class AgentContext {
       }
     }
     // 最后一个请求可能是首包或同一步骤重试，此时没有新工具记录。
-    if (control != null &&
-        (append ||
-            forceControl &&
-                (prompt.last['role'] != 'user' ||
-                    prompt.last['content'] != control))) {
-      prompt.add({'role': 'user', 'content': control});
+    if (control != null && (append || forceControl) && !_hasControl) {
+      prompt.add(hostInstruction(control));
+      _hasControl = true;
     }
     if (guidance != null && !_hasGuidance) {
-      prompt.insert(questionIndex + 1, {'role': 'user', 'content': guidance});
+      prompt.insert(questionIndex + 1, hostMessage(guidance));
       _hasGuidance = true;
     }
     _consumed = history.length;
@@ -101,9 +125,10 @@ class AgentContext {
 
   int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
     jsonEncode([
-      messages,
-      schemas,
-    ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
+          messages,
+          schemas,
+        ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]') +
+        messages.whereType<TimedUserMessage>().map((row) => row.prefix).join(),
   );
 
   int size(List<Data> schemas, int limit) {
@@ -125,6 +150,7 @@ class AgentContext {
     required List<Data> schemas,
     required bool first,
     required bool focused,
+    void Function(List<Data>, List<Data>)? onSelected,
     bool named = false,
     required void Function(String) stage,
     required void Function(String) activity,
@@ -173,11 +199,13 @@ class AgentContext {
         final remaining = room - required - (room ~/ 12).clamp(64, 1024);
         stage('正在选取相关历史');
         final window = HistoryWindow(question, _prior);
+        final prior = prompt.sublist(1, 1 + _prior);
         final selected = await window.select(
-          prompt.sublist(1, 1 + _prior),
+          prior,
           remaining: selectForRelevance && remaining > 8192 ? 8192 : remaining,
         );
         if (!active()) throw const AiEndpointException('已停止');
+        onSelected?.call(prior, selected);
         prompt.replaceRange(1, 1 + _prior, selected);
         if (first) activity('长对话选取了 ${selected.length} / $_prior 条历史消息，原记录保留');
         _prior = selected.length;

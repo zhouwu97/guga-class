@@ -2,10 +2,12 @@ import 'dart:convert';
 
 import '../../../ai_endpoint.dart';
 import '../model_adapter.dart';
+import '../message_time.dart';
 import '../generative_ui/lang/handbook.dart' show gugaSyntax;
 import '../memory/memory_filter.dart';
 import '../memory/memory_model.dart';
 import '../research.dart' show SearchPrivacy;
+import '../session.dart' show unavailableAnswer;
 import 'memory_policy.dart';
 
 /// 不能从混合来源的模型输出中可靠地反推某个字的出处。
@@ -27,9 +29,23 @@ class RepairDenied implements Exception {
 /// 写出的 JSON 中的历史区，不能改写已批准的摘要或插入其他图源。
 class FigureHistoryPrivacy {
   FigureHistoryPrivacy(Iterable<Map> rows)
-    : _approved = [for (final row in rows) (row['role'], row['content'])];
+    : _approved = [
+        for (final row in rows)
+          (
+            row['role'],
+            row['content'],
+            row is TimedUserMessage ? row.prefix : '',
+          ),
+      ];
 
-  final List<(Object?, Object?)> _approved;
+  final List<(Object?, Object?, String)> _approved;
+
+  // 选窗移除了证据时，同一位置只再允许固定占位。
+  void withholdAnswer(int index) {
+    if (_approved[index].$1 == 'assistant') {
+      _approved[index] = ('assistant', unavailableAnswer, '');
+    }
+  }
 
   bool permits(String serialized, {required int trailing}) {
     final body = jsonDecode(serialized) as Map;
@@ -40,8 +56,17 @@ class FigureHistoryPrivacy {
     for (var i = 1; i < end; i++) {
       final row = messages[i];
       if (row is! Map || row.length != 2) return false;
-      final key = (row['role'], row['content']);
-      while (next < _approved.length && _approved[next] != key) {
+      bool matches(int index) {
+        final (role, original, prefix) = _approved[index];
+        final content = row['content'];
+        if (role != row['role']) return false;
+        if (prefix.isEmpty) return content == original;
+        return content is String &&
+            content.startsWith(prefix) &&
+            content.substring(prefix.length) == original;
+      }
+
+      while (next < _approved.length && !matches(next)) {
         next++;
       }
       if (next == _approved.length) return false;

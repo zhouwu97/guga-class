@@ -42,6 +42,14 @@ class PendingMemoryConfirmation {
   final String summary;
   final DateTime expires;
   bool _used = false;
+  Map<String, int> get proposedRevisions => {
+    for (final item in _snapshot.items)
+      if (_changes.containsKey(item.id) && _changes[item.id] == null)
+        item.id: item.revision,
+    for (final item in _changes.values.whereType<MemoryItem>())
+      item.id: item.revision,
+  };
+
   void reject() => _used = true;
 }
 

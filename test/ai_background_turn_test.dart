@@ -18,6 +18,7 @@ import 'package:guga_schedule/features/ai/glass.dart';
 import 'package:guga_schedule/features/ai/live2d/p2l.dart';
 import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -1186,6 +1187,65 @@ void main() {
         rows.singleWhere((s) => s.id != f.history.id).messages.first['content'],
         q,
       );
+    });
+  }
+
+  for (final compact in [false, true]) {
+    testWidgets('CTX1d-r1 常驻记忆的面板条数与实际历史一致，压缩=$compact', (t) async {
+      final f = _Flow(t);
+      await f.start(auto: true);
+      final item = MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '我喜欢先看例子再看解释',
+        pinned: true,
+        source: MemorySource.manual,
+      );
+      final s = ChatSession(f.store.book.activeId)
+        ..title = '陶片样册'
+        ..provider = _origin;
+      for (var i = 0; i < 4; i++) {
+        s.record('user', '看看第$i号陶片');
+        s.record('assistant', '第$i号陶片的边缘有云形刻纹，中央是浅色水波。')
+          ..['exposedMemories'] = {item.id: item.revision}
+          ..['usedMemories'] = {item.id: item.revision};
+      }
+      var ready = false;
+      unawaited(
+        f.memory
+            .update(item)
+            .then((_) => f.disk.save(s))
+            .then((_) => ready = true),
+      );
+      await f.until(() => ready);
+      await f.select(s.title);
+      Future<void> panel() async {
+        await f.tap(find.byTooltip('更多'));
+        await f.tap(find.text('上下文'));
+        await f.until(() => find.text('参与对话').evaluate().isNotEmpty);
+      }
+
+      if (compact) {
+        await panel();
+        await f.tap(find.text('压缩上下文'));
+        await f.until(() => f.model.bytes.isNotEmpty);
+        expect(utf8.decode(f.model.bytes.single), contains('第0号陶片'));
+        await f.finish(0, '陶片边缘有云纹');
+        final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+        expect(saved.summarySources['usedMemories'], {item.id: item.revision});
+      }
+      await panel();
+      final label = t.widget<Text>(find.textContaining('条（含摘要）')).data;
+      await t.tapAt(const Offset(10, 30));
+      await f.flush();
+      await f.send('再看看纹路');
+      final rows = f.model.bodies.last['messages'] as List;
+      expect(rows.first['role'], 'system');
+      expect(rows.first['content'], contains(item.text));
+      expect(rows.last['content'], endsWith('再看看纹路'));
+      if (compact) expect(rows[1]['content'], contains('陶片边缘有云纹'));
+      expect(rows.length - 2, compact ? 5 : 8);
+      await f.finish(compact ? 1 : 0, '好的。');
+      expect(label, '${rows.length - 2} 条（含摘要）');
     });
   }
 

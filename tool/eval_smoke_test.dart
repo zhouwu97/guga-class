@@ -7,8 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
+import 'package:guga_schedule/features/ai/token_usage.dart';
 
+import '../test/fixtures/ai_clock.dart';
 import 'eval_csv.dart';
+import 'eval_probe.dart';
 import 'eval_worker_test.dart' show evalFailureMessage;
 
 class _FailingClient extends Fake implements HttpClient {
@@ -22,6 +25,136 @@ class _FailingClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('探测非 200 只重试一次，重试移除上限与全部思考参数，200 缺报不重试', () async {
+    const effort = {
+      'reasoning_effort': 'high',
+      'thinking': {'type': 'enabled'},
+    };
+    for (final status in [200, 400, 503]) {
+      final options = <Map>[];
+      final usage = await probeWithRetry(effort, (fields) async {
+        options.add(fields);
+        if (options.length == 1) return (status, const TokenUsage(input: 0));
+        return (status == 400 ? 200 : 503, const TokenUsage(input: 7));
+      });
+      expect(options, [
+        {...effort, 'max_tokens': 512},
+        if (status != 200) {},
+      ]);
+      expect(usage?.input, status == 400 ? 7 : null);
+    }
+  });
+
+  test('探测输入为零或缺失时只报未知，不把缺报说成前后读数不一致', () async {
+    final probe = EvalProbe();
+    final replies = [
+      const TokenUsage(input: 0, output: 0),
+      const TokenUsage(input: 3000, read: 0),
+      const TokenUsage(input: 0, read: 0),
+      const TokenUsage(read: 2000),
+      const TokenUsage(input: 3000, read: 2000),
+      const TokenUsage(output: 8),
+    ];
+    Future<TokenUsage?> send(List<Map<String, String>> _) async =>
+        replies.removeAt(0);
+    await probe.start(send, check: true);
+    await probe.finish(send);
+    expect(probe.reads, [0, null, null, 2000]);
+    expect(probe.report, contains('额外输入 未知 / 未知'));
+    expect(probe.report, contains('不可比'));
+    expect(probe.report, contains('没有取得读数'));
+    expect(probe.report, isNot(contains('前后读数不一致')));
+    expect(probe.report, contains('本接口的缓存数据不可用于对比'));
+    final partial = EvalProbe();
+    await partial.start((_) async => const TokenUsage(input: 1));
+    await partial.finish((_) async => const TokenUsage(input: 0));
+    expect(partial.report, contains('额外输入 0 / 未知'));
+    expect(partial.report, contains('没有取得读数'));
+    expect(partial.report, isNot(contains('前后读数不一致')));
+  });
+
+  test('不同运行的自检前缀不同，批内不变，报告和续跑状态均不保存标识', () async {
+    Future<String> prefix() async {
+      final packets = <String>[];
+      final probe = EvalProbe();
+      await probe.start((messages) async {
+        packets.add(messages.first['content']!);
+        return const TokenUsage(input: 3000, read: 2000);
+      }, check: true);
+      expect(packets.skip(1).toSet(), hasLength(1));
+      final id = packets[1].split(' ').first;
+      expect(id, isNotEmpty);
+      expect(probe.report, isNot(contains(id)));
+      expect(jsonEncode(probe.toJson()), isNot(contains(id)));
+      return id;
+    }
+
+    expect(await prefix(), isNot(await prefix()));
+  });
+
+  test('批次探测只追加固定对话，区分前后漂移、跨批漂移和自检不稳定', () async {
+    final packets = <List>[];
+    final replies = [
+      const TokenUsage(input: 12),
+      for (final read in [0, 2048, 0, 2048])
+        TokenUsage(input: 3000, read: read),
+      const TokenUsage(input: 13),
+    ];
+    Future<TokenUsage?> send(List<Map<String, String>> messages) async {
+      packets.add(List.of(messages));
+      return replies.removeAt(0);
+    }
+
+    final probe = EvalProbe();
+    await probe.start(send, check: true);
+    final restored = EvalProbe.fromJson(jsonDecode(jsonEncode(probe.toJson())));
+    await restored.finish(send);
+    expect(packets, hasLength(6));
+    expect(packets.first, [
+      {'role': 'user', 'content': '1'},
+    ]);
+    expect(packets.last, packets.first);
+    expect(packets[1].first['content'].length, greaterThan(4000));
+    for (var i = 2; i <= 4; i++) {
+      expect(packets[i].take(packets[i].length - 2), packets[i - 1]);
+    }
+    expect(restored.report, contains('额外输入 11 / 12'));
+    expect(restored.report, contains('不可比'));
+    expect(restored.report, contains('前后读数不一致'));
+    expect(restored.report, isNot(contains('没有取得读数')));
+    expect(restored.report, contains('本接口的缓存数据不可用于对比'));
+    final next = EvalProbe(baseline: 9);
+    replies.addAll([const TokenUsage(input: 12), const TokenUsage(input: 12)]);
+    await next.start(send);
+    await next.finish(send);
+    expect(packets, hasLength(8));
+    expect(next.report, contains('不可比'));
+    expect(next.report, contains('与对照读数不一致'));
+    expect(next.report, isNot(contains('本接口的缓存数据不可用于对比')));
+    final falling = EvalProbe();
+    replies.addAll([
+      const TokenUsage(input: 12),
+      for (final read in [3200, 2048, 1024, 2048])
+        TokenUsage(input: 3000, read: read),
+      const TokenUsage(input: 12),
+    ]);
+    await falling.start(send, check: true);
+    await falling.finish(send);
+    expect(falling.report, contains('异常'));
+    expect(falling.report, contains('本接口的缓存数据不可用于对比'));
+    final stable = EvalProbe();
+    replies.addAll([
+      const TokenUsage(input: 12),
+      for (final read in [0, 2048, 2048, 2176])
+        TokenUsage(input: 3000, read: read),
+      const TokenUsage(input: 12),
+    ]);
+    await stable.start(send, check: true);
+    await stable.finish(send);
+    expect(stable.report, isNot(contains('不可比')));
+    expect(stable.report, isNot(contains('本接口的缓存数据不可用于对比')));
+  });
+
   test('M4-23 评测 B 记录实际批量装载，禁止混档和无效档位', () async {
     final dir = Directory('build/lang-smoke')..createSync(recursive: true);
     final root = dir.createTempSync('skills-');
@@ -75,6 +208,7 @@ void main() {
       'dart',
       ['tool/eval_run.dart', if (resume) '--resume', file.path, 'v2', out],
       environment: {
+        'GUGA_EVAL_SMOKE': '1',
         'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
         'GUGA_EVAL_API_KEY': 'local',
         'GUGA_EVAL_MODEL': 'mock',
@@ -95,6 +229,11 @@ void main() {
     final b = await run('B');
     expect(b.exitCode, 0, reason: '${b.stdout}\n${b.stderr}');
     expect(packets, hasLength(2));
+    final metrics = File('$out/metrics.md').readAsStringSync();
+    expect(metrics, contains('有效上报覆盖率 0.0%（0/2）'));
+    expect(metrics, contains('未知请求占比 100.0%（2/2）'));
+    expect(metrics, contains('请求命中率 无可计算数据'));
+    expect(metrics, contains('Token 命中率（仅有效上报） 无可计算数据'));
     final turns = evalCsvRows(
       File('$out/turns.csv').readAsStringSync(),
     ).toList();
@@ -170,7 +309,7 @@ void main() {
         server.listen((request) async {
           final body =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-          final q = body['messages'].last['content'] as String;
+          final q = clockBody(body['messages'].last['content']);
           bodies[q] = body;
           final reply = q == fact
               ? '好的。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```'
@@ -189,6 +328,10 @@ void main() {
                 'total_tokens': 131,
                 if (q == fact) 'prompt_tokens_details': {'cached_tokens': 0},
                 if (q == '接着讲') 'prompt_tokens_details': {'cached_tokens': 246},
+                if (q == '怎样整理访谈录音？') ...{
+                  'prompt_cache_hit_tokens': 82,
+                  'prompt_tokens_details': {'cache_write_tokens': 17},
+                },
               },
             }),
           );
@@ -205,6 +348,8 @@ void main() {
             out,
           ],
           environment: {
+            'GUGA_EVAL_SMOKE': '1',
+            'GUGA_EVAL_CACHE_CHECK': '1',
             'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
             'GUGA_EVAL_API_KEY': 'local-eval-only',
             'GUGA_EVAL_MODEL': 'deepseek-v4-pro',
@@ -263,8 +408,26 @@ void main() {
         expect(turns.last['undoAvailable'], 'false');
         expect(turns.first['cacheReadTokens'], '0');
         expect(turns.first['cacheHitRate'], '0.0');
-        expect(turns[1]['cacheHitRate'], '2.0');
+        expect(turns[1]['cacheHitRate'], '');
+        expect(turns[1]['cacheReadTokens'], '246');
+        expect(turns[1]['cacheComparableRequests'], '0');
         expect(turns[1]['cacheAnomalies'], '1');
+        expect(turns[2]['cacheHitRequests'], '1');
+        expect(turns.first['cacheZeroRequests'], '1');
+        expect(turns.last['cacheUnknownRequests'], '1');
+        expect(metrics, contains('有效上报覆盖率 50.0%（2/4）'));
+        expect(metrics, contains('请求命中率 50.0%（1/2）'));
+        expect(metrics, contains('未知请求占比 25.0%（1/4）'));
+        expect(metrics, contains('Token 命中率（仅有效上报） 33.3%（82/246）'));
+        expect(metrics, contains('Token 命中率（未知按零） 22.2%（82/369）'));
+        for (final file in Directory(out).listSync().whereType<File>()) {
+          final text = utf8.decode(
+            file.readAsBytesSync(),
+            allowMalformed: true,
+          );
+          expect(text, isNot(contains('local-eval-only')));
+          expect(text, isNot(contains('127.0.0.1:${server.port}')));
+        }
         expect(turns.last['cacheReadTokens'], '');
         expect(turns.last['cacheHitRate'], '');
         expect(turns.last['cacheComparableRequests'], '0');
@@ -275,7 +438,7 @@ void main() {
           expect(row['usageRequests'], '1');
           expect(row['reportedRequests'], '1');
           expect(row['reportedOutputTokens'], '8');
-          expect(row['cacheWriteTokens'], '');
+          expect(row['cacheWriteTokens'], row == turns[2] ? '17' : '');
           expect(int.parse(row['estimatedInputTokens']!), greaterThan(0));
           expect(
             jsonDecode(row['requestUsage']!).single['reportedInputTokens'],
@@ -365,6 +528,7 @@ void main() {
             path,
           ],
           environment: {
+            'GUGA_EVAL_SMOKE': '1',
             'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
             'GUGA_EVAL_API_KEY': 'local-only',
             'GUGA_EVAL_MODEL': 'mock',
@@ -422,6 +586,37 @@ void main() {
     expect(report, contains('修复成功次数：1'));
     expect(report, contains('仍然失败次数：2'));
     expect(report, contains('3 轮旧记录缺少送修图数'));
+    expect(report, contains('有效上报覆盖率 无可计算数据'));
+
+    // 旧表保留了请求明细，但曾将超额读取计入比值。
+    final oldTurns = csv.first.indexOf('turns');
+    csv[1][oldTurns] = jsonEncode([
+      {
+        'cacheHitRate': 2.0,
+        'cacheComparableRequests': 1,
+        'cacheComparableReadTokens': 20,
+        'cacheComparableInputTokens': 10,
+        'requestUsage': [
+          {
+            'reportedInputTokens': 10,
+            'cacheReadTokens': 20,
+            'cacheAnomalies': 1,
+          },
+        ],
+      },
+    ]);
+    file.writeAsStringSync(csv.map(evalCsvRow).join('\r\n'));
+    final rerun = await run(legacy.path, resume: true);
+    expect(rerun.exitCode, 0, reason: '${rerun.stdout}\n${rerun.stderr}');
+    expect(count, 6);
+    final rebuilt = evalCsvRows(
+      File('${legacy.path}/turns.csv').readAsStringSync(),
+    ).toList();
+    final first = Map.fromIterables(rebuilt.first, rebuilt[1]);
+    expect(first['cacheHitRate'], '');
+    expect(first['cacheComparableRequests'], '0');
+    expect(first['cacheAnomalies'], '1');
+    expect(first['cacheReadTokens'], '20');
 
     // M2A S10。一轮有两张图修复成功，轮数与图数不能共用分母。
     input.writeAsStringSync('id,question\npair,同时修复\n');
@@ -498,7 +693,7 @@ void main() {
     final seen = <String>[];
     server.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
-      final question = body['messages'].last['content'] as String;
+      final question = clockBody(body['messages'].last['content']);
       if (question == 'b') {
         expect((body['messages'] as List).length, greaterThanOrEqualTo(6));
       }
@@ -539,6 +734,7 @@ void main() {
       }
     });
     final env = {
+      'GUGA_EVAL_SMOKE': '1',
       'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
       'GUGA_EVAL_API_KEY': 'local',
       'GUGA_EVAL_MODEL': 'mock',
@@ -707,7 +903,7 @@ void main() {
     var mode = 'fatal';
     server.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
-      final question = body['messages'].last['content'] as String;
+      final question = clockBody(body['messages'].last['content']);
       seen.add(question);
       final status = mode == 'fatal' && question == 'two'
           ? 402
@@ -734,6 +930,7 @@ void main() {
       await req.response.close();
     });
     final env = {
+      'GUGA_EVAL_SMOKE': '1',
       'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
       'GUGA_EVAL_API_KEY': 'local',
       'GUGA_EVAL_MODEL': 'mock',
@@ -839,6 +1036,7 @@ void main() {
     );
     expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
     expect(File('$out/metrics.md').readAsStringSync(), contains('渲染成功率（最终）'));
+    expect(File('$out/cache-probe.json').existsSync(), isFalse);
     final csv = File('$out/summary.csv').readAsStringSync();
     expect(csv, contains('"pair","true","true","0","2"'));
     expect(csv, isNot(contains('"metrics"')));
@@ -870,7 +1068,9 @@ void main() {
         'Bearer local-only',
       );
       expect(body['model'], 'mock');
-      final question = body['messages'].last['content'];
+      final question = (body['messages'] as List).length == 1
+          ? body['messages'].single['content']
+          : clockBody(body['messages'].last['content']);
       final reply = question.toString().startsWith('按所列顺序逐一修复 2 张图')
           ? '```guga\n<card>修复完成</card>\n```'
           : question == '展示异常'
@@ -922,6 +1122,7 @@ void main() {
         'dart',
         ['tool/eval_run.dart', csv.path, mode, out.path],
         environment: {
+          'GUGA_EVAL_SMOKE': '1',
           'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
           'GUGA_EVAL_API_KEY': 'local-only',
           'GUGA_EVAL_MODEL': 'mock',

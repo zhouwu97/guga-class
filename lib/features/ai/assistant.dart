@@ -117,15 +117,17 @@ class _PageTurn {
 
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
 class _TurnAsk {
-  _TurnAsk.changes(this.items, this.revision)
+  _TurnAsk.changes(this.items, this.revision, this.webInContext)
     : plan = null,
       chosen = {...items};
   _TurnAsk.plan(StudyPlan this.plan)
     : items = const [],
+      webInContext = false,
       chosen = const {},
       revision = 0;
   final List<AiChange> items;
   final Set<AiChange> chosen;
+  final bool webInContext;
   final int revision;
   final StudyPlan? plan;
   final _answer = Completer<Object?>();
@@ -1515,7 +1517,11 @@ class _AssistantState extends State<AssistantPage>
         ChangeReceipt none(ActionReply reply) =>
             (reply: reply, applied: const [], term: read());
         if (!mounted) return none(ActionReply.unanswered);
-        final ask = _TurnAsk.changes(items, store.revision);
+        final ask = _TurnAsk.changes(
+          items,
+          store.revision,
+          owner.turn.sources.hasWeb,
+        );
         try {
           final answer = await _askInTurn(owner, ask);
           if (answer == false) return none(ActionReply.declined);
@@ -3975,6 +3981,14 @@ class _AssistantState extends State<AssistantPage>
                   ),
             ],
           ),
+          if (ask?.webInContext ?? m?['webInContext'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '这段对话里有网页内容，请核对课程、考试和时间。',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ),
           const SizedBox(height: 4),
           for (final (c, (title, detail, tag)) in rows)
             InkWell(

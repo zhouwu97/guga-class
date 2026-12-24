@@ -69,7 +69,7 @@ class AgentActions {
           for (final MapEntry(:key, :value) in _unwritten.entries)
             '应用核对：刚才的 $key 没有写入。原因：$value',
           '已有资料足够就现在改正后重新提交；缺信息或做不了，就告诉用户没有改成和原因。'
-              '上一段回答没有采用，不要提到这条核对。',
+              '上一段回答没有采用。',
         ].join('\n');
 
   /// 到最后仍没写入时由应用注明，不依赖模型如实转述。

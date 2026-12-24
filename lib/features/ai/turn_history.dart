@@ -1,5 +1,6 @@
 import '../workspaces/workspace.dart';
 import 'answer.dart' show fences;
+import 'answer_sources.dart';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'components/card_state.dart';
@@ -8,12 +9,15 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
 import 'history_lookup.dart';
+import 'host_message.dart';
+import 'message_time.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'tool_history.dart';
 import 'turn_decision.dart';
 import 'turn_shape.dart';
+import 'web_history.dart';
 
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
 class TurnHistory {
@@ -44,11 +48,13 @@ class TurnHistory {
     required CardStateStore? Function() cards,
     required bool allowAvailability,
     bool Function(Data)? memoryAllowed,
+    int? sceneFrom,
+    AnswerSources? sources,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
-    final start = session.conversationStart(decision.scene.from);
+    final start = session.conversationStart(sceneFrom ?? decision.scene.from);
     final from = start ?? session.historyFrom;
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
@@ -158,24 +164,53 @@ class TurnHistory {
     }
 
     final rows = <Data>[];
+    final userPositions = <int, int>{};
     var hasFigures = false;
     Data? targetRow, previousRow;
     for (final (:index, :row, tools: _) in session.historyRows(
       memoryAllowed: memoryAllowed,
+      withheld: sources?.withheld,
       start: start,
       live: live,
       source: source,
       permits: permits,
     )) {
-      rows.add(row);
-      if (index == null) continue;
-      if (index == reply?.index) targetRow = row;
-      if (index == previous) previousRow = row;
+      if (index == null) {
+        final summary = hostMessage(row['content']);
+        rows.add(summary);
+        if (session.summarySources.isNotEmpty) {
+          sources?.history[summary] = session.summarySources;
+        }
+        continue;
+      }
+      rows.add(TimedUserMessage.attach(row, original[index]['sentAt']));
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
+      if (row['role'] == 'assistant') {
+        sources?.history[row] = original[index];
+        if (sources != null &&
+            sources.localOrigins.isNotEmpty &&
+            !sources.withheld.contains(row)) {
+          sources.requireOriginals(rows.length - 1, row, {
+            for (final id in usedRevisions(original[index]).keys)
+              userPositions[sources.localOrigins[id]?.index] ?? -1,
+          });
+          if (sources.withheld.contains(row)) continue;
+        }
+      } else if (sources?.localOrigins.isNotEmpty == true &&
+          row['role'] == 'user' &&
+          row['content'] == original[index]['content']) {
+        userPositions[index] = rows.length - 1;
+      }
+      if (row['role'] == 'user') {
+        row['content'] = quoteHostMarker(
+          index == original.length - 1 ? content : row['content'],
+        );
+      }
+      if (index == reply?.index) targetRow = row;
+      if (index == previous) previousRow = row;
     }
-    rows.last['content'] = content;
     FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
       final i = reply.index;
@@ -218,7 +253,7 @@ class TurnHistory {
           messageId: 'm$previous',
           cardId: 'ui$block',
         );
-        previousRow['content'] =
+        final projected =
             toolHistoryPrefix(completedToolLabels(a)) +
             figureContext(
               body,
@@ -230,6 +265,9 @@ class TurnHistory {
               vectorLabels: (block, doc, id) =>
                   figures.vectorLabels(scope(block), doc, id),
             );
+        previousRow['content'] = hasWebHistory(a)
+            ? webHistoryText(a, projected)
+            : projected;
         final anchor = anchors.length == 1
             ? anchors.single.followUp(question)
             : null;

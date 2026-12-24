@@ -126,6 +126,12 @@ String normalizeMemoryPath(String? raw, {required MemoryCategory fallback}) {
   return joined.length > 80 ? joined.substring(0, 80) : joined;
 }
 
+typedef MemoryEvidenceKey = ({
+  String sessionId,
+  int timestamp,
+  String? messageId,
+});
+
 class MemoryEvidence {
   const MemoryEvidence({
     this.sessionId,
@@ -315,8 +321,13 @@ class MemoryItem {
           (sessionId != null
               ? MemoryEvidence(sessionId: sessionId, timestamp: ts)
               : null),
-      confidence: (confidence ?? (source == MemorySource.manual || source == MemorySource.explicit ? 1.0 : 0.78))
-          .clamp(0.0, 1.0),
+      confidence:
+          (confidence ??
+                  (source == MemorySource.manual ||
+                          source == MemorySource.explicit
+                      ? 1.0
+                      : 0.78))
+              .clamp(0.0, 1.0),
       created: ts,
       updated: ts,
       expires: effectiveExpires,
@@ -379,11 +390,13 @@ class MemoryItem {
       evidence: evidenceRaw is Map
           ? MemoryEvidence.fromJson(Map<String, dynamic>.from(evidenceRaw))
           : null,
-      confidence: ((data['confidence'] as num?)?.toDouble() ??
-              (source == MemorySource.manual || source == MemorySource.explicit
-                  ? 1.0
-                  : 0.8))
-          .clamp(0.0, 1.0),
+      confidence:
+          ((data['confidence'] as num?)?.toDouble() ??
+                  (source == MemorySource.manual ||
+                          source == MemorySource.explicit
+                      ? 1.0
+                      : 0.8))
+              .clamp(0.0, 1.0),
       created: (data['created'] as num?)?.toInt() ?? 0,
       updated: (data['updated'] as num?)?.toInt() ?? 0,
       lastUsedAt: (data['lastUsedAt'] as num?)?.toInt(),
@@ -425,6 +438,18 @@ class MemoryItem {
   final List<MemoryRevisionEntry> history;
 
   bool get isActive => status == MemoryStatus.active;
+
+  // 只有未经修订的自动记录能由单条发言作证，合并后不能只看最后一次证据。
+  MemoryEvidenceKey? get originalUserEvidence {
+    if (revision != 1 ||
+        history.isNotEmpty ||
+        source != MemorySource.auto && source != MemorySource.periodic) {
+      return null;
+    }
+    final sid = evidence?.sessionId, stamp = evidence?.timestamp;
+    if (sid == null || stamp == null) return null;
+    return (sessionId: sid, timestamp: stamp, messageId: evidence?.messageId);
+  }
 
   bool isExpired([DateTime? now]) {
     if (expires == null) return false;
@@ -580,8 +605,7 @@ class MemoryItem {
     if (locked) 'locked': true,
     'revision': revision,
     if (status != MemoryStatus.active) 'status': status.name,
-    if (history.isNotEmpty)
-      'history': [for (final h in history) h.toJson()],
+    if (history.isNotEmpty) 'history': [for (final h in history) h.toJson()],
   };
 }
 

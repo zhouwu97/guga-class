@@ -351,7 +351,8 @@ const automaticCandidatePrompt =
     '{"memory_candidates":[{"category":"preference","text":"逐字摘录用户本轮或本会话中亲自说过的连续原话","scope":"workspace"}]}。'
     'category 选 profile/preference/routine/goal/topic/project。本人说明且希望今后照顾的长期条件（饮食禁忌、过敏、作息或身体条件对安排的限制）可提议为 profile/preference。'
     '每条事实单独提议，保留适用学科、条件和更正的新旧值，排除转述、事实否定、假设、临时要求、剧情、实时安排及他人信息、证件号、账号密码、精确住址、联系方式等隐私。不确定就省略。'
-    '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。';
+    '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。'
+    '进入工具流程后不要输出记忆 JSON 或自动记忆候选，仅回查历史资料时除外。';
 
 final _explicitRequest = RegExp(
   r'^(?:(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都记住|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)|(?:please\s+)?remember\s+(?:that\s+)?)(?=.+)',
