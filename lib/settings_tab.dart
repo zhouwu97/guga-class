@@ -15,6 +15,7 @@ import 'haptic_curve.dart';
 import 'ios.dart';
 import 'startup_page.dart' show startupFullEdition;
 import 'edition.dart';
+import 'error_log.dart';
 import 'features/school_import/autofill.dart';
 import 'features/school_import/school_login_page.dart';
 import 'updates/adapter_page.dart';
@@ -580,6 +581,25 @@ class SettingsTab extends StatelessWidget {
                       builder: (_) => DeveloperDataPage(store.book.toJson()),
                     ),
                   ),
+                ),
+                ListenableBuilder(
+                  listenable: ErrorLog.instance,
+                  builder: (context, _) {
+                    final n = ErrorLog.instance.entries.length;
+                    return IosRow(
+                      key: const ValueKey('guga-error-log'),
+                      icon: Icons.bug_report_rounded,
+                      tint: const Color(0xFFE5484D),
+                      title: '错误日志',
+                      subtitle: 'AI、程序、手表和更新的失败原因',
+                      value: n == 0 ? '没有' : '$n 条',
+                      chevron: true,
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const ErrorLogPage()),
+                      ),
+                    );
+                  },
                 ),
                 if (Platform.isAndroid)
                   IosRow(

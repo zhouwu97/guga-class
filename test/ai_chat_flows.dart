@@ -1367,8 +1367,16 @@ void _providerContextTests() {
     }
     await flow.start();
     for (var i = 0; i < errors.length; i++) {
+      ErrorLog.instance.clear();
       await flow.send('请扮演同行者。${'旅途' * 650}');
       await flow.flush(8);
+      final logged = ErrorLog.instance.entries.single;
+      expect(logged.kind, ErrorKind.ai);
+      expect(logged.message, contains('上下文'));
+      expect(
+        jsonEncode(logged.toJson()),
+        allOf(isNot(contains('echo_SECRET')), isNot(contains('旅途'))),
+      );
       final message = chat.saved!.messages.last;
       expect(message['failed'], isTrue);
       expect(message['content'], contains('上下文'));

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'edition.dart';
+import 'error_log.dart';
 import 'updates/adapters.dart';
 import 'updates/app_install.dart';
 import 'updates/app_release.dart';
@@ -707,8 +708,14 @@ class _UpdateSheetState extends State<_UpdateSheet> {
       );
     } on UpdateCancelled {
       if (mounted) setState(() => stage = _InstallStage.idle);
-    } catch (e) {
+    } catch (e, stack) {
       cancel = null;
+      ErrorLog.instance.report(
+        ErrorKind.update,
+        e,
+        stack,
+        message: '下载或安装新版本失败',
+      );
       if (!mounted) return;
       setState(() {
         stage = _InstallStage.idle;

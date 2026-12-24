@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
 import '../../ai_endpoint.dart';
+import '../../error_log.dart';
 import 'model_adapter.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
@@ -355,6 +356,20 @@ class AgentRun {
     );
   }
 
+  /// 工具退回时的完整原因。只有改课表和存计划的会进错误日志，
+  /// 其他工具的原文可能带有对话或网页内容，只记归类后的原因。
+  String _rejection = '';
+
+  void _logStep(ProcessStep step, String detail) {
+    // 用户没有同意或自己停下的不是错误。
+    if (const {'未授权', '已取消'}.contains(step.reason)) return;
+    ErrorLog.instance.add(
+      ErrorKind.ai,
+      '${step.verb}：${step.reason}',
+      detail: [step.name, if (step.writes) detail].join('\n').trim(),
+    );
+  }
+
   void toolError(String reason) {
     if (_toolId == null || state.ended) return;
     state._updateTool(
@@ -378,6 +393,10 @@ class AgentRun {
         value: {'toolCallId': _toolId, 'reason': reason},
       ),
     );
+    if (state._toolIndex case final i? when reason != 'cancelled') {
+      _logStep(state._process[i], _rejection);
+    }
+    _rejection = '';
   }
 
   void artifact(String type) {
@@ -508,7 +527,10 @@ class AgentRun {
       if (data is Map && (data.containsKey('error') || data['ok'] == false)) {
         final error = data['error'];
         if (error is! String || step.reason.isNotEmpty) return step;
+        _rejection = error;
         final reason = switch (error) {
+          // 后面几句是写给模型的，用户只看第一句。
+          _ when step.writes => error.split('。').first,
           _ when error.contains('资料不可用') || error.contains('失效') => '资料不可用',
           _ when error.contains('超时') => '网络超时',
           _ when error.contains('来源') => '无可用来源',
@@ -526,9 +548,11 @@ class AgentRun {
     });
   }
 
-  void blockedTool(String name) {
+  void blockedTool(String name, [String error = '']) {
     if (!state.ended) {
-      state._process.add(ProcessStep.blocked(name));
+      final step = ProcessStep.blocked(name);
+      state._process.add(step);
+      _logStep(step, error);
     }
   }
 

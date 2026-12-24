@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../error_log.dart';
 import 'projection.dart' show schedulePlatform;
 import 'watch_link.dart';
 
@@ -21,7 +22,22 @@ const _slot = 'guga.watch';
 /// （WatchGatt.swift），配对、加密和记录由 [WatchSync] 做。两边的方法名、返回和失败码相同。
 Future<T?> watchCall<T>(String method, [String? argument]) async {
   if (defaultTargetPlatform != TargetPlatform.iOS) {
-    return schedulePlatform.invokeMethod<T>(method, argument);
+    final T? value;
+    try {
+      value = await schedulePlatform.invokeMethod<T>(method, argument);
+    } on PlatformException catch (e) {
+      _record(e);
+      rethrow;
+    }
+    // 平时在后台同步，失败只有原生知道，读状态时补记。
+    if (value case {'error': final String error, 'errorAt': final int at}) {
+      ErrorLog.instance.add(
+        ErrorKind.watch,
+        error,
+        at: DateTime.fromMillisecondsSinceEpoch(at),
+      );
+    }
+    return value;
   }
   final sync = WatchSync.instance;
   Object? value;
@@ -46,6 +62,17 @@ Future<T?> watchCall<T>(String method, [String? argument]) async {
   return value as T?;
 }
 
+/// 数字输错了可以接着输，不算出错。
+void _record(PlatformException e, [Object? cause, StackTrace? stack]) {
+  if (e.code == 'watch_code') return;
+  ErrorLog.instance.report(
+    ErrorKind.watch,
+    cause ?? e,
+    stack,
+    message: e.message,
+  );
+}
+
 class _Failure extends PlatformException {
   _Failure(String message, [String code = 'watch'])
     : super(code: code, message: message);
@@ -68,12 +95,17 @@ class WatchSync {
   WatchHello? _last;
 
   Future<T> _run<T>(Future<T> Function() work) {
-    final result = _queue.then((_) => work()).catchError((Object e) {
-      throw switch (e) {
+    final result = _queue.then((_) => work()).catchError((
+      Object e,
+      StackTrace stack,
+    ) {
+      final failure = switch (e) {
         PlatformException() => e,
         WatchLinkException(:final message) => _Failure(message),
         _ => _Failure('和手表的通信出错了'),
       };
+      _record(failure, e, stack);
+      throw failure;
     });
     _queue = result.then((_) {}, onError: (_) {});
     return result;

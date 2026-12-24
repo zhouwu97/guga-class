@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max;
 
+import '../../error_log.dart';
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
@@ -374,6 +375,10 @@ class ChatTurn {
   /// 一旦不再属于当前会话就撤销本轮暂存内容，包括摘要与周期整理游标。
   bool finish({required bool success}) {
     if (_closed) return false;
+    // 只有超时才带原因，用户自己停下的没有。切到后台的对话也从这里收尾。
+    if (run.budget.stopReason case final reason?) {
+      ErrorLog.instance.add(ErrorKind.ai, reason);
+    }
     final accepted = active();
     if (accepted) _recordModel?.call(success);
     if (!accepted) _before.rollback();

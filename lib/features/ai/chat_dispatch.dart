@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
+import '../../error_log.dart';
 import '../workspaces/workspace.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
@@ -326,7 +327,7 @@ class ChatDispatch {
   }
 
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
-  void fail(Object error, void Function(String) notice) {
+  void fail(Object error, void Function(String) notice, [StackTrace? stack]) {
     if (!turn.active()) return;
     final partial = turn.reply.visible;
     final reason = switch (error) {
@@ -340,6 +341,16 @@ class ChatDispatch {
       FormatException() => '接口返回的内容无法解析，请检查是否兼容聊天接口',
       _ => '未能完成回复，请稍后重试',
     };
+    if (error is AiEndpointException) {
+      final code = error.statusCode;
+      ErrorLog.instance.add(
+        ErrorKind.ai,
+        reason,
+        detail: code == null ? '' : '接口返回 $code',
+      );
+    } else {
+      ErrorLog.instance.report(ErrorKind.ai, error, stack, message: reason);
+    }
     if (!sent || session.messages.lastOrNull?['role'] != 'user') {
       notice(reason);
       return;

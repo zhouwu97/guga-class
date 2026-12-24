@@ -14,6 +14,7 @@ import 'schedule_page.dart';
 import 'startup_page.dart';
 import 'theme_reveal.dart';
 import 'edition.dart';
+import 'error_log.dart';
 import 'features/ai/files/image_import.dart';
 import 'features/ai/session.dart' show ChatStorage;
 import 'updates/app_install.dart' show clearDownloadedUpdates;
@@ -22,6 +23,8 @@ import 'about_page.dart' show showAnnouncement, showAppUpdateSheet;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorLog.instance.capture();
+  unawaited(ErrorLog.instance.open());
   runApp(const GugaApp());
 }
 
@@ -119,7 +122,23 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
     }
   }
 
-  late Future<WorkspaceStore> load = open();
+  late Future<WorkspaceStore> load = opened();
+
+  /// 读取失败时界面只给出提示，原因记进日志。
+  Future<WorkspaceStore> opened() async {
+    try {
+      return await open();
+    } catch (error, stack) {
+      ErrorLog.instance.report(
+        ErrorKind.app,
+        error,
+        stack,
+        message: '本机课表读取失败',
+      );
+      rethrow;
+    }
+  }
+
   WorkspaceStore? store;
 
   Future<WorkspaceStore> open() async {

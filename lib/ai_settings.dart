@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ai_endpoint.dart';
+import 'error_log.dart';
 import 'features/ai/completion.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_picker.dart';
@@ -54,6 +55,12 @@ class AiProfiles {
   final List<Map<String, dynamic>> items;
   AiProfiles(this.items);
   static Future<AiProfiles> load() async {
+    final profiles = await _read();
+    ErrorLog.instance.hide(profiles.reservedTokens);
+    return profiles;
+  }
+
+  static Future<AiProfiles> _read() async {
     final values = await _vault.readAll();
     if (values['ai.profiles'] case final raw?) {
       return AiProfiles(List<Map<String, dynamic>>.from(jsonDecode(raw)));

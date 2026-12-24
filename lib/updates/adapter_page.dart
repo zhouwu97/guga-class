@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../error_log.dart';
 import '../ios.dart';
 import 'adapters.dart';
 import 'checker.dart';
@@ -248,7 +249,22 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                           enabled: !busy,
                           onTap: () => run(() async {
                             cancel = DownloadCancel();
-                            await repository.install(candidate, cancel: cancel);
+                            try {
+                              await repository.install(
+                                candidate,
+                                cancel: cancel,
+                              );
+                            } on UpdateCancelled {
+                              rethrow;
+                            } catch (error, stack) {
+                              ErrorLog.instance.report(
+                                ErrorKind.update,
+                                error,
+                                stack,
+                                message: '更新学校适配失败',
+                              );
+                              rethrow;
+                            }
                             await checker.markAdapterSeen();
                             message = '学校适配已更新';
                           }),

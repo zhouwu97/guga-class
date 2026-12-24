@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show OverflowBoxFit, RenderAbstractViewport, ScrollDirection;
 
+import '../../error_log.dart';
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
 import '../../ai_settings.dart';
@@ -1543,7 +1544,13 @@ class _AssistantState extends State<AssistantPage>
                 '${tag ?? '新增'} · $title  $detail',
             ]);
           return (reply: ActionReply.applied, applied: applied, term: read());
-        } catch (_) {
+        } catch (error, stack) {
+          ErrorLog.instance.report(
+            ErrorKind.ai,
+            error,
+            stack,
+            message: '确认后没能写入课表',
+          );
           return none(ActionReply.failed);
         }
       },
@@ -1586,7 +1593,13 @@ class _AssistantState extends State<AssistantPage>
                   reply: ActionReply.applied,
                   plan: studyPlans!.byId(plan.id) ?? answer,
                 );
-              } catch (_) {
+              } catch (error, stack) {
+                ErrorLog.instance.report(
+                  ErrorKind.ai,
+                  error,
+                  stack,
+                  message: '确认后没能保存复习计划',
+                );
                 return (reply: ActionReply.failed, plan: null);
               }
             },
@@ -2927,8 +2940,8 @@ class _AssistantState extends State<AssistantPage>
       _recordWrites(owner, message);
       ok = true;
       onSuccess();
-    } catch (error) {
-      dispatch.fail(error, inform);
+    } catch (error, stack) {
+      dispatch.fail(error, inform, stack);
       final last = target.messages.lastOrNull;
       if (last?['role'] == 'assistant' && last?['failed'] == true) {
         if (owner.saved.isNotEmpty) {

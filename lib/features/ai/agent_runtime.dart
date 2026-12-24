@@ -607,7 +607,7 @@ class AgentRuntime {
             func: (args) {
               if (refusedNames.isEmpty) return jsonEncode(args);
               if (refusedNames.removeAt(0) case final name?) {
-                run?.blockedTool(name);
+                run?.blockedTool(name, '${args['error'] ?? ''}');
               }
               return jsonEncode(args);
             },

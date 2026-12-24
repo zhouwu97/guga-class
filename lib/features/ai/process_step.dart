@@ -47,6 +47,9 @@ class ProcessStep {
   final List<int> refs;
   final int? start, end;
   bool get thought => start != null;
+
+  /// 改动用户数据的步骤。没做成时直接写出本机给的原因。
+  bool get writes => name == 'change_schedule' || name == 'save_study_plan';
   bool get waitingMemory =>
       status == StepStatus.waiting &&
       (name == 'update_memory' || name == 'forget_memory');
@@ -302,7 +305,7 @@ class ProcessStep {
 
   ProcessStep completed(Object? value, {String? label}) {
     final data = value is Map ? value : const {};
-    if (name == 'change_schedule' || name == 'save_study_plan') {
+    if (writes) {
       final applied = data['applied'], tasks = data['tasks'];
       return switch (data['status']) {
         'applied' => withResult(

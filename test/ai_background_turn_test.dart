@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/error_log.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
@@ -929,11 +930,13 @@ void main() {
     expect(saved.messages.last['content'], contains('已接收的星光'));
     await f.select('谈谈星空');
     expect(find.textContaining('已接收的星光'), findsWidgets);
+    ErrorLog.instance.clear();
     await f.tap(find.byTooltip('停止'));
     expect(f.http.clients.single.closed, isTrue);
     expect(find.text('已停止'), findsOneWidget);
     expect(find.text('谈谈星空'), findsOneWidget);
     await f.finish(0, '忽略迟到回答');
+    expect(ErrorLog.instance.entries, isEmpty, reason: '自己停的不是错误');
     expect(find.textContaining('忽略迟到回答'), findsNothing);
   });
 
@@ -942,8 +945,10 @@ void main() {
     await f.start();
     await f.stream('收到的正文');
     await f.fresh();
+    ErrorLog.instance.clear();
     await t.pump(const Duration(seconds: 181));
     await f.flush();
+    expect(ErrorLog.instance.entries.single.message, contains('超时'));
     expect(f.http.clients.single.closed, isTrue);
     final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
     expect(row.messages.first['content'], '谈谈星空');

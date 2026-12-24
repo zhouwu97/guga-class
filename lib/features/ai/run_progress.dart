@@ -355,6 +355,8 @@ class _StepRow extends StatelessWidget {
         const {StepStatus.failed, StepStatus.skipped}.contains(step.status)
         ? step.reason
         : step.count;
+    // 改课表没改成的原因是一整句，放不进行尾，另起一行。
+    final note = step.writes && step.status == StepStatus.failed ? count : '';
     final label = [
       verb,
       if (summary.isNotEmpty) summary,
@@ -407,7 +409,7 @@ class _StepRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (count.isNotEmpty) ...[
+              if (count.isNotEmpty && note.isEmpty) ...[
                 ConstrainedBox(
                   constraints: BoxConstraints(
                     maxWidth:
@@ -475,6 +477,16 @@ class _StepRow extends StatelessWidget {
             ],
           ),
         ),
+        if (note.isNotEmpty && !show)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(30, 0, 0, 6),
+            child: ExcludeSemantics(
+              child: Text(
+                note,
+                style: TextStyle(fontSize: 13, height: 1.45, color: p.sub),
+              ),
+            ),
+          ),
         if (show)
           if (liveThought)
             _ThoughtWindow(thought)

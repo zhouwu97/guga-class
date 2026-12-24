@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../edition.dart';
 import '../app_info.dart';
+import '../error_log.dart';
 import 'adapters.dart';
 import 'app_release.dart';
 import 'transport.dart';
@@ -244,6 +245,16 @@ class UpdateChecker extends ChangeNotifier {
       await _save();
       _publish();
       return notice;
+    } catch (error, stack) {
+      if (!token.cancelled) {
+        ErrorLog.instance.report(
+          ErrorKind.update,
+          error,
+          stack,
+          message: '检查公告失败',
+        );
+      }
+      rethrow;
     } finally {
       _tokens.remove(token);
       _automaticTokens.remove(token);
@@ -350,6 +361,16 @@ class UpdateChecker extends ChangeNotifier {
       await _save();
       _publish();
       return release;
+    } catch (error, stack) {
+      if (!token.cancelled) {
+        ErrorLog.instance.report(
+          ErrorKind.update,
+          error,
+          stack,
+          message: '检查新版本失败',
+        );
+      }
+      rethrow;
     } finally {
       _tokens.remove(token);
       _automaticTokens.remove(token);
@@ -386,6 +407,16 @@ class UpdateChecker extends ChangeNotifier {
       await _save();
       _publish();
       return candidate;
+    } catch (error, stack) {
+      if (!token.cancelled) {
+        ErrorLog.instance.report(
+          ErrorKind.update,
+          error,
+          stack,
+          message: '检查学校适配失败',
+        );
+      }
+      rethrow;
     } finally {
       _tokens.remove(token);
       _automaticTokens.remove(token);
