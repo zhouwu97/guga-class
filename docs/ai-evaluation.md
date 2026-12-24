@@ -20,6 +20,14 @@ flutter test --no-pub --reporter expanded tool/eval_smoke_test.dart
 - `GUGA_EVAL_SKILLS` 取 `A`（默认，完整手册）或 `B`（精简手册及可选参考）。工作进程据此编译 `GUGA_HYBRID_SKILLS`。同题对跑时固定输入、接口、模型、推理档位和并发数，分开输出。启动和续跑都校验目录档位，旧版记录按 A 处理。
 - `--resume` 跳过已完成题，未完成题从首轮空库重跑。保留汇总中的旧尝试。旧版只有题级数据时不补造逐轮指标。记录已有档位时拒绝混档续跑。题号、输入文件、模型和接口一致性仍需操作者核对。致命接口错误会停止调度，普通请求失败会记录后继续，应核对失败行和未完成题，不能只看进程退出码。
 
+### 接口探测
+
+有待评题目的在线批次在开始和结束时各探测一次。并发时整批只做一组。首尾探测的输入仅含用户消息 `1`。探测和下述自检均沿用评测的接口和推理档位，首次请求的输出上限为 512 Token。收到非 200 状态码时，保留相同消息，去掉输出上限和全部思考参数重试一次。收到 200 但输入量为零或缺失时记为未知，不再重试。探测和重试可能计费，独立于题目的预算、用量和用时。离线重放、冒烟测试和没有待评题目的续跑均不发探测请求。
+
+`metrics.md` 头部的额外输入为接口实报输入减去正文基准 1 Token。实报输入为 1 时，额外输入为 0，读数有效。差值含协议封装等可能开销，不能据此推断附加内容或计费规则。报告标记「不可比」时会注明「没有取得读数」「前后读数不一致」或「与对照读数不一致」。跨目录对照时将 `GUGA_EVAL_BASELINE_EXTRA` 设为对照批次前后一致的额外输入数（非负整数）。同目录续跑自动参考上次开始值。`cache-probe.json` 仅保存数值、缺失标记和比较状态，不保存响应、接口地址和密钥。
+
+可选自检默认关闭。设置 `GUGA_EVAL_CACHE_CHECK=1` 后，在开始探测后连续发四次长前缀请求。每次运行都在前缀开头加入新的随机标识，四次请求共用同一前缀，每次只在末尾追加一对合成消息。报告和续跑状态不保存该标识。头部列出各次读取量。首轮用于预热，后三次出现零命中、缺报、异常或读取量回落均标记「本接口的缓存数据不可用于对比」。自检只说明这组请求的表现。
+
 ```powershell
 $env:GUGA_EVAL_SKILLS = 'A'
 dart tool/eval_run.dart --effort low build/public.csv v2 build/skills-A
@@ -57,9 +65,11 @@ three,接着解释,介绍矩阵|换个例子|介绍函数|继续,maybe,3|5,no
 - `inputTokens` 保留原预算账本口径，已结算的请求用拆分输入，其余沿用本机预留。`modelRequests` 是预算计数，含兼容重试和修订。`firstTextMs` 是首次可见正文，`elapsedMs` 含模型调用、交付检查与记忆提交，不含导出文件、截图和副本撤销检查。`parameters` 记录实际档位、思考字段和降级次数。
 - `firstDispatchMs`、`firstContentMs`、`finalizeStartMs` 从本轮预算启动起算，分别记录首次写出主请求、首次收到非空正文、开始最终交付的时刻。首包前包含输入准备和建连。`historyUs` 单独计量 `TurnHistory.prepare`。首包到首段正文的间隔可能包括工具或重试。`firstTextMs` 和 `elapsedMs` 沿用输入准备之后的 `AgentRun.start` 起点，不能与上述三个时刻直接相减。
 - `finalizeUs` 记录最终交付耗时，其中 `repairUs` 包括修复回调内的发送检查和等待，`repairRequests` 记录实际修复请求数。`inspectionUs` 记录已完成的本地检查，包含 `layoutFrames` 帧的 `layoutUs`。这些耗时以微秒计，重叠部分不能累加。`firstFailureStage` 只记录首稿首个失败阶段。
-- `requestUsage` 按发出顺序记录本轮各请求的数值。逐轮表按列累加 `estimatedInputTokens`（发送时的本机输入估算）、`reportedInputTokens`（实报总输入）、`reportedOutputTokens`、`cacheReadTokens`、`cacheWriteTokens`。每列只累加有效上报，全部缺失留空，显式零保留。OpenAI 的缓存读已含在输入内。Anthropic 的总输入加上单列的缓存读写。旧汇总缺失项不回填。
+- `requestUsage` 按发出顺序记录本轮各请求的数值。逐轮表按列累加 `estimatedInputTokens`（发送时的本机输入估算）、`reportedInputTokens`（实报总输入）、`reportedOutputTokens`、`cacheReadTokens`、`cacheWriteTokens`。全部缺失留空，显式零保留。读取优先用 `cached_tokens`，仅该字段不存在时用 `prompt_cache_hit_tokens`。写入支持顶层和 `prompt_tokens_details` 内的 `cache_write_tokens`。同一数值不重复相加。分列上报普通输入、缓存读取和创建时，三者相加得到总输入。
 - `reportedRequests / usageRequests` 表示本次观测中至少有一项有效用量（含只报总量）的请求数与发出数。预留后被授权拦下的请求不计入发出数。恢复点中的旧请求不补造观测。开关为 `GUGA_OBSERVE_USAGE`，默认开启，关闭时保留旧表的预算和拆分输入读数。
-- `cacheComparableRequests` 是同时具有读取量和同口径输入的请求数。按同一次尝试的所有轮次分别累加 `cacheComparableReadTokens` 和 `cacheComparableInputTokens` 再相除。逐轮比值 `cacheHitRate` 以 1 表示 100%，分母无效留空。`cacheAnomalies` 统计读取超过输入或口径混杂的请求，前者保留原值，后者不纳入比值。发现异常需回看请求明细。
+- 缓存按请求分为读取大于零（`cacheHitRequests`）、显式零（`cacheZeroRequests`）、缺少有效读取量（`cacheUnknownRequests`）和异常（`cacheAnomalies`）。读取超过输入、输入口径混杂均为异常，保留原值，不进入任何命中率的分子或分母。续跑时从旧请求明细重算导出表和报告，保留原始汇总；没有明细的旧题不补造请求。
+- `metrics.md` 汇总所有尝试，包括失败请求和重试，先加总再相除。有效上报覆盖率 `cacheCoverage` 为命中与零命中之和除以发出数。请求命中率 `cacheRequestHitRate` 为命中数除以有效上报数。未知请求占比 `cacheUnknownRate` 为未知数除以发出数。
+- 实测 Token 命中率 `cacheHitRate` 仅使用同时具备有效读取量和同口径输入的请求（`cacheComparableRequests`），用 `cacheComparableReadTokens` 除以 `cacheComparableInputTokens`。推算值 `cacheHitRateUnknownZero` 在分母中再加入未知请求输入 `cacheUnknownInputTokens`，其读取按零计算。未知请求没有实报输入时使用本机估算，这部分单列在 `cacheEstimatedUnknownInputTokens`。逐轮比值以 1 表示 100%，分母为零时留空。
 - `memoryCount` 取自正式回答的记忆引用条数，表示送入上下文的条目，是否正确使用需核对回答。`remembered` 只列成功保存的变更原文。`undoAvailable` 表示有变更且能在该轮的密文副本上依次执行版本化撤销，原库留给下一轮。
 - `answer` 是交付正文。初稿有差异时 `original` 保留模型原文。`answerFile` 指向本次导出的正文文件。末轮原文以 `id.md` 命名，前置轮为 `id.md.prior-N.md`，交付有变化时追加 `.final.md`。重试可覆盖同名文件，用逐轮表区分各次尝试。末轮图解保留原来的 PNG 编号和修订前后截图。
 - [公开验收规范](ai-acceptance.md)还要求记录实际响应型号、构建、独立请求、人工介入和评判依据。工具内的活动统计不能替代接收方的外部记录。

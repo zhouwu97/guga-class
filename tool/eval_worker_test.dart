@@ -16,9 +16,11 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/token_usage.dart';
 
 import 'lang_capture.dart';
 import 'eval_csv.dart';
+import 'eval_probe.dart';
 import 'eval_run.dart' show evalMcpPadKB;
 import 'eval_session.dart';
 
@@ -63,7 +65,9 @@ Future<String> _measure(
   Directory out,
   Stopwatch stopwatch,
   List<Data> turns,
+  AiEndpoint? endpoint,
 ) async {
+  String safe(String s) => endpoint == null ? s : evalSafeText(s, endpoint);
   final audit = answer.audit;
   final blocks = replyBlocks(answer.body)
       .where(
@@ -230,7 +234,7 @@ Future<String> _measure(
     blocks.where((b) => !b.raw).length,
     controls.length,
     jsonEncode(controls),
-    errors.join('\n'),
+    safe(errors.join('\n')),
     beforeParsed,
     count == 0 ? '' : parsed,
     tried,
@@ -238,7 +242,7 @@ Future<String> _measure(
     raw,
     reports.fold<int>(0, (n, r) => n + r.staticStates.length),
     reports.fold<int>(0, (n, r) => n + r.samples),
-    reports.expand((r) => r.warnings).join('\n'),
+    safe(reports.expand((r) => r.warnings).join('\n')),
     'completed',
     before.fold<int>(0, (n, b) => n + b.roots),
     beforeSuccess,
@@ -436,10 +440,11 @@ const _turnKeys = [
   'acts',
   'tasks',
   'steps',
+  ...evalCacheFields,
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
-String _writeTurns(File file, Directory out) {
+String _writeTurns(File file, Directory out, Map<String, int> totals) {
   final table = StringBuffer()
     ..writeln('## 逐轮明细')
     ..writeln()
@@ -454,6 +459,22 @@ String _writeTurns(File file, Directory out) {
     final value = row.elementAtOrNull(column);
     if (value == null || value.isEmpty) continue;
     for (final turn in jsonDecode(value) as List) {
+      restoreEvalCache(turn);
+      for (final key in [
+        'usageRequests',
+        'cacheHitRequests',
+        'cacheZeroRequests',
+        'cacheUnknownRequests',
+        'cacheAnomalies',
+        'cacheComparableReadTokens',
+        'cacheComparableInputTokens',
+        'cacheUnknownInputTokens',
+        'cacheEstimatedUnknownInputTokens',
+      ]) {
+        if (turn[key] case final int value) {
+          totals[key] = (totals[key] ?? 0) + value;
+        }
+      }
       final fields = [
         row.first,
         n,
@@ -482,9 +503,11 @@ void _metrics(
   Directory out,
   Map<String, String> expected,
   Iterable<String> ids,
+  EvalProbe? probe,
 ) {
   final replay = Platform.environment['GUGA_EVAL_REPLAY'] == 'true';
-  final turns = replay ? '' : _writeTurns(file, out);
+  final totals = <String, int>{};
+  final turns = replay ? '' : _writeTurns(file, out, totals);
   final records = _records(file);
   final rows = <Map<String, String>>[];
   var recovered = 0;
@@ -539,6 +562,28 @@ void _metrics(
     }
   }
   final label = expected.isEmpty ? '未提供 expect_visual' : null;
+  int n(String key) => totals[key] ?? 0;
+  final requests = n('usageRequests');
+  final hits = n('cacheHitRequests');
+  final zeros = n('cacheZeroRequests');
+  final valid = hits + zeros;
+  final unknown = n('cacheUnknownRequests');
+  final input = n('cacheComparableInputTokens');
+  final read = n('cacheComparableReadTokens');
+  final cache = replay
+      ? ''
+      : '''
+## 缓存统计（所有尝试）
+
+实测共 $requests 次请求，命中 $hits，零命中 $zeros，未知 $unknown，异常 ${n('cacheAnomalies')}。
+
+- 有效上报覆盖率 ${rate(valid, requests)}
+- 请求命中率 ${rate(hits, valid)}
+- Token 命中率（仅有效上报） ${rate(read, input)}
+- 未知请求占比 ${rate(unknown, requests)}
+
+推算的 Token 命中率（未知按零） ${rate(read, input + n('cacheUnknownInputTokens'))}，其中本机估算输入 ${n('cacheEstimatedUnknownInputTokens')} Token。
+''';
   final unknownTargets = rows
       .where(
         (r) =>
@@ -550,7 +595,10 @@ void _metrics(
 
 ${replay ? '离线回放' : 'effort=${Platform.environment["GUGA_EVAL_EFFORT"] ?? "low"}\nskillsVariant=$evalSkillsVariant\n\n[逐轮记录](turns.csv) 含输入 Token、首字与整轮毫秒数、模型请求数、引用和保存的记忆、撤销检查及回答。'}
 
-已完成 ${rows.length}/${ids.length} 题，失败和未完成题不计入分母。
+${probe?.report ?? ''}
+
+$cache
+已完成 ${rows.length}/${ids.length} 题，以下统计不计失败和未完成题。
 
 出图率按题、渲染成功率按图、可见输出按控件计算。每题只统计最后一轮回答的修复情况。
 
@@ -620,8 +668,6 @@ void main() {
     var done = questions.keys
         .where((id) => previous.containsKey(id) && _completed(previous[id]!))
         .length;
-    _metrics(file, out, expectations, questions.keys);
-    if (env['GUGA_EVAL_METRICS_ONLY'] == 'true') return;
     final modelSeconds = int.tryParse(env['GUGA_EVAL_MODEL_TIMEOUT'] ?? '');
     final modelTimeout = modelSeconds == null
         ? null
@@ -639,6 +685,54 @@ void main() {
             mcpMode: env['GUGA_EVAL_MCP'],
             mcpPadKB: evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']),
           );
+    EvalProbe? probe;
+    void metrics() => _metrics(file, out, expectations, questions.keys, probe);
+    final stage = env['GUGA_EVAL_PROBE_STAGE'] ?? 'both';
+    final enabled =
+        !replay &&
+        env['GUGA_EVAL_SHARD'] != 'true' &&
+        env['GUGA_EVAL_SMOKE'] != '1' &&
+        stage != 'skip';
+    final probeDir = stage == 'start' ? env['GUGA_EVAL_PROBE_OUT']! : out.path;
+    final state = File('$probeDir/cache-probe.json');
+    final reuse =
+        stage == 'reuse' || stage == 'both' && done == questions.length;
+    Future<void> measureProbe({required bool start}) async {
+      if (!enabled || reuse) return;
+      await t.runAsync(() async {
+        final current = probe!;
+        Future<TokenUsage?> send(List<Map<String, String>> messages) =>
+            sendEvalProbe(profiles!.endpoint, messages);
+        if (start) {
+          await current.start(send, check: env['GUGA_EVAL_CACHE_CHECK'] == '1');
+        } else {
+          await current.finish(send);
+        }
+        state.writeAsStringSync(jsonEncode(current.toJson()), flush: true);
+      });
+    }
+
+    if (enabled) {
+      final continuing = stage == 'start'
+          ? env['GUGA_EVAL_PROBE_RESUME'] == 'true'
+          : resume;
+      if (continuing && state.existsSync()) {
+        probe = EvalProbe.fromJson(jsonDecode(state.readAsStringSync()));
+      }
+      if (!reuse && stage != 'finish') {
+        probe = EvalProbe(
+          baseline:
+              int.tryParse(env['GUGA_EVAL_BASELINE_EXTRA'] ?? '') ??
+              probe?.before,
+          previousWarning: probe?.incomparable == true,
+          previousUnstable: probe?.unstable == true,
+        );
+        await measureProbe(start: true);
+      }
+      if (stage == 'finish') await measureProbe(start: false);
+    }
+    metrics();
+    if (env['GUGA_EVAL_METRICS_ONLY'] == 'true') return;
     for (final entry in questions.entries) {
       final id = entry.key;
       if (resume && previous.containsKey(id) && _completed(previous[id]!)) {
@@ -667,11 +761,21 @@ void main() {
         if (outcome?.error case final error?) throw error;
         final answer = outcome?.answer;
         if (answer == null) throw StateError('处理失败 $id');
-        final row = await _measure(t, id, answer, out, stopwatch, turns);
+        final row = await _measure(
+          t,
+          id,
+          answer,
+          out,
+          stopwatch,
+          turns,
+          profiles?.endpoint,
+        );
         file.writeAsStringSync('$row\r\n', mode: FileMode.append, flush: true);
         done++;
       } on Object catch (error) {
-        final message = evalFailureMessage(error);
+        final message = profiles == null
+            ? evalFailureMessage(error)
+            : evalSafeText(evalFailureMessage(error), profiles.endpoint);
         final fields = List<Object>.filled(_columns.length, '');
         fields[0] = id;
         fields[7] = message;
@@ -683,7 +787,7 @@ void main() {
           mode: FileMode.append,
           flush: true,
         );
-        _metrics(file, out, expectations, questions.keys);
+        metrics();
         final fatal = _fatal(error);
         if (fatal != null) {
           final hint = error is AiEndpointException && error.statusCode == 402
@@ -696,11 +800,15 @@ void main() {
               '$fatal，已完成 $done/${questions.length}，$hint 用 --resume 继续',
             );
           }
+          await measureProbe(start: false);
+          metrics();
           fail('$fatal，已停止评测');
         }
         stderr.writeln('题目 $id 请求失败：$message，继续下一题');
       }
-      _metrics(file, out, expectations, questions.keys);
+      metrics();
     }
+    await measureProbe(start: false);
+    metrics();
   }, timeout: Timeout.none);
 }
