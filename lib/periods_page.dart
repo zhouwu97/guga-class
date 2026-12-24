@@ -408,10 +408,8 @@ class _PeriodsPageState extends State<PeriodsPage> {
       },
       child: Scaffold(
         backgroundColor: ios.page,
-        appBar: AppBar(
-          title: const Text('教学周与作息'),
-          backgroundColor: ios.page,
-          scrolledUnderElevation: 0,
+        appBar: IosSettingsBar(
+          '教学周与作息',
           actions: [
             IosTextButton(
               '保存',

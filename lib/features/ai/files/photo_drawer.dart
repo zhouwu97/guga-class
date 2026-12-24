@@ -9,7 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../ai_theme.dart';
-import '../../../ios.dart';
+import '../../../ui.dart';
 import '../glass.dart';
 import 'photo_library.dart';
 
@@ -281,7 +281,7 @@ class PhotoDrawerState extends State<PhotoDrawer> {
       if (!sweep || _sweep?.warned != true) {
         HapticFeedback.heavyImpact();
         _sweep?.warned = true;
-        _toast('最多添加 10 个附件，请先移除一个');
+        showDockToast(context, '最多添加 10 个附件，请先移除一个');
       }
       return false;
     }
@@ -300,19 +300,6 @@ class PhotoDrawerState extends State<PhotoDrawer> {
       });
     }
     return true;
-  }
-
-  void _toast(String text) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(text),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(milliseconds: 1600),
-        ),
-      );
   }
 
   int? _indexAt(Offset global) {

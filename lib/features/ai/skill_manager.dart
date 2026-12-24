@@ -136,31 +136,9 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-        centerTitle: true,
-        title: Text(
-          '技能',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurface,
-          ),
-        ),
-        leading: IconButton(
-          tooltip: '返回',
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 19,
-            color: scheme.onSurface,
-          ),
-        ),
-      ),
+      appBar: const IosSettingsBar('技能', actions: []),
       body: ListenableBuilder(
         listenable: Listenable.merge([_disabled, _users]),
         builder: (context, _) => _list(context, ios),

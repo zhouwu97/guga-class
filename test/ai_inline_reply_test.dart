@@ -4,6 +4,7 @@ import 'package:guga_schedule/features/ai/reply_intent.dart';
 import 'dart:math';
 import 'package:guga_schedule/features/ai/generative_ui/tree_layout.dart';
 
+import 'package:flutter/cupertino.dart' show CupertinoTextField;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
@@ -648,7 +649,7 @@ void main() {
     expect(reg.currentNumbers('case')['step'], 2);
     await tester.tap(find.byKey(const ValueKey('lookup-target-target')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), '13');
+    await tester.enterText(find.byType(CupertinoTextField), '13');
     await tester.pump();
     await tester.tap(find.text('重新查找'));
     await tester.pumpAndSettle();

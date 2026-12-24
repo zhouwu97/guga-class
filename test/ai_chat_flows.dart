@@ -770,7 +770,7 @@ $ending''');
     await tester.ensureVisible(target);
     await tester.tap(target);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), '12');
+    await tester.enterText(find.byType(CupertinoTextField), '12');
     await tester.pump();
     await tester.tap(find.text('重新查找'));
     await tester.pumpAndSettle();

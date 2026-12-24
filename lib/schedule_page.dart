@@ -714,11 +714,7 @@ class _SchedulePageState extends State<SchedulePage>
           final ios = IosColors.of(context);
           return Scaffold(
             backgroundColor: ios.page,
-            appBar: AppBar(
-              title: const Text('第三方许可'),
-              backgroundColor: ios.page,
-              scrolledUnderElevation: 0,
-            ),
+            appBar: const IosSettingsBar('第三方许可', actions: []),
             body: ListView(
               padding: EdgeInsets.fromLTRB(
                 16,

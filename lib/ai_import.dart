@@ -767,11 +767,7 @@ class _AiImportState extends State<AiImportPage> {
       canPop: !saving,
       child: Scaffold(
         backgroundColor: ios.page,
-        appBar: AppBar(
-          title: const Text('AI 识别课程与考试'),
-          backgroundColor: ios.page,
-          scrolledUnderElevation: 0,
-        ),
+        appBar: IosSettingsBar('AI 识别课程与考试', actions: const [], busy: saving),
         body: ListView(
           controller: scroll,
           padding: const EdgeInsets.only(bottom: 16),

@@ -1121,7 +1121,7 @@ void main() {
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
     expect(find.textContaining('流式'), findsNothing);
     next.chunk('{"choices":[{"message":{"content":"收到"}}]}');
     unawaited(next.events.close());
@@ -1304,7 +1304,7 @@ void main() {
     await tester.ensureVisible(target);
     await tester.tap(target);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField), '31');
+    await tester.enterText(find.byType(CupertinoTextField), '31');
     await tester.pump();
     await tester.tap(find.text('重新查找'));
     await tester.pumpAndSettle();

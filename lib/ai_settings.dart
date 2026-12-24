@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -332,35 +333,28 @@ class _ModelSheetState extends State<_ModelSheet> {
                       itemBuilder: (_, i) {
                         final m = shown[i];
                         final on = m == widget.selected;
-                        return Material(
-                          color: ios.cell,
+                        return ClipRRect(
                           borderRadius: BorderRadius.vertical(
-                            top: Radius.circular(i == 0 ? 14 : 0),
+                            top: Radius.circular(i == 0 ? iosCellRadius : 0),
                             bottom: Radius.circular(
-                              i == shown.length - 1 ? 14 : 0,
+                              i == shown.length - 1 ? iosCellRadius : 0,
                             ),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: ListTile(
-                            dense: true,
-                            title: Text(
-                              m,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: on
-                                    ? FontWeight.w700
-                                    : FontWeight.w400,
-                              ),
+                          child: ColoredBox(
+                            color: ios.cell,
+                            child: IosRow(
+                              title: m,
+                              chevron: false,
+                              trailing: on
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    )
+                                  : null,
+                              onTap: () => Navigator.pop(context, m),
                             ),
-                            trailing: on
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  )
-                                : null,
-                            onTap: () => Navigator.pop(context, m),
                           ),
                         );
                       },
@@ -679,6 +673,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
+        sheetAnimationStyle: iosSheetAnimation,
+        backgroundColor: IosColors.of(context).page,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
         builder: (_) => _ModelSheet(
           models: models.where(isChatModel).toList(),
           selected: model.text.trim(),
@@ -862,25 +861,24 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final colors = Theme.of(context).colorScheme;
     final accent = colors.primary;
     final all = profiles?.items ?? const [];
-    const spinner = SizedBox.square(
-      dimension: 17,
-      child: CircularProgressIndicator(strokeWidth: 2),
-    );
+    const spinner = CupertinoActivityIndicator();
     return Scaffold(
       backgroundColor: ios.page,
       appBar: IosSettingsBar(
         'AI 接口',
         busy: saving,
         actions: [
-          TextButton(
-            onPressed: working || profiles == null ? null : save,
-            child: saving
-                ? spinner
-                : const Text(
-                    '保存',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-          ),
+          if (saving)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 22),
+              child: spinner,
+            )
+          else
+            IosTextButton(
+              '保存',
+              bold: true,
+              onPressed: working || profiles == null ? null : save,
+            ),
         ],
       ),
       body: SafeArea(
@@ -892,7 +890,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         onPressed: load,
                         child: const Text('无法读取系统钥匙串，点此重试'),
                       )
-                    : const CircularProgressIndicator(),
+                    : const CupertinoActivityIndicator(),
               )
             : ListView(
                 keyboardDismissBehavior:

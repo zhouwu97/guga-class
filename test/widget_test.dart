@@ -1290,7 +1290,7 @@ void main() {
       store.book.customSchools.single['captureOrigins'],
       first['captureOrigins'],
     );
-    await tester.pageBack();
+    await tester.tap(find.byTooltip('返回').last);
     await tester.pumpAndSettle();
     query.text = '合成学校';
     await tester.pumpAndSettle();
@@ -2635,7 +2635,7 @@ void main() {
     await animate();
     expect(fileRow, findsNothing);
     expect(files, hasLength(1));
-    await tester.tap(find.byKey(const ValueKey('guga-undo')));
+    await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(fileRow, findsOneWidget);
     await tester.drag(fileRow, const Offset(-700, 0));

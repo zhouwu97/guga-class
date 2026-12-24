@@ -902,11 +902,7 @@ class _AppearancePageState extends State<AppearancePage> {
         final width = size.width - 32;
         return Scaffold(
           backgroundColor: ios.page,
-          appBar: AppBar(
-            title: const Text('课表外观'),
-            backgroundColor: ios.page,
-            scrolledUnderElevation: 0,
-          ),
+          appBar: const IosSettingsBar('课表外观', actions: []),
           body: ListView(
             padding: EdgeInsets.only(
               bottom: MediaQuery.paddingOf(context).bottom + 24,

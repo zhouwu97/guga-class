@@ -343,11 +343,7 @@ class IosSubpage extends StatelessWidget {
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: Text(title),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: IosSettingsBar(title, actions: const []),
       body: center != null
           ? Center(child: center)
           : ListView(

@@ -92,11 +92,7 @@ class _PreviewState extends State<ImportPreview> {
       canPop: !busy,
       child: Scaffold(
         backgroundColor: ios.page,
-        appBar: AppBar(
-          title: const Text('导入预览'),
-          backgroundColor: ios.page,
-          scrolledUnderElevation: 0,
-        ),
+        appBar: IosSettingsBar('导入预览', actions: const [], busy: busy),
         body: ListView(
           padding: const EdgeInsets.only(bottom: 16),
           children: [

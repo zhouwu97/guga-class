@@ -464,11 +464,14 @@ class _CustomSchoolFormState extends State<_CustomSchoolForm> {
     );
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: Text(widget.old == null ? '用教务网址导入' : '编辑自定义学校'),
-        backgroundColor: ios.page,
+      appBar: IosSettingsBar(
+        widget.old == null ? '用教务网址导入' : '编辑自定义学校',
         actions: [
-          IosTextButton(widget.old == null ? '继续' : '保存', onPressed: submit),
+          IosTextButton(
+            widget.old == null ? '继续' : '保存',
+            bold: true,
+            onPressed: submit,
+          ),
         ],
       ),
       body: ListView(
@@ -944,14 +947,7 @@ class _CaptureState extends State<CapturePage> {
       if (result == 'skip') return;
       if (result == 'filled') {
         if (mounted && current(gen)) {
-          ScaffoldMessenger.of(context)
-            ..removeCurrentSnackBar()
-            ..showSnackBar(
-              const SnackBar(
-                content: Text('已填入学号密码，点登录即可'),
-                duration: Duration(seconds: 3),
-              ),
-            );
+          showDockToast(context, '已填入学号密码，点登录即可');
         }
         return;
       }
@@ -1190,14 +1186,7 @@ class _CaptureState extends State<CapturePage> {
             toast['id'] != toastId &&
             current(gen)) {
           toastId = toast['id'] as int;
-          ScaffoldMessenger.of(context)
-            ..removeCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text(toast['message']),
-                duration: const Duration(seconds: 2),
-              ),
-            );
+          showDockToast(context, toast['message'] as String);
         }
         if (state['question'] is Json) {
           if (!current(gen)) return;
@@ -1242,11 +1231,8 @@ class _CaptureState extends State<CapturePage> {
     );
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: Text(widget.entry['school']),
-        centerTitle: true,
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
+      appBar: IosSettingsBar(
+        widget.entry['school'] as String,
         actions: [
           if (failure == null)
             IconButton(

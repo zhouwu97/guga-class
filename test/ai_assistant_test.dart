@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/cupertino.dart' show CupertinoActionSheet;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -510,10 +511,10 @@ void main() {
       // 卡片顶部直接选模型，完整配置从对话列表进入。
       await tester.tap(find.byKey(const ValueKey('guga-ai-config')));
       await tester.pumpAndSettle();
-      expect(find.byType(SimpleDialog), findsOneWidget);
+      expect(find.byType(CupertinoActionSheet), findsOneWidget);
       expect(find.byType(BottomSheet), findsNothing);
       expect(find.text('gpt-6.3-astra'), findsWidgets);
-      await tester.tap(find.text('更多模型'));
+      await tester.tap(find.textContaining('更多模型（'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('gpt-5.4'));
       await tester.pumpAndSettle();

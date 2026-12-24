@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/cupertino.dart' show CupertinoAlertDialog;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -598,6 +599,7 @@ void main() {
     )).single;
     final future = tool.execute(_args);
     await tester.pumpAndSettle();
+    expect(find.byType(CupertinoAlertDialog), findsOneWidget);
     expect(find.textContaining(_endpoint), findsOneWidget);
     expect(find.textContaining('图谱'), findsOneWidget);
     expect(find.textContaining(_token), findsNothing);
@@ -605,7 +607,7 @@ void main() {
     budget.cancel();
     await tester.pumpAndSettle();
     expect(jsonDecode(await future)['error'], isNotNull);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(CupertinoAlertDialog), findsNothing);
     expect(wire.requests, isEmpty);
   });
 }

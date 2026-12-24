@@ -81,7 +81,11 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
+      sheetAnimationStyle: iosSheetAnimation,
       backgroundColor: IosColors.of(context).page,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+      ),
       builder: (_) => _SchoolSheet(rows: rows, selected: school),
     );
     if (picked == null || !mounted) return;
@@ -173,10 +177,8 @@ class _SchoolLoginPageState extends State<SchoolLoginPage> {
     final saved = school != null && schoolAutofill.login?.school == school;
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('学号密码'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
+      appBar: IosSettingsBar(
+        '学号密码',
         actions: [IosTextButton('保存', bold: true, onPressed: save)],
       ),
       body: ListView(
@@ -294,38 +296,31 @@ class _SchoolSheetState extends State<_SchoolSheet> {
                       itemBuilder: (_, i) {
                         final r = shown[i];
                         final on = r['id'] == widget.selected;
-                        return Material(
-                          color: ios.cell,
+                        return ClipRRect(
                           borderRadius: BorderRadius.vertical(
-                            top: Radius.circular(i == 0 ? 14 : 0),
+                            top: Radius.circular(i == 0 ? iosCellRadius : 0),
                             bottom: Radius.circular(
-                              i == shown.length - 1 ? 14 : 0,
+                              i == shown.length - 1 ? iosCellRadius : 0,
                             ),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: ListTile(
-                            dense: true,
-                            title: Text(
-                              '${r['school'] ?? r['id']}',
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: on
-                                    ? FontWeight.w700
-                                    : FontWeight.w400,
-                              ),
+                          child: ColoredBox(
+                            color: ios.cell,
+                            child: IosRow(
+                              title: '${r['school'] ?? r['id']}',
+                              subtitle: r['title'] == r['school']
+                                  ? null
+                                  : '${r['title']}',
+                              chevron: false,
+                              trailing: on
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    )
+                                  : null,
+                              onTap: () => Navigator.pop(context, r),
                             ),
-                            subtitle: r['title'] == r['school']
-                                ? null
-                                : Text('${r['title']}'),
-                            trailing: on
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  )
-                                : null,
-                            onTap: () => Navigator.pop(context, r),
                           ),
                         );
                       },

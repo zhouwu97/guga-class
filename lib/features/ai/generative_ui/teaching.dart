@@ -525,7 +525,12 @@ Widget buildGugaLookup(
   final initial = (controller.document.header.state[targetKey]!.initial as num)
       .toInt();
   final indexFrom = lookupIndexFrom(props);
-  final frames = lookupTrace(values, target, binary: binary, indexFrom: indexFrom);
+  final frames = lookupTrace(
+    values,
+    target,
+    binary: binary,
+    indexFrom: indexFrom,
+  );
   final index = ((controller.get(stepKey) as num).toInt() - 1).clamp(
     0,
     frames.length - 1,
@@ -540,42 +545,21 @@ Widget buildGugaLookup(
   }
 
   Future<void> edit() async {
-    var value = '$target';
-    final next = await showDialog<int>(
-      context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, set) {
-          final result = int.tryParse(value);
-          final valid = result != null && result.abs() <= lookupLimit;
-          return AlertDialog(
-            title: const Text('查找目标'),
-            content: TextFormField(
-              initialValue: value,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(signed: true),
-              onChanged: (v) => set(() => value = v.trim()),
-              textInputAction: TextInputAction.done,
-              onFieldSubmitted: (_) {
-                if (valid) Navigator.pop(dialog, result);
-              },
-              decoration: InputDecoration(
-                errorText: valid ? null : '请输入不超过六位的整数',
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialog),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: valid ? () => Navigator.pop(dialog, result) : null,
-                child: const Text('重新查找'),
-              ),
-            ],
-          );
-        },
-      ),
+    int? read(String text) {
+      final n = int.tryParse(text);
+      return n != null && n.abs() <= lookupLimit ? n : null;
+    }
+
+    final text = await showIosInput(
+      context,
+      title: '查找目标',
+      value: '$target',
+      placeholder: '整数',
+      action: '重新查找',
+      keyboardType: const TextInputType.numberWithOptions(signed: true),
+      validator: (v) => read(v) == null ? '请输入不超过六位的整数' : null,
     );
+    final next = text == null ? null : read(text);
     if (next != null && context.mounted) change(next);
   }
 

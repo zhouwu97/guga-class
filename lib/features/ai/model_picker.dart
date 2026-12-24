@@ -27,99 +27,50 @@ Color effortColor(BuildContext context, String effort) => effort == 'max'
           : const Color(0xff8148ed))
     : Theme.of(context).colorScheme.primary;
 
-Future<String?> _picker(
-  BuildContext context,
-  String title,
-  List<Widget> Function(BuildContext, StateSetter) rows,
-) => showDialog<String>(
-  context: context,
-  builder: (ctx) => StatefulBuilder(
-    builder: (ctx, update) => SimpleDialog(
-      constraints: const BoxConstraints(minWidth: 288, maxWidth: 336),
-      backgroundColor: IosColors.of(ctx).cell,
-      surfaceTintColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      title: Text(
-        title,
-        textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-      ),
-      titlePadding: const EdgeInsets.only(top: 18),
-      contentPadding: const EdgeInsets.symmetric(vertical: 8),
-      children: rows(ctx, update),
-    ),
-  ),
-);
-
 /// AI 设置与接口编辑页共用同一套档位和说明。
-Future<String?> showEffortPicker(BuildContext context, AiEndpoint endpoint) {
-  final current = selectedEffort(endpoint);
-  return _picker(
+Future<String?> showEffortPicker(
+  BuildContext context,
+  AiEndpoint endpoint,
+) async {
+  final options = effortOptions(endpoint);
+  final picked = await showIosActions(
     context,
-    '思考强度',
-    (ctx, _) => [
-      for (final level in effortOptions(endpoint))
-        ListTile(
-          selected: level == current,
-          selectedColor: effortColor(ctx, level),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 22),
-          title: Text(effortLabels[level]!),
-          subtitle: Text(
-            _effortNotes[level]!,
-            style: TextStyle(
-              color: IosColors.of(ctx).secondary,
-              fontSize: 12.5,
-            ),
-          ),
-          trailing: level == current ? const Icon(Icons.check_rounded) : null,
-          onTap: () => Navigator.pop(ctx, level),
-        ),
-    ],
+    title: '思考强度',
+    actions: [for (final level in options) effortLabels[level]!],
+    subtitles: {
+      for (final level in options) effortLabels[level]!: _effortNotes[level]!,
+    },
+    selected: effortLabels[selectedEffort(endpoint)],
   );
+  return options.where((level) => effortLabels[level] == picked).firstOrNull;
 }
 
 Future<String?> showModelPicker(
   BuildContext context,
   String current,
   List<String> models,
-) {
+) async {
   final groups = groupModels([current, ...models], current: current);
-  var more = false;
-  return _picker(context, '模型', (ctx, update) {
-    Widget row(String model) => ListTile(
-      title: Text(
-        shortModel(model),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      selected: model == current,
-      trailing: model == current ? const Icon(Icons.check_rounded) : null,
-      onTap: () => Navigator.pop(ctx, model),
-    );
-    return [
-      for (final model in groups.latest) row(model),
-      if (groups.rest.isNotEmpty) ...[
-        const Divider(height: 1, indent: 16, endIndent: 16),
-        ListTile(
-          title: const Text('更多模型'),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('${groups.rest.length}'),
-              AnimatedRotation(
-                turns: more ? .25 : 0,
-                duration: const Duration(milliseconds: 180),
-                child: const Icon(Icons.chevron_right_rounded),
-              ),
-            ],
-          ),
-          onTap: () => update(() => more = !more),
-        ),
-        if (more)
-          for (final model in groups.rest) row(model),
-      ],
-    ];
-  });
+  final all = [...groups.latest, ...groups.rest];
+  // 去掉前缀后重名的模型显示全名，免得选错。
+  String label(String model) =>
+      all.where((m) => shortModel(m) == shortModel(model)).length > 1
+      ? model
+      : shortModel(model);
+  Future<String?> pick(String title, List<String> list, [String? more]) =>
+      showIosActions(
+        context,
+        title: title,
+        actions: [for (final model in list) label(model), ?more],
+        selected: label(current),
+      );
+  final more = groups.rest.isEmpty ? null : '更多模型（${groups.rest.length}）';
+  var picked = await pick('模型', groups.latest, more);
+  if (more != null && picked == more) {
+    if (!context.mounted) return null;
+    picked = await pick('更多模型', groups.rest);
+  }
+  return all.where((model) => label(model) == picked).firstOrNull;
 }
 
 /// 与输入框共享焦点区域，拖动时保留键盘。

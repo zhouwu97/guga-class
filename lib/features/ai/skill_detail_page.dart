@@ -268,32 +268,11 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
 
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-        centerTitle: true,
-        // 顶部只留返回键；上滑过头图后再淡出技能名，对齐原生 iOS 详情页习惯。
-        title: AnimatedOpacity(
-          opacity: _pinned ? 1 : 0,
-          duration: const Duration(milliseconds: 180),
-          child: Text(
-            skill.title,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: scheme.onSurface,
-            ),
-          ),
-        ),
-        leading: IconButton(
-          tooltip: '返回',
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 19,
-            color: scheme.onSurface,
-          ),
-        ),
+      // 顶部只留返回键；上滑过头图后再淡入技能名，对齐原生 iOS 详情页习惯。
+      appBar: IosSettingsBar(
+        skill.title,
+        actions: const [],
+        showTitle: _pinned,
       ),
       body: ValueListenableBuilder<Set<AiSkill>>(
         valueListenable: widget.disabled,

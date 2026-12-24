@@ -19,10 +19,8 @@ class DeveloperDataPage extends StatelessWidget {
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('本机数据'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
+      appBar: IosSettingsBar(
+        '本机数据',
         actions: [
           IconButton(
             tooltip: '复制',
@@ -44,7 +42,7 @@ class DeveloperDataPage extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: ios.cell,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(iosCellRadius),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -89,11 +87,7 @@ class NotificationPreviewPage extends StatelessWidget {
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('通知预览'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: const IosSettingsBar('通知预览', actions: []),
       body: ListView(
         padding: EdgeInsets.only(
           bottom: MediaQuery.paddingOf(context).bottom + 24,

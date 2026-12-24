@@ -104,6 +104,115 @@ class IosInfoRow extends StatelessWidget {
   );
 }
 
+/// 分组里的输入行：左边名称、右边右对齐的输入框，[error] 显示在下方。
+class IosFieldRow extends StatelessWidget {
+  const IosFieldRow({
+    super.key,
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.error,
+    this.suffix,
+    this.enabled = true,
+    this.secret = false,
+    this.keyboardType,
+    this.onChanged,
+    this.labelWidth = .3,
+  });
+
+  final String label;
+  final TextEditingController controller;
+  final String? hint, error;
+  final Widget? suffix;
+  final bool enabled, secret;
+  final TextInputType? keyboardType;
+  final ValueChanged<String>? onChanged;
+
+  /// 名称最多占屏宽的比例，放不下时换行。
+  final double labelWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 50),
+            child: Row(
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * labelWidth,
+                  ),
+                  child: ExcludeSemantics(
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        height: 1.25,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Semantics(
+                    label: label,
+                    child: TextField(
+                      controller: controller,
+                      enabled: enabled,
+                      obscureText: secret,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      keyboardType: keyboardType,
+                      textInputAction: TextInputAction.done,
+                      onTapOutside: (_) => FocusScope.of(context).unfocus(),
+                      onChanged: onChanged,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        color: enabled ? scheme.onSurface : ios.secondary,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: hint,
+                        hintStyle: TextStyle(color: ios.chevron),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        filled: false,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                ?suffix,
+              ],
+            ),
+          ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                error!,
+                textAlign: TextAlign.end,
+                style: TextStyle(fontSize: 13, color: scheme.error),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 可折叠的分组行。长列表中提供页面内唯一的稳定 key，滚出视口后可恢复状态。
 class IosDisclosure extends StatefulWidget {
   const IosDisclosure({

@@ -51,6 +51,11 @@ void showProcessDetails(
     useSafeArea: true,
     isScrollControlled: true,
     showDragHandle: true,
+    sheetAnimationStyle: iosSheetAnimation,
+    backgroundColor: IosColors.of(context).page,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
     builder: (ctx) => SafeArea(
       top: false,
       child: SingleChildScrollView(
@@ -342,6 +347,11 @@ class SearchReply extends StatelessWidget {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
+      sheetAnimationStyle: iosSheetAnimation,
+      backgroundColor: IosColors.of(context).page,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       constraints: const BoxConstraints(maxWidth: 540),
       builder: (context) => SafeArea(
         child: SingleChildScrollView(
