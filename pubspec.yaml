@@ -52,6 +52,7 @@ flutter:
     - assets/licenses/
     - assets/branding/
     - assets/live2d/
+    - assets/error_log/
   # 开屏专用：只含开屏那几个字的子集，许可见 assets/licenses/fonts-OFL-1.1.txt。
   fonts:
     - family: GugaKuaiLe

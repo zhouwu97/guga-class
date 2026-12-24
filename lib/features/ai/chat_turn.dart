@@ -377,7 +377,7 @@ class ChatTurn {
     if (_closed) return false;
     // 只有超时才带原因，用户自己停下的没有。切到后台的对话也从这里收尾。
     if (run.budget.stopReason case final reason?) {
-      ErrorLog.instance.add(ErrorKind.ai, reason);
+      ErrorLog.instance.add(ErrorKind.ai, reason, title: '回答没有完成');
     }
     final accepted = active();
     if (accepted) _recordModel?.call(success);

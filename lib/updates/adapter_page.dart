@@ -261,7 +261,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                                 ErrorKind.update,
                                 error,
                                 stack,
-                                message: '更新学校适配失败',
+                                title: '更新学校适配没成功',
                               );
                               rethrow;
                             }

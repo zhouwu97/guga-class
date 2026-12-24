@@ -6,34 +6,48 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:path_provider/path_provider.dart';
 
-enum ErrorKind {
-  ai('AI'),
-  app('程序'),
-  watch('手表'),
-  update('更新');
+import 'app_info.dart';
+import 'edition.dart';
 
-  const ErrorKind(this.label);
+enum ErrorKind {
+  ai('AI', '对话没有完成'),
+  app('程序', '程序出错'),
+  watch('手表', '手表没有连上'),
+  update('更新', '更新没成功');
+
+  const ErrorKind(this.label, this.title);
   final String label;
+
+  /// 没有写明是哪件事时用的标题。
+  final String title;
 }
 
-/// 一条错误。连续出现的同一个错误合成一条，[count] 是次数，[at] 是最近一次。
+/// 一条错误：[title] 是哪件事没成功，[message] 是原因，[detail] 给开发者看。
+/// 连续出现的同一个错误合成一条，[count] 是次数，[at] 是最近一次，
+/// [version] 是最近一次出错时的咕嘎版本。
 class ErrorEntry {
   const ErrorEntry({
     required this.at,
     required this.kind,
     required this.message,
+    String title = '',
     this.detail = '',
+    this.version = '',
     this.count = 1,
-  });
+  }) : _title = title;
   final DateTime at;
   final ErrorKind kind;
-  final String message, detail;
+  final String message, detail, version, _title;
   final int count;
+
+  String get title => _title.isEmpty ? kind.title : _title;
 
   Map<String, Object> toJson() => {
     'at': at.millisecondsSinceEpoch,
     'kind': kind.name,
+    if (_title.isNotEmpty) 'title': _title,
     'message': message,
+    if (version.isNotEmpty) 'version': version,
     if (detail.isNotEmpty) 'detail': detail,
     if (count > 1) 'count': count,
   };
@@ -47,10 +61,13 @@ class ErrorEntry {
       final kind = ErrorKind.values.where((k) => k.name == name).firstOrNull;
       if (kind == null) return null;
       final detail = row['detail'], count = row['count'];
+      final title = row['title'], version = row['version'];
       return ErrorEntry(
         at: DateTime.fromMillisecondsSinceEpoch(at),
         kind: kind,
+        title: title is String ? title : '',
         message: message,
+        version: version is String ? version : '',
         detail: detail is String ? detail : '',
         count: count is int && count > 0 ? count : 1,
       );
@@ -66,6 +83,8 @@ class ErrorLog extends ChangeNotifier {
   static final instance = ErrorLog();
 
   static const limit = 300;
+
+  static const version = '$appVersion（$appBuild）${fullEdition ? '完整版' : '商店版'}';
 
   List<ErrorEntry> _entries = [];
   List<ErrorEntry> get entries => List.unmodifiable(_entries);
@@ -92,6 +111,13 @@ class ErrorLog extends ChangeNotifier {
           ErrorKind.app,
           details.exception,
           details.stack,
+          title:
+              const {
+                'widgets library',
+                'rendering library',
+              }.contains(details.library)
+              ? '界面显示出错'
+              : '',
           where: details.context?.toDescription(),
         );
       }
@@ -134,8 +160,20 @@ class ErrorLog extends ChangeNotifier {
   }
 
   /// [at] 用于补记原生那边早先发生的错误，已经记过或已清空的不重复记。
-  void add(ErrorKind kind, String message, {String detail = '', DateTime? at}) {
+  void add(
+    ErrorKind kind,
+    String message, {
+    String title = '',
+    String detail = '',
+    DateTime? at,
+  }) {
     final text = _clean(message, 300), more = _clean(detail, 3000);
+    final entry = ErrorEntry(
+      kind: kind,
+      at: at ?? DateTime.now(),
+      title: title,
+      message: text,
+    );
     if (text.isEmpty) return;
     if (at != null &&
         (at.millisecondsSinceEpoch <= _cleared ||
@@ -149,16 +187,22 @@ class ErrorLog extends ChangeNotifier {
         .take(10)
         .toList()
         .indexWhere(
-          (e) => e.kind == kind && e.message == text && e.detail == more,
+          (e) =>
+              e.kind == kind &&
+              e.title == entry.title &&
+              e.message == text &&
+              e.detail == more,
         );
     final old = same < 0 ? null : _entries.removeAt(same);
     _entries.insert(
       0,
       ErrorEntry(
-        at: at ?? DateTime.now(),
+        at: entry.at,
         kind: kind,
+        title: title,
         message: text,
         detail: more,
+        version: version,
         count: (old?.count ?? 0) + 1,
       ),
     );
@@ -167,20 +211,22 @@ class ErrorLog extends ChangeNotifier {
     _changed();
   }
 
-  /// 记一个异常。[message] 是给人看的原因，不写就用异常本身的说明。
+  /// 记一个异常。[message] 是给人看的原因，不写就按异常的种类写。
   void report(
     ErrorKind kind,
     Object error,
     StackTrace? stack, {
+    String title = '',
     String? message,
     String? where,
   }) {
-    final cause = describe(error);
+    final cause = describe(error), reason = message ?? _plain(error);
     add(
       kind,
-      message ?? cause.split('\n').first,
+      reason,
+      title: title,
       detail: [
-        if (message != cause) cause,
+        if (reason != cause) cause,
         ?where,
         if (stack != null) _top(stack),
       ].join('\n'),
@@ -200,6 +246,17 @@ class ErrorLog extends ChangeNotifier {
       message == null ? code : '$message（$code）',
     JsonUnsupportedObjectError() => 'JsonUnsupportedObjectError',
     _ => '$error',
+  };
+
+  /// 常见的几种换成看得懂的话，其余用异常说明的第一行；原来的说明仍留在详情里。
+  static String _plain(Object error) => switch (error) {
+    HandshakeException() => '无法建立安全连接',
+    SocketException() => '网络连不上',
+    TimeoutException() => '等待超时',
+    HttpException(:final message) => '服务器没有正常回应（$message）',
+    FormatException() => '收到的内容无法解析',
+    FileSystemException() => '文件读写失败',
+    _ => describe(error).split('\n').first,
   };
 
   static String _top(StackTrace stack) =>

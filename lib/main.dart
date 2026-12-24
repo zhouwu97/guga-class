@@ -133,7 +133,7 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
         ErrorKind.app,
         error,
         stack,
-        message: '本机课表读取失败',
+        title: '读取课表没成功',
       );
       rethrow;
     }

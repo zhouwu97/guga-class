@@ -16,6 +16,7 @@ import 'ios.dart';
 import 'startup_page.dart' show startupFullEdition;
 import 'edition.dart';
 import 'error_log.dart';
+import 'error_log_page.dart';
 import 'features/school_import/autofill.dart';
 import 'features/school_import/school_login_page.dart';
 import 'updates/adapter_page.dart';

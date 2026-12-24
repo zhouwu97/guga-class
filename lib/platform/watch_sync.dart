@@ -26,7 +26,7 @@ Future<T?> watchCall<T>(String method, [String? argument]) async {
     try {
       value = await schedulePlatform.invokeMethod<T>(method, argument);
     } on PlatformException catch (e) {
-      _record(e);
+      _record(e, method);
       rethrow;
     }
     // 平时在后台同步，失败只有原生知道，读状态时补记。
@@ -34,6 +34,7 @@ Future<T?> watchCall<T>(String method, [String? argument]) async {
       ErrorLog.instance.add(
         ErrorKind.watch,
         error,
+        title: '手表同步没成功',
         at: DateTime.fromMillisecondsSinceEpoch(at),
       );
     }
@@ -63,12 +64,22 @@ Future<T?> watchCall<T>(String method, [String? argument]) async {
 }
 
 /// 数字输错了可以接着输，不算出错。
-void _record(PlatformException e, [Object? cause, StackTrace? stack]) {
+void _record(
+  PlatformException e,
+  String method, [
+  Object? cause,
+  StackTrace? stack,
+]) {
   if (e.code == 'watch_code') return;
   ErrorLog.instance.report(
     ErrorKind.watch,
     cause ?? e,
     stack,
+    title: switch (method) {
+      'watchFind' || 'watchPair' => '连接手表没成功',
+      'watchSync' => '手表同步没成功',
+      _ => '',
+    },
     message: e.message,
   );
 }
@@ -94,7 +105,7 @@ class WatchSync {
   WatchHello? _pairing;
   WatchHello? _last;
 
-  Future<T> _run<T>(Future<T> Function() work) {
+  Future<T> _run<T>(String method, Future<T> Function() work) {
     final result = _queue.then((_) => work()).catchError((
       Object e,
       StackTrace stack,
@@ -104,7 +115,7 @@ class WatchSync {
         WatchLinkException(:final message) => _Failure(message),
         _ => _Failure('和手表的通信出错了'),
       };
-      _record(failure, e, stack);
+      _record(failure, method, e, stack);
       throw failure;
     });
     _queue = result.then((_) {}, onError: (_) {});
@@ -192,7 +203,7 @@ class WatchSync {
   /// 搜旁边开着咕嘎的手表并请求同步，成功时返回手表名，手表上会问同不同意。
   Future<String> find() async {
     await cancel();
-    return _run(() async {
+    return _run('watchFind', () async {
       await _check();
       final saved = await _load();
       final phone = _bytes(saved, 'phone') ?? watchRandom(8);
@@ -221,7 +232,7 @@ class WatchSync {
   }
 
   /// 用户输好了数字。数字不对时失败码是 watch_code，手表已换了一组，可以接着输。
-  Future<void> pair(String code) => _run(() async {
+  Future<void> pair(String code) => _run('watchPair', () async {
     final hello = _pairing ?? (throw _Failure('和手表的连接断了，请重新连接'));
     const wrong = '数字不对，请输入手表上新的数字';
     try {
@@ -302,7 +313,7 @@ class WatchSync {
   }
 
   /// [force] 是用户点「立即同步」，内容没变也送。
-  Future<void> push({bool force = false}) => _run(() async {
+  Future<void> push({bool force = false}) => _run('watchSync', () async {
     final saved = await _load();
     final secret = _bytes(saved, 'secret'), phone = _bytes(saved, 'phone');
     if (secret == null || phone == null) {

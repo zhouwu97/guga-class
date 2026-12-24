@@ -346,10 +346,17 @@ class ChatDispatch {
       ErrorLog.instance.add(
         ErrorKind.ai,
         reason,
+        title: '回答没有完成',
         detail: code == null ? '' : '接口返回 $code',
       );
     } else {
-      ErrorLog.instance.report(ErrorKind.ai, error, stack, message: reason);
+      ErrorLog.instance.report(
+        ErrorKind.ai,
+        error,
+        stack,
+        title: '回答没有完成',
+        message: reason,
+      );
     }
     if (!sent || session.messages.lastOrNull?['role'] != 'user') {
       notice(reason);

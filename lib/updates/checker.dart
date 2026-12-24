@@ -251,7 +251,7 @@ class UpdateChecker extends ChangeNotifier {
           ErrorKind.update,
           error,
           stack,
-          message: '检查公告失败',
+          title: '检查公告没成功',
         );
       }
       rethrow;
@@ -367,7 +367,7 @@ class UpdateChecker extends ChangeNotifier {
           ErrorKind.update,
           error,
           stack,
-          message: '检查新版本失败',
+          title: '检查新版本没成功',
         );
       }
       rethrow;
@@ -413,7 +413,7 @@ class UpdateChecker extends ChangeNotifier {
           ErrorKind.update,
           error,
           stack,
-          message: '检查学校适配失败',
+          title: '检查学校适配没成功',
         );
       }
       rethrow;

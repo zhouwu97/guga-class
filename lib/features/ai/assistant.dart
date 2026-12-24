@@ -1549,6 +1549,7 @@ class _AssistantState extends State<AssistantPage>
             ErrorKind.ai,
             error,
             stack,
+            title: '改课表没成功',
             message: '确认后没能写入课表',
           );
           return none(ActionReply.failed);
@@ -1598,6 +1599,7 @@ class _AssistantState extends State<AssistantPage>
                   ErrorKind.ai,
                   error,
                   stack,
+                  title: '排计划没成功',
                   message: '确认后没能保存复习计划',
                 );
                 return (reply: ActionReply.failed, plan: null);

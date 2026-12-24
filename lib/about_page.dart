@@ -714,7 +714,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
         ErrorKind.update,
         e,
         stack,
-        message: '下载或安装新版本失败',
+        title: '安装新版本没成功',
       );
       if (!mounted) return;
       setState(() {

@@ -365,7 +365,8 @@ class AgentRun {
     if (const {'未授权', '已取消'}.contains(step.reason)) return;
     ErrorLog.instance.add(
       ErrorKind.ai,
-      '${step.verb}：${step.reason}',
+      step.reason,
+      title: '${step.verb}没成功',
       detail: [step.name, if (step.writes) detail].join('\n').trim(),
     );
   }
