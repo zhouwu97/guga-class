@@ -4,6 +4,7 @@ import '../../ai_endpoint.dart';
 import 'decision_diagnostics.dart';
 import 'generative_ui/lang/handbook.dart';
 import 'history_window.dart';
+import 'message_time.dart';
 import 'session.dart';
 
 /// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
@@ -37,7 +38,20 @@ class AgentContext {
   // 首次发送直接复用已经序列化的请求。只在需要后续请求时解开一次，
   // 隔离调用者可变的消息和多模态内容，简单问答不复制历史。
   String? _firstPayload;
-  void freeze(String payload) => _firstPayload = payload;
+  final _timed = <int, ({int stamp, String text})>{};
+  void freeze(String payload) {
+    _firstPayload = payload;
+    // 工具往返还原未加时间的行，不从用户文字中识别或删除时间。
+    for (final (i, row) in prompt.indexed) {
+      if (row is TimedUserMessage) {
+        _timed[i] = (stamp: row.sentAt, text: row.text);
+      }
+    }
+  }
+
+  List<Data> get outgoing => [
+    for (final row in prompt) row is TimedUserMessage ? row.outgoing : row,
+  ];
 
   Data _header() {
     final content = _level.compose(_layer, hybrid: hybrid);
@@ -67,6 +81,17 @@ class AgentContext {
     } else {
       if (_firstPayload case final String payload) {
         prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
+        _timed.forEach((index, saved) {
+          final row = prompt[index];
+          final content = row['content'];
+          if (content is List) {
+            content.first['text'] = saved.text;
+          } else {
+            row['content'] = saved.text;
+          }
+          prompt[index] = TimedUserMessage.attach(row, saved.stamp);
+        });
+        _timed.clear();
         _firstPayload = null;
       }
       // 主请求沿用已发出的消息。只有协议降级或报告补写等撤掉指引时才移除。
@@ -101,9 +126,10 @@ class AgentContext {
 
   int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
     jsonEncode([
-      messages,
-      schemas,
-    ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
+          messages,
+          schemas,
+        ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]') +
+        messages.whereType<TimedUserMessage>().map((row) => row.prefix).join(),
   );
 
   int size(List<Data> schemas, int limit) {

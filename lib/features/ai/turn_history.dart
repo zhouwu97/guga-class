@@ -9,6 +9,7 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
 import 'history_lookup.dart';
+import 'message_time.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
@@ -171,7 +172,11 @@ class TurnHistory {
       source: source,
       permits: permits,
     )) {
-      rows.add(row);
+      rows.add(
+        index == null
+            ? row
+            : TimedUserMessage.attach(row, original[index]['sentAt']),
+      );
       if (index == null) continue;
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =

@@ -11,6 +11,7 @@ import 'answer_sources.dart';
 import 'agent_run.dart';
 import 'model_adapter.dart';
 import 'model_exchange.dart';
+import 'message_time.dart';
 import 'agent_budget.dart';
 import 'agent_context.dart';
 import 'token_usage.dart';
@@ -766,7 +767,10 @@ Future<Completion> runAgent(
                 (contextSearch!.otherChats ||
                     contextSearch.sources.contains('memory')),
             acting && functions,
+            spokenAt,
           ),
+        if (request is TimedUserMessage)
+          '用户消息开头的首个〔日期 星期 时间〕由应用添加，末条的时间为当前学校时间，不要复述。',
         if (persona.isNotEmpty && !story) persona,
         if (fileTools.isNotEmpty)
           functions
@@ -826,10 +830,10 @@ Future<Completion> runAgent(
           prompt[context.questionIndex]['content'] == question &&
           size < contextLimit) {
         final original = prompt[context.questionIndex];
-        prompt[context.questionIndex] = {
+        prompt[context.questionIndex] = TimedUserMessage.attach({
           ...original,
           'content': previousTopic.withQuestion(question),
-        };
+        }, original is TimedUserMessage ? original.sentAt : null);
         final linked = context.size(schemas, contextLimit);
         // 题名只作补充，不能因此跨过长历史选窗阈值。
         if (linked <= contextLimit && !context.focus(linked)) {
@@ -901,8 +905,9 @@ Future<Completion> runAgent(
       );
       final available = limits.allocation(size, requested);
       adapter.metrics['outputAllocation'] = available;
+      final outgoing = context.outgoing;
       final fields = <String, dynamic>{
-        'messages': prompt,
+        'messages': outgoing,
         if (sendMax) 'max_tokens': available,
         if (adapter.offers('stream_options'))
           'stream_options': {'include_usage': true},
@@ -980,7 +985,7 @@ Future<Completion> runAgent(
         if (edit != null) edit.sent = editing;
         limits.sent();
         run?.diagnostics?.request(
-          prompt,
+          outgoing,
           schemas,
           transientRetry: transientRetry || transportReplan,
         );

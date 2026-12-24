@@ -9,6 +9,7 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
 import 'package:guga_schedule/features/ai/token_usage.dart';
 
+import '../test/fixtures/ai_clock.dart';
 import 'eval_csv.dart';
 import 'eval_probe.dart';
 import 'eval_worker_test.dart' show evalFailureMessage;
@@ -308,7 +309,7 @@ void main() {
         server.listen((request) async {
           final body =
               jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-          final q = body['messages'].last['content'] as String;
+          final q = clockBody(body['messages'].last['content']);
           bodies[q] = body;
           final reply = q == fact
               ? '好的。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```'
@@ -692,7 +693,7 @@ void main() {
     final seen = <String>[];
     server.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
-      final question = body['messages'].last['content'] as String;
+      final question = clockBody(body['messages'].last['content']);
       if (question == 'b') {
         expect((body['messages'] as List).length, greaterThanOrEqualTo(6));
       }
@@ -902,7 +903,7 @@ void main() {
     var mode = 'fatal';
     server.listen((req) async {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
-      final question = body['messages'].last['content'] as String;
+      final question = clockBody(body['messages'].last['content']);
       seen.add(question);
       final status = mode == 'fatal' && question == 'two'
           ? 402
@@ -1067,7 +1068,9 @@ void main() {
         'Bearer local-only',
       );
       expect(body['model'], 'mock');
-      final question = body['messages'].last['content'];
+      final question = (body['messages'] as List).length == 1
+          ? body['messages'].single['content']
+          : clockBody(body['messages'].last['content']);
       final reply = question.toString().startsWith('按所列顺序逐一修复 2 张图')
           ? '```guga\n<card>修复完成</card>\n```'
           : question == '展示异常'

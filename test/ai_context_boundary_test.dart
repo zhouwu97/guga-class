@@ -9,6 +9,7 @@ import 'package:timetable/timetable.dart'
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart' show parseAiReply;
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/context_request.dart';
@@ -42,6 +43,7 @@ import '../tool/eval_csv.dart' show EvalCase;
 import '../tool/eval_session.dart' show EvalProfiles, askEvalCase;
 import 'ai_loopback.dart';
 import 'fixtures/ai_c1_reader.dart' as c1;
+import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_c2b.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
@@ -61,7 +63,7 @@ const _question = '继续说说之前的练习记录';
 const _previousRequest =
     r'''{"type":"function","function":{"name":"request_context","description":"仅当本轮明确需要且依据不足时申请一次只读查询。basis 逐字引用当轮原话中的关键词或时间，2 至 80 字。history 查问答，figure 查图解源码，唯一才返回原文，多项仅列目录。仅日程带日期 YYYY-MM-DD，默认今天起 7 天，最长 31 天。未获资料说明限制。","parameters":{"type":"object","properties":{"source":{"type":"string","enum":["history","figure"],"description":"history=本会话历史，figure=本会话图解"},"basis":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["source","basis"],"additionalProperties":false}}}''';
 String _withoutSessionTools(List<int> bytes) {
-  final raw = utf8.decode(bytes);
+  final raw = beforeClock(utf8.decode(bytes));
   final tools = jsonDecode(raw)['tools'] as List?;
   if (tools == null) return raw;
   expect(tools.first['function']['name'], 'search_context');
@@ -162,6 +164,11 @@ class _Fixture {
   late final service = MemoryService(store: store);
   late ChatTurn turn;
   late ChatDispatch dispatch;
+  String get sentQuestion =>
+      clockPrefix(
+        dispatch.input.spokenAt.toUtc().add(const Duration(hours: 8)),
+      ) +
+      dispatch.input.question;
   final approvals = <ContextRequest>[];
 
   Future<ChatSession> disk(ChatSession s) async {
@@ -214,6 +221,9 @@ class _Fixture {
     ContextSource? approve,
     String basis = _basis,
     MessageEdit? edit,
+    Data? retry,
+    AgentActions? actions,
+    DateTime? at,
   }) async {
     final target = session;
     final endpoint = (provider ?? model).endpoint;
@@ -239,18 +249,24 @@ class _Fixture {
         }
       }
     }
+    var waiting = true;
     final input = TurnInput.prepare(
+      now: at == null
+          ? null
+          : () => waiting ? at.subtract(const Duration(minutes: 7)) : at,
       session: target,
       input: question,
       webQuery: webQuery,
       userSkills: await skills.list(),
       edit: edit,
+      retry: retry,
       profiles: profiles,
       files: files,
       carried: carried,
       disabled: const {},
       notice: fail,
     )!;
+    waiting = false;
     final policy = MemoryPolicy(
       memoryEnabled: memoryEnabled,
       capabilities: capabilities,
@@ -296,6 +312,7 @@ class _Fixture {
     var ok = false;
     try {
       ok = await request.execute(
+        actions: actions,
         allowTavily: false,
         autoCompact: autoCompact,
         approveMcp: mcp ? (_) async => true : null,
@@ -717,9 +734,15 @@ void main() {
         final packet = jsonDecode(utf8.decode(bytes));
         int systemBytes(Data packet) =>
             utf8.encode(packet['messages'].first['content']).length;
-        expect(systemBytes(packet) - systemBytes(oldPacket), 240);
+        expect(
+          systemBytes(packet) - systemBytes(oldPacket),
+          240 + 1 + utf8.encode(clockHint).length,
+        );
         expect(utf8.encode(_previousRequest), hasLength(703));
-        expect(bytes.length, 21592 + 885 + 85);
+        expect(
+          bytes.length,
+          21592 + 885 + 85 + 2 + utf8.encode(clockHint).length + 2 * 30,
+        );
         stdout.writeln(
           'M4 A system ${systemBytes(packet)} 完整首包 ${bytes.length}',
         );
@@ -754,6 +777,259 @@ void main() {
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    final startTime = DateTime.utc(2026, 12, 24, 3, 58);
+    for (final (label, minutes, acting) in [
+      ('纯文字', 0, false),
+      ('跨三分钟和整点', 3, false),
+      ('开启改课表', 3, true),
+    ]) {
+      test('CTX1e $label 两轮请求直到第一句末尾逐字节相同', () async {
+        final actions = acting
+            ? AgentActions(
+                read: () => f.term,
+                confirmChanges: (_) async => fail('不应执行修改'),
+              )
+            : null;
+        for (final (i, question) in ['贝壳有几道纹？', '每道纹有多宽？'].indexed) {
+          f.model.reply('三道。');
+          await f.send(
+            question: question,
+            actions: actions,
+            at: startTime.add(Duration(minutes: i * minutes)),
+          );
+          final packet = f.model.bodies.last;
+          expect(
+            f.turn.run.budget.snapshot['input'],
+            estimateTokens(
+              jsonEncode([packet['messages'], packet['tools'] ?? []]),
+            ),
+          );
+          if (acting) {
+            expect(jsonEncode(packet['tools']), contains('change_schedule'));
+          }
+        }
+        final rows = f.model.bodies.first['messages'] as List;
+        expect(rows.first['content'], isNot(contains('现在是 ')));
+        expect(rows.first['content'], contains(clockHint));
+        expect(rows.last['content'], '〔2026-12-24 周四 11:58〕 贝壳有几道纹？');
+        final first = utf8.decode(f.model.bytes.first);
+        final question = jsonEncode(rows.last);
+        final offset = first.indexOf(question);
+        expect(offset, greaterThan(0));
+        final prefix = utf8.encode(
+          first.substring(0, offset + question.length),
+        );
+        expect(f.model.bytes.last.take(prefix.length), orderedEquals(prefix));
+        expect(
+          f.model.bodies.last['messages'].last['content'],
+          minutes == 0
+              ? '〔2026-12-24 周四 11:58〕 每道纹有多宽？'
+              : '〔2026-12-24 周四 12:01〕 每道纹有多宽？',
+        );
+      });
+    }
+
+    test('CTX1e 学校零点只更新当天日期和星期，设备本地时间与 UTC 表示相同', () async {
+      final before = DateTime.utc(2026, 12, 24, 15, 59);
+      for (final time in [
+        before.toLocal(),
+        before.add(const Duration(minutes: 3)),
+      ]) {
+        f.model.reply('琥珀色。');
+        await f.send(question: '叶片是什么颜色？', at: time);
+        f.session = await f.disk(f.session);
+      }
+      final first = f.model.bodies.first['messages'] as List;
+      final second = f.model.bodies.last['messages'] as List;
+      expect(second[1], first[1]);
+      expect(first[1]['content'], '〔2026-12-24 周四 23:59〕 叶片是什么颜色？');
+      expect(first.first['content'], contains('2026-12-24，周四'));
+      expect(second.last['content'], '〔2026-12-25 周五 00:02〕 叶片是什么颜色？');
+      expect(
+        second.first['content'],
+        (first.first['content'] as String).replaceFirst(
+          '2026-12-24，周四',
+          '2026-12-25，周五',
+        ),
+      );
+      expect(f.session.title, '叶片是什么颜色？');
+    });
+
+    for (final retry in [true, false]) {
+      test('CTX1e ${retry ? "重发" : "继续任务"}和排队后使用实际请求时刻，下一轮沿用', () async {
+        const q = '岩层的厚度呢？';
+        var s = f.session;
+        final row = s.record('user', q)..['sentAt'] = 1234;
+        final failed = s.record('assistant', '')
+          ..['explanation'] = true
+          ..['failed'] = true;
+        if (!retry) f.session = s = s.forkBefore(0, inPlace: true);
+        f.model.reply('一米。');
+        await f.send(
+          at: startTime,
+          retry: retry ? failed : null,
+          edit: retry ? null : MessageEdit.fromMessage(s, row),
+          continued: retry
+              ? null
+              : AgentBudget.restore(
+                  AgentBudget(policy: _limits).snapshot,
+                  _limits,
+                ),
+        );
+        expect(s.messages.first['sentAt'], startTime.millisecondsSinceEpoch);
+        f.model.reply('是的。');
+        await f.send(
+          question: '是整层吗？',
+          at: startTime.add(const Duration(days: 1)),
+        );
+        for (final body in f.model.bodies) {
+          expect(body['messages'][1]['content'], '〔2026-12-24 周四 11:58〕 $q');
+        }
+      });
+    }
+
+    test('CTX1e 手写时间和旧消息逐字保留，只有出站用户正文带发送时间', () async {
+      const text = '〔2026-12-24 周四 11:58〕 黑陶片有几层釉？';
+      final s = f.session;
+      s.record('user', text).remove('sentAt');
+      s.record('assistant', '一层透明釉。');
+      f.model.reply('两层。');
+      await f.send(question: text, at: startTime);
+      final rows = f.model.bodies.single['messages'] as List;
+      expect(rows[1]['content'], text);
+      expect(rows[2]['content'], '一层透明釉。');
+      expect(rows.last['content'], '〔2026-12-24 周四 11:58〕 $text');
+      expect((await f.disk(s)).messages[2]['content'], text);
+    });
+
+    test('CTX1e 不同设备偏移的同一时刻按学校时区显示，跨日后图解追问仍核验原文', () async {
+      const text = '〔2026-12-24 周四 11:58〕 画一张石拱示意图';
+      final first = DateTime.parse('2026-12-23T19:58:00-08:00');
+      final second = DateTime.parse('2026-12-24T12:58:00+09:00');
+      expect(first, second);
+      f.model.reply('```guga\n<card title="石拱"><text>拱高三米</text></card>\n```');
+      await f.send(question: text, at: first);
+      f.model.reply('三米。');
+      await f.send(question: '它有多高？', at: second.add(const Duration(days: 1)));
+      final packet = f.model.bodies.last;
+      final rows = packet['messages'] as List;
+      expect(rows[1]['content'], '〔2026-12-24 周四 11:58〕 $text');
+      expect(rows[2]['content'], contains('拱高三米'));
+      final privacy = f.dispatch.answer!.history.figurePrivacy!;
+      expect(privacy.permits(jsonEncode(packet), trailing: 1), isTrue);
+      for (final altered in [text, '〔2026-12-24 周四 11:59〕 $text']) {
+        rows[1]['content'] = altered;
+        expect(privacy.permits(jsonEncode(packet), trailing: 1), isFalse);
+      }
+    });
+
+    test('CTX1e 带图提问时只有首个文字段加时间，技能与工具往返保持不变', () async {
+      final skill = await f.skill();
+      final bytes = utf8.encode('合成附件');
+      f.model.tool('calculate', {'expression': '6+7'});
+      f.model.reply('十三。');
+      await f.send(
+        at: startTime,
+        question: '/提要 请核算 6+7',
+        files: [
+          (
+            name: 'plate',
+            image: bytes,
+            mime: 'jpeg',
+            content: null,
+            view: null,
+          ),
+        ],
+      );
+      expect(f.model.bytes, hasLength(2));
+      final expected = f.dispatch.input.content as List;
+      for (final packet in f.model.bodies) {
+        final rows = packet['messages'] as List;
+        expect(rows[1]['content'], [
+          {
+            'type': 'text',
+            'text': '〔2026-12-24 周四 11:58〕 ${expected.first['text']}',
+          },
+          expected.last,
+        ]);
+        expect(rows[2]['content'], skill.instruction);
+        expect(
+          '〔2026-12-24 周四 11:58〕'.allMatches(jsonEncode(rows)),
+          hasLength(1),
+        );
+      }
+      expect(f.dispatch.input.question, '请核算 6+7');
+      expect(
+        jsonEncode((await f.disk(f.session)).toJson()),
+        isNot(contains('〔2026-12-24')),
+      );
+    });
+
+    test('CTX1e 只改历史发送日不会改变长窗口相关度，前缀计入实际请求预算', () async {
+      Future<List<String>> selected(bool hit) async {
+        final s = f.session = ChatSession(f.term.id);
+        for (var i = 0; i < 40; i++) {
+          s.record('user', '陶片记录 $i')['sentAt'] = DateTime.utc(
+            hit && i == 11 ? 2013 : 2015,
+            7,
+            28,
+          ).millisecondsSinceEpoch;
+          s.record('assistant', '第$i层${"釉" * 370}');
+        }
+        f.model.reply('没有展签。');
+        await f.send(question: '查找编号 2013-07-28 的展签', at: startTime);
+        final packet = f.model.bodies.last;
+        final rows = packet['messages'] as List;
+        expect(rows.length, inExclusiveRange(2, 82));
+        expect(
+          f.turn.run.budget.snapshot['input'],
+          estimateTokens(jsonEncode([rows, packet['tools'] ?? []])),
+        );
+        return [
+          for (final row in rows)
+            if (row['role'] == 'user') clockBody(row['content']),
+        ];
+      }
+
+      final base = await selected(false);
+      expect(base, isNot(contains('陶片记录 11')));
+      expect(await selected(true), base);
+    });
+
+    test('CTX1e 安排复习仍按真实学校时间拒绝已经过去的时段', () async {
+      final today = schoolToday();
+      final actions = AgentActions(
+        read: () => f.term,
+        confirmChanges: (_) async => fail('不应改课表'),
+        confirmPlan: (_) async => fail('过期计划不应进入确认'),
+      );
+      f.model.tool('save_study_plan', {
+        'title': '釉色复习',
+        'days': 3,
+        'tasks': [
+          {
+            'subject': '陶艺',
+            'title': '辨色',
+            'minutes': 15,
+            'date': calendarDate(today.subtract(const Duration(days: 1))),
+            'start': '10:30',
+          },
+        ],
+      });
+      f.model.reply('该时间已经过去，无法保存。');
+      f.model.reply('请换一个时段。');
+      await f.send(
+        question: '请安排复习釉色',
+        actions: actions,
+        at: today.subtract(const Duration(days: 2)),
+      );
+      final rows = f.model.bodies[1]['messages'] as List;
+      expect(
+        rows.singleWhere((r) => r['role'] == 'tool')['content'],
+        contains('时间已经过去'),
+      );
+    });
+
     const original = '''{@state A=1, k=2}
 <card title="实验曲线">
   <slider label="幅度" min={1} max={4} bind:value={A}/>
@@ -1307,7 +1583,7 @@ void main() {
           );
         }
         expect(
-          bytes,
+          utf8.encode(beforeClock(utf8.decode(bytes))),
           orderedEquals(utf8.encode(expected)),
           reason: '第 ${i + 1} 包',
         );
@@ -2815,13 +3091,13 @@ void main() {
           final packet = f.model.bodies.last;
           checkProjection(packet);
           expect((packet['messages'] as List).skip(1), [
-            {'role': 'user', 'content': request},
+            {'role': 'user', 'content': sentText(request)},
             {
               'role': 'assistant',
               'content':
                   '${executionNote("查询课程")}\n$intro\n〔图解〕\n$clarification',
             },
-            {'role': 'user', 'content': question},
+            {'role': 'user', 'content': sentText(question)},
           ]);
           expect(f.turn.reply.edit, isNull);
           expect((await f.disk(f.session)).messages[1]['content'], answer);
@@ -2894,9 +3170,9 @@ void main() {
         await f.send(question: follow, memoryEnabled: false);
         final rows = f.model.bodies.last['messages'] as List;
         expect(rows.skip(1), [
-          {'role': 'user', 'content': request},
+          {'role': 'user', 'content': sentText(request)},
           {'role': 'assistant', 'content': expected},
-          {'role': 'user', 'content': follow},
+          {'role': 'user', 'content': sentText(follow)},
         ]);
         expect(jsonEncode(rows.first), isNot(contains('[[GUGA_TOOLS')));
         expect(
@@ -2982,7 +3258,7 @@ void main() {
         f.model.reply('好的。');
         await f.send(question: follow, memoryEnabled: false);
         expect((f.model.bodies.last['messages'] as List).skip(1), [
-          {'role': 'user', 'content': follow},
+          {'role': 'user', 'content': sentText(follow)},
         ]);
       });
 
@@ -3795,7 +4071,8 @@ void main() {
       String? previous;
       for (final packet in f.model.bodies) {
         final rows = packet['messages'] as List;
-        final i = rows.indexWhere((m) => m['content'] == '请再说明一下。');
+        final i = rows.indexWhere((m) => m['content'] == f.sentQuestion);
+        expect(clockBody(rows[i]['content']), '请再说明一下。');
         expect(i, greaterThan(1));
         final directory = rows[i - 1];
         expect(
@@ -3824,7 +4101,7 @@ void main() {
       final index = first.length - 2;
       expect(first[index]['content'], contains('松林试样'));
       expect(jsonEncode(follow[index]), jsonEncode(first[index]));
-      expect(follow[index + 1]['content'], '河谷林地的资料呢？');
+      expect(clockBody(follow[index + 1]['content']), '河谷林地的资料呢？');
       expect(
         jsonEncode(f.model.bodies.last['tools']),
         isNot(contains('search_context')),
@@ -3862,7 +4139,8 @@ void main() {
       }
       for (final packet in f.model.bodies.skip(2)) {
         final rows = packet['messages'] as List;
-        final i = rows.indexWhere((m) => m['content'] == '嗯。');
+        final i = rows.indexWhere((m) => m['content'] == f.sentQuestion);
+        expect(clockBody(rows[i]['content']), '嗯。');
         expect(rows[i - 1]['content'], contains('柚木色'));
         expect(jsonEncode(packet), isNot(contains('石英钟')));
       }
@@ -3929,7 +4207,9 @@ void main() {
               '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
           for (final (i, bytes) in f.model.bytes.indexed) {
             var text = beforeCursor(
-              utf8.decode(bytes).replaceFirst(today, '今天是 2026-12-20，周日。'),
+              beforeClock(
+                utf8.decode(bytes),
+              ).replaceFirst(today, '今天是 2026-12-20，周日。'),
             );
             expect(
               base64Encode(
@@ -4318,7 +4598,7 @@ void main() {
           referenceChats: reference,
         );
         final rows = f.model.bodies.last['messages'] as List;
-        expect(rows.last['content'], '嗯。');
+        expect(clockBody(rows.last['content']), '嗯。');
         if (!reference) expect(jsonEncode(rows), isNot(contains('最近会话目录')));
         return rows.first['content'];
       }
@@ -4395,7 +4675,8 @@ void main() {
         final header = packet['messages'].first['content'] as String;
         expect(header, isNot(contains('雨林水汽')));
         final rows = packet['messages'] as List;
-        final i = rows.indexWhere((m) => m['content'] == '嗯。');
+        final i = rows.indexWhere((m) => m['content'] == f.sentQuestion);
+        expect(clockBody(rows[i]['content']), '嗯。');
         expect(rows[i - 1]['content'], contains('雨林水汽'));
         expect('最近会话目录'.allMatches(jsonEncode(rows)), hasLength(1));
         expect(header, contains('勿断言从未说过'));
@@ -6239,7 +6520,7 @@ void main() {
       final rows = f.model.bodies.last['messages'] as List;
       return [
         for (final row in rows)
-          if (row['role'] == 'user') row['content'] as String,
+          if (row['role'] == 'user') clockBody(row['content']),
       ];
     }
 
@@ -6877,7 +7158,7 @@ void main() {
       f.model.reply('好');
       await f.send(edit: edit);
       final rows = f.model.bodies.last['messages'] as List;
-      expect(rows.last['content'], '改为三点开始');
+      expect(clockBody(rows.last['content']), '改为三点开始');
       expect(jsonEncode(rows), isNot(contains('CANARY-BEFORE')));
       expect(rows.where((m) => m['role'] == 'tool'), isEmpty);
       expect(f.turn.run.diagnostics!.snapshot['replans'], {

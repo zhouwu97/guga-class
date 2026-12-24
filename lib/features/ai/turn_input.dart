@@ -161,6 +161,7 @@ bool isExplanation(Data message) =>
 /// 会话要存的文字与本地决策依据，避免重试或编辑时附带未发送的草稿。
 class TurnInput {
   TurnInput._({
+    required DateTime Function()? now,
     required this.session,
     required this.decision,
     required this.question,
@@ -177,7 +178,7 @@ class TurnInput {
     required this.selected,
     required this.automatic,
     required this.original,
-  });
+  }) : _now = now ?? DateTime.now;
   final ChatSession session;
   final TurnDecision decision;
   final String question, text;
@@ -193,7 +194,8 @@ class TurnInput {
   final List<ChatAttachment> carried;
   final Data? retry;
   final String? webQuery;
-  final spokenAt = DateTime.now();
+  final DateTime Function() _now;
+  late final DateTime spokenAt;
 
   bool get contextual => hasAttachments || fromCard;
   bool get canResearch =>
@@ -261,6 +263,7 @@ class TurnInput {
       !ConversationScene.resolve(session, question).story;
 
   static TurnInput? prepare({
+    DateTime Function()? now,
     required ChatSession session,
     required String input,
     required AiProfiles profiles,
@@ -426,6 +429,7 @@ class TurnInput {
       contextualInput: contextual,
     );
     return TurnInput._(
+      now: now,
       session: target,
       decision: decision,
       question: question,
@@ -527,6 +531,8 @@ class TurnInput {
       rows.removeRange(rows.length - 2, rows.length);
     }
     final marker = decision.scene.marker(rows.length);
+    // 等待授权、压缩和重发检查结束后才确定这一轮的发送时间。
+    spokenAt = _now();
     final message = session.record('user', text)
       ..['sentAt'] = spokenAt.millisecondsSinceEpoch;
     if (original != null) message['originalInput'] = original;

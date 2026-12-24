@@ -62,6 +62,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
 import 'fixtures/ai_c2b.dart';
+import 'fixtures/ai_clock.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
@@ -310,7 +311,7 @@ void main() {
       );
       // R2 只允许追问包在原回答前多出这一段，移除精确的 JSON 字节后沿用旧哈希。
       String baseline(_Request req) {
-        final wire = utf8.decode(req.wire);
+        final wire = beforeClock(utf8.decode(req.wire));
         return identical(req, follow)
             ? wire.replaceFirst(jsonEncode('$prefix五'), jsonEncode('五'))
             : wire;
@@ -1212,9 +1213,9 @@ void main() {
 
     await turn(0, '下周的空闲时间', '请补充空闲时间要求。');
     final lesson = await turn(1, '动态规划', '重叠子问题的结果可以复用。');
-    expect(lesson.last['content'], '动态规划');
+    expect(clockBody(lesson.last['content']), '动态规划');
     expect(lesson.first['content'], startsWith(gugaHandbook));
-    expect(lesson[1]['content'], '下周的空闲时间');
+    expect(clockBody(lesson[1]['content']), '下周的空闲时间');
     expect(lesson[2]['content'], '请补充空闲时间要求。');
     expect(lesson.first['content'], contains(gugaAnswerStrategy));
     expect(lesson.first['content'], isNot(contains('guga-ui')));
@@ -1275,7 +1276,7 @@ void main() {
       expect(
         (sent['messages'] as List)
             .where((m) => m['role'] == 'user')
-            .map((m) => m['content']),
+            .map((m) => clockBody(m['content'])),
         turns,
       );
       final instructions = sent['messages'][0]['content'] as String;
@@ -1433,7 +1434,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(client.requests, hasLength(4));
       final body = client.requests.last.body['messages'] as List;
-      expect(body.skip(1).map((m) => m['content']), ['前文', '第1条回答', '修改后的问题']);
+      expect(
+        body
+            .skip(1)
+            .map(
+              (m) =>
+                  m['role'] == 'user' ? clockBody(m['content']) : m['content'],
+            ),
+        ['前文', '第1条回答', '修改后的问题'],
+      );
       expect(jsonEncode(body), isNot(contains('sentAt')));
       await finish(3);
       if (temporary) {
@@ -1527,7 +1536,10 @@ void main() {
     await tester.tap(find.text('重试讲解'));
     await tester.pump();
     expect(client.requests, hasLength(5));
-    expect(client.requests.last.body['messages'].last['content'], '不太懂');
+    expect(
+      clockBody(client.requests.last.body['messages'].last['content']),
+      '不太懂',
+    );
     retry.delta('可以把它理解成记账，先算小计，再接着加。');
     unawaited(retry.finish());
     await finishFrame();
