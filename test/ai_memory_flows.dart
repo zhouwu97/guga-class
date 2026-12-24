@@ -1088,10 +1088,19 @@ void _memoryFlows() {
     expect(await f.records(), isEmpty);
     await f.ask(2, '上次说的偏好是什么？');
     final body = f.client.requests[2].body;
+    final saved = f.chat!.saved!.messages;
     final originals = (body['messages'] as List).where(
-      (row) => row['role'] == 'user' && row['content'] == fact,
+      (row) => row['role'] == 'user' && clockBody(row['content']) == fact,
     );
     expect(originals, hasLength(2));
+    for (final (i, row) in originals.indexed) {
+      final stamp = saved[2 * i]['sentAt'] as int;
+      final at = DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true);
+      expect(
+        row['content'],
+        clockPrefix(at.add(const Duration(hours: 8))) + fact,
+      );
+    }
     expect(fact.allMatches(jsonEncode(body)), hasLength(2));
     await f.complete(2, _candidate(fact));
     expect(await f.records(), isEmpty);

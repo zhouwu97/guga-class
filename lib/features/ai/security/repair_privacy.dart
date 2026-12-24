@@ -43,7 +43,7 @@ class FigureHistoryPrivacy {
   // 选窗移除了证据时，同一位置只再允许固定占位。
   void withholdAnswer(int index) {
     if (_approved[index].$1 == 'assistant') {
-      _approved[index] = ('assistant', unavailableAnswer);
+      _approved[index] = ('assistant', unavailableAnswer, '');
     }
   }
 

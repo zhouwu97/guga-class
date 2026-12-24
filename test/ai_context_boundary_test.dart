@@ -1599,6 +1599,55 @@ void main() {
     List<dynamic> packet([ModelLoopback? provider]) =>
         (provider ?? f.model).bodies.last['messages'] as List;
 
+    String timed(int index, String original) {
+      final row = f.session.messages[index];
+      expect(row['role'], 'user');
+      final at = DateTime.fromMillisecondsSinceEpoch(
+        row['sentAt'],
+        isUtc: true,
+      );
+      return clockPrefix(at.add(const Duration(hours: 8))) + original;
+    }
+
+    test('CTX-merge1 五轮跨分钟，工具往返与更新无关记忆保留前缀字节', () async {
+      allow();
+      final other = await topic();
+      const questions = ['石板有几块？', '每块有多宽？', '统计一下这组宽度。', '其中哪块最宽？', '按宽度排个序。'];
+      const answers = ['三块。', '分别为七、九、八厘米。', '平均八厘米。', '第二块。', '七、八、九。'];
+      var prefix = <int>[];
+      for (final (i, q) in questions.indexed) {
+        if (i == 2) {
+          f.model.tool('describe_numbers', {
+            'values': [7, 9, 8],
+          });
+        }
+        if (i == 3) {
+          await f.store.update(other.copyWith(text: '我喜欢培育杉树盆景'));
+        }
+        final start = f.model.bytes.length;
+        final at = startTime.add(Duration(minutes: i * 2));
+        f.model.reply(answers[i]);
+        await f.send(question: q, at: at);
+        expect(f.session.messages[2 * i]['sentAt'], at.millisecondsSinceEpoch);
+        expect(f.model.bytes.length - start, i == 2 ? 2 : 1);
+        for (final bytes in f.model.bytes.skip(start)) {
+          final raw = utf8.decode(bytes);
+          final rows = jsonDecode(raw)['messages'] as List;
+          final question = {'role': 'user', 'content': timed(2 * i, q)};
+          expect(rows[2 * i + 1], question);
+          expect(bytes.take(prefix.length), orderedEquals(prefix));
+          final encoded = jsonEncode(question);
+          final offset = raw.indexOf(encoded);
+          expect(offset, greaterThan(0));
+          prefix = utf8.encode(raw.substring(0, offset + encoded.length));
+        }
+        if (i == 2) {
+          expect(packet().last['role'], 'tool');
+          expect(f.turn.run.state.toolNames, ['describe_numbers']);
+        }
+      }
+    });
+
     test('CTX1b 改内容、置顶和锁定保留回答，仅允许注入时补入新值', () async {
       allow();
       var m = await topic();
@@ -1622,7 +1671,7 @@ void main() {
           ],
         );
         final raw = utf8.decode(f.model.bytes.last);
-        expect(packet()[1]['content'], '请介绍雪松盆景');
+        expect(packet()[1]['content'], timed(0, '请介绍雪松盆景'));
         expect(
           packet()[2]['content'],
           q.startsWith('不要用记忆') ? unavailable : line,
@@ -1649,15 +1698,101 @@ void main() {
     const sourceQuestion = '$localFact，晚餐怎么搭配？';
     const refuse = '不要用记忆，根据我刚才说的，比较一下这两道菜';
     const dinner = '可以做香菇豆腐和清炒芦笋。';
-    Future<MemoryItem> saveLocal() async {
+    Future<MemoryItem> saveLocal({DateTime? at}) async {
       f.model.reply('$dinner\n${_candidate(localFact)}');
-      await f.send(question: sourceQuestion, autoMemory: true);
+      await f.send(question: sourceQuestion, autoMemory: true, at: at);
       final m = f.dispatch.answer!.saved.single.item;
       expect(m.evidence?.sessionId, f.session.id);
       expect(m.evidence?.timestamp, f.session.messages.first['sentAt']);
       checkSources({m.id: m.revision});
       return m;
     }
+
+    for (final foreign in [true, false]) {
+      test('CTX-merge1 证据时间和消息编号相同仍须核对${foreign ? "会话" : "回答记录的版本"}', () async {
+        allow();
+        final m = await saveLocal(at: startTime);
+        final origin = f.session;
+        final stamp = origin.messages.first['sentAt'] as int;
+        expect(stamp, startTime.millisecondsSinceEpoch);
+        expect(m.revision, 1);
+        expect(m.evidence?.messageId, 'm0');
+        expect(m.evidence?.timestamp, stamp);
+        if (foreign) {
+          f.session = ChatSession(f.term.id);
+          const drink = '我偏好无糖茶';
+          f.model.reply('要避开芝麻。\n${_candidate(drink)}');
+          await f.send(
+            question: '$drink，午餐有哪些注意事项？',
+            at: startTime,
+            autoMemory: true,
+          );
+          final local = f.dispatch.answer!.saved.single.item;
+          expect(f.session.id, isNot(origin.id));
+          expect(f.session.messages.first['sentAt'], stamp);
+          expect(local.evidence?.sessionId, f.session.id);
+          expect(local.evidence?.timestamp, stamp);
+          expect(local.evidence?.messageId, m.evidence!.messageId);
+          expect(f.session.messages.last['usedMemories'], {
+            m.id: 1,
+            local.id: 1,
+          });
+        } else {
+          final revisions = {m.id: 2};
+          f.session.messages.last.addAll({
+            'exposedMemories': revisions,
+            'usedMemories': revisions,
+            'memoryRevisions': revisions,
+          });
+          await f.storage.save(f.session);
+          f.session = await f.disk(f.session);
+          expect(f.session.messages.last['usedMemories'], revisions);
+        }
+        final previous = f.session.messages.last['content'] as String;
+        f.model.reply('明白。');
+        await f.send(question: refuse);
+        expect(packet()[1], {
+          'role': 'user',
+          'content': timed(0, f.session.messages.first['content']),
+        });
+        expect(packet()[2], {'role': 'assistant', 'content': unavailable});
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(previous)));
+        checkSources({});
+      });
+    }
+
+    test('CTX-merge1 兼容重试和工具往返保留用户时间及无时间的占位', () async {
+      allow();
+      final m = await saveLocal(at: startTime);
+      await f.store.remove(m.id);
+      f.model.replies.add((response) {
+        response.statusCode = 400;
+        response.write('stream_options unsupported');
+      });
+      f.model.tool('describe_numbers', {
+        'values': [4, 8],
+      });
+      f.model.reply('平均为六。');
+      const question = '核算这组数的平均值。';
+      await f.send(
+        question: question,
+        at: startTime.add(const Duration(minutes: 4)),
+      );
+      final packets = f.model.bodies.skip(1).toList();
+      expect(packets, hasLength(3));
+      expect(packets.first, contains('stream_options'));
+      expect(packets[1], isNot(contains('stream_options')));
+      expect(packets.last['messages'].last['role'], 'tool');
+      for (final body in packets) {
+        expect((body['messages'] as List).skip(1).take(3), [
+          {'role': 'user', 'content': timed(0, sourceQuestion)},
+          {'role': 'assistant', 'content': unavailable},
+          {'role': 'user', 'content': timed(2, question)},
+        ]);
+        expect(jsonEncode(body), isNot(contains(dinner)));
+      }
+      checkSources({});
+    });
 
     test('CTX1b-r3 自动保存两条后隔轮拒绝记忆，原话和两轮回答完整，无读写', () async {
       allow();
@@ -1677,11 +1812,11 @@ void main() {
       f.model.reply('第一道更软嫩。\n${_candidate(first)}');
       await f.send(question: refuse, autoMemory: true);
       expect(packet().skip(1), [
-        {'role': 'user', 'content': question},
+        {'role': 'user', 'content': timed(0, question)},
         {'role': 'assistant', 'content': dinner},
-        {'role': 'user', 'content': next},
+        {'role': 'user', 'content': timed(2, next)},
         {'role': 'assistant', 'content': answer},
-        {'role': 'user', 'content': refuse},
+        {'role': 'user', 'content': timed(4, refuse)},
       ]);
       final raw = utf8.decode(f.model.bytes.last);
       for (final value in [first, second]) {
@@ -1725,6 +1860,7 @@ void main() {
           f.session = here;
         }
         const follow = '再推荐两道菜。';
+        final followIndex = f.session.messages.length;
         final response = mode == '混合' ? '芝麻和核桃都要避开。' : '要避开芝麻。';
         f.model.reply(response);
         await f.send(question: follow);
@@ -1732,14 +1868,14 @@ void main() {
         f.model.reply('明白。');
         await f.send(question: refuse, autoMemory: true);
         final rows = packet();
-        expect(rows[rows.length - 3]['content'], follow);
+        expect(rows[rows.length - 3]['content'], timed(followIndex, follow));
         expect(
           rows[rows.length - 2]['content'],
           mode == '本对话' ? response : unavailable,
         );
         final raw = utf8.decode(f.model.bytes.last);
         if (mode == '本对话' || mode == '混合') {
-          expect(rows[1]['content'], sourceQuestion);
+          expect(rows[1]['content'], timed(0, sourceQuestion));
           expect(rows[2]['content'], dinner);
         } else {
           expect(raw, isNot(contains(sourceQuestion)));
@@ -1788,7 +1924,7 @@ void main() {
         }
         f.model.reply('收到。');
         await f.send(question: refuse, autoMemory: true, notice: (_) {});
-        expect(packet()[1]['content'], sourceQuestion);
+        expect(packet()[1]['content'], timed(0, sourceQuestion));
         expect(packet()[2]['content'], unavailable);
         expect(utf8.decode(f.model.bytes.last), isNot(contains(dinner)));
         checkSources({});
@@ -1817,7 +1953,19 @@ void main() {
       expect(after, isNot(contains(sourceQuestion)));
       expect(after, isNot(contains(response)));
       final rows = packet();
-      expect(rows[rows.length - 2]['content'], unavailable);
+      expect(rows[rows.length - 3], {
+        'role': 'user',
+        'content': timed(4, '再推荐两道菜。'),
+      });
+      expect(rows[rows.length - 2], {
+        'role': 'assistant',
+        'content': unavailable,
+      });
+      final privacy = f.dispatch.answer!.history.figurePrivacy!;
+      final body = f.model.bodies.last;
+      expect(privacy.permits(jsonEncode(body), trailing: 1), isTrue);
+      body['messages'][rows.length - 2]['content'] = response;
+      expect(privacy.permits(jsonEncode(body), trailing: 1), isFalse);
     });
 
     for (final change in ['修改', '同编号导入', '同时间不同会话']) {
@@ -1869,7 +2017,7 @@ void main() {
       f.session = here;
       f.model.reply('好的。');
       await f.send(question: refuse);
-      expect(packet()[1]['content'], original);
+      expect(packet()[1]['content'], timed(0, original));
       expect(packet()[2]['content'], unavailable);
       expect(utf8.decode(f.model.bytes.last), isNot(contains(correction)));
     });
@@ -1889,9 +2037,9 @@ void main() {
       f.model.reply(line);
       await f.send(question: '谈谈山谷');
       expect(packet().skip(1).take(4).map((m) => m['content']), [
-        old,
+        timed(0, old),
         '已收到。',
-        correction,
+        timed(2, correction),
         '已收到。',
       ]);
     });
@@ -1939,9 +2087,9 @@ void main() {
         for (final body in f.model.bodies.skip(start)) {
           expect(jsonEncode(body), isNot(contains(fact)));
           expect((body['messages'] as List).skip(1).take(4), [
-            {'role': 'user', 'content': q},
+            {'role': 'user', 'content': timed(0, q)},
             {'role': 'assistant', 'content': unavailable},
-            {'role': 'user', 'content': second},
+            {'role': 'user', 'content': timed(2, second)},
             {'role': 'assistant', 'content': line},
           ]);
         }
@@ -1953,7 +2101,7 @@ void main() {
       final m = await f.remember(fact);
       f.model.reply(line);
       await f.send(question: '山谷里有什么？');
-      final earlier = <String>['山谷里有什么？', line];
+      final earlier = <String>[timed(0, '山谷里有什么？'), line];
       for (final q in [
         '为什么？',
         '根据我刚才说的，接着讲',
@@ -1977,16 +2125,20 @@ void main() {
               ),
           ],
         );
-        expect(packet().skip(1).take(earlier.length).map((r) => r['content']), [
-          for (final s in earlier) endsWith(s),
-        ]);
+        expect(
+          packet().skip(1).take(earlier.length).map((r) => r['content']),
+          earlier,
+        );
         if (q == '根据我刚才说的，接着讲' || q == '不要调用工具' || q == '看图') {
           expect(f.dispatch.input.decision.memory, isFalse);
           expect(utf8.decode(f.model.bytes.last), isNot(contains(fact)));
         }
         checkSources({m.id: m.revision});
         expect(f.session.messages.last['memoryRevisions'], {m.id: m.revision});
-        earlier.addAll([q, answer]);
+        final original = q == '看图'
+            ? '[图片：仅随该轮发送，后续轮次看不到原图；需要再看图片时请用户点这条消息的「重新发送」] $q'
+            : q;
+        earlier.addAll([timed(earlier.length, original), answer]);
       }
     });
 
@@ -2021,9 +2173,9 @@ void main() {
         expect(raw, isNot(contains(updated)));
         expect(raw, isNot(contains('请看雪松')));
         expect(packet(provider).skip(1).take(4).map((r) => r['content']), [
-          '第一问',
+          timed(0, '第一问'),
           revoked ? unavailable : line,
-          '第二问',
+          timed(2, '第二问'),
           unavailable,
         ]);
         if (revoked) checkSources({});
@@ -2035,9 +2187,9 @@ void main() {
         f.model.reply('好。');
         await f.send(question: '继续');
         expect(packet().skip(1).take(4).map((r) => r['content']), [
-          '第一问',
+          timed(0, '第一问'),
           line,
-          '第二问',
+          timed(2, '第二问'),
           '请看雪松。',
         ]);
       });
@@ -2157,9 +2309,9 @@ void main() {
       other.reply('好的。');
       await f.send(provider: other, question: '不要调用工具，继续');
       expect(packet(other).skip(1).map((r) => r['content']), [
-        '盆景用什么容器？',
+        timed(0, '盆景用什么容器？'),
         '雪松种在白瓷盆里。',
-        '不要调用工具，继续',
+        timed(4, '不要调用工具，继续'),
       ]);
       expect(utf8.decode(other.bytes.single), isNot(contains(fact)));
       checkSources({m.id: m.revision}, {});
@@ -2314,7 +2466,7 @@ void main() {
       await f.store.remove(other.id);
       f.model.reply('收到。');
       await f.send(question: '不要调用工具');
-      expect(packet()[1]['content'], '新提问');
+      expect(packet()[1]['content'], timed(2, '新提问'));
       expect(packet()[2]['content'], unavailable);
       expect(utf8.decode(f.model.bytes.last), isNot(contains('旧树根')));
     });
@@ -2335,9 +2487,9 @@ void main() {
       f.model.reply(line);
       await f.send(question: '不要用记忆，继续');
       expect(packet().skip(1).take(4).map((r) => r['content']), [
-        '介绍雪松盆景',
+        timed(0, '介绍雪松盆景'),
         unavailable,
-        '会话原话',
+        timed(4, '会话原话'),
         unavailable,
       ]);
       final raw = utf8.decode(f.model.bytes.last);
@@ -2355,7 +2507,7 @@ void main() {
       await f.store.update(m.copyWith(expires: 1));
       f.model.reply('好的。');
       await f.send(question: '然后呢？');
-      expect(packet()[1]['content'], '介绍雪松盆景');
+      expect(packet()[1]['content'], timed(0, '介绍雪松盆景'));
       expect(packet()[2]['content'], unavailable);
       expect(utf8.decode(f.model.bytes.last), isNot(contains(line)));
       checkSources({});
@@ -2555,7 +2707,7 @@ void main() {
         if (remove) await library.remove(added.id);
         f.model.reply('收到。');
         await f.send(question: '再看看', library: library);
-        expect(packet()[1]['content'], '看看');
+        expect(packet()[1]['content'], timed(0, '看看'));
         expect(packet()[2]['content'], unavailable);
         expect(packet()[4]['content'], unavailable);
         expect(packet()[6]['content'], unavailable);
