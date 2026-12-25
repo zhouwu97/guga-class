@@ -47,13 +47,7 @@ class PromptSkills {
   final _ids = <String>[];
   String? directory;
   // 仅含实际列入目录的字段，未加载的正文和因预算省略的项目不参与外发检查。
-  Iterable<String> get directoryValues sync* {
-    for (final skill in _users.values) {
-      yield skill.id;
-      yield skill.name;
-      yield skill.description;
-    }
-  }
+  Iterable<UserSkill> get listed => _users.values;
 
   bool get hasImported => _users.values.any((s) => s.external);
   bool get empty => _ids.isEmpty;

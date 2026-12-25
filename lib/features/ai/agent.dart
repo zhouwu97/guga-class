@@ -306,8 +306,8 @@ Future<Completion> runAgent(
     privacy.protectTerm(term);
     if (named != null) {
       for (final skill in selected) {
-        privacy.protectValues([skill.name]);
-        privacy.protectText(skill.name);
+        privacy.protectValues([skill.name], quotable: true);
+        privacy.protectText(skill.name, quotable: true);
         privacy.protectText(skill.body);
       }
     }
@@ -1016,9 +1016,15 @@ Future<Completion> runAgent(
         if (first &&
             offered.contains(PromptSkills.name) &&
             (web != null || remoteTools.isNotEmpty)) {
-          for (final value in catalog.directoryValues) {
-            privacy.protectValues([value]);
-            privacy.protectText(value);
+          for (final skill in catalog.listed) {
+            privacy.protectValues([skill.id]);
+            privacy.protectText(skill.id);
+            privacy.protectValues([
+              skill.name,
+              skill.description,
+            ], quotable: true);
+            privacy.protectText(skill.name, quotable: true);
+            privacy.protectText(skill.description, quotable: true);
           }
         }
         if (context.replayedWorkspace) answerSources?.replayedWorkspace = true;
@@ -1546,34 +1552,22 @@ Future<Completion> runAgent(
 /// 动手的一轮最多请求几次模型。总请求数仍受 [AgentBudget.maxModels] 约束。
 const _actingSteps = 8;
 
-// 仅登记实际字段值，公共协议键名不是隐私片段。历史工具仅来自已校验的本机白名单。
+// 复用当轮工具和普通历史的来源规则。计算表达式及结果不产生新的私密字段。
 void _protectReplay(SearchPrivacy privacy, Iterable<Data> rows) {
-  void protect(Object? value) {
-    if (value is Map) {
-      value.values.forEach(protect);
-    } else if (value is List) {
-      value.forEach(protect);
-    } else if (value is String || value is num) {
-      privacy.protectText(value.toString());
-      privacy.protectValues([value.toString()]);
-    }
-  }
-
-  void parameters(String raw) {
-    try {
-      protect(jsonDecode(raw));
-    } on FormatException {
-      protect(raw);
-    }
-  }
-
+  final workspace = <String>{};
   for (final row in rows) {
-    if (row['role'] == 'tool') parameters(row['content']);
-    if (row['reasoning_content'] case final String text) protect(text);
+    if (row['role'] == 'tool' && workspace.remove(row['tool_call_id'])) {
+      privacy.protectText(row['content']);
+    }
+    if (row['reasoning_content'] case final String text) {
+      privacy.protectHistory(text);
+    }
     if (row['tool_calls'] case final List calls) {
-      protect(row['content']);
+      privacy.protectHistory(row['content']);
       for (final call in calls) {
-        parameters(call['function']['arguments']);
+        if (toolNames.containsKey(call['function']['name'])) {
+          workspace.add(call['id']);
+        }
       }
     }
   }

@@ -1063,6 +1063,106 @@ void main() {
         expect(jsonEncode(f.model.bodies.last), isNot(contains(traceNote)));
       });
 
+      for (final (question, call, result, answer, query) in const [
+        (
+          '算一下 2027 减 1998。',
+          {
+            'calculate': {
+              'expr': {
+                'op': 'sub',
+                'args': [2027, 1998],
+              },
+            },
+          },
+          29,
+          '差值是 29。',
+          '2027 国考 报名时间',
+        ),
+        (
+          '统计一下 12 和 30 的平均数。',
+          {
+            'describe_numbers': {
+              'values': [12, 30],
+            },
+          },
+          21,
+          '平均数是 21。',
+          '12 月 30 日 高铁 放票时间',
+        ),
+        (
+          '计算 3 和 7 中较大的数。',
+          {
+            'calculate': {
+              'expr': {
+                'op': 'max',
+                'args': [3, 7],
+              },
+            },
+          },
+          7,
+          '较大的是 7。',
+          'iphone 17 pro max 价格',
+        ),
+      ]) {
+        test('CTX2c 回放计算后仍可搜索本轮原话 $query，历史推理不得传给远程工具', () async {
+          configure();
+          f.authorizeHistory();
+          const progress = '我会先按木牌上的顺序核算。';
+          const thought = '先检查两组木牌上的原始数字';
+          const finalThought = '最后对照仓库的登记表复核结果';
+          respond(progress, reasoning: thought, call: call);
+          respond(answer, reasoning: finalThought);
+          await f.send(question: question);
+          expect(f.turn.run.state.toolNames, [call.keys.single]);
+          final original = (f.model.bodies.last['messages'] as List)
+              .where((r) => r['role'] == 'assistant' || r['role'] == 'tool')
+              .toList();
+          expect(original, hasLength(2));
+          final data = jsonDecode(original.last['content']);
+          expect(
+            data[call.containsKey('calculate') ? 'value' : 'mean'],
+            result,
+          );
+          f.session = await f.disk(f.session);
+          expect(f.session.messages.last['replay']['trace'], isNotNull);
+
+          _LocalSearch.sent.clear();
+          f.savedProfiles = _LocalSearch(f.savedProfiles!.endpoint);
+          respond(
+            '',
+            reasoning: '查询公开资料',
+            call: {
+              'web_search': {'query': query},
+            },
+          );
+          // 回答结束会清空本轮保护集，在搜索结果到达模型后记录实际检查结果。
+          late List<bool> permissions;
+          f.model.replies.add((response) {
+            final privacy = f.turn.research!.privacy;
+            permissions = [
+              privacy.permitsSearch(query),
+              privacy.permitsRemote({'query': '白瓷艺术'}),
+              for (final value in [progress, thought, finalThought]) ...[
+                privacy.permitsSearch(value),
+                privacy.permitsRemote({'query': value}),
+              ],
+            ];
+            response.write(jsonEncode(ModelLoopback.answer('检索结果见公开资料。[1]')));
+          });
+          await f.send(question: '上网查一下 $query', web: true);
+          expect(_LocalSearch.sent, [query]);
+          expect(f.turn.run.state.toolNames, ['web_search']);
+          expect(f.session.messages.last['webSources'], isNotEmpty);
+          final rows = f.model.bodies[2]['messages'] as List;
+          expect(rows.skip(2).take(2), original);
+          expect(rows[2][field], thought);
+          expect(rows[4][field], finalThought);
+          expect(permissions, hasLength(8));
+          expect(permissions.take(2), everyElement(isTrue));
+          expect(permissions.skip(2), everyElement(isFalse));
+        });
+      }
+
       for (final mode in [
         '禁用工具',
         '切换模型',
