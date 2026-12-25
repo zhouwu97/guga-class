@@ -45,6 +45,7 @@ class GugaInspection {
     this.error,
     this.renderError,
     this.editFailure,
+    this.unchanged = false,
     this.editChanges = const [],
     this.editLosses = const [],
     this.samples = 0,
@@ -65,6 +66,7 @@ class GugaInspection {
   final GugaLangException? error;
   final String? renderError;
   final String? editFailure;
+  final bool unchanged;
   final List<String> editChanges;
 
   /// 修改稿比原图少了哪些可操作的内容。是否符合要求由模型对照用户原话判断。
@@ -110,6 +112,7 @@ class GugaInspection {
     sampleFailure: sample,
   );
   String get summary {
+    if (unchanged) return '图解内容未发生变化';
     if (editFailure != null) return '原件对照失败，$editFailure';
     if (stage == '围栏' || stage == '校验') return renderError!;
     if (empty) return '无可见节点，未抽样';
@@ -311,14 +314,19 @@ GugaInspection inspectGuga(
     if (syntax != null) return finish(error: syntax);
     if (editSource != null) {
       stage = '原件对照';
-      final reason = _checkEdit(
+      final changed = _recordEditChanges(
         GugaParser().parse(editSource),
         template,
         editChanges,
         editLosses,
       );
-      if (reason != null) {
-        return GugaInspection(stage, editFailure: reason, anchors: anchors);
+      if (!changed) {
+        return GugaInspection(
+          stage,
+          unchanged: true,
+          editFailure: '图解内容未发生变化',
+          anchors: anchors,
+        );
       }
     }
     stage = '首次求值';

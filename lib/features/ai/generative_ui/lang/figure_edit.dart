@@ -197,14 +197,15 @@ String _controlName(String type) => switch (type) {
   _ => '控件',
 };
 
-String? _checkEdit(
+/// 返回是否存在有效改动，结构等价时不登记改动。
+bool _recordEditChanges(
   GugaTemplate original,
   GugaTemplate candidate,
   List<String> changes,
   List<String> losses,
 ) {
   final before = _EditShape(original), after = _EditShape(candidate);
-  if (_sameShape(before.tree, after.tree)) return '图解内容未发生变化';
+  if (_sameShape(before.tree, after.tree)) return false;
 
   losses.addAll(_lostControls(before, after));
   // 结构减少记入过程。用固定类别和数量，避免把原图中的私有文本写进记录。
@@ -230,5 +231,5 @@ String? _checkEdit(
     if (!_sameShape(before.fields[key], after.fields[key])) changes.add(key);
   }
   if (changes.isEmpty) changes.add('节点或交互结构');
-  return null;
+  return true;
 }

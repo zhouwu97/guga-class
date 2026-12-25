@@ -210,6 +210,7 @@ void main() {
       String body, {
       String? edit = source,
       String repair = '',
+      GugaFrameCheck? render,
     }) async {
       final run = AgentRun('local')..start();
       addTearDown(run.finish);
@@ -221,7 +222,7 @@ void main() {
           editSource: edit,
           run: run,
           audit: audit,
-          renderCheck: probe.check,
+          renderCheck: render ?? probe.check,
           active: () => true,
           plain: false,
           contextLimit: 32000,
@@ -233,6 +234,31 @@ void main() {
       );
       return (result!, audit, run);
     }
+
+    testWidgets('等价图通过绘制检查后提示图没有变化，不按正文猜测修改结果', (t) async {
+      for (final lead in ['', '已经改好。\n', '原图已经符合要求。\n']) {
+        final (body, audit, run) = await check(t, '$lead$original');
+        expect(body.trimRight(), '图没有变化，下面保留的是原来的图。\n\n$lead$original');
+        expect(body, isNot(contains('没有画成功')));
+        expect(audit.accepted, isEmpty);
+        expect(run.budget.repairRequests, 0);
+        expect(run.state.activities, contains('图解 1 · 图没有变化，已保留原图'));
+        expect(run.state.processSteps.last.status, StepStatus.done);
+      }
+    });
+
+    testWidgets('结构等价的新稿绘制失败时仍提示失败', (t) async {
+      final draft = original.replaceFirst('min={1}', 'min={1.0}');
+      final (body, audit, run) = await check(
+        t,
+        draft,
+        render: (code, _) => code == source ? null : '无法绘制',
+      );
+      expect(audit.before.single.unchanged, isTrue);
+      expect(body.trimRight(), '$note\n\n$original');
+      expect(run.state.processSteps.last.status, StepStatus.failed);
+      expect(run.budget.repairRequests, 0);
+    });
 
     for (final (name, draft, stage, requests) in [
       ('语法错误', bad, '解析', 1),
@@ -251,7 +277,12 @@ void main() {
         expect(audit.before.single.failed, isTrue);
         expect(audit.before.single.editFailure != null, stage == '原件对照');
         expect(run.budget.repairRequests, requests);
-        expect(body.trimRight(), '$note\n\n$original');
+        final same = draft == original;
+        expect(audit.before.single.unchanged, same);
+        expect(
+          body.trimRight(),
+          same ? '图没有变化，下面保留的是原来的图。\n\n$original' : '$note\n\n$original',
+        );
         expect(replyBlocks(body).single.source, source);
         expect(audit.delivered.keys.single, original);
         final summary = audit.delivered[original]!;
@@ -260,12 +291,12 @@ void main() {
         expect(audit.accepted, isEmpty);
         expect((audit.degraded, audit.failed), (1, 0));
         expect((run.repaired, run.degraded, run.failedDelivery), (0, 1, 0));
-        const status = '修改未成功，已保留原图';
+        final status = same ? '图没有变化，已保留原图' : '修改未成功，已保留原图';
         expect(run.state.activities, contains('图解 1 · $status'));
         final step = run.state.processSteps.singleWhere(
           (s) => s.summary == status,
         );
-        expect(step.status, StepStatus.failed);
+        expect(step.status, same ? StepStatus.done : StepStatus.failed);
       });
     }
 

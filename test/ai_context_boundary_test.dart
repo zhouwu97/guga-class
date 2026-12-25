@@ -3537,9 +3537,11 @@ void main() {
 
     const notice = '新图没有画成功，下面保留的是原来的图。';
 
-    void expectKept(String source, {String? reason}) {
+    const sameNotice = '图没有变化，下面保留的是原来的图。';
+
+    void expectKept(String source, {String? reason, bool same = false}) {
       final text = f.dispatch.message!['content'] as String;
-      expect(text, startsWith(notice));
+      expect(text, startsWith(same ? sameNotice : notice));
       expect(replyBlocks(text).single.source, source);
       if (reason != null) {
         expect(f.turn.run.state.activities.join('\n'), contains(reason));
@@ -3548,6 +3550,7 @@ void main() {
 
     group('ag-keep', () {
       final kept = '$notice\n\n${diagram(original)}';
+      final unchanged = '$sameNotice\n\n${diagram(original)}';
 
       void expectSource(String previous) {
         final rows = f.model.bodies.last['messages'] as List;
@@ -3590,14 +3593,17 @@ void main() {
         });
       }
 
-      test('连续两次失败只保留最初的原件，每条说明只出现一次', () async {
+      test('等价稿后修改失败只保留最初的原件，每条说明只出现一次', () async {
         draw();
         for (final candidate in [original, '$original<timeline/>\n']) {
           final previous = f.session.messages.last['content'] as String;
           f.model.reply(diagram(candidate));
           await f.send(question: '再改一次');
           expectSource(previous);
-          expect(f.dispatch.message!['content'], kept);
+          expect(
+            f.dispatch.message!['content'],
+            candidate == original ? unchanged : kept,
+          );
         }
         expect(f.model.bodies, hasLength(2));
       });
@@ -3634,7 +3640,7 @@ void main() {
           await f.send(question: '再改一次');
           if (version == null) {
             expect(f.turn.reply.edit?.sent, isTrue);
-            expect(f.dispatch.message!['content'], kept);
+            expect(f.dispatch.message!['content'], unchanged);
           } else {
             expect(f.turn.reply.edit, isNull);
             expect(f.dispatch.message!['content'], diagram(original));
@@ -3660,7 +3666,7 @@ void main() {
         expect(f.turn.reply.edit?.sent, isTrue);
         f.session = await f.disk(f.session);
         final row = f.session.messages.last;
-        expect(row['content'], kept);
+        expect(row['content'], unchanged);
         expect(row['privateFigures'], isTrue);
         expect(row['publicFigureTools'], isNull);
         expect(f.session.canRecallPair(2), isFalse);
@@ -3677,7 +3683,7 @@ void main() {
         expect(f.turn.reply.edit, isNull);
         final messages = f.model.bodies.last['messages'] as List;
         final history = messages.firstWhere((r) => r['role'] == 'assistant');
-        expect(history['content'], contains('$notice\n\n〔图解〕'));
+        expect(history['content'], contains('$sameNotice\n\n〔图解〕'));
         expect(jsonEncode(messages), isNot(contains('Math.sin(k*x)')));
       });
 
@@ -3754,7 +3760,7 @@ void main() {
         await f.send(question: command);
         final rows = f.model.bodies.single['messages'] as List;
         expect(rows.map((m) => m['content']), contains(diagram(parabola)));
-        expectKept(parabola, reason: '图解内容未发生变化');
+        expectKept(parabola, reason: '图解内容未发生变化', same: true);
         expect(f.turn.run.budget.repairRequests, 0);
       });
     }
@@ -3936,7 +3942,7 @@ void main() {
       await f.send(question: implicit);
       final rows = f.model.bodies.single['messages'] as List;
       expect(rows[2]['content'], diagram(parabola));
-      expectKept(parabola, reason: '图解内容未发生变化');
+      expectKept(parabola, reason: '图解内容未发生变化', same: true);
       expect(f.turn.run.budget.repairRequests, 0);
     });
 
@@ -10309,7 +10315,7 @@ void main() {
         draw(source: parabola);
         f.model.reply(answer);
         await f.send(question: '去掉滑块，直接把 k 固定成 3');
-        expectKept(parabola, reason: reason);
+        expectKept(parabola, reason: reason, same: answer == diagram(parabola));
         expect(f.dispatch.answer!.changes, isEmpty);
         expect(f.turn.run.budget.repairRequests, 0);
       }
@@ -10604,7 +10610,7 @@ void main() {
         await f.send(question: '修改第一张图');
         final text = f.dispatch.message!['content'] as String;
         expect(text, contains('保留说明'));
-        expectKept(original, reason: '未发生变化');
+        expectKept(original, reason: '未发生变化', same: true);
         expect(f.turn.run.budget.repairRequests, 0);
       }
       // 只对唯一图解做原件对照。解释和并列的图沿用普通交付检查。
@@ -11451,7 +11457,7 @@ void main() {
       await f.send(question: 'New topic: gardens', referenceChats: true);
       expect(observed()['data']['source'], original);
       expect(jsonEncode(f.model.bodies.last), isNot(contains('当前图解控件读数')));
-      expectKept(original, reason: '未发生变化');
+      expectKept(original, reason: '未发生变化', same: true);
       expect(f.turn.run.budget.repairRequests, 0);
       expect(f.session.inHistory(f.session.messages.length - 1), isFalse);
     });

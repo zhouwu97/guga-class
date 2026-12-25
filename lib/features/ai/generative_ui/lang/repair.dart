@@ -618,7 +618,7 @@ Future<String> checkGugaReply(
   }
   final reports = record.after;
   // 只改交付视图。首稿仍用于记忆拦截，原件不计入修复候选。
-  var kept = false;
+  var kept = false, unchanged = false;
   if (edit != null && reports.single.failed) {
     final original = (await _validate(
       [ReplyBlock(0, edit.length, 0, edit)],
@@ -629,6 +629,20 @@ Future<String> checkGugaReply(
     )).single;
     if (!active()) return body;
     if (!original.failed && original.figure != null) {
+      // 结构对照早于求值和绘制。逐字相同可复用原图复检，其他等价写法还要检查新稿。
+      if (reports.single.unchanged) {
+        final candidate = blocks.single.source == edit
+            ? original
+            : (await _validate(
+                blocks,
+                run,
+                renderCheck,
+                active,
+                checkingOriginal: true,
+              )).single;
+        if (!active()) return body;
+        unchanged = !candidate.failed && candidate.figure != null;
+      }
       reports[0] = original;
       replacements[0] = _originalBlock(edit);
       kept = true;
@@ -720,7 +734,7 @@ Future<String> checkGugaReply(
   }
   if (kept) {
     record.degraded++;
-    run.activity(ProcessStep.keptOriginal);
+    run.activity(unchanged ? '图解 1 · 图没有变化，已保留原图' : ProcessStep.keptOriginal);
   }
   for (final i in failed) {
     if (prose ||
@@ -753,6 +767,7 @@ Future<String> checkGugaReply(
       originalEnd,
       inline: replacements[0] == edit,
     );
+    if (unchanged) return '图没有变化，下面保留的是原来的图。\n\n$text';
     return '$notice${prose ? "文中提到的改动没有生效。" : ""}\n\n$text';
   }
   return out.toString();
