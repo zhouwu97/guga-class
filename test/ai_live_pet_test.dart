@@ -328,6 +328,77 @@ void main() {
     expect(body.set(5, 1), isFalse);
   });
 
+  test('猫耳怎么动都不拉长，转头时耳根不和发箍脱开', () {
+    // 点位取自真实模型：耳尖、耳根上缘、耳根下缘；发箍两端和正中。
+    final mesh = {
+      'ArtMeshLayerL2': [808.0, 199.0, 645.0, 259.0, 739.0, 369.0],
+      'ArtMeshLayerR2': [231.0, 179.0, 394.0, 261.0, 307.0, 375.0],
+      'ArtMeshHeadwear2': [312.0, 400.0, 530.0, 180.0, 748.0, 420.0],
+    };
+    final ids = [...mesh.keys],
+        rest = [for (final p in mesh.values) Float32List.fromList(p)];
+    final params = {
+      for (final (i, id) in [...Body.controls, ...Body.ears].indexed) id: i,
+    };
+    double far(Float32List p, int a, Float32List q, int b) => math.sqrt(
+      math.pow(p[a * 2] - q[b * 2], 2) +
+          math.pow(p[a * 2 + 1] - q[b * 2 + 1], 2),
+    );
+    var raw = rest;
+    final body = Body(params, ids, (i) => raw[i])..update(0);
+    final still = [
+      for (var i = 0; i < 3; i++) Float32List.fromList(body.points(i)),
+    ];
+    for (final up in const [-1.0, -.5, 0.0, 1.0]) {
+      for (final flick in const [0.0, 1.0]) {
+        for (final id in Body.ears) {
+          expect(
+            body.set(params[id]!, id.contains('Flick') ? flick : up),
+            isTrue,
+          );
+        }
+        body.update(0);
+        for (var e = 0; e < 2; e++) {
+          final p = body.points(e), why = '耳朵 $e，竖 $up，抖 $flick';
+          for (final (a, b) in const [(0, 1), (0, 2), (1, 2)]) {
+            expect(
+              far(p, a, p, b) / far(still[e], a, still[e], b),
+              inInclusiveRange(.8, 1.05),
+              reason: why,
+            );
+          }
+          // 上缘藏在发箍底下，不能被拽出来。
+          final out = (e == 0 ? 1 : -1) * (p[2] - still[e][2]);
+          expect(out, lessThan(20), reason: why);
+        }
+      }
+    }
+    for (final id in Body.ears) {
+      body.set(params[id]!, 0);
+    }
+    // 绑定转头到底时，发箍走 46、耳朵只走 11。
+    for (final turn in const [-1.0, 1.0]) {
+      raw = [
+        for (final (i, p) in rest.indexed)
+          Float32List.fromList([
+            for (var k = 0; k < p.length; k += 2) ...[
+              p[k] + turn * (i == 2 ? 46 : 11),
+              p[k + 1],
+            ],
+          ]),
+      ];
+      body.update(0);
+      final band = body.points(2);
+      expect(band[2] - still[2][2], closeTo(turn * 46, 1.5));
+      for (final (e, end) in const [(0, 2), (1, 0)]) {
+        final slip =
+            (band[end * 2] - still[2][end * 2]) -
+            (body.points(e)[4] - still[e][4]);
+        expect(slip.abs(), lessThan(12), reason: '耳朵 $e，转向 $turn');
+      }
+    }
+  });
+
   testWidgets('没开开发者模式时仍是像素版，设置里也没有立绘选项', (tester) async {
     await open(tester, developer: false);
     expect(find.byType(LivePetScene), findsNothing);

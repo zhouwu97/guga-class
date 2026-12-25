@@ -8,7 +8,7 @@
 | --- | --- |
 | [p2l.dart](../lib/features/ai/live2d/p2l.dart) | 调用运行库，用 `Canvas.drawVertices` 绘制 |
 | [motion.dart](../lib/features/ai/live2d/motion.dart) | 动作混合与头发、尾巴的弹簧 |
-| [body.dart](../lib/features/ai/live2d/body.dart) | 身体骨架：胯、腰、胸、头和两条手臂 |
+| [body.dart](../lib/features/ai/live2d/body.dart) | 身体骨架：胯、腰、胸、头和两条手臂；猫耳的转动，转头时发箍、耳朵、后发的跟随 |
 | [actor.dart](../lib/features/ai/live2d/actor.dart) | 状态、触摸、打字和说话的反应 |
 | [stage.dart](../lib/features/ai/live2d/stage.dart) | 加载、排帧、触摸命中 |
 | [scene.dart](../lib/features/ai/live2d/scene.dart) | AI 页里的位置：她、身前的话、输入框、展开的抽屉、键盘弹起 |
@@ -69,5 +69,8 @@ cargo rustc --locked --release --lib --target x86_64-apple-ios --crate-type stat
 - 安卓的 Impeller 画网格时会忽略颜色滤镜，套一层 `saveLayer` 也会被合并掉，电脑上的测试看不到。整片染色改用纯色矩形加 `BlendMode.srcIn`。脸红和黑脸的变色写在顶点颜色上，用 `BlendMode.modulate` 和贴图相乘。
 - 帧率、发热和边缘清晰度只能在真机上验收。
 - 模型绑定里的身体是把裙摆钉死、上身整片变形，呼吸和前倾会把衣服拉长压扁，袖子和肩膀错开。所以 `ParamBodyAngleX/Y/Z`、`ParamBodyLean`、`ParamBreath` 不传给运行库，由 `body.dart` 按骨架移动顶点：弯曲集中在腰带附近，手固定在裙子上，手臂按肩、肘、腕求解。重新绑定或改部件名后要核对里面的关节坐标和部件名。
+- 模型绑定里的猫耳是拽着耳尖拉长的，叠上抖耳会拉到 1.46 倍，像精灵耳。所以 `ParamCatEarL/R`、`ParamEarFlickL/R` 也不传给运行库，由 `body.dart` 让整只耳朵绕耳根转。
+- 绑定里转头到底时发箍移 46、猫耳移 11、后发几乎不动，耳根会露底。`body.dart` 的 `_Follow` 按头的弧度把它们拉到一起。重新绑定后要核对耳根、耳尖坐标和各层的跟随量。
+- 耳根、发箍和发夹底下的补底原来发灰，已在成品贴图 `tex0.webp`、`tex3.webp` 上单独调过颜色。从底图重做光影时，这一步要放在最后再做一次。
 - 镜头（`Motion.lean`）只跟胯走，不跟头。点耳朵的判定按 `Motion.tilt` 转回正着的位置再比。
 - 模型绑定里的脖子只跟身体走，头一歪就会脱节。`p2l.dart` 绘制时让脖子上端跟住后脑勺、下端留在领口，再把脸的轮廓下移一点投成下巴影子。重新绑定后要核对 `_skull`、`_collar`、`_nape` 三个位置。

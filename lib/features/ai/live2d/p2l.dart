@@ -151,7 +151,7 @@ class Rig implements LiveRig {
     calloc.free(n);
     calloc.free(f);
     // 绑定必须早于第一次 set，不能把首帧动作烘进静姿。
-    for (final id in Body.controls) {
+    for (final id in [...Body.controls, ...Body.ears]) {
       final i = params[id];
       if (i != null) _set(_r, i, 0);
     }
