@@ -203,6 +203,11 @@ class TurnHistory {
       if (row['role'] == 'assistant') {
         sources?.history[row] = original[index];
         final answer = original[index];
+        if (same &&
+            index == previous &&
+            TurnShape.transformsPrevious(question)) {
+          sources?.transformationSource = answer;
+        }
         if (sources != null &&
             sources.localOrigins.isNotEmpty &&
             !sources.withheld.contains(row)) {

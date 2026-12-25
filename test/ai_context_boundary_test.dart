@@ -1271,28 +1271,18 @@ void main() {
               changed = true;
             },
           );
-          if (change == '删除') {
-            await expectLater(
-              request,
-              throwsA(
-                isA<AiEndpointException>().having(
-                  (e) => e.message,
-                  '提示',
-                  '记忆或历史资料已变化，请重新发送',
-                ),
+          await expectLater(
+            request,
+            throwsA(
+              isA<AiEndpointException>().having(
+                (e) => e.message,
+                '提示',
+                '资料授权已变化，请重新发送',
               ),
-            );
-            expect(f.dispatch.message, isNull);
-            expect(f.model.bytes, hasLength(1));
-          } else {
-            await request;
-            expect(f.model.bytes, hasLength(2));
-            expect(f.toolResult('describe_numbers', args), isNotEmpty);
-            expect(f.dispatch.message!['content'], '均值为五。');
-            expect(f.dispatch.message!['exposedMemories'], {
-              item.id: item.revision,
-            });
-          }
+            ),
+          );
+          expect(f.dispatch.message, isNull);
+          expect(f.model.bytes, hasLength(1));
           expect(changed, isTrue);
           for (final body in f.model.bodies) {
             expect(assistants(body).first[field], thought);
@@ -5465,6 +5455,31 @@ void main() {
       await f.send(question: '介绍雪松盆景');
       expect(utf8.decode(f.model.bytes.single), contains(fact));
       checkSources({m.id: m.revision});
+    });
+
+    test('明确转述和翻译逐轮继承原件依据，删除后不再发送派生内容', () async {
+      allow();
+      final m = await topic();
+      f.model.tool('get_memory', {'id': m.id});
+      f.model.reply('平时尽量放在有自然光的地方。');
+      await f.send(question: '说个注意事项。');
+      for (final (question, answer) in [
+        ('把上一条建议改写成一句口号', '朝阳而生。'),
+        ('翻译刚才的口号', 'Reach for daylight.'),
+      ]) {
+        f.model.reply(answer);
+        await f.send(question: question);
+        checkSources({m.id: m.revision});
+      }
+      await f.store.remove(m.id);
+      f.session = await f.disk(f.session);
+      f.model.reply('请补充资料。');
+      await f.send(question: '继续。');
+      final raw = utf8.decode(f.model.bytes.last);
+      for (final text in ['有自然光', '朝阳而生', 'Reach for daylight']) {
+        expect(raw, isNot(contains(text)));
+      }
+      expect(packet().where((r) => r['content'] == unavailable), hasLength(3));
     });
 
     test('CTX1a 自动保存与待确认提议', () async {
