@@ -218,6 +218,7 @@ class _Fixture {
   late ChatSession session = ChatSession(term.id);
   final consents = ProviderConsentStore();
   MemoryPolicy? livePolicy;
+  SummaryPrecompute? summaries;
   final figures = GugaUiStateRegistry();
   Future<List<int>> key() async => List.filled(32, 42);
   late final storage = ChatStorage(
@@ -371,6 +372,7 @@ class _Fixture {
             ..install())
         : null;
     final request = dispatch = ChatDispatch(
+      precompute: summaries,
       openMcpWire: wire == null ? null : () => wire,
       turn: running,
       input: input,
@@ -3975,6 +3977,234 @@ void main() {
       final text = f.model.bodies.last['messages'].last['content'] as String;
       expect(text, startsWith('〔2026-12-24 周四 11:58〕 上轮学习主题「塑性形变」'));
       expect(text, endsWith('弹性形变'));
+    });
+
+    group('后台预计算', () {
+      late SummaryPrecompute summaries;
+      late ChatDispatch saved;
+      var spent = 0, writes = 0;
+      var enabled = true;
+      const prepared = '候选摘要J601';
+      setUp(() {
+        summaries = f.summaries = SummaryPrecompute();
+        spent = writes = 0;
+        enabled = true;
+        addTearDown(summaries.cancel);
+      });
+
+      Future<void> deliver({bool short = false, AgentBudget? budget}) async {
+        if (f.session.messages.isEmpty) {
+          for (var i = 0; i < 10; i++) {
+            f.session.record('user', '原话编号$i');
+            f.session.record('assistant', '第$i份资料${short ? "很短" : "甲" * 650}');
+          }
+        }
+        f.model.reply(
+          '保存后再整理',
+          usage: {'prompt_tokens': short ? 300 : 21800, 'completion_tokens': 6},
+        );
+        await f.send(
+          question: '继续整理',
+          measurePressure: true,
+          continued: budget,
+        );
+        saved = f.dispatch;
+        expect(saved.compressed, isFalse);
+      }
+
+      Future<void> start() {
+        final d = saved;
+        return HttpOverrides.runWithHttpOverrides(
+          () => summaries.schedule(
+            d,
+            currentPolicy: () =>
+                enabled &&
+                    identical(d.session, f.session) &&
+                    (f.savedProfiles?.endpoint ?? f.model.endpoint) ==
+                        d.endpoint
+                ? (f.livePolicy ?? d.policy)
+                : null,
+            account: (budget) {
+              writes++;
+              spent = budget.counts['modelRequests']!;
+            },
+          ),
+          LoopbackHttp(),
+        );
+      }
+
+      for (final waiting in [false, true]) {
+        test('到点采用${waiting ? "正在写" : "已就绪"}的摘要，新增原文保留且不重复计费', () async {
+          await deliver();
+          final got = Completer<void>(), release = Completer<void>();
+          f.model.replies.add((r) async {
+            got.complete();
+            await release.future;
+            r.write(jsonEncode(ModelLoopback.answer(prepared)));
+          });
+          final work = start();
+          await got.future.timeout(const Duration(seconds: 4));
+          final bytes = f.model.bytes;
+          expect(bytes, hasLength(2));
+          expect(f.model.bodies[1]['tools'], f.model.bodies.first['tools']);
+          expect(f.session.compactedTo, 0);
+          if (!waiting) {
+            release.complete();
+            await work;
+          }
+          f.model.reply('新增答复X719');
+          await f.send(question: '中途新增问题Z611', measurePressure: true);
+          expect(bytes, hasLength(3));
+          expect(f.session.summary, isEmpty);
+          expect(jsonEncode(f.model.bodies.last), isNot(contains(prepared)));
+          f.model.reply('收到了。');
+          final foreground = f.send(question: '继续', autoCompact: true);
+          if (waiting) {
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+            expect(bytes, hasLength(3));
+            release.complete();
+          }
+          await work;
+          await foreground;
+          expect(spent, 2);
+          expect(f.turn.run.budget.counts['modelRequests'], 1);
+          expect(
+            f.turn.run.diagnostics!.snapshot['usedPreparedSummary'],
+            isTrue,
+          );
+          expect(f.session.summary, prepared);
+          expect(bytes, hasLength(4));
+          for (final text in [prepared, '中途新增问题Z611', '新增答复X719', '保存后再整理']) {
+            expect(jsonEncode(f.model.bodies.last), contains(text));
+          }
+        });
+      }
+
+      for (final change in [
+        '编辑',
+        '删除',
+        '重置',
+        '关闭',
+        '撤权',
+        '无痕',
+        '切换会话',
+        '换模型',
+        '换接口',
+        '记忆变化',
+        '停止',
+      ]) {
+        test('$change 后不采用候选，迟到的结果不会写回', () async {
+          await deliver();
+          final got = Completer<void>(), release = Completer<void>();
+          f.model.replies.add((r) async {
+            got.complete();
+            await release.future;
+            r.write(jsonEncode(ModelLoopback.answer(prepared)));
+          });
+          final work = start();
+          await got.future.timeout(const Duration(seconds: 4));
+          final old = f.session;
+          expect(writes, 1);
+          switch (change) {
+            case '编辑':
+              old.messages.first['content'] = '改成新内容';
+            case '删除':
+              old.messages.removeRange(0, 2);
+            case '重置':
+              old.reset();
+            case '关闭':
+              enabled = false;
+              summaries.cancel();
+            case '停止':
+              summaries.cancel();
+            case '撤权':
+              f.livePolicy = MemoryPolicy(
+                activeSessionId: old.id,
+                activeWorkspaceId: f.term.id,
+                providerUrl: f.model.endpoint.url,
+                memoryEnabled: false,
+              );
+            case '无痕':
+              f.livePolicy = MemoryPolicy(
+                activeSessionId: old.id,
+                activeWorkspaceId: f.term.id,
+                providerUrl: f.model.endpoint.url,
+                incognito: true,
+              );
+            case '记忆变化':
+              await f.remember('我喜欢梨花');
+            case '切换会话':
+              f.session = ChatSession(f.term.id);
+            case '换模型':
+              final e = saved.endpoint;
+              f.savedProfiles = EvalProfiles((
+                url: e.url,
+                key: e.key,
+                model: 'different',
+                effort: null,
+              ));
+            case '换接口':
+              final e = saved.endpoint;
+              f.savedProfiles = EvalProfiles((
+                url: 'https://other.invalid/v1',
+                key: e.key,
+                model: e.model,
+                effort: null,
+              ));
+          }
+          release.complete();
+          await work;
+          expect(old.summary, isEmpty);
+          expect(spent, 2); // 已发出的后台请求照常记账。
+          expect(writes, 1); // 作废后没有迟到写入。
+          expect(f.session.summary, isEmpty);
+          if (change == '重置' || change == '切换会话') return;
+          f.livePolicy = null;
+          f.savedProfiles = null;
+          enabled = true;
+          f.model.reply('重新写的摘要Z713');
+          f.model.reply('已核对。');
+          await f.send(question: '继续', autoCompact: true);
+          expect(f.session.summary, '重新写的摘要Z713');
+          expect(jsonEncode(f.model.bodies.last), isNot(contains(prepared)));
+        });
+      }
+
+      test('短对话与剩余输出预算不足不启动', () async {
+        await deliver(short: true);
+        await start();
+        expect(f.model.bytes, hasLength(1));
+        f.session = ChatSession(f.term.id);
+        await deliver(
+          budget: AgentBudget(policy: const TaskLimits(output: 4096)),
+        );
+        await start();
+        expect(f.model.bytes, hasLength(2));
+      });
+
+      test('连续失败两次后暂停到同步压缩，同一段不重复请求', () async {
+        for (var i = 0; i < 3; i++) {
+          if (i > 0) {
+            f.session.record('user', '追加第$i条');
+            f.session.record('assistant', '补' * 1200);
+          }
+          await deliver();
+          if (i < 2) f.model.reply('');
+          final before = f.model.bytes.length;
+          await start();
+          await start();
+          expect(
+            f.model.bytes.length,
+            before + (i < 2 ? 1 : 0),
+            reason: '第$i次',
+          );
+          expect(f.session.summary, isEmpty);
+        }
+        f.model.reply('同步压缩得到的结论');
+        f.model.reply('好。');
+        await f.send(question: '继续', autoCompact: true);
+        expect(f.session.summary, '同步压缩得到的结论');
+      });
     });
 
     test('修改更早的图时仅记录压缩历史不一致，下一轮普通提问仍正常压缩', () async {

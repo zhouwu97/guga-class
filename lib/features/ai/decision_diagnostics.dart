@@ -95,6 +95,7 @@ class DecisionDiagnostics {
   int? historyUs, firstDispatchMs;
   // 接口实报输出可能包括思考，正文始终按本机规则独立估算。
   int? summaryMs, summaryOutputTokens, summaryTextTokens;
+  bool usedPreparedSummary = false;
   int? handbookBytes, systemBytes;
   bool skillOffered = false;
   int mcpEnabled = 0;
@@ -140,6 +141,7 @@ class DecisionDiagnostics {
     if (sharedHistoryRows != null) 'sharedHistoryRows': sharedHistoryRows!,
     'replayedToolCalls': replayedToolCalls,
     'compactedRows': compactedRows,
+    if (usedPreparedSummary) 'usedPreparedSummary': true,
     if (summaryMs != null) 'summaryMs': summaryMs!,
     if (summaryOutputTokens != null)
       'summaryOutputTokens': summaryOutputTokens!,

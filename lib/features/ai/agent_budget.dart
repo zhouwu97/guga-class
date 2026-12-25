@@ -225,6 +225,7 @@ class AgentBudget {
 
   /// 主请求需先预留并写检查点，到实际写出时才计入观测分母。
   void sent() {
+    onSent?.call();
     if (observeUsage) {
       _requests.add({
         'estimatedInputTokens': _reservedInput!,
@@ -232,6 +233,9 @@ class AgentBudget {
       });
     }
   }
+
+  // 后台摘要可能被随时取消，写出即登记，收到实报再结算。
+  void Function()? onSent;
 
   void observe(TokenUsage? report) {
     if (!observeUsage ||

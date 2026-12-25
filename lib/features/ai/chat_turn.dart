@@ -30,6 +30,9 @@ import 'turn_decision.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
 
+/// 只在内存中交接摘要与出站历史。采用时按当前授权重做投影。
+typedef SummaryDraft = ({int end, String text, String projection});
+
 /// 一轮对话拥有且只拥有自己的网络、进度、预算和会话变更。
 /// 宿主提供当前页面是否仍接受结果及授权交互，不让请求持有 Widget 或 BuildContext。
 class ChatTurn {
@@ -219,6 +222,9 @@ class ChatTurn {
     required String Function(String) clean,
     required bool manual,
     SummaryPrefix? prefix,
+    SummaryDraft? prepared,
+    void Function(SummaryDraft)? onPrepared,
+    bool Function()? validDraft,
     int threshold = 75,
     Set<String> credentials = const {},
     ConversationScene? scene,
@@ -251,15 +257,17 @@ class ChatTurn {
       run.activity('当前窗口无法容纳摘要，保留原文继续回答');
       return false;
     }
-    final latest = manual
-        ? view.split
-        : view.automaticSplit(
-            limit,
-            threshold: threshold,
-            historyRoom: historyRoom == null
-                ? null
-                : max(0, historyRoom - min(2048, limit ~/ 8)),
-          );
+    final latest =
+        prepared?.end ??
+        (manual
+            ? view.split
+            : view.automaticSplit(
+                limit,
+                threshold: threshold,
+                historyRoom: historyRoom == null
+                    ? null
+                    : max(0, historyRoom - min(2048, limit ~/ 8)),
+              ));
     if (latest <= begin) {
       if (!manual) return false;
       throw const AiEndpointException('至少需要三轮对话，最近两轮会保留原文');
@@ -428,6 +436,9 @@ class ChatTurn {
       return start > previous && weight <= target * 4;
     }
 
+    if (prepared != null && (end != prepared.end || weight > room * 4)) {
+      return false;
+    }
     if (prefix != null && weight > room * 4 && !shrink(room)) {
       _summaryFailed = true;
       run.activity('摘要窗口不足，保留原文继续回答');
@@ -438,6 +449,7 @@ class ChatTurn {
       yield* rows.skip(start);
     }
 
+    String? projection;
     final replayed = <String, int>{};
     final workspaceTools = <String>{};
     ({List<Data> rows, int tokens}) project() {
@@ -477,6 +489,9 @@ class ChatTurn {
       if (input > room * 4) {
         throw const AiEndpointException('压缩请求补齐协议字段后超过窗口，已保留上下文');
       }
+      if (onPrepared != null || prepared != null) {
+        projection = jsonEncode(history.skip(1).toList());
+      }
       return (rows: history, tokens: (input + 3) ~/ 4 + 32);
     }
 
@@ -487,73 +502,83 @@ class ChatTurn {
     var omissions = 0;
     final started = run.budget.elapsed;
     final priorOutput = run.budget.counts['outputTokens'] ?? 0;
-    try {
-      while (true) {
-        try {
-          result = await run.budget.wait(
-            askAiEndpoint(
-              client,
-              endpoint,
-              task['content'],
-              summaryHistory: project,
-              summaryTools: schemas,
-              adapter: adapter,
-              budget: run.budget,
-              maxOutput: run.budget.policy.capped ? 4096 : null,
-              beforeSend: () {
-                remainingBeforeWrite = run.budget.remainingModels;
-                prefix?.authorize();
-                if (!active()) throw const AiEndpointException('已停止');
-                if (replayed.entries.any(
-                      (e) =>
-                          sources.replayAllowed?.call(e.key, e.value) != true,
-                    ) ||
-                    currentSources?.call(originals) == false ||
-                    !active()) {
-                  throw const AiEndpointException('资料授权已变化，请重新发送');
-                }
-              },
-            ),
-          );
-          break;
-        } on AiEndpointException catch (error) {
-          if (!active() ||
-              error.statusCode == 401 ||
-              error.statusCode == 403 ||
-              remainingBeforeWrite == run.budget.remainingModels) {
-            rethrow;
-          }
-          final overflow = ContextRejection.parse(
-            error.statusCode ?? 0,
-            error.message,
-          );
-          if (prefix != null &&
-              overflow != null &&
-              omissions < 2 &&
-              run.budget.remainingModels > 1 &&
-              shrink(
-                min(
-                  overflow.limit == null
-                      ? room
-                      : overflow.limit! - reserve - 32,
-                  (mandatory + (weight - mandatory) ~/ 2) ~/ 4,
-                ),
-              )) {
-            omissions++;
-            continue;
-          }
-          _summaryFailed = true;
-          if (manual) rethrow;
-          break;
-        }
+    if (prepared != null) {
+      project();
+      if (prepared.projection != projection || validDraft?.call() != true) {
+        return false;
       }
-    } finally {
-      final stats = run.diagnostics;
-      if (stats != null) {
-        stats.summaryMs = (run.budget.elapsed - started).inMilliseconds;
-        final reported = (run.budget.counts['outputTokens'] ?? 0) - priorOutput;
-        if (reported > 0) stats.summaryOutputTokens = reported;
-        if (result != null) stats.summaryTextTokens = estimateTokens(result);
+      prefix!.authorize();
+      result = prepared.text;
+    } else {
+      try {
+        while (true) {
+          try {
+            result = await run.budget.wait(
+              askAiEndpoint(
+                client,
+                endpoint,
+                task['content'],
+                summaryHistory: project,
+                summaryTools: schemas,
+                adapter: adapter,
+                budget: run.budget,
+                maxOutput: run.budget.policy.capped ? 4096 : null,
+                beforeSend: () {
+                  remainingBeforeWrite = run.budget.remainingModels;
+                  prefix?.authorize();
+                  if (!active()) throw const AiEndpointException('已停止');
+                  if (replayed.entries.any(
+                        (e) =>
+                            sources.replayAllowed?.call(e.key, e.value) != true,
+                      ) ||
+                      currentSources?.call(originals) == false ||
+                      !active()) {
+                    throw const AiEndpointException('资料授权已变化，请重新发送');
+                  }
+                },
+              ),
+            );
+            break;
+          } on AiEndpointException catch (error) {
+            if (!active() ||
+                error.statusCode == 401 ||
+                error.statusCode == 403 ||
+                remainingBeforeWrite == run.budget.remainingModels) {
+              rethrow;
+            }
+            final overflow = ContextRejection.parse(
+              error.statusCode ?? 0,
+              error.message,
+            );
+            if (prefix != null &&
+                overflow != null &&
+                omissions < 2 &&
+                run.budget.remainingModels > 1 &&
+                shrink(
+                  min(
+                    overflow.limit == null
+                        ? room
+                        : overflow.limit! - reserve - 32,
+                    (mandatory + (weight - mandatory) ~/ 2) ~/ 4,
+                  ),
+                )) {
+              omissions++;
+              continue;
+            }
+            _summaryFailed = true;
+            if (manual) rethrow;
+            break;
+          }
+        }
+      } finally {
+        final stats = run.diagnostics;
+        if (stats != null) {
+          stats.summaryMs = (run.budget.elapsed - started).inMilliseconds;
+          final reported =
+              (run.budget.counts['outputTokens'] ?? 0) - priorOutput;
+          if (reported > 0) stats.summaryOutputTokens = reported;
+          if (result != null) stats.summaryTextTokens = estimateTokens(result);
+        }
       }
     }
     if (!active()) throw const AiEndpointException('已停止');
@@ -562,6 +587,13 @@ class ChatTurn {
       if (!valid(originals) || !active()) {
         throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
       }
+    }
+    if (prepared != null &&
+        (validDraft?.call() != true ||
+            replayed.entries.any(
+              (e) => sources.replayAllowed?.call(e.key, e.value) != true,
+            ))) {
+      return false;
     }
     bool included(int i) => i < lead || i >= start && i < count;
     if (replay) sharedHistory.authorize();
@@ -594,6 +626,7 @@ class ChatTurn {
       }
     }
     if (summary.isEmpty || saved <= 0 || historyRoom != null && free < 0) {
+      if (prepared != null) return false;
       _summaryFailed = true;
       if (manual) {
         throw const AiEndpointException('摘要没有节省空间，已保留上下文');
@@ -623,6 +656,12 @@ class ChatTurn {
         return ((textCosts[i] + textCosts[i + 1] + 3) ~/ 4) + 4;
       });
       pairs.addAll(positions.map((i) => indices[i + lead]!));
+    }
+    if (onPrepared != null) {
+      // 后台只交出候选，不修改会话、冷却或压缩边界。
+      if (start != lead) return false;
+      onPrepared((end: end, text: result!, projection: projection!));
+      return true;
     }
     target.compact(
       end,

@@ -61,6 +61,7 @@ extension _Panels on _AssistantState {
 
   /// AI 接口是二级页（设计稿 11），从右边推进来，左上是返回键。
   Future<void> settings() async {
+    _summaries.cancel();
     _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     await Navigator.push(
@@ -254,6 +255,7 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
+    _summaries.cancel();
     _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
@@ -637,6 +639,7 @@ extension _Panels on _AssistantState {
       bool recheckedWindow = false,
     }) async {
       if (!ctx.mounted || !mounted) return;
+      _summaries.cancel();
       fn();
       try {
         await profiles.persist(recheckedWindow: recheckedWindow);
@@ -933,13 +936,14 @@ extension _Panels on _AssistantState {
         if (!external) ...[
           IosGroup(
             footer:
-                '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。会额外调用当前接口，可能产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
+                '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。接近上限时会在后台提前整理，额外调用当前接口，即使摘要没用上也会产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
             children: [
               IosRow(
                 title: '自动压缩',
                 trailing: IosSwitch(
                   value: autoCompact,
                   onChanged: (v) {
+                    if (!v) _summaries.cancel();
                     update(() => autoCompact = v);
                     unawaited(savePrefs());
                   },
@@ -965,7 +969,10 @@ extension _Panels on _AssistantState {
                         label: '$autoCompactThreshold%',
                         onChanged: (v) =>
                             update(() => autoCompactThreshold = v.round()),
-                        onChangeEnd: (_) => unawaited(savePrefs()),
+                        onChangeEnd: (_) {
+                          _summaries.cancel();
+                          unawaited(savePrefs());
+                        },
                       ),
                     ],
                   ),

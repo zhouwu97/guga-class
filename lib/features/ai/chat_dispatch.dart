@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' show min, max;
 import 'dart:io';
+
+import 'package:cryptography/dart.dart';
 
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
@@ -8,7 +12,9 @@ import '../workspaces/workspace.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
 import 'agent_context.dart';
-import 'agent_runtime.dart' show AgentTool;
+import 'agent_budget.dart';
+import 'reasoning_replay.dart';
+import 'agent_runtime.dart' show AgentTool, ToolSource;
 import 'companion.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
@@ -31,6 +37,8 @@ import 'turn_input.dart';
 import 'turn_shape.dart';
 import 'web_search.dart';
 
+part 'summary_precompute.dart';
+
 /// 一次已经完成输入检查与服务商授权的请求。与页面无关，所有分支共用同一个
 /// ChatTurn。页面接收进度和最终结果，不能自行重建历史或复用工具批准。
 class ChatDispatch {
@@ -48,10 +56,13 @@ class ChatDispatch {
     required this.cards,
     this.openMcpWire,
     this.companion = false,
+    this.precompute,
   });
 
   /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
   final bool companion;
+  final SummaryPrecompute? precompute;
+  _SummarySeed? _seed;
 
   final McpWire Function()? openMcpWire;
   final ChatTurn turn;
@@ -93,7 +104,9 @@ class ChatDispatch {
   _loadSources(
     MemoryPolicy? Function() currentPolicy, {
     bool compacting = false,
+    void Function()? checkWorker,
   }) async {
+    final check = checkWorker ?? _check;
     final decision = input.decision;
     final origin = policy.providerOrigin;
     final authorized = policy.evaluate(MemoryOperation.autoRecall).isAllowed;
@@ -109,7 +122,7 @@ class ChatDispatch {
           items: const [],
         );
       }
-      _check();
+      check();
     }
     final available = {
       if (snapshot != null && !snapshot.readOnlyProtected)
@@ -152,7 +165,7 @@ class ChatDispatch {
       } on Exception {
         deleted.clear();
       }
-      _check();
+      check();
     }
     bool chatsAllowed() {
       final live = currentPolicy();
@@ -328,6 +341,7 @@ class ChatDispatch {
       readPage: readPage,
     );
     reply.refresh();
+    precompute?._checkSession(this, autoCompact && !input.compress);
     final automatic =
         query == null &&
         !input.compress &&
@@ -337,12 +351,20 @@ class ChatDispatch {
         !turn.deferAutoCompact;
     Future<bool> compress(SummaryPrefix? prefix) async {
       reply.stage('正在压缩上下文');
+      final held = prefix == null ? null : precompute?._take(this, prefix);
+      final draft = held == null
+          ? null
+          : await run.budget.wait(held.done.future);
+      _check();
       final loaded = await _loadSources(currentPolicy, compacting: true);
       _check();
-      compressed = await turn.compact(
+      Future<bool> attempt(SummaryDraft? prepared) => turn.compact(
         endpoint,
         prefix?.window ?? settings.effectiveWindow,
         prefix: prefix,
+        prepared: prepared,
+        validDraft: () =>
+            held != null && held.valid() && precompute?._epoch == held.epoch,
         clean: visibleReply,
         manual: input.compress,
         threshold: autoCompactThreshold,
@@ -353,6 +375,12 @@ class ChatDispatch {
         credentials: settings.reservedTokens,
         scene: decision.scene,
       );
+      if (draft != null && held!.valid() && precompute?._epoch == held.epoch) {
+        compressed = await attempt(draft);
+        if (compressed) run.diagnostics?.usedPreparedSummary = true;
+      }
+      _check();
+      if (!compressed) compressed = await attempt(null);
       _check();
       return compressed;
     }
@@ -453,6 +481,8 @@ class ChatDispatch {
       )) {
         attempted = true;
         if (await compress(prefix)) compactedWindow = prefix.window;
+      } else if (precompute != null && !policy.incognito) {
+        _seed = _SummarySeed(prefix, autoCompactThreshold, turn);
       }
       if (!sent) sentQuestion();
       return compressed;

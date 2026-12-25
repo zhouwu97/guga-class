@@ -929,6 +929,14 @@ class ChatSession {
   static int _compactTrigger(int window, int threshold) =>
       min(40000, (window * threshold + 99) ~/ 100);
 
+  static int compactionCeiling(int window, int threshold, int output) {
+    final reply = max(output, (window ~/ 8).clamp(128, 4096));
+    return min(
+      _compactTrigger(window, threshold),
+      window - reply - min(4096, window ~/ 8),
+    );
+  }
+
   /// 由调用方检查自动压缩开关。服务商计量可能缺失，或只包含上次选窗的内容。
   bool shouldCompact(
     int window, {
@@ -940,11 +948,7 @@ class ChatSession {
     // 小于等于 8K 时手册与工具可能已占满请求，自动摘要不再单独收费。
     if (window <= 8192) return false;
     final reply = max(output, (window ~/ 8).clamp(128, 4096));
-    final summary = min(4096, window ~/ 8);
-    final trigger = min(
-      _compactTrigger(window, threshold),
-      window - reply - summary,
-    );
+    final trigger = compactionCeiling(window, threshold, output);
     final minimum = input > window - reply ? 2 : 3;
     return threshold > 0 &&
         messages.length - historyFrom >= minimum * 2 &&

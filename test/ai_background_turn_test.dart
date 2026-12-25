@@ -1209,7 +1209,7 @@ void main() {
       await f.tap(find.text('上下文'));
       final toggle = find.byType(IosSwitch);
       final note = find.text(
-        '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。会额外调用当前接口，可能产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
+        '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。接近上限时会在后台提前整理，额外调用当前接口，即使摘要没用上也会产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
       );
       expect(find.text('自动压缩'), findsOneWidget);
       expect(t.widget<IosSwitch>(toggle).value, isTrue);
@@ -1263,6 +1263,71 @@ void main() {
       await f.flush();
       expect(f.model.bytes, isEmpty);
       expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final mode in ['关闭', '切后台', '停止回答']) {
+    testWidgets('后台预计算 · 回答落盘后启动，$mode 断开请求且不写回', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      final s = ChatSession(f.store.book.activeId)
+        ..title = '长对话预整理'
+        ..provider = _origin;
+      for (var i = 0; i < 12; i++) {
+        s.record('user', '材料编号$i');
+        s.record('assistant', '第$i份资料${'甲' * 750}');
+      }
+      var ready = false;
+      unawaited(f.disk.save(s).then((_) => ready = true));
+      await f.until(() => ready);
+      await f.select(s.title);
+      await f.send('继续整理。');
+      expect(f.model.bytes, hasLength(1));
+      await f.finish(0, '已保存原文。');
+      await f.until(() => f.model.bytes.length == 2);
+      expect(
+        f.model.bodies.last['messages'].last['content'],
+        contains('按时间顺序压缩'),
+      );
+      final sent = (await f.read()).singleWhere((item) => item.id == s.id);
+      expect(sent.messages.last['content'], '已保存原文。');
+      expect(sent.messages.last['runMetrics']['modelRequests'], 2);
+      expect(sent.summary, isEmpty);
+      switch (mode) {
+        case '关闭':
+          await f.tap(find.byTooltip('更多'));
+          await f.tap(find.text('上下文'));
+          await f.tap(find.byType(IosSwitch));
+        case '切后台':
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            t.binding.handleAppLifecycleStateChanged(state);
+          }
+        case '停止回答':
+          final during = Completer<String>();
+          f.model.replies.add(
+            (r) async =>
+                r.write(jsonEncode(ModelLoopback.answer(await during.future))),
+          );
+          await f.send('再看一遍。');
+          await f.tap(find.byTooltip('停止'));
+          during.complete('取消的回答');
+      }
+      await f.until(() => f.http.clients[1].closed);
+      await f.flush();
+      await f.read();
+      final count = f.disk.writes.length;
+      f.answers[1].complete('不该写回的摘要');
+      await f.flush();
+      final after = (await f.read()).singleWhere((item) => item.id == s.id);
+      expect(after.summary, isEmpty);
+      expect(f.disk.writes, hasLength(count));
     });
   }
 

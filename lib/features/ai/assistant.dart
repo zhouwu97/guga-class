@@ -328,6 +328,7 @@ class _AssistantState extends State<AssistantPage>
             (widget.storage == null ? LibraryStore.shared : null)
       : null;
   bool _saveFiles = false;
+  final _summaries = SummaryPrecompute();
   PeriodicMemoryReviewer? _periodicReviewer;
   PeriodicMemoryReviewer? get periodicReviewer => aiBuiltinEnabled
       ? (_periodicReviewer ??= PeriodicMemoryReviewer(store: memory!))
@@ -537,6 +538,7 @@ class _AssistantState extends State<AssistantPage>
     bool rebuild = false,
     bool deleting = false,
   }) {
+    _summaries.cancel();
     _periodicReviewer?.cancel();
     if (cancelBudget) {
       _activeBudget?.cancel();
@@ -584,6 +586,7 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _summaries.cancel();
     if (state == AppLifecycleState.paused) unawaited(_saveGuide());
     if (state == AppLifecycleState.paused &&
         (_turn != null || _background != null)) {
@@ -1236,14 +1239,16 @@ class _AssistantState extends State<AssistantPage>
     await _persistSession(session);
   }
 
-  Future<void> _persistSession(ChatSession target) async {
+  Future<bool> _persistSession(ChatSession target) async {
     try {
       target.sanitize(
         stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
       );
       await storage.save(target);
+      return true;
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
+      return false;
     }
   }
 
@@ -2853,6 +2858,7 @@ class _AssistantState extends State<AssistantPage>
         ..install();
     }
     final dispatch = ChatDispatch(
+      precompute: _summaries,
       turn: turn,
       input: prepared,
       settings: requestSettings,
@@ -3028,7 +3034,7 @@ class _AssistantState extends State<AssistantPage>
           target.messages.last['runId'] = turn.run.runId;
         }
         final visit = _memoryEpoch;
-        await _persistSession(target);
+        final saved = await _persistSession(target);
         bool reviewing() =>
             mounted &&
             widget.active &&
@@ -3042,10 +3048,14 @@ class _AssistantState extends State<AssistantPage>
             !busy &&
             !incognito;
         final message = dispatch.message;
-        if (ok &&
+        final reviewDue =
+            ok &&
             message != null &&
             dispatch.answer?.canReview == true &&
-            reviewing()) {
+            reviewing() &&
+            periodicReviewer?.shouldTrigger(target, dispatch.policy) == true;
+        // 后台任务不能同时消费一轮的同一份剩余额度。定期整理到期时优先沿用原流程。
+        if (reviewDue) {
           periodicReviewer!.schedule(
             session: target,
             endpoint: e,
@@ -3066,6 +3076,37 @@ class _AssistantState extends State<AssistantPage>
               });
               unawaited(persist());
             },
+          );
+        } else if (ok &&
+            saved &&
+            message != null &&
+            autoCompact &&
+            reviewing()) {
+          final threshold = autoCompactThreshold;
+          unawaited(
+            _summaries.schedule(
+              dispatch,
+              currentPolicy: () =>
+                  mounted &&
+                      widget.active &&
+                      autoCompact &&
+                      threshold == autoCompactThreshold &&
+                      !incognito &&
+                      identical(session, target) &&
+                      identical(profiles, requestSettings) &&
+                      endpoint == e &&
+                      visit == _memoryEpoch &&
+                      term.id == termId &&
+                      WidgetsBinding.instance.lifecycleState ==
+                          AppLifecycleState.resumed
+                  ? _buildMemoryPolicy()
+                  : null,
+              account: (remaining) {
+                (message['runMetrics'] as Map).addAll(remaining.counts);
+                // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
+                if (!busy && !_preparing) unawaited(persist());
+              },
+            ),
           );
         }
       } else if (!accepted &&
