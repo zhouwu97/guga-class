@@ -23,7 +23,8 @@ typedef Data = Map<String, dynamic>;
 
 enum _HistoryAccess { hidden, userOnly, proseOnly, full }
 
-enum SourceAccess { available, paused, deleted }
+// disabled 仅表示设置明确关闭。临时拒绝、待授权和读取失败仍用 paused。
+enum SourceAccess { available, paused, disabled, deleted }
 
 // 估算时假设已登记的来源均可用，缺失编号的旧记录仍不能发送。
 bool _allAvailable(Data row) {

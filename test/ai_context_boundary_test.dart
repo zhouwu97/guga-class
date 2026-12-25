@@ -1670,6 +1670,51 @@ void main() {
         });
       }
 
+      for (final temporary in [false, true]) {
+        test('摘要来源切换 考试读取${temporary ? '仅本轮拒绝' : '设置关闭'}', () async {
+          await recordExam();
+          recentRounds();
+          respond('旧考试结论X217');
+          respond('整理好了。');
+          await f.send(question: '继续。', autoCompact: true);
+          f.session = await f.disk(f.session);
+          expect(f.session.summarySources['workspaceTools'], ['get_exams']);
+          final at = f.model.bytes.length;
+          if (!temporary) respond('重新整理X218');
+          respond('好。');
+          await f.send(
+            question: temporary ? '不要读取考试。' : '继续。',
+            autoCompact: true,
+            capabilities: temporary
+                ? AiCapabilityPolicy.allowAll
+                : const AiCapabilityPolicy(disabled: {AiCapability.readExams}),
+          );
+          expect(f.dispatch.compressed, !temporary);
+          expect(f.model.bytes.length - at, temporary ? 1 : 2);
+          for (final packet in f.model.bodies.skip(at)) {
+            for (final secret in [
+              '旧考试结论X217',
+              examId,
+              examThought,
+              examFinal,
+            ]) {
+              expect(jsonEncode(packet), isNot(contains(secret)));
+            }
+          }
+          f.session = await f.disk(f.session);
+          if (temporary) {
+            expect(f.session.summary, '旧考试结论X217');
+            respond('好。');
+            await f.send(question: '继续。');
+            expect(jsonEncode(f.model.bodies.last), contains('旧考试结论X217'));
+          } else {
+            expect(f.session.summary, '重新整理X218');
+            expect(f.session.summarySources, isNot(contains('workspaceTools')));
+            expect(jsonEncode(f.model.bodies[at]), contains('最近的笔记第0条'));
+          }
+        });
+      }
+
       test('自动摘要回放中接触过的记忆随摘要登记，版本变化后撤下', () async {
         configure();
         f.authorizeHistory();
@@ -5023,6 +5068,59 @@ void main() {
         await compact();
         expect(raw(), contains('第0件'));
         return item;
+      }
+
+      for (final mode in ['关记忆', '关跨对话', '本轮不用记忆', '本轮不用旧对话', '无痕']) {
+        test('摘要来源切换 $mode', () async {
+          final chats = mode == '关跨对话' || mode == '本轮不用旧对话';
+          final rebuild = mode == '关记忆' || mode == '关跨对话';
+          allow();
+          if (chats) {
+            final source = archivePair('陶盘几号', '一号');
+            await f.storage.save(source);
+            pair(0)['readChats'] = [
+              {'id': source.id, 'sentAt': source.messages.first['sentAt']},
+            ];
+          } else {
+            pair(0, await f.remember('我喜欢收藏木制书签'));
+          }
+          pair(1);
+          pair(2);
+          f.model.reply('暗红陶盘');
+          await f.send(question: '', compress: true, referenceChats: true);
+          f.session = await f.disk(f.session);
+          final before = state();
+          expect(before['sourcedSummary'], isNotNull);
+          if (rebuild) f.model.reply('陶盘目录');
+          f.model.reply('好。');
+          await f.send(
+            question: switch (mode) {
+              '本轮不用记忆' => '不要用记忆',
+              '本轮不用旧对话' => '不要查旧对话',
+              _ => '继续',
+            },
+            autoCompact: true,
+            referenceChats: mode != '关跨对话',
+            memoryEnabled: mode != '关记忆',
+            incognito: mode == '无痕',
+          );
+          expect(f.dispatch.compressed, rebuild);
+          expect(f.model.bytes, hasLength(rebuild ? 3 : 2));
+          for (final text in f.model.bytes.skip(1).map(utf8.decode)) {
+            expect(text, isNot(contains('暗红陶盘')));
+            expect(text, isNot(contains('第0件')));
+          }
+          if (rebuild) {
+            expect(f.session.summary, '陶盘目录');
+            expect(f.session.summarySources, isEmpty);
+            expect(utf8.decode(f.model.bytes[1]), contains(unavailableAnswer));
+          } else {
+            expect(state(), before);
+            f.model.reply('好。');
+            await f.send(question: '继续', referenceChats: true);
+            expect(raw(), contains('暗红陶盘'));
+          }
+        });
       }
 
       for (final reason in ['来源已删', '缺时间', '缺编号表', '编号数不符']) {

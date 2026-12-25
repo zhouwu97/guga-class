@@ -242,8 +242,9 @@ class ChatTurn {
     if (target.summarySources.isNotEmpty &&
         target.conversationStart(current.from) == null) {
       final status = access?.call(target.summarySources);
-      if (status == SourceAccess.deleted) {
-        if (!manual) return false;
+      if (status == SourceAccess.deleted || status == SourceAccess.disabled) {
+        if (status == SourceAccess.deleted && !manual) return false;
+        if (prepared != null) return false;
         view = target.originalHistory();
         current = ConversationScene.resolve(view, '');
       } else if (status != SourceAccess.available) {
@@ -412,7 +413,10 @@ class ChatTurn {
     // 整对隐藏的旧问答不会产生出站行，位于末尾时也要越过已删记录。
     while (end + 1 < scannedTo &&
         view.messages[end]['role'] == 'user' &&
-        states[view.messages[end + 1]] == SourceAccess.deleted) {
+        const {
+          SourceAccess.deleted,
+          SourceAccess.disabled,
+        }.contains(states[view.messages[end + 1]])) {
       end += 2;
     }
     rows.removeRange(count, rows.length);

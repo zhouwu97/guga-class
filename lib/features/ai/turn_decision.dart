@@ -118,6 +118,7 @@ class TurnDecision {
     required this.avoidSchedule,
     required this.avoidMemory,
     required this.refusesMemory,
+    required this.refusesChats,
     required this.recallsMemory,
     required this.recallsChats,
     required this.recallsSession,
@@ -161,7 +162,8 @@ class TurnDecision {
   final bool followsFigure;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
-  final bool refusesMemory;
+  // 是否拒绝读取已有内容与是否允许本轮调用检索工具分别判断。
+  final bool refusesMemory, refusesChats;
 
   /// 本轮可以读取哪些旧资料。自动召回、最近会话目录、主动查找与读取原文
   /// 共用这三项，不各自解释用户的拒绝。依次为长期记忆、其他会话、本会话更早的
@@ -386,10 +388,10 @@ class TurnDecision {
         _refusals(
           text,
         ).any((c) => _memoryTarget.hasMatch(c) && !_keeps.hasMatch(c));
-    final recallsSession =
-        recalls &&
-        !_refusesReading(text, _chatTarget) &&
-        !_refusesReading(text, _chatMention, named: false);
+    final refusesChats =
+        _refusesReading(text, _chatTarget) ||
+        _refusesReading(text, _chatMention, named: false);
+    final recallsSession = recalls && !refusesChats;
     final recallsFiles = recalls && !_refusesReading(text, _fileTarget);
     // 其他会话的原话由记忆设置授权，拒绝记忆时一并不读。
     // 反过来，只拒绝旧对话不影响已经保存的记忆。
@@ -431,6 +433,7 @@ class TurnDecision {
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
       refusesMemory: refusesMemory,
+      refusesChats: refusesChats,
       recallsMemory: recallsMemory,
       recallsChats: recallsChats,
       recallsSession: recallsSession,

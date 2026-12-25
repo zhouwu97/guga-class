@@ -27,6 +27,7 @@ import 'mcp/mcp.dart';
 import 'mcp/transport.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
+import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
 import 'skills.dart';
@@ -181,18 +182,29 @@ class ChatDispatch {
     bool chatsCurrent(Iterable<(String, int)> refs) =>
         chatsAllowed() && refs.every((r) => checks[r]?.call() == true);
 
+    // 只在设置明确关闭时允许按可见原文重建。单轮拒绝或无痕优先保留旧摘要。
+    final temporary =
+        policy.incognito || decision.refusesMemory || decision.refusesChats;
+    final disabled = temporary ? SourceAccess.paused : SourceAccess.disabled;
+    final memoryDenied =
+        !policy.capabilities.allows(AiCapability.readMemory) ||
+        policy.consents?.decisionFor(endpoint.url) ==
+            ProviderConsentDecision.deny;
     SourceAccess access(Data row) {
       const paused = SourceAccess.paused,
           gone = SourceAccess.deleted,
           ok = SourceAccess.available;
       if (row['workspaceTools'] case final List names) {
         final live = currentPolicy();
-        if (live == null ||
-            live.incognito ||
-            !decision.recallsSession ||
-            names.any(
-              (name) => !decision.allowsQuery(name, live.capabilities),
-            )) {
+        if (live == null || live.incognito || !decision.recallsSession) {
+          return paused;
+        }
+        if (names.any((name) => !policy.capabilities.allowsTool(name))) {
+          return disabled;
+        }
+        if (names.any(
+          (name) => !decision.allowsQuery(name, live.capabilities),
+        )) {
           return paused;
         }
       }
@@ -200,6 +212,8 @@ class ChatDispatch {
       if (row['chatReferences'] != null || row['readChats'] != null) {
         final refs = chatSources(row);
         if (refs.any(deleted.contains)) return gone;
+        if (temporary) return paused;
+        if (!policy.referenceChats || memoryDenied) return disabled;
         if (refs.isEmpty || !chatsCurrent(refs)) state = paused;
       }
       for (final refs in [row['libraryRefs'], row['inheritedLibraryRefs']]) {
@@ -207,6 +221,18 @@ class ChatDispatch {
         if (library?.allowsRefs(refs, term.id, origin) != true) {
           for (final (id, version) in sourceReferences(refs, 'version')) {
             if (library?.versionGone(id, version) == true) return gone;
+          }
+          final shelf = library;
+          if (shelf != null &&
+              shelf.loaded &&
+              !shelf.failed &&
+              decision.recallsFiles &&
+              (shelf.allows(origin) == false ||
+                  sourceReferences(
+                    refs,
+                    'version',
+                  ).any((r) => shelf.byId(r.$1)?.enabled == false))) {
+            return disabled;
           }
           state = paused;
         }
@@ -235,6 +261,7 @@ class ChatDispatch {
         }
       }
       final isSummary = identical(row, session.summarySources);
+      if (!policy.memoryEnabled || memoryDenied) return disabled;
       if (!authorized || policy.storeReadOnlyProtected) return paused;
       if (snapshot == null || snapshot.readOnlyProtected) {
         // 普通回答只接触过的记忆不参与内容核验。
@@ -346,7 +373,7 @@ class ChatDispatch {
         query == null &&
         !input.compress &&
         autoCompact &&
-        session.messages.length - session.historyFrom >= 4 &&
+        session.messages.length - session.accessFrom >= 4 &&
         !decision.switchesTopic &&
         !turn.deferAutoCompact;
     Future<bool> compress(SummaryPrefix? prefix) async {
@@ -470,9 +497,10 @@ class ChatDispatch {
     if (!automatic) sentQuestion();
     var attempted = false;
     int? compactedWindow;
+    var projectedHistory = session;
     Future<bool> beforeFit(SummaryPrefix prefix) async {
       if (attempted) return false;
-      if (session.shouldCompact(
+      if (projectedHistory.shouldCompact(
         prefix.window,
         usage: previousUsage,
         threshold: autoCompactThreshold,
@@ -499,13 +527,14 @@ class ChatDispatch {
         final access = loaded.access(session.summarySources);
         if (access == SourceAccess.deleted) {
           session.discardSummary();
-        } else if (access == SourceAccess.paused) {
+        } else if (access != SourceAccess.available) {
           history = session.originalHistory();
         }
         if (access != SourceAccess.available) {
           sceneFrom ??= ConversationScene.resolve(history, '').from;
         }
       }
+      projectedHistory = history;
       if (decision.refusesMemory && turn.sources.available.isNotEmpty) {
         turn.sources.locateEvidence(history, sceneFrom);
       }
