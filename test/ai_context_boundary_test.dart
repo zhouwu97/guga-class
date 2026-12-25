@@ -1836,7 +1836,7 @@ void main() {
           await f.send(question: '第一盒是什么颜色？');
           final rows = assistants(f.model.bodies.single);
           expect(rows, hasLength(count));
-          expect(rows.first[field], count == 15 ? note : ' ');
+          expect(rows.first[field], count == 4 ? ' ' : note);
           expect(rows.skip(1).map((r) => r[field]), everyElement(' '));
           expect(
             utf8.decode(f.model.bytes.single),
@@ -1859,10 +1859,7 @@ void main() {
                 '第$i件${'纹' * (count > 50 ? 100 : 1)}',
               );
               if (replay && i >= count - 4) {
-                row['replay'] = {
-                  'model': id,
-                  'text': '松纹。' * (count == 4 ? 2000 : 500),
-                };
+                row['replay'] = {'model': id, 'text': '松纹。' * 2000};
               }
             }
             final tokens = f.session.tokens;
@@ -2909,7 +2906,7 @@ void main() {
             7,
             28,
           ).millisecondsSinceEpoch;
-          s.record('assistant', '第$i层${"釉" * 370}');
+          s.record('assistant', '第$i层${"釉" * 760}');
         }
         f.model.reply('没有展签。');
         await f.send(question: '查找编号 2013-07-28 的展签', at: startTime);
@@ -3435,7 +3432,7 @@ void main() {
     test('CTX1e 选窗给每条历史时间留出空间', () async {
       Future<int> size(int stamp) async {
         f.session = ChatSession(f.term.id);
-        for (var i = 0; i < 200; i++) {
+        for (var i = 0; i < 320; i++) {
           f.session.record('user', '木匣编号$i')['sentAt'] = stamp;
           f.session.record('assistant', '纹' * 60);
         }
@@ -5180,7 +5177,7 @@ void main() {
           }
         }
         if (mode == '选窗') {
-          f.session.messages.last['content'] = '杉' * 12000;
+          f.session.messages.last['content'] = '杉' * 30000;
           for (var i = 0; i < 36; i++) {
             f.session.record('user', '第$i次记录');
             f.session.record('assistant', '云' * 360);
@@ -6333,7 +6330,7 @@ void main() {
         final id = ChatSession(f.term.id).id;
         refs[id] = 1;
         f.session.record('user', '段落$i');
-        f.session.record('assistant', '$line 第$i段${'山' * 360}').addAll({
+        f.session.record('assistant', '$line 第$i段${'山' * 720}').addAll({
           'memoryOrigin': origin(),
           'memoryAt': 1,
           'memoryRevisions': {id: 1},
@@ -6366,7 +6363,7 @@ void main() {
       final ids = <String, String>{};
       f.session.provider = origin();
       for (var i = 0; i < 40; i++) {
-        final text = '石桥第$i段${'山' * 360}';
+        final text = '石桥第$i段${'山' * 720}';
         final id = ids[text] = ChatSession(f.term.id).id;
         f.session.record('user', '段落$i');
         f.session.record('assistant', text).addAll({

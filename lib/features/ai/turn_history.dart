@@ -265,7 +265,7 @@ class TurnHistory {
         term: term,
         allowTools: allow && !hasFigures,
         sources: sources,
-        limit: AgentContext.replayLimit(replayWindow, rows.length - 1),
+        limit: AgentContext.limit(replayWindow),
         credentials: credentials,
         protected: protected,
       );

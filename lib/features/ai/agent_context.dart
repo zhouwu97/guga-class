@@ -214,17 +214,6 @@ class AgentContext {
     return _estimate(prompt, schemas);
   }
 
-  static const _focusSize = 12000;
-  static bool _longHistory(int prior) => prior >= 32;
-
-  static int replayLimit(int capacity, int prior) {
-    final room = limit(capacity);
-    return _longHistory(prior) && room > _focusSize ? _focusSize : room;
-  }
-
-  /// 首包长历史预算只看条数和大小。工具往返仅在实际放不下时缩减。
-  bool focus(int size) => _longHistory(_prior) && size > _focusSize;
-
   bool dropReplay() {
     var removed = false;
     for (final row in prompt.skip(1).take(_prior)) {
@@ -241,7 +230,6 @@ class AgentContext {
     required int capacity,
     required List<Data> schemas,
     required bool first,
-    required bool focused,
     void Function(List<Data>, List<Data>)? onSelected,
     bool named = false,
     required void Function(String) stage,
@@ -277,8 +265,7 @@ class AgentContext {
       if (!first) room = capacity - (capacity ~/ 12).clamp(128, 4096);
       input = size(schemas, room);
     }
-    final selectForRelevance = focused && input > _focusSize;
-    if ((input > room || selectForRelevance) && _prior > 0) {
+    if (input > room && _prior > 0) {
       _selected = true;
       prompt[0] = _header();
       final required = _estimate([
@@ -292,10 +279,7 @@ class AgentContext {
         stage('正在选取相关历史');
         final window = HistoryWindow(question, _prior);
         final prior = prompt.sublist(1, 1 + _prior);
-        final selected = await window.select(
-          prior,
-          remaining: selectForRelevance && remaining > 8192 ? 8192 : remaining,
-        );
+        final selected = await window.select(prior, remaining: remaining);
         if (!active()) throw const AiEndpointException('已停止');
         onSelected?.call(prior, selected);
         prompt.replaceRange(1, 1 + _prior, selected);

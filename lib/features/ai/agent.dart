@@ -840,8 +840,7 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
-      if ((size > contextLimit || first && !story && context.focus(size)) &&
-          context.dropReplay()) {
+      if (size > contextLimit && context.dropReplay()) {
         size = context.size(schemas, contextLimit);
       }
       if (references != null &&
@@ -862,22 +861,20 @@ Future<Completion> runAgent(
           'content': previousTopic.withQuestion(question),
         }, original is TimedUserMessage ? original.sentAt : null);
         final linked = context.size(schemas, contextLimit);
-        // 题名只作补充，不能因此跨过长历史选窗阈值。
-        if (linked <= contextLimit && !context.focus(linked)) {
+        // 题名只作补充，不能因此挤掉历史。
+        if (linked <= contextLimit) {
           size = linked;
           privacy.protectValues([previousTopic.name]);
         } else {
           prompt[context.questionIndex] = original;
         }
       }
-      final focused = first && !story && context.focus(size);
-      if (size > contextLimit || focused) {
+      if (size > contextLimit) {
         size = await context.fit(
           input: size,
           capacity: capacity,
           schemas: schemas,
           first: first,
-          focused: focused,
           onSelected: (prior, selected) => answerSources?.narrowHistory(
             prior,
             selected,

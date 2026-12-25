@@ -206,17 +206,45 @@ void main() {
     expect(model.bodies[1]['tools'], model.bodies.first['tools']);
     expect(rows(2).where((r) => r['role'] == 'tool'), hasLength(2));
   });
+  for (final turns in [16, 32, 64, 100]) {
+    test('C1-02 $turns 轮首包超过 12000 且能放下时，完整历史和工具前缀保持不变', () async {
+      const capacity = 32000;
+      final width = 9600 ~/ turns;
+      twice();
+      await send(old: _pairs(turns, width), budget: capacity);
+      expect(model.bytes, hasLength(3));
+      final usage = run.budget.requestUsage;
+      expect(usage.first['estimatedInputTokens'], greaterThan(12000));
+      for (final request in usage) {
+        expect(
+          request['estimatedInputTokens'],
+          lessThan(AgentContext.limit(capacity)),
+        );
+      }
+      expect(stages, isNot(contains('正在选取相关历史')));
+      expect(system(0), isNot(contains(HistoryWindow.notice)));
+      expect(rows(0).skip(1), [
+        ..._pairs(turns, width),
+        {'role': 'user', 'content': _goal},
+      ]);
+      expect(model.bodies[1]['tools'], model.bodies[0]['tools']);
+      expect(rows(2).where((row) => row['role'] == 'tool'), hasLength(2));
+      prefix(0, 1);
+      prefix(1, 2);
+    });
+  }
   test('C1-02 长历史首次选中后保持原顺序，只选一次', () async {
     twice();
-    await send(old: _pairs(128, 80));
+    await send(old: _pairs(128, 192));
     expect(rows(0).length, lessThan(258));
+    expect(getReasons()['capacityExceeded'], 1);
     expect(system(0), contains(HistoryWindow.notice));
     expect(stages.where((s) => s == '正在选取相关历史'), hasLength(1));
     prefix(0, 1);
     prefix(1, 2);
   });
   test('AG-2b 同等长历史预算下指代与名词短答选取相同的完整问答', () async {
-    final old = _pairs(128, 80);
+    final old = _pairs(128, 192);
     for (final question in ['那它呢？', '黄铜片']) {
       model.reply('好');
       await send(question: question, old: old);
@@ -229,7 +257,7 @@ void main() {
       rows(1).sublist(1, rows(1).length - 1),
     );
   });
-  test('C1-03 工具结果跨过 12000 且未超窗口时不触发 focus', () async {
+  test('C1-03 工具结果跨过 12000 且未超窗口时不触发选窗', () async {
     model.tool('read_file', {});
     model.reply('好');
     await send(old: _pairs(18, 30), read: () => '行' * 6400);
@@ -521,7 +549,7 @@ void main() {
     model.reply('好');
     final e = model.endpoint;
     await send(
-      old: _pairs(120, 100),
+      old: _pairs(120, 192),
       maxTokens: 1500,
       endpoint: (url: e.url, key: e.key, model: 'gpt-5', effort: 'high'),
     );
