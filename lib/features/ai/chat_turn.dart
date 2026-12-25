@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import '../../error_log.dart';
 import '../../ai_endpoint.dart';
@@ -9,6 +9,8 @@ import '../../ai_settings.dart';
 import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
 import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
+import 'agent_context.dart';
+import 'completion.dart' show ContextRejection;
 import 'agent_reply.dart';
 import 'answer_sources.dart';
 import 'agent_run.dart';
@@ -53,7 +55,14 @@ class ChatTurn {
 
   final ChatSession target;
   final AgentRun run;
-  final sources = AnswerSources();
+  var _sources = AnswerSources();
+  AnswerSources get sources => _sources;
+  void resetSources() {
+    _sources = AnswerSources();
+    reply.historyCurrent = null;
+  }
+
+  void rollbackUnsent() => _before.rollback();
   final ChatCheckpoint _before;
   final bool Function() isCurrent;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -206,6 +215,7 @@ class ChatTurn {
     int limit, {
     required String Function(String) clean,
     required bool manual,
+    SummaryPrefix? prefix,
     int threshold = 75,
     Set<String> credentials = const {},
     ConversationScene? scene,
@@ -267,7 +277,8 @@ class ChatTurn {
     final rows = <Data>[];
     final originals = <Data>[];
     // 只汇总实际进入压缩请求的记录，不能从被过滤或超过预算的行补取。
-    final executed = <String>{};
+    final toolSets = <Set<String>>[];
+    final sourcePositions = <int>[];
     var end = begin;
     var scannedTo = latest;
     var count = 0;
@@ -287,7 +298,15 @@ class ChatTurn {
     final reserve = (limit ~/ 8).clamp(128, 2048);
     final room = limit - reserve - 32;
     // 计入方括号和每行 JSON 之间的逗号，按完整消息列表只向上取整一次。
-    var weight = tokenWeight(jsonEncode([task]));
+    final schemas = prefix?.tools ?? const <Data>[];
+    final fixed = prefix == null
+        ? 0
+        : tokenWeight(jsonEncode(prefix.header)) +
+              1 +
+              (schemas.isEmpty ? 0 : tokenWeight(jsonEncode(schemas)) + 1);
+    var weight = tokenWeight(jsonEncode([task])) + fixed;
+    final costs = <int>[];
+    var hasSummary = false;
     for (final (:index, :row, :tools) in history) {
       if (index != null && index >= latest) break;
       if (index != null && row['role'] == 'user') {
@@ -296,20 +315,42 @@ class ChatTurn {
       final timed = index == null
           ? hostMessage(row['content'])
           : TimedUserMessage.attach(row, view.messages[index]['sentAt']);
-      final outgoing = timed is TimedUserMessage ? timed.outgoing : timed;
-      weight += tokenWeight(jsonEncode(outgoing)) + 1;
-      if (pad && row['role'] == 'assistant') weight += paddingWeight;
-      if (weight > room * 4) {
+      // 首包的同一行还须通过摘要的来源检查。摘要不继承额外图源、思考或工具轨迹。
+      final shared = prefix?.history.elementAtOrNull(rows.length);
+      if (prefix != null &&
+          (shared == null ||
+              shared['role'] != timed['role'] ||
+              shared['content'] != timed['content'])) {
+        return paused();
+      }
+      final visible = shared ?? timed;
+      final outgoing = visible is TimedUserMessage
+          ? visible.outgoing
+          : visible.containsKey('reasoning_content')
+          ? (Data.of(visible)..remove('reasoning_content'))
+          : visible;
+      final cost =
+          tokenWeight(jsonEncode(outgoing)) +
+          1 +
+          (pad && row['role'] == 'assistant' ? paddingWeight : 0);
+      costs.add(cost);
+      weight += cost;
+      if (index == null) hasSummary = true;
+      if (prefix == null && weight > room * 4) {
         scannedTo = index ?? begin;
         break;
       }
       rows.add(outgoing);
       if (index == null && view.summarySources.isNotEmpty) {
         originals.add(view.summarySources);
+        sourcePositions.add(rows.length - 1);
       }
-      executed.addAll(tools);
+      toolSets.add(tools);
       if (index != null && row['role'] == 'assistant') {
-        if (!withheld.contains(row)) originals.add(view.messages[index]);
+        if (!withheld.contains(row)) {
+          originals.add(view.messages[index]);
+          sourcePositions.add(rows.length - 1);
+        }
         end = index + 1;
         count = rows.length;
       }
@@ -328,13 +369,43 @@ class ChatTurn {
       end += 2;
     }
     rows.removeRange(count, rows.length);
-    final text = jsonEncode(rows);
-    final base = tokenWeight(text) + tokenWeight(jsonEncode(task)) + 1;
+    // 原生工具结果只存在于回放层，摘要投影在这之前已经去掉整组调用。
+    // 仍超窗时从最旧的完整轮次开始省略，保住已有摘要和最后一轮。
+    final lead = hasSummary ? 1 : 0;
+    var start = lead;
+    // 无上限反馈时将可省略的正文减半。固定协议和旧摘要在小窗口里可能已占一半。
+    final mandatory =
+        fixed +
+        tokenWeight(jsonEncode([task])) +
+        (hasSummary ? costs.first : 0);
+    bool shrink(int target) {
+      final previous = start;
+      while (weight > target * 4 && start < count) {
+        final next = rows.indexWhere((r) => r['role'] == 'user', start + 1);
+        if (next < 0) break;
+        while (start < next) {
+          weight -= costs[start++];
+        }
+      }
+      return start > previous && weight <= target * 4;
+    }
+
+    if (prefix != null && weight > room * 4 && !shrink(room)) {
+      _summaryFailed = true;
+      run.activity('摘要窗口不足，保留原文继续回答');
+      return false;
+    }
+    Iterable<Data> selected() sync* {
+      if (hasSummary) yield rows.first;
+      yield* rows.skip(start);
+    }
+
     ({List<Data> rows, int tokens}) project() {
       final fill = needsPadding();
-      final history = <Data>[];
-      var input = base;
-      for (final row in rows) {
+      final history = <Data>[if (prefix != null) prefix.header];
+      var input = fixed + tokenWeight(jsonEncode([task]));
+      for (final row in selected()) {
+        input += tokenWeight(jsonEncode(row)) + 1;
         if (fill && row['role'] == 'assistant') {
           history.add({...row, 'reasoning_content': ' '});
           input += paddingWeight;
@@ -348,38 +419,62 @@ class ChatTurn {
       return (rows: history, tokens: (input + 3) ~/ 4 + 32);
     }
 
-    final dependencies = summaryDependencies(originals);
+    // 兼容重试对已接触过的全部来源复核。只有实际写出且生成摘要的部分登记为摘要依据。
     // 只接住摘要生成失败。发送前核验和预算拒绝都不能作为继续发送的理由。
     int? remainingBeforeWrite;
     String? result;
-    try {
-      result = await run.budget.wait(
-        askAiEndpoint(
-          client,
-          endpoint,
-          task['content'],
-          summaryHistory: project,
-          adapter: adapter,
-          budget: run.budget,
-          maxOutput: run.budget.policy.capped ? 4096 : null,
-          beforeSend: () {
-            remainingBeforeWrite = run.budget.remainingModels;
-            if (!active()) throw const AiEndpointException('已停止');
-            if (currentSources?.call(originals) == false || !active()) {
-              throw const AiEndpointException('资料授权已变化，请重新发送');
-            }
-          },
-        ),
-      );
-    } on AiEndpointException catch (error) {
-      if (!active() ||
-          error.statusCode == 401 ||
-          error.statusCode == 403 ||
-          remainingBeforeWrite == run.budget.remainingModels) {
-        rethrow;
+    var omissions = 0;
+    while (true) {
+      try {
+        result = await run.budget.wait(
+          askAiEndpoint(
+            client,
+            endpoint,
+            task['content'],
+            summaryHistory: project,
+            summaryTools: schemas,
+            adapter: adapter,
+            budget: run.budget,
+            maxOutput: run.budget.policy.capped ? 4096 : null,
+            beforeSend: () {
+              remainingBeforeWrite = run.budget.remainingModels;
+              prefix?.authorize();
+              if (!active()) throw const AiEndpointException('已停止');
+              if (currentSources?.call(originals) == false || !active()) {
+                throw const AiEndpointException('资料授权已变化，请重新发送');
+              }
+            },
+          ),
+        );
+        break;
+      } on AiEndpointException catch (error) {
+        if (!active() ||
+            error.statusCode == 401 ||
+            error.statusCode == 403 ||
+            remainingBeforeWrite == run.budget.remainingModels) {
+          rethrow;
+        }
+        final overflow = ContextRejection.parse(
+          error.statusCode ?? 0,
+          error.message,
+        );
+        if (prefix != null &&
+            overflow != null &&
+            omissions < 2 &&
+            run.budget.remainingModels > 1 &&
+            shrink(
+              min(
+                overflow.limit == null ? room : overflow.limit! - reserve - 32,
+                (mandatory + (weight - mandatory) ~/ 2) ~/ 4,
+              ),
+            )) {
+          omissions++;
+          continue;
+        }
+        _summaryFailed = true;
+        if (manual) rethrow;
+        break;
       }
-      _summaryFailed = true;
-      if (manual) rethrow;
     }
     if (!active()) throw const AiEndpointException('已停止');
     if (reload != null) {
@@ -388,6 +483,15 @@ class ChatTurn {
         throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
       }
     }
+    bool included(int i) => i < lead || i >= start && i < count;
+    final dependencies = summaryDependencies([
+      for (final (i, row) in originals.indexed)
+        if (included(sourcePositions[i])) row,
+    ]);
+    final executed = <String>{
+      for (final (i, tools) in toolSets.indexed)
+        if (included(i)) ...tools,
+    };
     final summary = result == null ? '' : clean(result).trim();
     if (summary.isEmpty ||
         estimateTokens(
@@ -395,7 +499,7 @@ class ChatTurn {
                 ChatSession.summaryRow(summary, executed, dependencies),
               ]),
             ) >=
-            estimateTokens(text)) {
+            estimateTokens(jsonEncode(selected().toList()))) {
       _summaryFailed = true;
       if (manual) {
         throw const AiEndpointException('摘要没有节省空间，已保留上下文');

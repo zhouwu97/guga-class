@@ -7,6 +7,8 @@ import '../../error_log.dart';
 import '../workspaces/workspace.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
+import 'agent_context.dart';
+import 'agent_runtime.dart' show AgentTool;
 import 'companion.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
@@ -309,15 +311,20 @@ class ChatDispatch {
       readPage: readPage,
     );
     reply.refresh();
-    if (query == null &&
-        (input.compress ||
-            autoCompact && !decision.switchesTopic && !turn.deferAutoCompact)) {
+    final automatic =
+        query == null &&
+        !input.compress &&
+        autoCompact &&
+        !decision.switchesTopic &&
+        !turn.deferAutoCompact;
+    Future<bool> compress(SummaryPrefix? prefix) async {
       reply.stage('正在压缩上下文');
       final loaded = await _loadSources(currentPolicy, compacting: true);
       _check();
       compressed = await turn.compact(
         endpoint,
-        settings.effectiveWindow,
+        prefix?.window ?? settings.effectiveWindow,
+        prefix: prefix,
         clean: visibleReply,
         manual: input.compress,
         threshold: autoCompactThreshold,
@@ -329,8 +336,10 @@ class ChatDispatch {
         scene: decision.scene,
       );
       _check();
-      if (input.compress) return compressed;
+      return compressed;
     }
+
+    if (query == null && input.compress) return compress(null);
     final sameContext =
         query == null &&
         origin != null &&
@@ -385,9 +394,13 @@ class ChatDispatch {
           ? origin
           : null,
     );
-    sent = true;
-    if (query != null) {
+    void sentQuestion() {
+      sent = true;
       onSent();
+    }
+
+    if (query != null) {
+      sentQuestion();
       turn.research?.privacy.protectTerm(term);
       await turn.searchOnce(query);
       _check();
@@ -408,135 +421,155 @@ class ChatDispatch {
       return true;
     }
     run.diagnostics?.newTopic = decision.startsTopic;
-    onSent();
-    final loaded = await _loadSources(currentPolicy);
-    _check();
-    final snapshot = loaded.snapshot;
-    var history = session;
-    var sceneFrom = decision.scene.from;
-    if (session.summarySources.isNotEmpty) {
-      final access = loaded.access(session.summarySources);
-      if (access == SourceAccess.deleted) {
-        session.discardSummary();
-      } else if (access == SourceAccess.paused) {
-        history = session.originalHistory();
-      }
-      if (access != SourceAccess.available) {
-        sceneFrom ??= ConversationScene.resolve(history, '').from;
-      }
+    if (!automatic) sentQuestion();
+    Future<bool> beforeFit(SummaryPrefix prefix) async {
+      final changed = await compress(prefix);
+      sentQuestion();
+      return changed;
     }
-    if (decision.refusesMemory && turn.sources.available.isNotEmpty) {
-      turn.sources.locateEvidence(history, sceneFrom);
-    }
-    bool memoryAllowed(Data row) =>
-        loaded.access(row) == SourceAccess.available;
 
-    run.diagnostics?.bind(session, history.accessFrom, history.compactedTo);
-    final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
-    turn.sources.replayAllowed = (id, revision) {
-      final live = currentPolicy();
-      return live != null &&
-          live.activeSessionId == session.id &&
-          live.activeWorkspaceId == term.id &&
-          live.providerUrl == endpoint.url &&
-          policy.credentials.containsAll(live.credentials) &&
-          !live.storeReadOnlyProtected &&
-          live.evaluate(MemoryOperation.autoRecall).isAllowed &&
-          service.store.accessible(id, live, revision: revision);
-    };
-    final prepared = TurnHistory.prepare(
-      adapter: run.adapter,
-      replayWindow: settings.effectiveWindow,
-      allowReplayMemory:
-          !policy.storeReadOnlyProtected && !service.store.readOnlyProtected,
-      memoryAllowed: memoryAllowed,
-      sources: turn.sources,
-      session: history,
-      sceneFrom: sceneFrom,
-      decision: decision,
-      term: term,
-      question: question,
-      content: input.content,
-      contextualInput: input.contextual,
-      figures: figures,
-      cards: cards,
-      allowAvailability: policy.capabilities.allowsTool('find_free_time'),
-      privacy: turn.research?.privacy,
-      credentials: settings.reservedTokens,
-    );
-    final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
-    if (chats.isNotEmpty) {
-      turn.sources.chatsCurrent = () => loaded.chatsCurrent(chats);
+    List<AgentTool>? tools;
+    Future<bool> respond(BeforeHistoryFit? beforeHistoryFit) async {
+      final loaded = await _loadSources(currentPolicy);
+      _check();
+      final snapshot = loaded.snapshot;
+      var history = session;
+      var sceneFrom = decision.scene.from;
+      if (session.summarySources.isNotEmpty) {
+        final access = loaded.access(session.summarySources);
+        if (access == SourceAccess.deleted) {
+          session.discardSummary();
+        } else if (access == SourceAccess.paused) {
+          history = session.originalHistory();
+        }
+        if (access != SourceAccess.available) {
+          sceneFrom ??= ConversationScene.resolve(history, '').from;
+        }
+      }
+      if (decision.refusesMemory && turn.sources.available.isNotEmpty) {
+        turn.sources.locateEvidence(history, sceneFrom);
+      }
+      bool memoryAllowed(Data row) =>
+          loaded.access(row) == SourceAccess.available;
+
+      run.diagnostics?.bind(session, history.accessFrom, history.compactedTo);
+      final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
+      turn.sources.replayAllowed = (id, revision) {
+        final live = currentPolicy();
+        return live != null &&
+            live.activeSessionId == session.id &&
+            live.activeWorkspaceId == term.id &&
+            live.providerUrl == endpoint.url &&
+            policy.credentials.containsAll(live.credentials) &&
+            !live.storeReadOnlyProtected &&
+            live.evaluate(MemoryOperation.autoRecall).isAllowed &&
+            service.store.accessible(id, live, revision: revision);
+      };
+      final prepared = TurnHistory.prepare(
+        adapter: run.adapter,
+        replayWindow: settings.effectiveWindow,
+        allowReplayMemory:
+            !policy.storeReadOnlyProtected && !service.store.readOnlyProtected,
+        memoryAllowed: memoryAllowed,
+        sources: turn.sources,
+        session: history,
+        sceneFrom: sceneFrom,
+        decision: decision,
+        term: term,
+        question: question,
+        content: input.content,
+        contextualInput: input.contextual,
+        figures: figures,
+        cards: cards,
+        allowAvailability: policy.capabilities.allowsTool('find_free_time'),
+        privacy: turn.research?.privacy,
+        credentials: settings.reservedTokens,
+      );
+      final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
+      if (chats.isNotEmpty) {
+        turn.sources.chatsCurrent = () => loaded.chatsCurrent(chats);
+      }
+      if (historyStart != null) {
+        run.diagnostics?.historyUs =
+            (run.budget.elapsed - historyStart).inMicroseconds;
+      }
+      _check();
+      final extraTools = tools ??= [
+        ...input.fileTools(turn.active),
+        if (!decision.story &&
+            !decision.noTools &&
+            !input.selected.any((skill) => skill.external) &&
+            approveMcp != null &&
+            !policy.incognito &&
+            !input.contextual &&
+            !declinesMcp(question) &&
+            settings.webMode == WebSearchMode.auto &&
+            turn.research?.mustSearch != true)
+          ...await mcpTools(
+            approve: approveMcp,
+            openWire: openMcpWire,
+            active: turn.active,
+            budget: run.budget,
+            run: run,
+            modelHost: Uri.parse(endpoint.url).origin,
+            reservedTokens: settings.reservedTokens,
+            protect: turn.research?.privacy.protectText,
+          ),
+      ];
+      _check();
+      final completion = answer = TurnAnswer(
+        beforeHistoryFit: beforeHistoryFit,
+        extraTools: extraTools,
+        persona: companion ? companionPrompt : '',
+        actions: decision.noTools || decision.story || policy.incognito
+            ? null
+            : actions,
+        selected: input.selected,
+        automatic: input.automatic,
+        hasAttachments: input.hasAttachments,
+        approveContext: input.contextual || decision.noTools
+            ? null
+            : approveContext,
+        turn: turn,
+        endpoint: endpoint,
+        settings: settings,
+        term: term,
+        decision: decision,
+        history: prepared,
+        continuedLessonRunId: continuing,
+        retry: input.retry != null,
+        edited: input.edited,
+        previousTopic:
+            previousTopic != null &&
+                !TurnInput.containsCredential(settings, previousTopic.name)
+            ? previousTopic
+            : null,
+        question: question,
+        contextualInput: input.contextual,
+        spokenAt: input.spokenAt,
+        policy: policy,
+        service: service,
+        archive: archive,
+        library: library,
+        memorySnapshot: snapshot,
+      );
+      message = await completion.finish(
+        notice: notice,
+        currentPolicy: currentPolicy,
+      );
+      _check();
+      return true;
     }
-    if (historyStart != null) {
-      run.diagnostics?.historyUs =
-          (run.budget.elapsed - historyStart).inMicroseconds;
+
+    if (!automatic) return respond(null);
+    try {
+      return await respond(beforeFit);
+    } on HistoryCompacted {
+      turn.resetSources();
+      return respond(null);
+    } finally {
+      if (!sent) turn.rollbackUnsent();
     }
-    _check();
-    final extraTools = [
-      ...input.fileTools(turn.active),
-      if (!decision.story &&
-          !decision.noTools &&
-          !input.selected.any((skill) => skill.external) &&
-          approveMcp != null &&
-          !policy.incognito &&
-          !input.contextual &&
-          !declinesMcp(question) &&
-          settings.webMode == WebSearchMode.auto &&
-          turn.research?.mustSearch != true)
-        ...await mcpTools(
-          approve: approveMcp,
-          openWire: openMcpWire,
-          active: turn.active,
-          budget: run.budget,
-          run: run,
-          modelHost: Uri.parse(endpoint.url).origin,
-          reservedTokens: settings.reservedTokens,
-          protect: turn.research?.privacy.protectText,
-        ),
-    ];
-    _check();
-    final completion = answer = TurnAnswer(
-      extraTools: extraTools,
-      persona: companion ? companionPrompt : '',
-      actions: decision.noTools || decision.story || policy.incognito
-          ? null
-          : actions,
-      selected: input.selected,
-      automatic: input.automatic,
-      hasAttachments: input.hasAttachments,
-      approveContext: input.contextual || decision.noTools
-          ? null
-          : approveContext,
-      turn: turn,
-      endpoint: endpoint,
-      settings: settings,
-      term: term,
-      decision: decision,
-      history: prepared,
-      continuedLessonRunId: continuing,
-      retry: input.retry != null,
-      edited: input.edited,
-      previousTopic:
-          previousTopic != null &&
-              !TurnInput.containsCredential(settings, previousTopic.name)
-          ? previousTopic
-          : null,
-      question: question,
-      contextualInput: input.contextual,
-      spokenAt: input.spokenAt,
-      policy: policy,
-      service: service,
-      archive: archive,
-      library: library,
-      memorySnapshot: snapshot,
-    );
-    message = await completion.finish(
-      notice: notice,
-      currentPolicy: currentPolicy,
-    );
-    _check();
-    return true;
   }
 
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。

@@ -120,6 +120,7 @@ Future<Completion> runAgent(
   AiEndpoint e,
   LocalTerm term,
   List<Data> messages, {
+  BeforeHistoryFit? beforeHistoryFit,
   FigureHistoryPrivacy? figurePrivacy,
   FigureEditTarget? Function()? figureEdit,
   required void Function(Completion) update,
@@ -886,6 +887,30 @@ Future<Completion> runAgent(
           prompt[context.questionIndex] = original;
         }
       }
+      void authorizeSources() {
+        if (!active()) throw const AiEndpointException('已停止');
+        if (offered.any(
+          (name) => name == McpDiscovery.name
+              ? discovery?.current != true
+              : byName[name]?.remoteInfo?.current() == false,
+        )) {
+          deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
+        }
+        checkSources();
+      }
+
+      if (first && beforeHistoryFit != null) {
+        final changed = await beforeHistoryFit((
+          header: prompt.first,
+          tools: schemas,
+          history: prompt.sublist(1, context.layerIndex),
+          window: capacity,
+          input: size,
+          output: maxTokens ?? plan.output,
+          authorize: authorizeSources,
+        ));
+        if (changed) throw const HistoryCompacted();
+      }
       if (size > contextLimit) {
         size = await context.fit(
           input: size,
@@ -993,15 +1018,7 @@ Future<Completion> runAgent(
       if (first) context.freeze(payload);
       var bytes = utf8.encode(payload);
       void authorize() {
-        if (!active()) throw const AiEndpointException('已停止');
-        if (offered.any(
-          (name) => name == McpDiscovery.name
-              ? discovery?.current != true
-              : byName[name]?.remoteInfo?.current() == false,
-        )) {
-          deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
-        }
-        checkSources();
+        authorizeSources();
         if (editing && !edit!.current()) {
           deny(ReplanReason.sourceInvalidated, '图解原件已变化，请重新发送');
         }

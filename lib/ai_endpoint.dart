@@ -133,6 +133,7 @@ Future<String> askAiEndpoint(
   AiEndpoint e,
   String prompt, {
   ({List<Map<String, dynamic>> rows, int tokens}) Function()? summaryHistory,
+  List<Map<String, dynamic>> summaryTools = const [],
   List<int>? image,
   String mime = 'image/jpeg',
   void Function()? beforeSend,
@@ -173,6 +174,7 @@ Future<String> askAiEndpoint(
                       ],
               },
             ],
+            if (summaryTools.isNotEmpty) 'tools': summaryTools,
           }),
         );
         void write(HttpClientRequest req, bool transientRetry) {
@@ -254,15 +256,21 @@ Future<String> askAiEndpoint(
               busy: modelBusy(body),
             );
           }
-          // 摘要是对后续历史的替代。被截断、拒绝或要求调用工具时，不能提交部分正文。
+          // 摘要是对后续历史的替代。被截断、拒绝或没有有效文字时不能提交。
           if (data case {
             'choices': [final Map choice, ...],
           } when history != null) {
             final reason = choice['finish_reason'];
             final message = choice['message'];
             final calls = message is Map ? message['tool_calls'] : null;
-            if (reason != null && reason != 'stop' ||
-                calls != null && (calls is! List || calls.isNotEmpty) ||
+            // 自动压缩沿用工具表，只接收文字，调用信息永远不进入执行器。
+            final advertised = summaryTools.isNotEmpty;
+            if (reason != null &&
+                    reason != 'stop' &&
+                    !(advertised && reason == 'tool_calls') ||
+                !advertised &&
+                    calls != null &&
+                    (calls is! List || calls.isNotEmpty) ||
                 message is Map &&
                     (message['function_call'] != null ||
                         message['refusal'] != null)) {
@@ -273,7 +281,18 @@ Future<String> askAiEndpoint(
           final content = switch (data) {
             {'choices': [{'message': {'content': final String c}}, ...]} => c,
             {'choices': [{'message': {'content': final List parts}}, ...]} =>
-              parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
+              parts
+                  .whereType<Map>()
+                  .where(
+                    (p) =>
+                        history == null ||
+                        p['type'] == null ||
+                        p['type'] == 'text' ||
+                        p['type'] == 'output_text',
+                  )
+                  .map((p) => p['text'])
+                  .whereType<String>()
+                  .join(),
             _ => null,
           };
           if (content == null || content.trim().isEmpty) {

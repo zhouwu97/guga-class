@@ -81,11 +81,13 @@ List<int> _summaryBytes(
   List<Data> rows, {
   String model = 'test',
   int? output,
+  List? tools,
 }) => utf8.encode(
   jsonEncode({
     'model': model,
     if (output != null) 'max_tokens': output,
     'messages': [...rows, _summaryRequest],
+    if (tools != null) 'tools': tools,
   }),
 );
 
@@ -842,7 +844,17 @@ void main() {
         final rows = (jsonDecode(previous.substring(split + 1)) as List)
             .cast<Data>();
         rows.first['content'] = '$_host\n${rows.first['content']}';
-        expect(bytes, orderedEquals(_summaryBytes(rows)), reason: '第 7 包压缩');
+        final main = f.model.bodies[i + 1];
+        expect(
+          bytes,
+          orderedEquals(
+            _summaryBytes([
+              main['messages'].first,
+              ...rows,
+            ], tools: main['tools']),
+          ),
+          reason: '第 7 包压缩',
+        );
         continue;
       }
       if (oldTools != null) {
@@ -3822,6 +3834,108 @@ void main() {
       expect(text, endsWith('弹性形变'));
     });
 
+    test('压缩工作单 摘要与完整主请求逐字节共享工具和历史前缀', () async {
+      for (var i = 0; i < 6; i++) {
+        f.session.record('user', '第$i件图案是哪种？');
+        f.session.record('assistant', '第$i件是菱形，旁边是波纹。');
+      }
+      f.model.reply('好。');
+      await f.send(question: '继续整理');
+      final before = f.model.bodies.last;
+      f.model.reply('旧图案有菱形。');
+      f.model.reply('收到。');
+      await f.send(question: '再继续整理', autoCompact: true);
+      expect(f.dispatch.compressed, isTrue);
+      final compact = f.model.bodies[1];
+      expect(compact['tools'], isNotEmpty);
+      for (final packet in [before, f.model.bodies.last]) {
+        expect(compact['tools'], packet['tools']);
+        expect(compact['messages'].first, packet['messages'].first);
+      }
+      final rows = conversationRows(
+        before['messages'],
+      ).take(f.session.compactedTo + 1);
+      expect((compact['messages'] as List).length, rows.length + 1);
+      final prefix = '"messages":[${rows.map(jsonEncode).join(',')},';
+      for (final bytes in f.model.bytes.take(2)) {
+        expect(utf8.decode(bytes).contains(prefix), isTrue);
+        expect(
+          utf8.decode(bytes).contains('"tools":${jsonEncode(before['tools'])}'),
+          isTrue,
+        );
+      }
+      expect(jsonEncode(compact), isNot(contains('再继续整理')));
+    });
+
+    for (final value in ['有效摘要', '']) {
+      test('自动摘要不执行请求中的工具，只接收文字，正文长度 ${value.length}', () async {
+        for (var i = 0; i < 6; i++) {
+          f.session.record('user', '资料编号$i');
+          f.session.record('assistant', '记录编号$i及另外的备注。');
+        }
+        f.model.replies.add(
+          (r) => r.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'finish_reason': 'tool_calls',
+                  'message': {
+                    'content': value,
+                    'tool_calls': [
+                      {
+                        'id': 'fake',
+                        'type': 'function',
+                        'function': {'name': 'calculate', 'arguments': '{}'},
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ),
+        );
+        f.model.reply('已回答。');
+        await f.send(question: '接着说明', autoCompact: true);
+        expect(f.dispatch.compressed, value.isNotEmpty);
+        expect(f.session.summary, value);
+        expect(f.model.bytes, hasLength(2));
+        expect(f.turn.run.budget.hasToolAttempts, isFalse);
+        expect(
+          jsonEncode(f.model.bodies.last['messages']),
+          isNot(contains('fake')),
+        );
+      });
+    }
+
+    test('自动摘要接口两次超窗，保留旧摘要，按整轮减少最早记录后成功', () async {
+      f.session.summary = '最早的摘要';
+      for (var i = 0; i < 22; i++) {
+        f.session.record('user', '原始记录$i');
+        f.session.record('assistant', '备注$i ${'明' * 520}');
+      }
+      for (var i = 0; i < 2; i++) {
+        f.model.replies.add((r) {
+          r.statusCode = 400;
+          r.write('context_length_exceeded');
+        });
+      }
+      f.model.reply('合并摘要');
+      f.model.reply('已回答');
+      await f.send(question: '继续', autoCompact: true);
+      expect(f.model.bytes, hasLength(4));
+      var count = 100;
+      for (final packet in f.model.bodies.take(3)) {
+        final rows = packet['messages'] as List;
+        expect(rows[1]['content'], contains('最早的摘要'));
+        expect(rows.length, lessThan(count));
+        expect(rows[2]['role'], 'user');
+        expect(rows[rows.length - 2]['role'], 'assistant');
+        expect(rows.last, _summaryRequest);
+        count = rows.length;
+      }
+      expect(f.session.summary, '合并摘要');
+    });
+
     group('CTX1h', () {
       List<Data> summaryRows({
         String model = 'test',
@@ -3832,12 +3946,25 @@ void main() {
         final bytes = f.model.bytes[at ?? f.model.bytes.length - 1];
         final packet = jsonDecode(utf8.decode(bytes));
         final rows = (packet['messages'] as List).cast<Data>();
-        final history = rows.sublist(0, rows.length - 1);
+        final history = rows.sublist(at == null ? 0 : 1, rows.length - 1);
+        final main = at == null ? null : f.model.bodies[at + 1];
+        final tools = main?['tools'];
         expect(
           bytes,
-          orderedEquals(_summaryBytes(history, model: model, output: output)),
+          orderedEquals(
+            _summaryBytes(
+              [if (main != null) main['messages'].first, ...history],
+              model: model,
+              output: output,
+              tools: tools,
+            ),
+          ),
         );
-        final input = estimateTokens(jsonEncode(rows)) + 32;
+        final input =
+            estimateTokens(
+              jsonEncode(rows) + (tools == null ? '' : ',${jsonEncode(tools)}'),
+            ) +
+            32;
         expect(
           input + reserve,
           lessThanOrEqualTo(f.dispatch.settings.effectiveWindow),
@@ -4226,7 +4353,10 @@ void main() {
           greaterThan(16000),
         );
         final summaryInput =
-            estimateTokens(jsonEncode(f.model.bodies.first['messages'])) + 32;
+            estimateTokens(
+              '${jsonEncode(f.model.bodies.first['messages'])},${jsonEncode(f.model.bodies.first['tools'])}',
+            ) +
+            32;
         final answerInput = estimateTokens(
           jsonEncode([packet['messages'], packet['tools'] ?? []]),
         );
@@ -4742,7 +4872,7 @@ void main() {
           f.model.bytes.last,
           orderedEquals(
             _summaryBytes([
-              ...failed.take(failed.length - 1),
+              ...failed.skip(1).take(failed.length - 2),
               original[8],
               original[9],
             ]),
@@ -4893,7 +5023,18 @@ void main() {
             final estimated =
                 estimateTokens(jsonEncode(f.model.bodies.last['messages'])) +
                 32;
-            expect(estimated, lessThan(1000));
+            expect(estimated, lessThan(16000));
+            expect(
+              estimateTokens(
+                    jsonEncode(
+                      (f.model.bodies.last['messages'] as List)
+                          .skip(1)
+                          .toList(),
+                    ),
+                  ) +
+                  32,
+              lessThan(1000),
+            );
             expect(budget.snapshot['input'], 20000);
             expect(budget.snapshot['output'], 45);
             expect(budget.counts['inputTokens'], 20000);
@@ -9988,7 +10129,7 @@ void main() {
         f.session
           ..record('user', cabinet)
           ..record('assistant', answer);
-        for (var i = 0; i < 10; i++) {
+        for (var i = 0; i < 7; i++) {
           notes(i);
         }
         expect(f.session.shouldCompact(32000), isTrue);

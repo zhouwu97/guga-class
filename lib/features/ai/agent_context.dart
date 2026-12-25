@@ -11,6 +11,24 @@ import 'reasoning_replay.dart';
 import 'security/repair_privacy.dart' show FigureReading;
 import 'session.dart';
 
+/// 在首包选窗前取得实际协议。摘要不包含本轮说明、技能正文、问题或附件。
+typedef SummaryPrefix = ({
+  Data header,
+  List<Data> tools,
+  List<Data> history,
+  int window,
+  int input,
+  int output,
+  void Function() authorize,
+});
+
+typedef BeforeHistoryFit = Future<bool> Function(SummaryPrefix);
+
+/// 压缩改变了原文范围，需要重新绑定历史、来源下标和图解。尚未执行任何工具。
+class HistoryCompacted implements Exception {
+  const HistoryCompacted();
+}
+
 /// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
 class AgentContext {
   AgentContext(this.question, this._prior, this.diagnostics);

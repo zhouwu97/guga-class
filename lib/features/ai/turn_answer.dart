@@ -7,6 +7,7 @@ import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
 import 'agent_actions.dart';
+import 'agent_context.dart';
 import 'agent_runtime.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
@@ -40,6 +41,7 @@ import 'web_search.dart';
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
 class TurnAnswer {
   TurnAnswer({
+    this.beforeHistoryFit,
     required this.approveContext,
     required this.turn,
     required this.endpoint,
@@ -70,6 +72,7 @@ class TurnAnswer {
   /// 立绘小咕嘎的说话方式，没开时为空。
   final String persona;
 
+  final BeforeHistoryFit? beforeHistoryFit;
   final ChatTurn turn;
   final ApproveContext? approveContext;
   final AiEndpoint endpoint;
@@ -339,6 +342,7 @@ class TurnAnswer {
         endpoint,
         term,
         history.messages,
+        beforeHistoryFit: beforeHistoryFit,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
         budget: settings.effectiveWindow,
