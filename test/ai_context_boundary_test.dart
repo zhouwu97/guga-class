@@ -4043,12 +4043,23 @@ void main() {
         addTearDown(summaries.cancel);
       });
 
-      Future<void> deliver({bool short = false, AgentBudget? budget}) async {
+      Future<void> deliver({
+        bool short = false,
+        AgentBudget? budget,
+        MemoryItem? source,
+      }) async {
         if (f.session.messages.isEmpty) {
           for (var i = 0; i < 10; i++) {
             f.session.record('user', '原话编号$i');
             f.session.record('assistant', '第$i份资料${short ? "很短" : "甲" * 650}');
           }
+        }
+        if (source != null) {
+          allow();
+          final first = f.session.messages[1];
+          first['exposedMemories'] = first['usedMemories'] = {
+            source.id: source.revision,
+          };
         }
         f.model.reply(
           '保存后再整理',
@@ -4131,6 +4142,42 @@ void main() {
         });
       }
 
+      for (final change in ['新增无关', '修改无关', '修改相关', '删除相关', '停用相关']) {
+        test('写好后$change记忆，按实际来源决定是否重写', () async {
+          final source = await f.remember('我喜欢种植梨树');
+          final other = await f.remember('我周末去游泳');
+          await deliver(source: source);
+          f.model.reply(prepared);
+          await start();
+          expect(writes, 2);
+          switch (change) {
+            case '新增无关':
+              await f.remember('我喜欢画油画');
+            case '修改无关':
+              await f.store.updateItem(other.copyWith(text: '我周末去徒步'));
+            case '修改相关':
+              await f.store.updateItem(source.copyWith(text: '我喜欢种桃树'));
+            case '删除相关':
+              await f.store.remove(source.id);
+            case '停用相关':
+              await f.store.updateItem(
+                source.copyWith(status: MemoryStatus.superseded),
+              );
+          }
+          final reuse = change == '新增无关' || change == '修改无关';
+          if (!reuse) f.model.reply('重新整理Z713');
+          f.model.reply('核对完成。');
+          await f.send(question: '继续', autoCompact: true);
+          expect(f.model.bytes, hasLength(reuse ? 3 : 4));
+          expect(f.session.summary, reuse ? prepared : '重新整理Z713');
+          expect(
+            jsonEncode(f.model.bodies.last),
+            reuse ? contains(prepared) : isNot(contains(prepared)),
+          );
+          expect(f.session.messages.last['content'], '核对完成。');
+        });
+      }
+
       for (final change in [
         '编辑',
         '删除',
@@ -4142,10 +4189,15 @@ void main() {
         '换模型',
         '换接口',
         '记忆变化',
+        '记忆删除',
+        '记忆停用',
         '停止',
       ]) {
         test('$change 后不采用候选，迟到的结果不会写回', () async {
-          await deliver();
+          final source = const ['记忆变化', '记忆删除', '记忆停用'].contains(change)
+              ? await f.remember('我喜欢种梨树')
+              : null;
+          await deliver(source: source);
           final got = Completer<void>(), release = Completer<void>();
           f.model.replies.add((r) async {
             got.complete();
@@ -4183,7 +4235,13 @@ void main() {
                 incognito: true,
               );
             case '记忆变化':
-              await f.remember('我喜欢梨花');
+              await f.store.updateItem(source!.copyWith(text: '我喜欢梨花'));
+            case '记忆删除':
+              await f.store.remove(source!.id);
+            case '记忆停用':
+              await f.store.updateItem(
+                source!.copyWith(status: MemoryStatus.superseded),
+              );
             case '切换会话':
               f.session = ChatSession(f.term.id);
             case '换模型':
@@ -4203,7 +4261,12 @@ void main() {
                 effort: null,
               ));
           }
-          release.complete();
+          try {
+            // 让服务端一直等到客户端主动停止，不能等摘要返回再丢掉它。
+            if (source != null) await work.timeout(const Duration(seconds: 4));
+          } finally {
+            release.complete();
+          }
           await work;
           expect(old.summary, isEmpty);
           expect(spent, 2); // 已发出的后台请求照常记账。

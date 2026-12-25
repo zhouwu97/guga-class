@@ -224,6 +224,7 @@ class ChatTurn {
     SummaryPrefix? prefix,
     SummaryDraft? prepared,
     void Function(SummaryDraft)? onPrepared,
+    void Function(Set<String>)? onProjectedMemories,
     bool Function()? validDraft,
     int threshold = 75,
     Set<String> credentials = const {},
@@ -453,6 +454,7 @@ class ChatTurn {
       yield* rows.skip(start);
     }
 
+    bool included(int i) => i < lead || i >= start && i < count;
     String? projection;
     final replayed = <String, int>{};
     final workspaceTools = <String>{};
@@ -496,6 +498,11 @@ class ChatTurn {
       if (onPrepared != null || prepared != null) {
         projection = jsonEncode(history.skip(1).toList());
       }
+      onProjectedMemories?.call({
+        for (final (i, original) in originals.indexed)
+          if (included(sourcePositions[i])) ...usedRevisions(original).keys,
+        ...replayed.keys,
+      });
       return (rows: history, tokens: (input + 3) ~/ 4 + 32);
     }
 
@@ -599,7 +606,6 @@ class ChatTurn {
             ))) {
       return false;
     }
-    bool included(int i) => i < lead || i >= start && i < count;
     if (replay) sharedHistory.authorize();
     final dependencies = summaryDependencies(
       [

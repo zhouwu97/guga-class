@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show Listenable, ValueNotifier;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -124,8 +125,10 @@ class MemoryStore {
   int _generation = 0;
   int get generation => _generation;
   // 外发回查结果只绑定内容变更，成功交付后的使用次数更新不撤销原件。
-  int _contentGeneration = 0;
-  int get contentGeneration => _contentGeneration;
+  final _contentGeneration = ValueNotifier<int>(0);
+  int get contentGeneration => _contentGeneration.value;
+  // 通知在途请求重新核对自己的来源，不广播记忆正文或标识。
+  Listenable get contentChanges => _contentGeneration;
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
@@ -593,7 +596,7 @@ class MemoryStore {
       pending.renameSync(f.path);
       _indexAccess(active, reviewAfter);
       _generation++;
-      if (!usageOnly) _contentGeneration++;
+      if (!usageOnly) _contentGeneration.value++;
     } finally {
       if (pending.existsSync()) pending.deleteSync();
       if (snapPending.existsSync()) snapPending.deleteSync();

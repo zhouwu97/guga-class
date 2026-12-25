@@ -61,6 +61,11 @@ class SummaryPrecompute {
   String? _last;
   AiEndpoint? _endpoint;
 
+  /// 退到系统后台只中止网络请求。已完成的候选仍须经过采用前的完整复核。
+  void stopWriting() {
+    if (_held?.worker != null) cancel();
+  }
+
   void cancel() {
     _epoch++;
     final held = _held;
@@ -184,7 +189,14 @@ class SummaryPrecompute {
     );
     final original = stamp();
     if (_last == original) return;
-    final contentVersion = d.service.store.contentGeneration;
+    final store = d.service.store;
+    final versions = <String, int>{};
+    bool memoriesCurrent(MemoryPolicy live) =>
+        versions.isEmpty ||
+        live.evaluate(MemoryOperation.autoRecall).isAllowed &&
+            versions.entries.every(
+              (e) => store.accessible(e.key, live, revision: e.value),
+            );
     final settings = d.settings;
     final credentials = settings.reservedTokens.toSet();
     final consent = d.policy.consents?.decisionFor(d.endpoint.url);
@@ -195,8 +207,7 @@ class SummaryPrecompute {
           s.accessFrom > end ||
           settings.endpoint != d.endpoint ||
           settings.effectiveWindow != seed.window ||
-          !credentials.containsAll(settings.reservedTokens) ||
-          d.service.store.contentGeneration != contentVersion) {
+          !credentials.containsAll(settings.reservedTokens)) {
         return false;
       }
       final live = currentPolicy();
@@ -206,6 +217,7 @@ class SummaryPrecompute {
           live.activeWorkspaceId == s.term &&
           live.providerUrl == d.endpoint.url &&
           d.policy.credentials.containsAll(live.credentials) &&
+          memoriesCurrent(live) &&
           live.memoryEnabled == d.policy.memoryEnabled &&
           live.referenceChats == d.policy.referenceChats &&
           live.consents?.decisionFor(d.endpoint.url) == consent &&
@@ -220,7 +232,14 @@ class SummaryPrecompute {
     budget.onSent = () {
       if (identical(_held, held) && valid()) account(budget);
     };
+    void memoryChanged() {
+      if (!identical(_held, held) || versions.isEmpty) return;
+      final live = currentPolicy();
+      if (live == null || !memoriesCurrent(live)) cancel();
+    }
+
     SummaryDraft? draft;
+    store.contentChanges.addListener(memoryChanged);
     try {
       final worker = held.worker = ChatTurn(
         target: ChatCheckpoint(s).committedCopy(),
@@ -280,6 +299,18 @@ class SummaryPrecompute {
           compacting: true,
           checkWorker: check,
         )).current,
+        // 只绑定真正送入摘要的回答依据和回放来源。采用前仍重读并核对完整投影。
+        onProjectedMemories: (ids) {
+          if (ids.isEmpty) return;
+          if (loaded.snapshot case final snapshot?) {
+            for (final item in snapshot.items) {
+              if (ids.contains(item.id)) versions[item.id] = item.revision;
+            }
+          }
+          if (!ids.every(versions.containsKey)) {
+            throw const AiEndpointException('后台整理已失效');
+          }
+        },
         onPrepared: (value) {
           if (value.end == end) draft = value;
         },
@@ -289,6 +320,7 @@ class SummaryPrecompute {
       // 预计算失败不影响已交付的回答，也不触发前台三轮暂停。
       draft = null;
     } finally {
+      store.contentChanges.removeListener(memoryChanged);
       budget.onSent = null;
       held.worker?.finish(success: draft != null);
       held.worker = null;

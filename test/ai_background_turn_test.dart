@@ -1266,30 +1266,103 @@ void main() {
     });
   }
 
-  for (final mode in ['关闭', '切后台', '停止回答']) {
+  Future<void> startPrecompute(
+    _Flow f, {
+    bool triggerNext = false,
+    bool memory = false,
+  }) async {
+    await f.start(auto: memory);
+    final s = ChatSession(f.store.book.activeId)
+      ..title = '长对话预整理'
+      ..provider = _origin;
+    for (var i = 0; i < 12; i++) {
+      s.record('user', '材料编号$i');
+      s.record('assistant', '第$i份资料${'甲' * 750}');
+    }
+    var ready = false;
+    unawaited(f.disk.save(s).then((_) => ready = true));
+    await f.until(() => ready);
+    await f.select(s.title);
+    if (triggerNext) {
+      f.model.replies.first = (res) async => res.write(
+        jsonEncode(
+          ModelLoopback.answer(
+            await f.answers.first.future,
+            usage: {'total_tokens': 40000},
+          ),
+        ),
+      );
+    }
+    await f.send('继续整理。');
+    expect(f.model.bytes, hasLength(1));
+    await f.finish(0, '已保存原文。');
+    await f.until(() => f.model.bytes.length == 2);
+    expect(
+      f.model.bodies.last['messages'].last['content'],
+      contains('按时间顺序压缩'),
+    );
+  }
+
+  for (final mode in ['写好后切后台', '写时失焦', '写时切课表', '写好后查看接口', '写好后查看记忆']) {
+    testWidgets('后台预计算 · $mode，下一轮直接采用', (t) async {
+      final f = _Flow(t);
+      await startPrecompute(f, triggerNext: true);
+      const candidate = '材料提要J837';
+      if (mode.startsWith('写好')) await f.finish(1, candidate);
+      switch (mode) {
+        case '写好后切后台':
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            t.binding.handleAppLifecycleStateChanged(state);
+            await t.pump();
+          }
+        case '写时失焦':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          await f.flush();
+          expect(f.http.clients[1].closed, isFalse);
+          await f.finish(1, candidate);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        case '写时切课表':
+          await f.mount(active: false);
+          await f.flush();
+          expect(f.http.clients[1].closed, isFalse);
+          await f.finish(1, candidate);
+          await f.mount();
+        case '写好后查看接口':
+        case '写好后查看记忆':
+          await f.sidebar();
+          await f.tap(find.text(mode == '写好后查看接口' ? 'AI 接口' : '记忆').last);
+          await f.flush();
+          await t.binding.handlePopRoute();
+          await f.flush();
+      }
+      await f.flush();
+      f.model.reply('收到材料。');
+      f.model.reply('发生重算。');
+      await f.send('继续。');
+      await f.until(() => f.http.clients.last.closed);
+      await f.flush();
+      final saved = (await f.read()).singleWhere((s) => s.title == '长对话预整理');
+      expect(saved.summary, candidate);
+      expect(saved.messages.last['content'], '收到材料。');
+      expect(f.model.bytes, hasLength(3));
+      expect(jsonEncode(f.model.bodies.last), contains(candidate));
+    });
+  }
+
+  for (final mode in ['关闭', '关闭记忆', '重置记忆授权', '切后台', '停止回答']) {
     testWidgets('后台预计算 · 回答落盘后启动，$mode 断开请求且不写回', (t) async {
       final f = _Flow(t);
-      await f.start();
-      final s = ChatSession(f.store.book.activeId)
-        ..title = '长对话预整理'
-        ..provider = _origin;
-      for (var i = 0; i < 12; i++) {
-        s.record('user', '材料编号$i');
-        s.record('assistant', '第$i份资料${'甲' * 750}');
-      }
-      var ready = false;
-      unawaited(f.disk.save(s).then((_) => ready = true));
-      await f.until(() => ready);
-      await f.select(s.title);
-      await f.send('继续整理。');
-      expect(f.model.bytes, hasLength(1));
-      await f.finish(0, '已保存原文。');
-      await f.until(() => f.model.bytes.length == 2);
-      expect(
-        f.model.bodies.last['messages'].last['content'],
-        contains('按时间顺序压缩'),
+      await startPrecompute(f, memory: mode == '关闭记忆' || mode == '重置记忆授权');
+      final sent = (await f.read()).singleWhere(
+        (item) => item.title == '长对话预整理',
       );
-      final sent = (await f.read()).singleWhere((item) => item.id == s.id);
       expect(sent.messages.last['content'], '已保存原文。');
       expect(sent.messages.last['runMetrics']['modelRequests'], 2);
       expect(sent.summary, isEmpty);
@@ -1298,6 +1371,19 @@ void main() {
           await f.tap(find.byTooltip('更多'));
           await f.tap(find.text('上下文'));
           await f.tap(find.byType(IosSwitch));
+        case '关闭记忆':
+        case '重置记忆授权':
+          await f.select('记忆');
+          await f.flush();
+          await f.tap(find.byKey(const ValueKey('memory-options')));
+          expect(f.http.clients[1].closed, isFalse);
+          if (mode == '关闭记忆') {
+            await f.tap(find.byKey(const ValueKey('memory-master-switch')));
+          } else {
+            await t.ensureVisible(find.text('重置服务商记忆授权'));
+            await f.tap(find.text('重置服务商记忆授权'));
+            await f.tap(find.text('重置授权'));
+          }
         case '切后台':
           for (final state in [
             AppLifecycleState.inactive,
@@ -1325,7 +1411,7 @@ void main() {
       final count = f.disk.writes.length;
       f.answers[1].complete('不该写回的摘要');
       await f.flush();
-      final after = (await f.read()).singleWhere((item) => item.id == s.id);
+      final after = (await f.read()).singleWhere((item) => item.id == sent.id);
       expect(after.summary, isEmpty);
       expect(f.disk.writes, hasLength(count));
     });

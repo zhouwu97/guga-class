@@ -537,8 +537,9 @@ class _AssistantState extends State<AssistantPage>
     bool cancelBudget = true,
     bool rebuild = false,
     bool deleting = false,
+    bool preserveSummary = false,
   }) {
-    _summaries.cancel();
+    if (!preserveSummary) _summaries.cancel();
     _periodicReviewer?.cancel();
     if (cancelBudget) {
       _activeBudget?.cancel();
@@ -576,9 +577,14 @@ class _AssistantState extends State<AssistantPage>
     bool cancelBudget = true,
     bool rebuild = false,
     bool includeBackground = true,
+    bool preserveSummary = false,
   }) {
     _memoryEpoch++;
-    _abortTurn(cancelBudget: cancelBudget, rebuild: rebuild);
+    _abortTurn(
+      cancelBudget: cancelBudget,
+      rebuild: rebuild,
+      preserveSummary: preserveSummary,
+    );
     if (includeBackground) _abortBackground();
     providerConsents.clearOnce();
     _rejectConfirmations();
@@ -586,7 +592,10 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _summaries.cancel();
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _summaries.stopWriting();
+    }
     if (state == AppLifecycleState.paused) unawaited(_saveGuide());
     if (state == AppLifecycleState.paused &&
         (_turn != null || _background != null)) {
@@ -597,7 +606,7 @@ class _AssistantState extends State<AssistantPage>
       if (_foreground case final running?) {
         unawaited(_saveInterrupted(running));
       } else {
-        _invalidateMemory(includeBackground: false);
+        _invalidateMemory(includeBackground: false, preserveSummary: true);
       }
       if (_background case final running?) {
         unawaited(_saveInterrupted(running));
@@ -605,7 +614,10 @@ class _AssistantState extends State<AssistantPage>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       final kept = _captureRunning();
-      _invalidateMemory(rebuild: true);
+      _invalidateMemory(
+        rebuild: true,
+        preserveSummary: state == AppLifecycleState.paused,
+      );
       if (kept != null && mounted) setState(() => _stopped = kept);
     } else if (state != AppLifecycleState.resumed) {
       _periodicReviewer?.cancel();
@@ -967,7 +979,7 @@ class _AssistantState extends State<AssistantPage>
         });
       }
       final kept = _captureRunning();
-      _invalidateMemory();
+      _invalidateMemory(preserveSummary: true);
       if (kept != null) _stopped = kept;
       focus.unfocus();
       typing = false;
@@ -989,9 +1001,13 @@ class _AssistantState extends State<AssistantPage>
                   profiles.useTavily != p.useTavily ||
                   profiles.tavilyKey != p.tavilyKey)) {
             _invalidateMemory();
+            usage = null;
+          }
+          if (profiles.effectiveWindow != p.effectiveWindow) {
+            _summaries.cancel();
+            usage = null;
           }
           profiles = p;
-          usage = null;
         });
       }
     } catch (_) {
@@ -3081,24 +3097,27 @@ class _AssistantState extends State<AssistantPage>
             saved &&
             message != null &&
             autoCompact &&
-            reviewing()) {
+            reviewing() &&
+            (WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed ||
+                WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.inactive)) {
           final threshold = autoCompactThreshold;
           unawaited(
             _summaries.schedule(
               dispatch,
+              // 切标签、系统失焦和只读浏览设置都不改变摘要授权。
+              // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
               currentPolicy: () =>
                   mounted &&
-                      widget.active &&
                       autoCompact &&
                       threshold == autoCompactThreshold &&
                       !incognito &&
                       identical(session, target) &&
-                      identical(profiles, requestSettings) &&
+                      profiles.effectiveWindow ==
+                          requestSettings.effectiveWindow &&
                       endpoint == e &&
-                      visit == _memoryEpoch &&
-                      term.id == termId &&
-                      WidgetsBinding.instance.lifecycleState ==
-                          AppLifecycleState.resumed
+                      term.id == termId
                   ? _buildMemoryPolicy()
                   : null,
               account: (remaining) {
@@ -3596,6 +3615,7 @@ class _AssistantState extends State<AssistantPage>
   Future<void> saveEffort(String value) async {
     final profile = profiles.active;
     if (profile['effort'] == value) return;
+    _summaries.cancel();
     _abortBackground();
     final previous = profile['effort'];
     setState(() => profile['effort'] = value);

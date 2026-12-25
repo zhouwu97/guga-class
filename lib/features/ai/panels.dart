@@ -61,7 +61,6 @@ extension _Panels on _AssistantState {
 
   /// AI 接口是二级页（设计稿 11），从右边推进来，左上是返回键。
   Future<void> settings() async {
-    _summaries.cancel();
     _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     await Navigator.push(
@@ -255,7 +254,6 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
-    _summaries.cancel();
     _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
@@ -640,6 +638,7 @@ extension _Panels on _AssistantState {
     }) async {
       if (!ctx.mounted || !mounted) return;
       _summaries.cancel();
+      usage = null;
       fn();
       try {
         await profiles.persist(recheckedWindow: recheckedWindow);
@@ -845,6 +844,8 @@ extension _Panels on _AssistantState {
       List<String>.from(profiles.active['models'] ?? []),
     );
     if (v == null || v == e.model || !mounted) return;
+    _summaries.cancel();
+    usage = null;
     _abortBackground();
     profiles.active['model'] = v;
     profiles.active['effort'] = profiles.endpoint?.effort;
