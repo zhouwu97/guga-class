@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,6 +22,20 @@ import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'fixtures/m4_archive.dart';
+
+// 只挂起第一次目录查询，后续读写仍走真实偏好队列和文件替换。
+class _DelayedPrefs extends ChatStorage {
+  _DelayedPrefs({required super.root});
+  final writing = Completer<void>();
+  final release = Completer<Directory>();
+
+  @override
+  Future<Directory> directory() {
+    if (writing.isCompleted) return super.directory();
+    writing.complete();
+    return release.future;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -179,6 +194,24 @@ void main() {
     await check();
   });
 
+  test('M4 S3 慢写入时只有同一实例的偏好读取会等待引导标记落盘', () async {
+    const before = {'pet': 'off', 'auto_memory': true};
+    const after = {...before, 'memory_guide_seen': true};
+    await chats().savePrefs(before);
+    final storage = _DelayedPrefs(root: chats().root!);
+    final write = storage.savePrefs(after);
+    await storage.writing.future;
+    final queued = storage.prefs();
+    try {
+      expect(await chats().prefs(), before);
+    } finally {
+      storage.release.complete(storage.root!);
+      await write;
+    }
+    expect(await queued, after);
+    expect(await chats().prefs(), after);
+  });
+
   for (final setting in [true, false, null]) {
     if (aiBuiltinEnabled) {
       testWidgets('M4 S3 对话页读取旧 autoMemory=$setting，引导落盘不改原值', (t) async {
@@ -215,17 +248,19 @@ void main() {
         }
         expect(guide, findsOneWidget);
         await t.pumpWidget(const SizedBox());
-        for (var n = 0; n < 60; n++) {
+        // 页面异步保存引导状态。先等它自己的偏好队列，期间让文件 I/O
+        // 和组件测试的微任务都能推进，再用独立实例验证真实落盘内容。
+        var drained = false;
+        final queued = storage.prefs().whenComplete(() => drained = true);
+        // 推进初次挂载的 200 毫秒计时器，不以这个时长判断是否写完。
+        await t.pump(const Duration(milliseconds: 200));
+        while (!drained) {
+          await t.pump();
           await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
-          await t.pump(const Duration(milliseconds: 20));
-          if (File(
-            '${storage.root!.path}/prefs.ai',
-          ).readAsStringSync().contains('memory_guide_seen')) {
-            break;
-          }
         }
+        expect(await queued, {...prefs, 'memory_guide_seen': true});
         expect(await t.runAsync(chats().prefs), {
           ...prefs,
           'memory_guide_seen': true,
