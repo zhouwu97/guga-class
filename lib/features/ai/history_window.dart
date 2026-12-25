@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'message_time.dart';
+import 'host_message.dart';
 import 'session.dart';
 
 /// 接收的是按会话、重置边界、明确换题、失败和外部来源过滤之后的模型上下文。
@@ -22,6 +23,8 @@ class HistoryWindow {
   Future<List<Data>> select(
     List<Data> history, {
     required int remaining,
+    int? capacity,
+    bool padded = false,
   }) async {
     if (current <= 0 || remaining <= 0) {
       selected = 0;
@@ -34,11 +37,16 @@ class HistoryWindow {
           text: history[i]['content'].toString(),
           extra: switch (history[i]) {
             TimedUserMessage row => estimateTokens(row.prefix),
-            _ => 0,
+            _ => padded && history[i]['role'] == 'assistant' ? 6 : 0,
           },
         ),
     ];
-    final input = (rows: source, query: query, budget: remaining);
+    final input = (
+      rows: source,
+      query: query,
+      budget: remaining,
+      capacity: capacity,
+    );
     // 轮数很少的对话也可能有很长的正文。分词和排序不能阻塞停止按钮。
     final large =
         source.length > 1024 ||
@@ -54,6 +62,7 @@ typedef _Input = ({
   List<({bool user, String text, int extra})> rows,
   String query,
   int budget,
+  int? capacity,
 });
 
 Future<List<int>> _inBackground(_Input input) =>
@@ -185,6 +194,42 @@ bool _contains(String text, String term) {
   return false;
 }
 
+// 从对话起点重算越界事件。只在越界时移动起点，释放约半个窗口。
+// 同样的完整问答、相同容量得到同一结果，无需向会话写入第二个游标。
+List<int>? _tail(_Input input, List<_Turn> turns, int capacity) {
+  final first = input.rows.first;
+  final pinned = turns.first.end == 1 && first.text.startsWith('$hostMarker\n');
+  if (pinned && turns.length == 1) return null;
+  final fixed = pinned ? turns.first.cost : 0;
+  final available = input.budget - fixed;
+  // 必要说明已占满小窗，或单轮无法放下时，仍用原有节选兜底。
+  if (available < 512) return null;
+  // 优先用窗口大小确定稳定档位，避免本轮提问长短改变此前的裁剪点。
+  final ceiling = capacity - math.min<int>(10240, capacity ~/ 3) - fixed;
+  int start(int limit) {
+    var left = pinned ? 1 : 0;
+    var used = 0;
+    final target = math.min(17000, limit ~/ 2);
+    for (var i = left; i < turns.length; i++) {
+      used += turns[i].cost;
+      if (used <= limit) continue;
+      while (left < i && used > target) {
+        used -= turns[left++].cost;
+      }
+    }
+    return left;
+  }
+
+  if (turns.any((turn) => turn.cost > available)) return null;
+  var left = start(ceiling);
+  final weight = turns.skip(left).fold<int>(0, (sum, t) => sum + t.cost);
+  if (weight > available) left = start(available);
+  return [
+    if (pinned) 0,
+    for (var i = turns[left].first; i < input.rows.length; i++) i,
+  ];
+}
+
 List<int> _select(_Input input) {
   final rows = input.rows;
   final turns = <_Turn>[];
@@ -201,6 +246,10 @@ List<int> _select(_Input input) {
     start = end;
   }
   if (turns.isEmpty) return [];
+  if (input.capacity case final capacity?) {
+    final recent = _tail(input, turns, capacity);
+    if (recent != null) return recent;
+  }
   // 能装下时不做相关性筛选，避免单个命中词让其余历史消失。
   if (turns.fold<int>(0, (sum, turn) => sum + turn.cost) <= input.budget) {
     return List.generate(rows.length, (i) => i);

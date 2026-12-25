@@ -9,13 +9,18 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
+import 'package:guga_schedule/features/ai/answer_sources.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
+import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/lesson_topic.dart';
+import 'package:guga_schedule/features/ai/message_time.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
@@ -243,6 +248,149 @@ void main() {
       expect(rows(2).where((row) => row['role'] == 'tool'), hasLength(2));
       prefix(0, 1);
       prefix(1, 2);
+    });
+  }
+  for (final fill in [false, true]) {
+    test('C1-02 ${fill ? "fill" : "普通"} 协议连续 30 轮仅在成批裁剪时移动历史前缀', () async {
+      const capacity = 32000;
+      final dir = await Directory.systemTemp.createTemp('history-window-');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = ChatStorage(
+        root: dir,
+        keyProvider: () async => List.filled(32, 4),
+      );
+      final figures = GugaUiStateRegistry();
+      addTearDown(figures.disposeAll);
+      final session = ChatSession(term.id);
+      final adapter = ModelAdapter(
+        model.endpoint,
+        saved: {if (fill) 'reasoning_content': true},
+      );
+      String question(int i) => '第 $i 号样本有什么特征？';
+      String answer(int i) => '样本 $i 的记录\n${'春' * 680}';
+      void append(int i) {
+        session.record('user', question(i));
+        final row = session.record('assistant', answer(i));
+        if (fill) row['replay'] = {'model': adapter.id, 'text': '核对$i'};
+      }
+
+      String? schemas;
+      Future<({String prefix, int start, int used, int room})> request(
+        ChatSession chat,
+        String q,
+      ) async {
+        run = start()..adapter = adapter;
+        chat.record('user', q);
+        final decision = TurnDecision.resolve(
+          text: q,
+          scene: const ConversationScene(),
+        );
+        final history = TurnHistory.prepare(
+          session: chat,
+          decision: decision,
+          question: q,
+          content: q,
+          term: term,
+          contextualInput: false,
+          figures: figures,
+          cards: () => null,
+          allowAvailability: false,
+          sources: AnswerSources(),
+          adapter: adapter,
+          replayWindow: capacity,
+        ).messages;
+        final expected = [
+          for (final row in history)
+            row is TimedUserMessage ? row.outgoing : Data.of(row),
+        ]..removeLast();
+        expect(expected, hasLength(chat.messages.length - 1));
+        model.reply(answer(expected.length ~/ 2));
+        await runAgent(
+          client,
+          model.endpoint,
+          term,
+          history,
+          budget: capacity,
+          decision: decision,
+          userText: q,
+          run: run,
+          update: (_) {},
+          onTool: (_) {},
+        );
+        chat.messages.removeLast();
+        final raw = utf8.decode(model.bytes.last);
+        final packet = jsonDecode(raw) as Data;
+        final sent = (packet['messages'] as List).cast<Data>();
+        final layer = sent[sent.length - 2];
+        final kept = sent.sublist(1, sent.length - 2);
+        final offset = expected.length - kept.length;
+        expect(offset, greaterThanOrEqualTo(0));
+        expect(offset.isEven, isTrue);
+        expect(sent.last['content'], endsWith(q));
+        expect(layer, hostMessage('本轮说明\n${turnInstructions(sent)}'));
+        expect(
+          turnInstructions(sent).contains(HistoryWindow.notice),
+          offset > 0,
+        );
+        expect(sent.first, AgentContext.header());
+        expect(packet['tools'], isNotEmpty);
+        schemas ??= jsonEncode(packet['tools']);
+        expect(raw.contains('"tools":$schemas'), isTrue);
+        // 接收端的原始 JSON 字节必须与完整后缀一致，含时间、转义和实际回传的思考。
+        final prefix =
+            '"messages":[${[sent.first, ...expected.skip(offset)].map(jsonEncode).join(',')},';
+        expect(
+          raw.contains(prefix),
+          isTrue,
+          reason: '第 ${expected.length ~/ 2} 轮起点 $offset',
+        );
+        for (final row in kept.where((r) => r['role'] == 'assistant')) {
+          expect(row['reasoning_content'], fill ? startsWith('核对') : isNull);
+        }
+        final fixed = estimateTokens(
+          jsonEncode([
+            [sent.first, layer, sent.last],
+            packet['tools'],
+          ]),
+        );
+        return (
+          prefix: prefix,
+          start: offset,
+          used: estimateTokens(jsonEncode(kept)),
+          room: AgentContext.limit(capacity) - fixed,
+        );
+      }
+
+      for (var i = 0; i < 20; i++) {
+        append(i);
+      }
+      var previous = '', boundary = 0, trims = 0, breaks = 0;
+      for (var i = 20; i < 50; i++) {
+        final current = await request(session, question(i));
+        if (!current.prefix.startsWith(previous)) breaks++;
+        expect(current.used, lessThanOrEqualTo(current.room));
+        if (i == 20) expect(current.start, 0);
+        if (current.start == boundary) {
+          expect(current.prefix.startsWith(previous), isTrue, reason: '第 $i 轮');
+        } else {
+          // 腾出下一批问答所需的余量，不能每轮只挤掉最早一对。
+          expect(current.start - boundary, greaterThanOrEqualTo(16));
+          expect(current.used / current.room, inInclusiveRange(.4, .6));
+          trims++;
+          final different = await request(session, '第 0 号样本当时如何？');
+          expect(different.prefix == current.prefix, isTrue);
+          await store.save(session);
+          final reopened = (await store.list(term.id)).single;
+          final restored = await request(reopened, question(i));
+          expect(restored.prefix == current.prefix, isTrue);
+        }
+        previous = current.prefix;
+        boundary = current.start;
+        append(i);
+      }
+      expect(trims, greaterThanOrEqualTo(2));
+      expect(breaks, trims);
+      expect(model.bytes, hasLength(30 + 2 * trims));
     });
   }
   test('C1-02 长历史首次选中后保持原顺序，只选一次', () async {

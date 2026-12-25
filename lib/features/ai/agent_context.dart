@@ -232,12 +232,15 @@ class AgentContext {
     var removed = false;
     for (final row in prompt.skip(1).take(_prior)) {
       if (row['role'] == 'assistant' && !_missing(row)) {
+        _dropped[row] = row['reasoning_content'];
         row.remove('reasoning_content');
         removed = true;
       }
     }
     return removed;
   }
+
+  final _dropped = Map<Data, String>.identity();
 
   Future<int> fit({
     required int input,
@@ -295,14 +298,27 @@ class AgentContext {
         stage('正在选取相关历史');
         final window = HistoryWindow(question, _prior);
         final prior = prompt.sublist(1, 1 + _prior);
-        final selected = await window.select(prior, remaining: remaining);
+        final selected = await window.select(
+          prior,
+          remaining: remaining,
+          capacity: room,
+          padded: reasoning == ReasoningHistory.fill,
+        );
         if (!active()) throw const AiEndpointException('已停止');
+        // 以正文的选窗结果为准。先恢复这个范围的推理，再由来源核对撤下失效项。
+        if (first && _dropped.isNotEmpty) {
+          for (final row in selected) {
+            if (_dropped[row] case final text?) row['reasoning_content'] = text;
+          }
+          _dropped.clear();
+        }
         onSelected?.call(prior, selected);
         prompt.replaceRange(1, 1 + _prior, selected);
         if (first) activity('长对话选取了 ${selected.length} / $_prior 条历史消息，原记录保留');
         _prior = selected.length;
         diagnostics?.selectedHistory = _prior;
         input = size(schemas, room);
+        if (input > room && dropReplay()) input = size(schemas, room);
       }
     }
     if (input > room && named) throw const AiEndpointException(skillTooLong);

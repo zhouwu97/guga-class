@@ -882,6 +882,7 @@ void main() {
         bool always = false,
         String reasoning = '',
         Data? call,
+        String callId = 'call-1',
       }) {
         var attempts = 0;
         void reply(HttpResponse response) {
@@ -906,7 +907,7 @@ void main() {
           if (call != null) {
             message['tool_calls'] = [
               {
-                'id': 'call-1',
+                'id': callId,
                 'type': 'function',
                 'function': {
                   'name': call.keys.single,
@@ -1061,6 +1062,124 @@ void main() {
         respond('三组统计。');
         await f.send(question: '', compress: true);
         expect(jsonEncode(f.model.bodies.last), isNot(contains(traceNote)));
+      });
+
+      test('CTX2c 连续 21 轮计算只在第 9 和 17 组切换历史前缀，重开后原包一致', () async {
+        configure();
+        final start = DateTime.utc(2026, 12, 24, 3, 58);
+        final steps = <List<Data>>[];
+        final breaks = <int>[];
+        String? toolTable;
+        String previous = '';
+
+        // 只剔除应用的本轮说明和消息数组结束符，直接取接收端原始 JSON 前缀。
+        ({String prefix, List<Data> rows}) read(List<int> bytes) {
+          final raw = utf8.decode(bytes);
+          final packet = jsonDecode(raw);
+          final messages = packet['messages'] as List;
+          final rows = conversationRows(messages);
+          final dynamicRow =
+              ',${jsonEncode({'role': 'user', 'content': '$_host\n本轮说明\n${turnInstructions(messages)}'})}';
+          expect(dynamicRow.allMatches(raw), hasLength(1));
+          final table = '"tools":${jsonEncode(packet['tools'])}';
+          expect(raw, contains(table));
+          expect(table, toolTable ??= table);
+          final fixed = raw.replaceFirst(dynamicRow, '');
+          final array = '"messages":${jsonEncode(rows)}';
+          final offset = fixed.indexOf(array);
+          expect(offset, greaterThan(0));
+          return (
+            prefix: fixed.substring(0, offset + array.length - 1),
+            rows: rows,
+          );
+        }
+
+        for (var i = 1; i <= 21; i++) {
+          final question = '计算第 $i 组，$i 加一。';
+          final answer = '第 $i 组结果是 ${i + 1}。';
+          final at = start.add(Duration(minutes: i));
+          final id = 'add-$i';
+          final call = {
+            'calculate': {
+              'expr': {
+                'op': 'add',
+                'args': [i, 1],
+              },
+            },
+          };
+          respond('', reasoning: '计算第 $i 组', call: call, callId: id);
+          respond(answer, reasoning: '核对第 $i 组');
+          final first = f.model.bytes.length;
+          await f.send(question: question, at: at);
+          expect(f.model.bytes, hasLength(first + 2));
+          final head = read(f.model.bytes[first]);
+          final tail = read(f.model.bytes.last);
+          expect(tail.prefix.startsWith(head.prefix), isTrue);
+          if (!head.prefix.startsWith(previous)) breaks.add(i - 1);
+          previous = tail.prefix;
+
+          // 已有的工具组每八轮同时让位，保留全部问题和回答正文。
+          final dropped = i == 1 ? 0 : (i - 2) ~/ 8 * 8;
+          final history = head.rows;
+          final ordinary = f.session.context;
+          expect(
+            history.where((r) => r['role'] == 'tool'),
+            hasLength(i - 1 - dropped),
+          );
+          var cursor = 1;
+          for (final (j, step) in steps.indexed) {
+            expect(history[cursor++], step.first);
+            if (j < dropped) {
+              final row = history[cursor++];
+              expect(row, {...ordinary[2 * j + 1], field: ' '});
+              expect(row['content'], endsWith(step.last['content']));
+            } else {
+              expect(history.skip(cursor).take(3), step.skip(1));
+              cursor += 3;
+            }
+          }
+          expect(cursor, history.length - 1);
+          expect(history.last, {
+            'role': 'user',
+            'content': clockPrefix(at.add(const Duration(hours: 8))) + question,
+          });
+          final action = tail.rows[history.length];
+          final result = tail.rows.last;
+          expect(action[field], '计算第 $i 组');
+          expect(action['tool_calls'].single, {
+            'id': id,
+            'type': 'function',
+            'function': {
+              'name': 'calculate',
+              'arguments': jsonEncode(call['calculate']),
+            },
+          });
+          expect(result['tool_call_id'], id);
+          expect(jsonDecode(result['content'])['value'], i + 1);
+          expect(f.session.messages.last['replay']['trace'], isNotNull);
+          steps.add([
+            history.last,
+            action,
+            result,
+            {'role': 'assistant', 'content': answer, field: '核对第 $i 组'},
+          ]);
+          if (i == 9 || i == 17) f.session = await f.disk(f.session);
+        }
+        expect(breaks, [9, 17]);
+        final reopened = await f.disk(f.session);
+        for (final session in [f.session, reopened]) {
+          f.session = session;
+          respond('核对完毕。');
+          await f.send(
+            question: '核对最后结果。',
+            at: start.add(const Duration(minutes: 22)),
+          );
+          final packet = read(f.model.bytes.last);
+          expect(packet.prefix.startsWith(previous), isTrue);
+          expect(packet.rows.where((r) => r['role'] == 'tool'), hasLength(5));
+          expect(packet.rows[packet.rows.length - 2], steps.last.last);
+        }
+        expect(f.model.bytes.last, orderedEquals(f.model.bytes[42]));
       });
 
       for (final (question, call, result, answer, query) in const [
@@ -3557,7 +3676,8 @@ void main() {
     test('CTX1e 选窗给每条历史时间留出空间', () async {
       Future<int> size(int stamp) async {
         f.session = ChatSession(f.term.id);
-        for (var i = 0; i < 320; i++) {
+        // 加上每行时间后会更早触发第二次成批裁剪，普通版本还在首次裁剪后的追加阶段。
+        for (var i = 0; i < 264; i++) {
           f.session.record('user', '木匣编号$i')['sentAt'] = stamp;
           f.session.record('assistant', '纹' * 60);
         }

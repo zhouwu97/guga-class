@@ -1529,7 +1529,7 @@ void _conversationTests() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('长会话选择整轮原文，保留首轮、中间修订和近期消息，清除边界之前的内容不出站', (tester) async {
+  testWidgets('长会话有单条超窗时节选整轮原文，保留首轮、中间修订和近期消息，清除边界之前的内容不出站', (tester) async {
     final chat = _SeedChat(
       (id) => ChatSession(id)
         ..title = '会话选择检查'
@@ -1550,7 +1550,7 @@ void _conversationTests() {
                       ? '蜡封信箱移交到星光谷'
                       : i == 49
                       ? '蜡封信箱改送青塘岛'
-                      : '随笔内容' * 40}',
+                      : '随笔内容' * (i == 0 ? 1024 : 40)}',
             },
             {'role': 'assistant', 'content': '回执 $i。'},
           ],

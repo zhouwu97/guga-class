@@ -276,29 +276,38 @@ final class ReasoningReplay {
     LocalTerm? term,
     String? sessionId,
   }) {
-    // 光是思考就已超限时，整批让位给正文。
-    var total = 0;
-    for (final item in _pending) {
-      total += estimateTokens(item.text);
-      if (total > limit) return;
+    // 原生工具和末段推理共用批次。顺序累加，越界才整体释放，不逐轮淘汰最旧一项。
+    var start = 0, cost = 0, traces = 0;
+    for (final (i, item) in _pending.indexed) {
+      final saved = item.answer['replay']['trace'];
+      if (saved is Data) {
+        if (traces == 8) {
+          start = i;
+          cost = traces = 0;
+        }
+        traces++;
+        cost += estimateTokens(saved['events']);
+      }
+      cost += estimateTokens(item.text);
+      if (cost > limit) {
+        start = i + 1;
+        cost = traces = 0;
+      }
     }
-    var traces = 0;
     for (final (:row, :text, :refs, :question, :answer, :originalCurrent)
-        in _pending.reversed) {
+        in _pending.skip(start)) {
       if (credentials.any((s) => s.isNotEmpty && text.contains(s)) ||
           !protected.permits(text)) {
         continue;
       }
       if (answer['replay']['trace'] case final Data saved
-          when allowTools && term != null && sessionId != null && traces < 8) {
+          when allowTools && term != null && sessionId != null) {
         final events = saved['events'] as String;
-        final cost = estimateTokens(events);
-        if (cost + total <= limit &&
-            RepairPrivacy.permitsFigure(
-              events,
-              credentials: credentials,
-              protected: protected,
-            )) {
+        if (RepairPrivacy.permitsFigure(
+          events,
+          credentials: credentials,
+          protected: protected,
+        )) {
           final trace = _ToolReplay.restore(
             saved,
             term.id,
@@ -311,8 +320,6 @@ final class ReasoningReplay {
           );
           if (trace != null) {
             _traces[row] = trace..originalCurrent = originalCurrent;
-            total += cost;
-            traces++;
           }
         }
       }
