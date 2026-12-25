@@ -8,7 +8,6 @@ import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
 import 'agent.dart' show publicProgress;
-import 'agent_context.dart';
 import 'agent_budget.dart';
 import 'agent_reply.dart';
 import 'answer_sources.dart';
@@ -187,6 +186,19 @@ class ChatTurn {
     ];
   }
 
+  // 失败只影响当前内存会话。没有发送的尝试不计，手动压缩始终可以重试。
+  static final _deferred =
+      Expando<({String model, int start, int boundary, int retryAfter})>();
+
+  bool get deferAutoCompact {
+    final previous = _deferred[target];
+    return previous != null &&
+        previous.model == run.adapter?.id &&
+        previous.start == target.accessFrom &&
+        previous.boundary == target.compactedTo &&
+        target.validTurnCount < previous.retryAfter;
+  }
+
   /// 单次压缩只处理当前窗口能容纳的完整前缀。原文不分批反复外发。
   Future<bool> compact(
     AiEndpoint endpoint,
@@ -270,8 +282,9 @@ class ChatTurn {
     // 压缩只使用可见正文。协议要求思考字段时按日常历史的规则补空格。
     final pad = needsPadding();
     const paddingWeight = 24; // ,"reasoning_content":" "
-    final output = (limit ~/ 8).clamp(128, 2048);
-    final room = limit - output - 32;
+    // 预留只影响选取多少历史。推理和正文共用接口输出额度。
+    final reserve = (limit ~/ 8).clamp(128, 2048);
+    final room = limit - reserve - 32;
     // 计入方括号和每行 JSON 之间的逗号，按完整消息列表只向上取整一次。
     var weight = tokenWeight(jsonEncode([task]));
     for (final (:index, :row, :tools) in history) {
@@ -315,8 +328,6 @@ class ChatTurn {
     }
     rows.removeRange(count, rows.length);
     final text = jsonEncode(rows);
-    // 优先保留可压缩的完整问答。有余量才复用主请求的固定系统前缀。
-    final header = AgentContext.summaryHeader(view, adapter.id);
     final base = tokenWeight(text) + tokenWeight(jsonEncode(task)) + 1;
     ({List<Data> rows, int tokens}) project() {
       final fill = needsPadding();
@@ -333,59 +344,64 @@ class ChatTurn {
       if (input > room * 4) {
         throw const AiEndpointException('压缩请求补齐协议字段后超过窗口，已保留上下文');
       }
-      if (header != null) {
-        final withHeader = input + tokenWeight(jsonEncode(header)) + 1;
-        if (withHeader <= room * 4 &&
-            run.budget.canAfford((withHeader + 3) ~/ 4 + 32, output)) {
-          history.insert(0, header);
-          input = withHeader;
-        }
-      }
       return (rows: history, tokens: (input + 3) ~/ 4 + 32);
     }
 
     final dependencies = summaryDependencies(originals);
-    final result = await run.budget.wait(
-      askAiEndpoint(
-        client,
-        endpoint,
-        task['content'],
-        summaryHistory: project,
-        adapter: adapter,
-        budget: run.budget,
-        maxOutput: output,
-        beforeSend: () {
-          if (!active()) throw const AiEndpointException('已停止');
-          if (currentSources?.call(originals) == false || !active()) {
-            throw const AiEndpointException('资料授权已变化，请重新发送');
-          }
-        },
-      ),
-    );
-    if (!active()) return false;
-    if (reload != null) {
-      final valid = await reload();
-      if (!valid(originals) || !active()) return paused();
+    final before = run.budget.counts['modelRequests']!;
+    try {
+      final result = await run.budget.wait(
+        askAiEndpoint(
+          client,
+          endpoint,
+          task['content'],
+          summaryHistory: project,
+          adapter: adapter,
+          budget: run.budget,
+          maxOutput: run.budget.policy.capped ? 4096 : null,
+          beforeSend: () {
+            if (!active()) throw const AiEndpointException('已停止');
+            if (currentSources?.call(originals) == false || !active()) {
+              throw const AiEndpointException('资料授权已变化，请重新发送');
+            }
+          },
+        ),
+      );
+      if (!active()) return false;
+      if (reload != null) {
+        final valid = await reload();
+        if (!valid(originals) || !active()) return paused();
+      }
+      final summary = clean(result).trim();
+      if (summary.isEmpty ||
+          estimateTokens(
+                jsonEncode([
+                  ChatSession.summaryRow(summary, executed, dependencies),
+                ]),
+              ) >=
+              estimateTokens(text)) {
+        throw const AiEndpointException('摘要没有节省空间，已保留上下文');
+      }
+      target.compact(
+        end,
+        summary,
+        story: current.story,
+        tools: executed,
+        sources: dependencies,
+        fromOriginals: !identical(view, target),
+      );
+    } catch (_) {
+      if (active() && run.budget.counts['modelRequests']! > before) {
+        _deferred[target] = (
+          model: adapter.id,
+          start: target.accessFrom,
+          boundary: target.compactedTo,
+          retryAfter: target.validTurnCount + 3,
+        );
+      }
+      rethrow;
     }
-    final summary = clean(result).trim();
-    if (summary.isEmpty ||
-        estimateTokens(summary) > output ||
-        estimateTokens(
-              jsonEncode([
-                ChatSession.summaryRow(summary, executed, dependencies),
-              ]),
-            ) >=
-            estimateTokens(text)) {
-      throw const AiEndpointException('摘要没有节省空间，已保留上下文');
-    }
-    target.compact(
-      end,
-      summary,
-      story: current.story,
-      tools: executed,
-      sources: dependencies,
-      fromOriginals: !identical(view, target),
-    );
+    _deferred[target] = null;
     run.diagnostics?.compactedRows = end - begin;
     run.activity('压缩上下文');
     return true;

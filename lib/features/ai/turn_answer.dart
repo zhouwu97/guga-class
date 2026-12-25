@@ -384,7 +384,6 @@ class TurnAnswer {
         stillActive: turn.active,
         memoryPolicy: policy,
         sessionId: _session.id,
-        summarySession: _session,
         onPendingMemoryConfirmation: proposed.add,
         onMemorySaved: (n) => _savedCount += n,
         onTool: (_) {},

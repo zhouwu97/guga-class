@@ -1799,12 +1799,13 @@ void _turnLifecycleTests() {
     final body = client.requests.single.body;
     final rows = body['messages'] as List;
     final input = estimateTokens(jsonEncode(rows)) + 32;
-    final output = (limit ~/ 8).clamp(128, 2048);
+    final reserved = (limit ~/ 8).clamp(128, 2048);
     expect(body, isNot(contains('tools')));
-    expect(body['max_tokens'], output);
-    expect(input + output, lessThanOrEqualTo(limit));
+    expect(body, isNot(contains('max_tokens')));
+    expect(rows.map((row) => row['role']), isNot(contains('system')));
+    expect(input + reserved, lessThanOrEqualTo(limit));
     expect(turn.run.budget.snapshot['input'], input);
-    expect(turn.run.budget.snapshot['output'], output);
+    expect(turn.run.budget.snapshot['output'], 4096);
     expect(rows.last, {
       'role': 'user',
       'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。'),

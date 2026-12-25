@@ -150,16 +150,11 @@ Future<String> askAiEndpoint(
       final triedHistory = <ReasoningHistory>{};
       while (true) {
         final history = summaryHistory?.call();
-        final sendMax =
-            maxOutput != null &&
-            (history == null ||
-                limits.policy.capped ||
-                model.offers('max_tokens'));
         final effort = model.effort;
         final payload = utf8.encode(
           jsonEncode({
             'model': e.model,
-            if (sendMax) 'max_tokens': maxOutput,
+            if (maxOutput != null) 'max_tokens': maxOutput,
             ...effort,
             'messages': [
               ...?history?.rows,
@@ -219,12 +214,6 @@ Future<String> askAiEndpoint(
                 triedHistory,
                 padded: model.reasoningHistory == ReasoningHistory.fill,
               );
-              return null;
-            }
-            if (sendMax &&
-                !limits.policy.capped &&
-                detail.contains('max_tokens')) {
-              model.fallback('max_tokens', '取消可选输出上限后重试');
               return null;
             }
           }

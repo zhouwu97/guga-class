@@ -1245,7 +1245,7 @@ void main() {
     });
   }
 
-  testWidgets('CTX4 同一会话热身后压缩复用主请求前缀，排除当轮说明和最近两轮', (t) async {
+  testWidgets('CTX4 热身后压缩只复用历史正文，排除系统、工具、当轮说明和最近两轮', (t) async {
     final f = _Flow(t);
     await f.start();
     final s = ChatSession(f.store.book.activeId)
@@ -1271,18 +1271,19 @@ void main() {
     await f.until(() => f.model.bytes.length == 2);
     final summary = f.model.bodies.last;
     expect(summary, isNot(contains('tools')));
-    expect(summary['max_tokens'], 2048);
+    expect(summary, isNot(contains('max_tokens')));
     final rows = summary['messages'] as List;
-    expect(rows, hasLength(6));
-    expect(
-      jsonEncode(rows.take(5).toList()),
-      jsonEncode(first.take(5).toList()),
-    );
+    expect(rows, hasLength(5));
+    final history = first.getRange(1, 5);
+    expect(rows.take(4), history);
     expect(rows.last, {
       'role': 'user',
       'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。'),
     });
     final raw = utf8.decode(f.model.bytes.last);
+    final encoded = history.map(jsonEncode).join(',');
+    expect(utf8.decode(f.model.bytes.first), contains(',$encoded,'));
+    expect(raw, contains('"messages":[$encoded,'));
     for (final text in ['不可回传的思考过程', '本轮开放的格式与操作', '第2号器皿', '最右侧的纹路']) {
       expect(raw, isNot(contains(text)));
     }
@@ -1334,7 +1335,7 @@ void main() {
         await f.until(() => f.model.bytes.isNotEmpty);
         final summary = f.model.bodies.single;
         expect(summary, isNot(contains('tools')));
-        expect(summary['max_tokens'], 2048);
+        expect(summary, isNot(contains('max_tokens')));
         expect(summary['messages'], [
           for (var i = 0; i < 2; i++) ...[
             {'role': 'user', 'content': sentText('看看第$i号陶片')},
