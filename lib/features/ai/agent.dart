@@ -752,6 +752,9 @@ Future<Completion> runAgent(
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
       }
       final first = context.initial;
+      if (first || !functions) {
+        context.replayTools = functions ? Set.unmodifiable(offered) : const {};
+      }
       final policy = (webRequested, remoteRequested, hasReadContext());
       final changed = !first && policy != lastPolicy;
       if (changed) diagnostics?.replan(ReplanReason.externalPolicyChanged);
@@ -934,7 +937,15 @@ Future<Completion> runAgent(
       );
       final available = limits.allocation(size, requested);
       adapter.metrics['outputAllocation'] = available;
-      final outgoing = context.outgoing;
+      var outgoing = context.outgoing;
+      if (first &&
+          context.replayedToolCalls > 0 &&
+          (web != null || remoteTools.isNotEmpty)) {
+        _protectReplay(
+          privacy,
+          outgoing.getRange(1, outgoing.length - context.trailing),
+        );
+      }
       final fields = <String, dynamic>{
         'messages': outgoing,
         if (sendMax) 'max_tokens': available,
@@ -948,9 +959,9 @@ Future<Completion> runAgent(
           },
         ...adapter.effort,
       };
-      final payload = serializeStreamingRequest(e, fields);
+      var payload = serializeStreamingRequest(e, fields);
       if (first) context.freeze(payload);
-      final bytes = utf8.encode(payload);
+      var bytes = utf8.encode(payload);
       void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
         if (offered.any(
@@ -994,7 +1005,16 @@ Future<Completion> runAgent(
         }
         await run?.beforeDispatch();
         authorize();
+        // 等待检查点时课表可能已编辑。只撤回过时的历史工具组，不重跑工具或另发请求。
+        if (context.staleReplay) {
+          fields['messages'] = outgoing = context.outgoing;
+          payload = serializeStreamingRequest(e, fields);
+          if (first) context.freeze(payload);
+          bytes = utf8.encode(payload);
+          authorize();
+        }
         writeStreamingBytes(req, e, bytes);
+        if (context.replayedWorkspace) answerSources?.replayedWorkspace = true;
         sent?.call();
         if (diagnostics != null) {
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
@@ -1213,7 +1233,8 @@ Future<Completion> runAgent(
       if (result != null) {
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
-        if (hasReadContext() ||
+        if (context.replayedToolCalls > 0 ||
+            hasReadContext() ||
             edit?.sent == true ||
             answerSources?.chatsCurrent != null ||
             answerSources?.hasMemory == true) {
@@ -1472,7 +1493,8 @@ Future<Completion> runAgent(
     offered: (name) => offered.contains(name),
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
-      if (hasReadContext() ||
+      if (context.replayedToolCalls > 0 ||
+          hasReadContext() ||
           figureEdit?.call()?.sent == true ||
           answerSources?.chatsCurrent != null ||
           answerSources?.hasMemory == true) {
@@ -1508,6 +1530,39 @@ Future<Completion> runAgent(
 
 /// 动手的一轮最多请求几次模型。总请求数仍受 [AgentBudget.maxModels] 约束。
 const _actingSteps = 8;
+
+// 仅登记实际字段值，公共协议键名不是隐私片段。历史工具仅来自已校验的本机白名单。
+void _protectReplay(SearchPrivacy privacy, Iterable<Data> rows) {
+  void protect(Object? value) {
+    if (value is Map) {
+      value.values.forEach(protect);
+    } else if (value is List) {
+      value.forEach(protect);
+    } else if (value is String || value is num) {
+      privacy.protectText(value.toString());
+      privacy.protectValues([value.toString()]);
+    }
+  }
+
+  void parameters(String raw) {
+    try {
+      protect(jsonDecode(raw));
+    } on FormatException {
+      protect(raw);
+    }
+  }
+
+  for (final row in rows) {
+    if (row['role'] == 'tool') parameters(row['content']);
+    if (row['reasoning_content'] case final String text) protect(text);
+    if (row['tool_calls'] case final List calls) {
+      protect(row['content']);
+      for (final call in calls) {
+        parameters(call['function']['arguments']);
+      }
+    }
+  }
+}
 
 // 断点可能在 JSON 中间，不能等完整解码后才识别操作指令。
 final _reportProtocol = RegExp(

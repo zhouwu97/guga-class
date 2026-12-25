@@ -1,9 +1,18 @@
+import 'dart:convert';
+
+import 'package:cryptography/dart.dart';
+
+import '../workspaces/workspace.dart';
 import 'agent_runtime.dart';
 import 'answer_sources.dart';
 import 'model_adapter.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'tool_history.dart';
+import 'tools.dart' show queryTerm, toolNames;
+
+part 'tool_replay.dart';
 
 final class ReasoningReplay {
   static bool _valid(Object? text) =>
@@ -14,7 +23,7 @@ final class ReasoningReplay {
     final value = row['replay'];
     if (row['role'] == 'assistant' &&
         value is Map &&
-        value.length == 2 &&
+        _shape(value) &&
         validSourceId(value['model']) &&
         _valid(value['text']) &&
         _answerAllowed(row) &&
@@ -25,13 +34,22 @@ final class ReasoningReplay {
     return true;
   }
 
+  static bool _shape(Map value) =>
+      value.length == 2 ||
+      value.length == 3 && _ToolReplay.validEnvelope(value['trace']);
+
   static bool _clear(Data row, List<String> flags) =>
       flags.every((key) => !row.containsKey(key) || row[key] == false);
 
   static bool _answerAllowed(Data a) {
     if (!_clear(a, const [
           'failed',
+          'agentSearch',
           'webQuery',
+          'webInContext',
+          'hasAttachments',
+          'hasImages',
+          'fromCard',
           'externalTool',
           'contextRead',
           'privateFigures',
@@ -48,15 +66,15 @@ final class ReasoningReplay {
         if (name is! String || name.isEmpty || name.trim() != name) {
           return false;
         }
-        if (key == 'tools') {
-          if (name == contextRequestLabel) return false;
-        } else if (const {
+        final id = key == 'tools' ? legacyToolNames[name] ?? name : name;
+        if (const {
           ToolSource.publicWeb,
           ToolSource.remote,
           ToolSource.attachment,
           ToolSource.oneShot,
           ToolSource.discovery,
-        }.contains(AgentTool.sourceFor(name))) {
+          ToolSource.reference,
+        }.contains(AgentTool.sourceFor(id))) {
           return false;
         }
       }
@@ -66,12 +84,14 @@ final class ReasoningReplay {
 
   static bool _allowed(Data q, Data a) =>
       q['role'] == 'user' &&
+      q['userSkills'] == null &&
       !ChatSession.privateInput(q) &&
       _clear(q, const [
         'hasAttachments',
         'hasImages',
         'fromCard',
         'externalTool',
+        'agentSearch',
         'webQuery',
       ]) &&
       _answerAllowed(a);
@@ -100,9 +120,15 @@ final class ReasoningReplay {
     AnswerSources sources, {
     required Set<String> credentials,
     required SearchPrivacy protected,
+    List<Data> tools = const [],
+    String? finalText,
+    LocalTerm? term,
+    String? sessionId,
+    bool allExams = false,
   }) {
     if (adapter == null ||
         adapter.reasoningHistory != ReasoningHistory.fill ||
+        sources.replayedWorkspace ||
         !_valid(text) ||
         !_allowed(question, answer) ||
         !RepairPrivacy.permitsFigure(
@@ -118,10 +144,95 @@ final class ReasoningReplay {
         refs.containsKey('readChats')) {
       return;
     }
-    answer['replay'] = {'model': adapter.id, 'text': text};
+    final replay = answer['replay'] = <String, dynamic>{
+      'model': adapter.id,
+      'text': text,
+    };
+    if (tools.isEmpty ||
+        term == null ||
+        sessionId == null ||
+        finalText == null ||
+        !sources.allowsToolReplay) {
+      return;
+    }
+    final trace = _ToolReplay.archive(
+      question,
+      answer,
+      tools,
+      term,
+      sessionId,
+      finalText,
+      allExams,
+      credentials,
+    );
+    if (trace == null) return;
+    final events = trace['events'] as String;
+    if (!RepairPrivacy.permitsFigure(
+          events,
+          credentials: credentials,
+          protected: protected,
+        ) ||
+        _protectedAnswer(sources.fields(events))) {
+      return;
+    }
+    replay['trace'] = trace;
   }
 
-  final _pending = <({Data row, String text, Map<String, int> refs})>[];
+  final _pending =
+      <
+        ({
+          Data row,
+          String text,
+          Map<String, int> refs,
+          Data question,
+          Data answer,
+          bool Function()? originalCurrent,
+        })
+      >[];
+
+  // 挂在单轮出站副本上。普通历史、回查、摘要和按行选窗看不到原生工具轮。
+  static final _traces = Expando<_ToolReplay>();
+
+  static void rebind(Data original, Data copy) {
+    if (_traces[original] case final trace?) _traces[copy] = trace;
+  }
+
+  static List<Data>? expand(Data row, Set<String> offered) =>
+      _traces[row]?.expand(row, offered);
+
+  static bool stale(Iterable<Data> rows) =>
+      rows.any((row) => _traces[row]?.stale == true);
+
+  static bool hasWorkspace(Iterable<Data> rows) =>
+      rows.any((row) => _traces[row]?.expandedWorkspace == true);
+
+  static void beginProjection(Iterable<Data> rows) {
+    for (final row in rows) {
+      if (_traces[row] case final trace?) {
+        trace.workspace?.invalidate();
+        trace.reset();
+      }
+    }
+  }
+
+  static bool Function() guard(
+    List<Data> messages, {
+    required LocalTerm Function() now,
+    required bool Function(Set<String>) authorized,
+  }) {
+    final workspace = _ReplayWorkspace(now);
+    final traces = [
+      for (final row in messages)
+        if (_traces[row] case final trace?)
+          trace
+            ..workspace = workspace
+            ..authorized = authorized,
+    ];
+    return () {
+      workspace.invalidate();
+      return traces.every((t) => t.current());
+    };
+  }
 
   void collect({
     required ModelAdapter? adapter,
@@ -129,12 +240,13 @@ final class ReasoningReplay {
     required Data question,
     required Data answer,
     required bool Function(String, int) available,
+    bool Function()? originalCurrent,
   }) {
     final value = answer['replay'];
     if (adapter == null ||
         adapter.reasoningHistory != ReasoningHistory.fill ||
         value is! Map ||
-        value.length != 2 ||
+        !_shape(value) ||
         value['model'] != adapter.id ||
         !_allowed(question, answer)) {
       return;
@@ -145,7 +257,14 @@ final class ReasoningReplay {
     if (refs == null || !refs.entries.every((e) => available(e.key, e.value))) {
       return;
     }
-    _pending.add((row: row, text: text, refs: refs));
+    _pending.add((
+      row: row,
+      text: text,
+      refs: refs,
+      question: question,
+      answer: answer,
+      originalCurrent: originalCurrent,
+    ));
   }
 
   void project({
@@ -153,6 +272,9 @@ final class ReasoningReplay {
     required int limit,
     required Set<String> credentials,
     required SearchPrivacy protected,
+    bool allowTools = false,
+    LocalTerm? term,
+    String? sessionId,
   }) {
     // 光是思考就已超限时，整批让位给正文。
     var total = 0;
@@ -160,9 +282,48 @@ final class ReasoningReplay {
       total += estimateTokens(item.text);
       if (total > limit) return;
     }
-    for (final (:row, :text, :refs) in _pending) {
+    var traces = 0;
+    for (final (:row, :text, :refs, :question, :answer, :originalCurrent)
+        in _pending.reversed) {
       if (credentials.any((s) => s.isNotEmpty && text.contains(s)) ||
           !protected.permits(text)) {
+        continue;
+      }
+      if (answer['replay']['trace'] case final Data saved
+          when allowTools && term != null && sessionId != null && traces < 8) {
+        final events = saved['events'] as String;
+        final cost = estimateTokens(events);
+        if (cost + total <= limit &&
+            RepairPrivacy.permitsFigure(
+              events,
+              credentials: credentials,
+              protected: protected,
+            )) {
+          final trace = _ToolReplay.restore(
+            saved,
+            term.id,
+            sessionId,
+            question,
+            answer,
+            row,
+            text,
+            credentials,
+          );
+          if (trace != null) {
+            _traces[row] = trace..originalCurrent = originalCurrent;
+            total += cost;
+            traces++;
+          }
+        }
+      }
+      // 可能含课表原文的末段思考与整组同进退，旧档缺失复核依据时保留正文。
+      final names = answer['toolNames'];
+      if ((answer['replay']['trace'] != null ||
+              names is List && names.any(toolNames.containsKey) ||
+              completedToolLabels(answer).any(
+                (label) => toolNames.containsKey(legacyToolNames[label]),
+              )) &&
+          _traces[row] == null) {
         continue;
       }
       row['reasoning_content'] = text;

@@ -13,6 +13,30 @@ class AnswerSources {
       .where((e) => !withheld.contains(e.key))
       .map((e) => e.value);
   final _sent = <(String, Data)>[];
+  // 工具轨迹包含中间推理，不能仅凭最终回答没有照抄就认定来源安全。
+  final privateInputs = Set<Data>.identity();
+  bool _sentPrivateInput = false;
+  // 读过历史课表结果后，本轮推理也可能含其中的字段，不能脱离原授权单独留存。
+  bool replayedWorkspace = false;
+  bool get allowsToolReplay =>
+      !_sentPrivateInput &&
+      !hasWeb &&
+      _chats.isEmpty &&
+      !_sent.any((entry) {
+        final row = entry.$2;
+        return row['externalTool'] == true ||
+            row['agentSearch'] == true ||
+            row['webQuery'] == true ||
+            row['webInContext'] == true ||
+            row['contextRead'] == true ||
+            row['privateFigures'] == true ||
+            row['libraryRefs'] != null ||
+            row['inheritedLibraryRefs'] != null ||
+            row['chatReferences'] != null ||
+            row['readChats'] != null ||
+            row['tools'] is List &&
+                (row['tools'] as List).contains(contextRequestLabel);
+      });
   bool hasWeb = false;
   bool Function()? chatsCurrent;
   final _exposed = <String, int>{};
@@ -161,6 +185,10 @@ class AnswerSources {
       _dependencies.addAll(result.revisions.keys);
     }
     return () {
+      if (privateInputs.isNotEmpty) {
+        _sentPrivateInput |= prompt.any(privateInputs.contains);
+        privateInputs.clear();
+      }
       for (final (row, original) in rows) {
         if (row['content'] case final String text) {
           final web = hasWebHistory(original);

@@ -273,9 +273,33 @@ class TurnAnswer {
       checks.add(() => !target.sent || target.current());
       reply.historyCurrent = historyCurrent;
     }
-    bool sourcesCurrent() =>
-        historyCurrent() && _memoriesCurrent() && _evidenceCurrent;
     final credentials = settings.reservedTokens;
+    final replayCurrent = ReasoningReplay.guard(
+      history.messages,
+      now: () => _now,
+      authorized: (names) {
+        final live = currentPolicy();
+        return live != null &&
+            !live.incognito &&
+            live.activeSessionId == _session.id &&
+            live.activeWorkspaceId == term.id &&
+            live.providerUrl == endpoint.url &&
+            settings.endpoint == endpoint &&
+            credentials.containsAll(settings.reservedTokens) &&
+            policy.credentials.containsAll(live.credentials) &&
+            decision.recallsSession &&
+            names.every(
+              (name) =>
+                  AgentTool.sourceFor(name) == ToolSource.calculation ||
+                  decision.allowsQuery(name, live.capabilities),
+            );
+      },
+    );
+    bool sourcesCurrent() =>
+        historyCurrent() &&
+        _memoriesCurrent() &&
+        _evidenceCurrent &&
+        replayCurrent();
     final search =
         settings.endpoint == null ||
             contextualInput ||
@@ -584,6 +608,9 @@ class TurnAnswer {
     }
     _check();
     usage = answer.contextUsage;
+    final finalText = answer.text;
+    final toolHistory = answer.toolHistory;
+    answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
     final kinds = decision.proposalKinds(
@@ -773,6 +800,22 @@ class TurnAnswer {
       message,
       answer.reasoning,
       turn.sources,
+      tools:
+          !hadMemory &&
+              !turn.run.usedUserSkill &&
+              !policy.incognito &&
+              _search?.hasDirectory != true &&
+              _search?.listsFiles != true &&
+              _search?.used != true &&
+              changes.isEmpty &&
+              !contextualInput &&
+              audit.delivered.isEmpty
+          ? toolHistory
+          : const [],
+      finalText: finalText,
+      term: term,
+      sessionId: _session.id,
+      allExams: actions != null,
       credentials: settings.reservedTokens,
       protected: history.protected,
     );

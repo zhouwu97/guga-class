@@ -944,13 +944,525 @@ void main() {
           expect(assistants(packet).map((r) => r[field]), prior);
           if (i == 2) {
             expect(assistants(f.model.bodies.last).last[field], '先核对数量');
+            prior.add('先核对数量');
           }
-          expect((await f.disk(f.session)).messages.last['replay'], {
-            'model': f.turn.run.adapter!.id,
-            'text': text,
-          });
+          final archived = (await f.disk(f.session)).messages.last['replay'];
+          expect(archived['model'], f.turn.run.adapter!.id);
+          expect(archived['text'], text);
+          expect(archived.containsKey('trace'), i == 2);
           prior.add(text);
         }
+      });
+
+      const numbers = {
+        'describe_numbers': {
+          'values': [3, 7],
+        },
+      };
+      const traceNote = '先按木牌顺序分别计数';
+
+      Future<void> recordNative({String thought = traceNote}) async {
+        respond('先算平均数。', reasoning: thought, call: numbers);
+        respond('平均数是五。', reasoning: '得到统计数据');
+        await f.send(question: '统计木牌上的三和七。');
+        f.session = await f.disk(f.session);
+      }
+
+      test('CTX2c 多步和批内多调用逐字成组回传，工具重发不增删，也不重复正文', () async {
+        configure();
+        f.model.replies.add((res) {
+          final message = <String, dynamic>{
+            'content': '先看两组数。',
+            field: ' \r\n 先计算两组均值\t ',
+            'tool_calls': [
+              for (final id in ['a', 'b'])
+                {
+                  'type': 'function',
+                  'id': id,
+                  'function': {
+                    'name': 'describe_numbers',
+                    'arguments': id == 'a'
+                        ? '{ "values" : [1, 3] }'
+                        : '{"values":[2,4]}',
+                  },
+                },
+            ],
+          };
+          res.write(
+            jsonEncode({
+              'choices': [
+                {'message': message},
+              ],
+            }),
+          );
+        });
+        respond('再核对一组。', reasoning: traceNote, call: numbers);
+        respond('依次为二、三、五。', reasoning: '核验三组统计结果');
+        await f.send(question: '计算三组均值，分别为一和三，二和四，三和七。');
+        expect(f.model.bodies, hasLength(3));
+        final original = (f.model.bodies.last['messages'] as List)
+            .cast<Data>()
+            .where((r) => r['role'] == 'assistant' || r['role'] == 'tool')
+            .toList();
+        expect(original, hasLength(5));
+        f.session = await f.disk(f.session);
+        final stored = f.session.messages.last;
+        expect(stored['replay']['trace'], isNotNull);
+        expect(stored['content'], '先看两组数。\n\n再核对一组。\n\n依次为二、三、五。');
+        expect(jsonEncode(f.session.context), isNot(contains(traceNote)));
+        final old = await c1.Archive(
+          await f.key(),
+        ).read(File('${f.storage.root!.path}/${f.session.id}.json'));
+        expect(
+          jsonEncode(old.outbound(memoryAllowed: (_) => true)),
+          isNot(contains(traceNote)),
+        );
+        respond('', reasoning: '复查最后一组', call: numbers);
+        respond('最后一组是五。', reasoning: '核对结论');
+        await f.send(question: '复查第三组。');
+        expect(f.model.bodies, hasLength(5));
+        for (final packet in f.model.bodies.skip(3)) {
+          final rows = (packet['messages'] as List).cast<Data>();
+          final start = rows.indexWhere((r) => r['role'] == 'assistant');
+          expect(
+            jsonEncode(rows.sublist(start, start + 5)),
+            jsonEncode(original),
+          );
+          expect(rows[start + 5], {
+            'role': 'assistant',
+            'content': '依次为二、三、五。',
+            field: '核验三组统计结果',
+          });
+          expect('先看两组数。'.allMatches(jsonEncode(rows)), hasLength(1));
+        }
+        expect(f.turn.run.state.toolNames, ['describe_numbers']);
+        expect(jsonEncode(f.turn.run.metrics), isNot(contains(traceNote)));
+        f.session.record('user', '整理统计结果。');
+        f.session.record('assistant', '三组数。');
+        respond('三组统计。');
+        await f.send(question: '', compress: true);
+        expect(jsonEncode(f.model.bodies.last), isNot(contains(traceNote)));
+      });
+
+      for (final mode in [
+        '禁用工具',
+        '切换模型',
+        '移动会话',
+        '凭据变化',
+        '问题编辑',
+        '回答编辑',
+        '配对损坏',
+        '记忆变化',
+      ]) {
+        test('CTX2c $mode 时整组撤回，保留普通历史', () async {
+          configure();
+          f.authorizeHistory();
+          final item = mode == '记忆变化' ? await f.remember('我喜欢吉他弹唱') : null;
+          await recordNative();
+          final row = f.session.messages.last;
+          final trace = row['replay']['trace'] as Data;
+          switch (mode) {
+            case '移动会话':
+              f.session = f.session.forkBefore(f.session.messages.length);
+            case '凭据变化':
+              f.savedProfiles!.active['tavily_key'] = traceNote;
+            case '问题编辑':
+              f.session.messages.first['content'] = '改成五和七。';
+            case '回答编辑':
+              row['content'] = '后来修订了。';
+            case '配对损坏':
+              trace['events'] = (trace['events'] as String).replaceAll(
+                'call-1',
+                'call-9',
+              );
+            case '切换模型':
+              final e = f.savedProfiles!.endpoint;
+              f.savedProfiles = EvalProfiles((
+                url: e.url,
+                key: e.key,
+                model: 'deepseek-v4-flash',
+                effort: e.effort,
+              ));
+            case '记忆变化':
+              expect(row['exposedMemories'], contains(item!.id));
+              await f.store.updateItem(item.copyWith(text: '我喜欢古筝'));
+          }
+          respond('已核对。');
+          await f.send(question: mode == '禁用工具' ? '不要用工具，继续说。' : '继续说。');
+          final packet = f.model.bodies.last;
+          expect(
+            assistants(packet).single['content'],
+            contains(row['content']),
+          );
+          expect(assistants(packet).single[field], ' ');
+          expect(jsonEncode(packet['messages']), isNot(contains(traceNote)));
+          expect(
+            (packet['messages'] as List).where((r) => r['role'] == 'tool'),
+            isEmpty,
+          );
+        });
+      }
+
+      test('CTX2c 写出前移除原回答会中止请求', () async {
+        configure();
+        await recordNative();
+        final sent = f.model.bodies.length;
+        respond('不应收到此请求。');
+        await expectLater(
+          f.send(
+            question: '接着说。',
+            beforeWrite: () async {
+              f.session.messages.removeAt(1);
+            },
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bodies, hasLength(sent));
+      });
+
+      for (final mode in [
+        '凭据',
+        '转义凭据',
+        '超长',
+        '旧网页',
+        '外部会话目录',
+        '文件目录',
+        '普通接口',
+      ]) {
+        test('CTX2c $mode 不留工具轨迹', () async {
+          configure(ordinary: mode == '普通接口');
+          final origin = normalizeApiOrigin(f.model.endpoint.url)!;
+          const escaped = r'blue-"oak"\ledger';
+          LibraryStore? library;
+          switch (mode) {
+            case '转义凭据':
+              f.savedProfiles!.active['tavily_key'] = escaped;
+            case '旧网页':
+              f.session.record('user', '旧文章说了什么？')['webQuery'] = true;
+              f.session.record('assistant', '山里的花木开了。')['webSources'] = [
+                {'title': '记录', 'url': 'https://example.org/path'},
+              ];
+            case '外部会话目录':
+              f.authorizeHistory();
+              final old = ChatSession(f.term.id)..provider = origin;
+              old.record('user', '整理竹简的方法')['historyOrigin'] = origin;
+              old.record('assistant', '先按长短排列。');
+              await f.storage.save(old);
+            case '文件目录':
+              library = LibraryStore(
+                root: Directory('${f.root.path}/library'),
+                keyProvider: f.key,
+              );
+              await library.load();
+              await library.setAllowed(origin, true);
+              await library.add(
+                '竹简.md',
+                SelectedDocument.parse('txt', utf8.encode('依次排开。')),
+              );
+          }
+          final thought = switch (mode) {
+            '凭据' => '需要核对 ${f.savedProfiles!.endpoint.key}',
+            '转义凭据' => '需要核对 $escaped',
+            '超长' => '竹' * 6000,
+            _ => traceNote,
+          };
+          respond('', reasoning: thought, call: numbers);
+          respond('平均数是五。', reasoning: '获得均值');
+          await f.send(
+            question: '统计木牌上的三和七。',
+            library: library,
+            referenceChats: true,
+          );
+          final packet = jsonEncode(f.model.bodies.first);
+          if (mode == '旧网页') expect(packet, contains('山里的花木开了'));
+          if (mode == '外部会话目录') expect(packet, contains('整理竹简的方法'));
+          if (mode == '文件目录') expect(packet, contains('竹简.md'));
+          expect(
+            (await f.disk(f.session)).messages.last['replay']?['trace'],
+            isNull,
+          );
+        });
+      }
+
+      const examId = 'exam-cedar';
+      const examThought = '正在核对杉木课程考试';
+      const examFinal = '最后复核纸面记录';
+      Future<void> recordExam() async {
+        configure();
+        f.term.exams.add(
+          LocalExam(
+            id: examId,
+            name: '植物学',
+            date: calendarDate(schoolToday()),
+            start: '09:00',
+            end: '10:00',
+          ),
+        );
+        respond('', reasoning: examThought, call: const {'get_exams': {}});
+        respond('上午有一场考试。', reasoning: examFinal);
+        await f.send(question: '查询我今天的考试。');
+        f.session = await f.disk(f.session);
+        final replay = f.session.messages.last['replay'];
+        expect(replay['trace'], isNotNull);
+        expect(jsonEncode(replay), isNot(contains(examId)));
+      }
+
+      for (final mode in ['不变', '拒绝', '停用', '改动', '写前改动']) {
+        test('CTX2c 课表$mode 时按本轮权限和实时结果核验', () async {
+          await recordExam();
+          if (mode == '改动') f.term.exams.single.name = '文学';
+          respond('好。');
+          final request = f.send(
+            question: mode == '拒绝' ? '不要读取考试。' : '继续说。',
+            capabilities: mode == '停用'
+                ? const AiCapabilityPolicy(disabled: {AiCapability.readExams})
+                : AiCapabilityPolicy.allowAll,
+            beforeWrite: mode == '写前改动'
+                ? () async {
+                    f.term.exams.single.name = '化学';
+                  }
+                : null,
+          );
+          await request;
+          expect(f.model.bodies, hasLength(3));
+          expect(f.session.messages.last['content'], '好。');
+          final packet = jsonEncode(f.model.bodies.last);
+          for (final piece in [examId, examThought, examFinal]) {
+            expect(
+              packet,
+              mode == '不变' ? contains(piece) : isNot(contains(piece)),
+            );
+          }
+          if (mode != '不变') {
+            expect(assistants(f.model.bodies.last).single[field], ' ');
+            expect(packet, contains('上午有一场考试。'));
+          }
+        });
+      }
+
+      void expectNoExamTrace(Data packet) {
+        final wire = jsonEncode(packet);
+        for (final piece in [examId, examThought, examFinal]) {
+          expect(wire, isNot(contains(piece)));
+        }
+        expect(wire, contains('上午有一场考试。'));
+      }
+
+      for (final call in [false, true]) {
+        test('CTX2c 已发送后等待${call ? "工具调用" : "最终答复"}期间手改课表不打断本轮', () async {
+          await recordExam();
+          f.authorizeHistory();
+          await f.remember('我喜欢简单的说明');
+          if (call) {
+            respond('', reasoning: '这次只看课程', call: const {'get_schedule': {}});
+          } else {
+            respond('收到。', reasoning: '答复用户');
+          }
+          final reply = f.model.replies.removeLast();
+          f.model.replies.add((response) {
+            // 模型已收到含原轨迹的首包，尚未返回任何字节。
+            f.term.exams.single.location = '手改后新考场';
+            return reply(response);
+          });
+          if (call) respond('收到。', reasoning: '检查课程结果');
+          await f.send(question: call ? '再帮我查一下课程。' : '先这样。');
+          expect(f.model.bodies, hasLength(call ? 4 : 3));
+          expect(f.term.exams.single.location, '手改后新考场');
+          expect(jsonEncode(f.model.bodies[2]), contains(examId));
+          expect(f.session.messages.last['content'], '收到。');
+          if (call) {
+            expectNoExamTrace(f.model.bodies.last);
+            expect(f.turn.run.state.toolNames, ['get_schedule']);
+            expect(jsonDecode(f.toolResult('get_schedule', {})), isEmpty);
+          }
+          respond('下一轮。');
+          await f.send(question: '继续。');
+          expectNoExamTrace(f.model.bodies.last);
+        });
+      }
+
+      test('CTX2c 上轮回放的考试编号不能经中间一轮的隐藏推理越过撤权', () async {
+        await recordExam();
+        const copied = '上轮记录的考试编号是 $examId';
+        respond('收到。', reasoning: copied);
+        await f.send(question: '先这样。');
+        expect(jsonEncode(f.model.bodies.last), contains(examId));
+        f.session = await f.disk(f.session);
+        respond('继续。');
+        await f.send(
+          question: '再说一次。',
+          capabilities: const AiCapabilityPolicy(
+            disabled: {AiCapability.readExams},
+          ),
+        );
+        final packet = f.model.bodies.last;
+        expectNoExamTrace(packet);
+        final old = assistants(packet);
+        expect(old, hasLength(2));
+        expect(old.last['content'], '收到。');
+        expect(old.last[field], ' ');
+        expect(jsonEncode(packet), isNot(contains(copied)));
+      });
+
+      for (final stepsOnly in [false, true]) {
+        test(
+          'CTX2c 旧档只留${stepsOnly ? "toolSteps" : "tools"}的课表查询没有可复核轨迹，不回传推理',
+          () async {
+            configure();
+            final profiles = f.savedProfiles!;
+            f.session.record('user', '查询考试。');
+            f.session.record('assistant', '上午有一场考试。').addAll({
+              if (stepsOnly)
+                'toolSteps': [
+                  {'label': '查询考试', 'at': 0},
+                ]
+              else
+                'tools': ['查询考试'],
+              'replay': {
+                'model': profiles.adapterFor(profiles.endpoint).id,
+                'text': examThought,
+              },
+            });
+            await f.storage.save(f.session);
+            f.session = await f.disk(f.session);
+            respond('继续。');
+            await f.send(question: '继续。');
+            expectNoExamTrace(f.model.bodies.single);
+            expect(assistants(f.model.bodies.single).single[field], ' ');
+          },
+        );
+      }
+
+      test('CTX2c 同一模型回复先写后查，两个调用均得到配对回执', () async {
+        await recordExam();
+        f.authorizeHistory();
+        await f.remember('我喜欢简短说明');
+        final date = calendarDate(schoolToday());
+        f.model.replies.add((res) {
+          final args = {
+            'exams': [
+              {
+                'op': 'add',
+                'name': '生物学',
+                'date': date,
+                'start': '13:00',
+                'end': '14:00',
+              },
+            ],
+          };
+          res.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'content': '',
+                    field: '先添加考试再查课程',
+                    'tool_calls': [
+                      {
+                        'type': 'function',
+                        'id': 'add-exam',
+                        'function': {
+                          'name': 'change_schedule',
+                          'arguments': jsonEncode(args),
+                        },
+                      },
+                      {
+                        'type': 'function',
+                        'id': 'read-schedule',
+                        'function': {'name': 'get_schedule', 'arguments': '{}'},
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+        });
+        respond('已添加并查询。', reasoning: '核对两条回执');
+        var current = f.term;
+        var approvals = 0;
+        await f.send(
+          question: '今天下午一点加一场一小时生物学考试，接着查询课程。',
+          actions: AgentActions(
+            read: () => current,
+            confirmChanges: (items) async {
+              approvals++;
+              current = LocalTerm.read(current.toJson());
+              for (final item in items) {
+                item.applyTo(current);
+              }
+              return (
+                reply: ActionReply.applied,
+                applied: items,
+                term: current,
+              );
+            },
+          ),
+        );
+        expect(approvals, 1);
+        expect(current.exams, hasLength(2));
+        expect(f.model.bodies, hasLength(4));
+        expect(jsonEncode(f.model.bodies[2]), contains(examThought));
+        final packet = f.model.bodies.last;
+        expectNoExamTrace(packet);
+        final receipts = (packet['messages'] as List)
+            .cast<Data>()
+            .where((r) => r['role'] == 'tool')
+            .toList();
+        expect(receipts.map((row) => row['tool_call_id']), [
+          'add-exam',
+          'read-schedule',
+        ]);
+        expect(jsonDecode(receipts.first['content'])['status'], 'applied');
+        expect(jsonDecode(receipts.last['content']), isEmpty);
+        expect(f.turn.run.state.toolNames, ['change_schedule', 'get_schedule']);
+        expect(f.session.messages.last['content'], '已添加并查询。');
+      });
+
+      test('CTX2c 本轮获准写入后移除旧课表轨迹，继续回传写入回执', () async {
+        await recordExam();
+        respond(
+          '',
+          reasoning: '提交新的考试',
+          call: {
+            'change_schedule': {
+              'exams': [
+                {
+                  'op': 'add',
+                  'name': '生物学',
+                  'date': calendarDate(schoolToday()),
+                  'start': '13:00',
+                  'end': '14:00',
+                },
+              ],
+            },
+          },
+        );
+        respond('已添加。', reasoning: '核对回执');
+        var current = f.term;
+        await f.send(
+          question: '今天下午一点加一场一小时生物学考试。',
+          actions: AgentActions(
+            read: () => current,
+            confirmChanges: (items) async {
+              current = LocalTerm.read(current.toJson());
+              for (final item in items) {
+                item.applyTo(current);
+              }
+              return (
+                reply: ActionReply.applied,
+                applied: items,
+                term: current,
+              );
+            },
+          ),
+        );
+        expect(current.exams, hasLength(2));
+        expect(jsonEncode(f.model.bodies[2]), contains(examThought));
+        final last = jsonEncode(f.model.bodies.last);
+        expect(last, isNot(contains(examThought)));
+        expect(last, contains('applied'));
+        expect(f.session.messages.last['content'], '已添加。');
       });
 
       test('CTX2b 损坏的回传字段只丢字段，问题和回答仍可发送', () async {

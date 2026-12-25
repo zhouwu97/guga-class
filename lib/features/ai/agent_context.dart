@@ -7,6 +7,7 @@ import 'history_window.dart';
 import 'host_message.dart';
 import 'message_time.dart';
 import 'model_adapter.dart';
+import 'reasoning_replay.dart';
 import 'session.dart';
 
 /// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
@@ -43,8 +44,14 @@ class AgentContext {
   String? _firstPayload;
   final _timed = <int, ({int stamp, String text})>{};
   final _omitted = <int, String>{};
+  int replayedToolCalls = 0;
+  // 收尾包与用尽调用额度的包不再开放新工具。已获准的只读历史仍需完整配对。
+  Set<String> replayTools = const {};
   void freeze(String payload) {
-    _firstPayload = payload;
+    // 扩展后的工具组只存在于传输层，冻结仍按单条回答计下标。
+    _firstPayload = replayedToolCalls == 0
+        ? payload
+        : jsonEncode({'messages': prompt});
     // 工具往返还原未加时间的行，不从用户文字中识别或删除时间。
     for (final (i, row) in prompt.indexed) {
       if (row is TimedUserMessage) {
@@ -85,10 +92,32 @@ class AgentContext {
     return {...row}..remove('reasoning_content');
   }
 
-  List<Data> get outgoing => [
-    for (final row in prompt)
-      _project(row is TimedUserMessage ? row.outgoing : row),
-  ];
+  List<Data> _wire(List<Data> rows, {bool send = false}) {
+    final result = <Data>[];
+    final expand = reasoning == ReasoningHistory.fill;
+    if (send) replayedToolCalls = 0;
+    if (expand) ReasoningReplay.beginProjection(rows);
+    for (final row in rows) {
+      if (expand && row['role'] == 'assistant' && !_missing(row)) {
+        final group = ReasoningReplay.expand(row, replayTools);
+        if (group != null) {
+          if (send) {
+            replayedToolCalls += group.where((m) => m['role'] == 'tool').length;
+          }
+          result.addAll(group);
+          continue;
+        }
+      }
+      result.add(_project(row is TimedUserMessage ? row.outgoing : row));
+    }
+    return result;
+  }
+
+  List<Data> get outgoing => _wire(prompt, send: true);
+  bool get staleReplay =>
+      replayedToolCalls > 0 && ReasoningReplay.stale(prompt);
+  bool get replayedWorkspace =>
+      replayedToolCalls > 0 && ReasoningReplay.hasWorkspace(prompt);
 
   Data _header() {
     final content = _level.compose(_layer, hybrid: hybrid);
@@ -117,7 +146,13 @@ class AgentContext {
       }
     } else {
       if (_firstPayload case final String payload) {
+        final previous = prompt;
         prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
+        if (replayedToolCalls > 0) {
+          for (var i = 1; i <= _prior; i++) {
+            ReasoningReplay.rebind(previous[i], prompt[i]);
+          }
+        }
         _timed.forEach((index, saved) {
           final row = prompt[index];
           final content = row['content'];
@@ -164,10 +199,9 @@ class AgentContext {
 
   int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
     jsonEncode([
-          messages.map(_project).toList(),
-          schemas,
-        ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]') +
-        messages.whereType<TimedUserMessage>().map((row) => row.prefix).join(),
+      _wire(messages),
+      schemas,
+    ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
   );
 
   int size(List<Data> schemas, int limit) {

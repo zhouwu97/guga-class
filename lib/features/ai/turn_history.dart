@@ -197,6 +197,11 @@ class TurnHistory {
         continue;
       }
       rows.add(TimedUserMessage.attach(row, original[index]['sentAt']));
+      if (row['role'] == 'user' &&
+          (ChatSession.privateInput(original[index]) ||
+              original[index]['userSkills'] != null)) {
+        sources?.privateInputs.add(rows.last);
+      }
       // 只有占位的历史也要防止序列化前被换回原图。
       hasFigures =
           hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
@@ -222,12 +227,23 @@ class TurnHistory {
                   f.checkedSummary(permits: permits) != null &&
                   permits(f.block.source),
             )) {
+          final input = original[index - 1];
+          final saved = answer['replay'];
+          final trace = saved is Map ? saved['trace'] : null;
           replay.collect(
             adapter: adapter,
             row: row,
-            question: original[index - 1],
+            question: input,
             answer: answer,
             available: (id, version) => available[id] == version,
+            originalCurrent: () =>
+                identical(session.messages.elementAtOrNull(index - 1), input) &&
+                identical(session.messages.elementAtOrNull(index), answer) &&
+                identical(answer['replay'], saved) &&
+                saved is Map &&
+                identical(saved['trace'], trace) &&
+                visible(index - 1) &&
+                visible(index),
           );
         }
       } else if (sources?.localOrigins.isNotEmpty == true &&
@@ -245,6 +261,9 @@ class TurnHistory {
     }
     if (sources != null) {
       replay.project(
+        sessionId: session.id,
+        term: term,
+        allowTools: allow && !hasFigures,
         sources: sources,
         limit: AgentContext.replayLimit(replayWindow, rows.length - 1),
         credentials: credentials,

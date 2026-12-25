@@ -8,6 +8,7 @@ import 'agent_run.dart';
 import 'agent_budget.dart';
 import 'completion.dart';
 import 'host_message.dart';
+import 'model_adapter.dart';
 import 'session.dart' show Data;
 
 /// 每轮只注册本次实际授权的工具。模型看到的 schema 与执行器使用同一张表。
@@ -278,6 +279,7 @@ class AgentRuntime {
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
     var referenceRound = false, unopenedRound = false, returned = false;
+    var replayable = true;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
@@ -376,6 +378,11 @@ class AgentRuntime {
             run?.toolError(limits.active ? 'failed' : 'cancelled');
             rethrow;
           } finally {
+            if (label == null ||
+                tool.source != ToolSource.calculation &&
+                    tool.source != ToolSource.workspace) {
+              replayable = false;
+            }
             if (active()) toolResult?.call(label != null);
             run?.finishTool(label);
           }
@@ -389,6 +396,7 @@ class AgentRuntime {
     final refusedNames = <String?>[];
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
+        replayable = false;
         refusedNames.add(name);
         onRefused?.call(name, error);
         toolResult?.call(false);
@@ -621,8 +629,16 @@ class AgentRuntime {
     );
     final result = await executor.invoke({});
     if (result['output'] case final Completion answer) {
-      if (finish != null) return finish(history, answer);
-      return answer;
+      final delivered = finish == null ? answer : await finish(history, answer);
+      if (run?.adapter?.reasoningHistory == ReasoningHistory.fill &&
+          replayable &&
+          !returned &&
+          !fallback &&
+          identical(delivered, answer) &&
+          history.length > messages.length) {
+        delivered.toolHistory = history.sublist(messages.length);
+      }
+      return delivered;
     }
     throw const AiEndpointException('已达到连续查询上限，请缩小范围');
   }
