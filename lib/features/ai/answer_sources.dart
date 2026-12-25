@@ -9,9 +9,6 @@ import 'web_history.dart';
 class AnswerSources {
   final history = Map<Data, Data>.identity();
   final withheld = Set<Data>.identity();
-  // 用户明确要求转换上一条回答时，即使改写后一个字都不相同，
-  // 也继承实际入窗原件的依赖。此引用只在本轮有效。
-  Data? transformationSource;
   Iterable<Data> get visibleHistory => history.entries
       .where((e) => !withheld.contains(e.key))
       .map((e) => e.value);
@@ -184,7 +181,7 @@ class AnswerSources {
       history.clear();
       if (replayRevisions.isNotEmpty) {
         _exposed.addAll(_replayed);
-        // 工具往返和兼容重发仍会携带首包的推理，保留版本约束直到本轮结束。
+        _replayed.clear();
         replayRevisions.clear();
       }
       withheld.clear();
@@ -232,7 +229,7 @@ class AnswerSources {
       if (!online && revisions.isEmpty && refs.isEmpty && references.isEmpty) {
         continue;
       }
-      if (!identical(row, transformationSource) && !copied(text)) continue;
+      if (!copied(text)) continue;
       if (online) {
         for (final ref in webReferences(row)) {
           if (web.length == 16) break;

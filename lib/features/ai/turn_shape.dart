@@ -1,15 +1,6 @@
 /// 仅 switchesTopic 表示明确换题。题名和指代推断不划分历史。
 /// 题名不决定画什么图、是否调用工具，更不能作为写操作的授权。
 abstract final class TurnShape {
-  // 仅用于向改写结果传递已知来源，绝不据此开放工具或扩大历史范围。
-  static final _transform = RegExp(
-    r'改写|转述|概括|总结|整理成|翻译|扩写|精简|缩写|重写|换个说法|'
-    r'\b(?:rewrite|rephrase|summari[sz]e|translate|paraphrase)\b',
-    caseSensitive: false,
-  );
-  static bool transformsPrevious(String input) =>
-      _transform.hasMatch(input) && _priorTurn.hasMatch(input);
-
   static final _reference = RegExp(
     r'^(?:那|再|还|继续|接着|还是|修改|更改|改[为成到]|换[成一下个]|按[照刚]|如果|假如|现在|也用|能再|详细点|具体点|为什么呢|怎么来的|用同)|'
     r'这(?:里|样|次|些|个|一|种|道|题|张|步|幅|条|段|组|行|列|项|时|边|轮|两个|份)|'
