@@ -21,6 +21,8 @@ class AgentContext {
   int _prior;
   int _consumed = 0;
   bool _selected = false;
+  bool get selectedHistory => _selected;
+  bool _canSearch = false;
   bool _hasGuidance = false;
   bool _hasDirectory = false;
   bool _hasControl = false;
@@ -248,11 +250,15 @@ class AgentContext {
   Data _header() =>
       header(level: _level, hybrid: hybrid, protocols: protocols.join('\n'));
 
-  Data _instructions() => {
-    'role': 'user',
-    'content':
-        '$layerPrefix$_layer${_selected ? '\n${HistoryWindow.notice}' : ''}',
-  };
+  Data _instructions() {
+    final notice = _canSearch
+        ? HistoryWindow.lookupNotice
+        : HistoryWindow.notice;
+    return {
+      'role': 'user',
+      'content': '$layerPrefix$_layer${_selected ? '\n$notice' : ''}',
+    };
+  }
 
   void assemble(
     List<Data> history, {
@@ -261,9 +267,12 @@ class AgentContext {
     String? directory,
     String? guidance,
     bool forceControl = false,
+    bool canSearch = false,
   }) {
     _excerpt = '';
     earlier = const [];
+    final refreshNotice = _selected && _canSearch != canSearch;
+    _canSearch = canSearch;
     if (layer != null) _layer = layer;
     final append = !initial && history.length > _consumed;
     if (initial) {
@@ -303,8 +312,8 @@ class AgentContext {
       }
       // 主请求沿用已发出的消息。只有协议降级或报告补写等撤掉指引时才移除。
       if (guidance == null) clearGuidance();
-      if (layer != null) {
-        prompt[0] = _header();
+      if (layer != null) prompt[0] = _header();
+      if (layer != null || refreshNotice) {
         prompt[layerIndex] = _instructions();
       }
       // 兼容重试仍指向同一批步骤，不能重复附加结果或控制消息。
@@ -425,9 +434,14 @@ class AgentContext {
           padded: reasoning == ReasoningHistory.fill,
         );
         if (!active()) throw const AiEndpointException('已停止');
-        // 以正文的选窗结果为准。先恢复这个范围的推理，再由来源核对撤下失效项。
+        // 被裁区留下的短问答只走普通正文投影。仅为连续尾部恢复推理和原生工具。
+        for (final row in selected.take(window.retainedRows)) {
+          if (row.containsKey('reasoning_content')) {
+            row.remove('reasoning_content');
+          }
+        }
         if (first && _dropped.isNotEmpty) {
-          for (final row in selected) {
+          for (final row in selected.skip(window.retainedRows)) {
             if (_dropped[row] case final text?) row['reasoning_content'] = text;
           }
           _dropped.clear();

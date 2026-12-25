@@ -829,6 +829,7 @@ Future<Completion> runAgent(
 
       context.assemble(
         history,
+        canSearch: offered.contains(ContextSearch.search),
         layer:
             first ||
                 changed ||
@@ -943,7 +944,7 @@ Future<Completion> runAgent(
         context.reasoning = adapter.reasoningHistory;
         size = context.size(schemas, contextLimit);
       }
-      if (!offered.contains(ContextSearch.search)) {
+      if (context.selectedHistory) {
         size = await context.addEarlier(
           size: size,
           room: contextLimit,

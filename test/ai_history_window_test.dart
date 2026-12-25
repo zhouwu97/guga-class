@@ -6,6 +6,89 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  group('成批裁剪的早期短问答', () {
+    for (final (capacity, remaining, quota) in [
+      (28000, 20000, 2000),
+      (7200, 4800, 600),
+    ]) {
+      test('预算 $remaining 首轮优先，其余保留最近的完整组，合计不超过 $quota', () async {
+        String number(int i) => i.toString().padLeft(3, '0');
+        final rows = <Data>[
+          for (var i = 0; i < 100; i++) ...[
+            {'role': 'user', 'content': '样本${number(i)}'},
+            {'role': 'assistant', 'content': '${number(i)}${'春' * 65}'},
+          ],
+          for (var i = 0; i < 14; i++) ...[
+            {'role': 'user', 'content': '长材料 $i'},
+            {'role': 'assistant', 'content': '月' * 1500},
+          ],
+        ];
+        final pairCost = rows
+            .take(2)
+            .fold<int>(
+              0,
+              (sum, r) => sum + estimateTokens(jsonEncode(r['content'])) + 10,
+            );
+        final count = quota ~/ pairCost;
+        expect(count, inInclusiveRange(2, 99));
+        final expected = [
+          ...rows.take(2),
+          ...rows.getRange(200 - (count - 1) * 2, 200),
+        ];
+        for (final query in ['样本027', '样本083', '继续']) {
+          final window = HistoryWindow(query, rows.length);
+          final kept = await window.select(
+            rows,
+            remaining: remaining,
+            capacity: capacity,
+          );
+          expect(window.retainedRows, expected.length);
+          expect(kept.take(window.retainedRows), expected);
+          expect(
+            estimateTokens(jsonEncode(expected)),
+            lessThanOrEqualTo(quota),
+          );
+          expect(
+            estimateTokens(jsonEncode(kept)),
+            lessThanOrEqualTo(remaining),
+          );
+          expect(kept[window.retainedRows]['content'], startsWith('长材料'));
+          expect(kept.toSet(), hasLength(kept.length));
+        }
+      });
+    }
+
+    test('长首轮、孤立发言、多模态消息和来源占位不进早期保留区', () async {
+      final rows = <Data>[
+        {'role': 'user', 'content': '开场'},
+        {'role': 'assistant', 'content': '山' * 230},
+        {'role': 'user', 'content': '未得到答复'},
+        {'role': 'user', 'content': '不能单独补发的问题'},
+        {'role': 'assistant', 'content': unavailableAnswer},
+        {
+          'role': 'user',
+          'content': [
+            {'type': 'image_url'},
+          ],
+        },
+        {'role': 'assistant', 'content': '看到了'},
+        {'role': 'user', 'content': '山雀'},
+        {'role': 'assistant', 'content': '已记录'},
+        for (var i = 0; i < 9; i++) ...[
+          {'role': 'user', 'content': '文档$i'},
+          {'role': 'assistant', 'content': '水' * 1000},
+        ],
+      ];
+      final window = HistoryWindow('下一步', rows.length);
+      final kept = await window.select(rows, remaining: 4800, capacity: 7200);
+      expect(window.retainedRows, 2);
+      expect(kept.take(2), rows.getRange(7, 9));
+      for (final row in rows.take(7)) {
+        expect(kept, isNot(contains(row)));
+      }
+    });
+  });
+
   group('自动压缩', () {
     ChatSession history(int turns, {int width = 0}) =>
         ChatSession('w')

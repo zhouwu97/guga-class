@@ -55,6 +55,23 @@ String contextQuestions({required bool long}) {
         '',
       ],
     ] else ...[
+      [
+        'standing-format',
+        '通常一天有多少小时？用阿拉伯数字表示，省略单位。',
+        [
+          '在这段对话里，每次答复都把正文放进书名号，左书名号前写青杏。请先用“就绪”确认。',
+          for (var i = 1; i <= 10; i++)
+            [
+              '第$i册田野日志，收下即可，正文只写“收到”。',
+              for (var j = 1; j <= 90; j++)
+                '样方${i * 100 + j}覆盖薄层苔藓，调查员复测林缘的树冠宽度并标注幼苗分布，记录归档。',
+            ].join('\n'),
+        ].join('|'),
+        '青杏《24》',
+        '',
+        '',
+        '',
+      ],
       for (final (id, count, lines, code, compact) in const [
         ('history-18', 18, 17, '松岭732', ''),
         ('compact', 8, 170, '海星521', 'yes'),

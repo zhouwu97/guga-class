@@ -36,6 +36,20 @@ void main() {
       {},
     );
     final history = tasks['history-18']!, compact = tasks['compact']!;
+    final format = tasks['standing-format']!;
+    expect(format.questions, hasLength(12));
+    expect(format.expectCompact, isFalse);
+    expect(estimateTokens(format.questions.join()), greaterThan(32000));
+    expect(format.questions.first, contains('青杏'));
+    expect(format.questions.skip(1).join(), isNot(contains('青杏')));
+    final replies = [
+      for (final _ in format.questions)
+        <String, dynamic>{'status': 'completed'},
+    ];
+    replies.last['answer'] = '24';
+    expect(format.passed(replies), isFalse);
+    replies.last['answer'] = '青杏《24》';
+    expect(format.passed(replies), isTrue);
     expect(history.questions, hasLength(19));
     expect(
       estimateTokens(history.questions.join()),

@@ -1563,9 +1563,15 @@ void _conversationTests() {
     );
     final earlier = (jsonDecode(excerpt.last) as List).cast<Data>();
     final conversation = conversationRows(sent);
+    // 首轮短问答已经在历史原位，相关的两处变更只在当轮资料里各出现一次。
+    expect(conversation.sublist(1, 3), rows.take(2).toList());
+    expect(earlier, [
+      for (final i in indexes.sublist(1, 3)) ...[rows[2 * i], rows[2 * i + 1]],
+    ]);
     final history = [
+      ...conversation.sublist(1, 3),
       ...earlier,
-      ...conversation.sublist(1, conversation.length - 1),
+      ...conversation.sublist(3, conversation.length - 1),
     ];
     expect(
       history,
