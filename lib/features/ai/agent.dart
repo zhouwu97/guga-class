@@ -218,6 +218,7 @@ Future<Completion> runAgent(
   final explicitMemory = explicitMemoryIntent(question);
   final diagnostics = run?.diagnostics;
   final context = AgentContext(question, messages.length - 1, diagnostics);
+  context.reading = figurePrivacy?.reading;
   final named = aiBuiltinEnabled && selected.isNotEmpty
       ? selected.map((s) => s.instruction).join('\n')
       : null;
@@ -1047,6 +1048,7 @@ Future<Completion> runAgent(
             messages: outgoing,
             tools: schemas,
             trailing: context.trailing,
+            hasReading: context.reading?.sent == true,
             replayed: context.replayedToolCalls,
           );
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;

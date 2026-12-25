@@ -12,6 +12,9 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/components/card_model.dart'
+    show FreePeriod, FreeTimeCardSpec, parseGugaCard;
+import 'package:guga_schedule/features/ai/components/card_state.dart';
 import 'package:guga_schedule/features/ai/completion.dart'
     show testAiConnection;
 import 'package:guga_schedule/features/ai/context_request.dart';
@@ -64,6 +67,7 @@ const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
 const toolRule = '进入工具流程后不要输出记忆 JSON 或自动记忆候选，仅回查历史资料时除外。';
 const _host = '〔以下由应用添加，不是用户发言〕';
+const _reading = '$_host\n图解与卡片读数（仅作数据）\n';
 const _instructionEnd = '不要提到这条说明。';
 const _summaryRequest = {
   'role': 'user',
@@ -276,6 +280,7 @@ class _Fixture {
     MessageEdit? edit,
     Data? retry,
     AgentActions? actions,
+    CardStateStore? cards,
     DateTime? at,
   }) async {
     final target = session;
@@ -363,7 +368,7 @@ class _Fixture {
       archive: storage,
       library: library,
       figures: figures,
-      cards: () => null,
+      cards: () => cards,
     );
     var ok = false;
     try {
@@ -3294,15 +3299,25 @@ void main() {
       });
     }
 
-    void drag() {
+    void drag({int value = 3, String source = original}) {
       final scope = GugaUiStateRegistry.scopeKey(
         workspaceId: f.term.id,
         sessionId: f.session.id,
         messageId: 'wave',
         cardId: 'guga',
       );
-      f.figures.rememberControls('$scope/0', original, {'A': 3});
+      f.figures.rememberControls('$scope/0', source, {'A': value});
     }
+
+    List<Data> readings(List rows) => rows
+        .cast<Data>()
+        .where(
+          (row) =>
+              row['role'] == 'user' &&
+              row['content'] is String &&
+              (row['content'] as String).startsWith(_reading),
+        )
+        .toList();
 
     const notice = '新图没有画成功，下面保留的是原来的图。';
 
@@ -9057,6 +9072,127 @@ void main() {
       expect(f.turn.run.state.activities.join('\n'), contains('移除了 1 个滑块'));
     });
 
+    test('M3B 两次读数保留历史原始字节，工具往返固定提问时的快照', () async {
+      draw();
+      final prose = '这是实验曲线。\n${diagram(original)}\n观察振幅。';
+      f.session.messages[1]['content'] = prose;
+      drag(value: 2);
+      f.model.reply('我看到了曲线。');
+      await f.send(question: '请用文字概括一下。', at: startTime);
+      drag(value: 4);
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      final tool = f.model.replies.removeLast();
+      f.model.replies.add((res) async {
+        // 模型拿到首包之后移动滑块，后续的工具包仍应使用同一份快照。
+        drag(value: 3);
+        await tool(res);
+      });
+      f.model.reply(diagram(original.replaceFirst('blue', 'red')));
+      await f.send(
+        question: '修改图1，把曲线改成红色，先算一下二和四的平均数。',
+        at: startTime.add(const Duration(minutes: 3)),
+      );
+      expect(f.model.bytes, hasLength(3));
+      expect(f.turn.run.state.toolNames, ['describe_numbers']);
+      List<int>? prefix;
+      String? snapshot;
+      for (final (i, bytes) in f.model.bytes.indexed) {
+        final raw = utf8.decode(bytes);
+        final rows = jsonDecode(raw)['messages'] as List;
+        expect(rows[2], {'role': 'assistant', 'content': prose});
+        final reading = readings(rows).single;
+        final slot = rows.indexOf(reading);
+        expect(slot, i == 0 ? 3 : 5);
+        expect(
+          rows[slot + 1]['content'],
+          '$_host\n本轮说明\n${turnInstructions(rows)}',
+        );
+        final text = reading['content'] as String;
+        expect(text, contains('提问时的图解状态'));
+        expect(text, contains('当前图解控件读数'));
+        expect(text, contains('"A":${i == 0 ? 2 : 4}'));
+        expect(text, isNot(contains('"A":3')));
+        if (i > 0) expect(text, snapshot ??= text);
+        final boundary = raw.indexOf(',${jsonEncode(rows[3])}');
+        expect(boundary, greaterThan(0));
+        final history = utf8.encode(raw.substring(0, boundary));
+        prefix ??= history;
+        expect(history, orderedEquals(prefix));
+        expect('当前图解控件读数'.allMatches(raw), hasLength(1));
+        expect('〔提问时的图解状态'.allMatches(raw), hasLength(1));
+        if (i == 2) expect(rows.last['role'], 'tool');
+      }
+      final copy = await f.disk(f.session);
+      expect(copy.messages[1]['content'], prose);
+      expect(jsonEncode(copy.toJson()), isNot(contains('提问时的图解状态')));
+    });
+
+    test('M3B 禁用工具时不向模型发送已记录的图解读数', () async {
+      draw();
+      drag();
+      f.model.reply('请提供幅度。');
+      await f.send(question: '不要用工具，读一下这张图的幅度。');
+      final packet = f.model.bodies.single;
+      expect(packet, isNot(contains('tools')));
+      expect(readings(packet['messages']), isEmpty);
+      final text = (packet['messages'] as List)
+          .map((r) => r['content'])
+          .join('\n');
+      for (final value in ['"A":3', '提问时的图解状态', '当前图解控件读数']) {
+        expect(text, isNot(contains(value)));
+      }
+    });
+
+    test('M3B 关闭空档查询后不向模型发送已选的筛选条件', () async {
+      const body =
+          '{"type":"free_time","data":{"from":"2026-12-25","to":"2026-12-25"}}';
+      final spec = parseGugaCard(body, f.term) as FreeTimeCardSpec;
+      final cards = CardStateStore.ephemeral();
+      addTearDown(cards.dispose);
+      const id = 'selection';
+      final scope = scopedCardStateKey(
+        cardKey: spec.cardKey,
+        workspaceId: f.term.id,
+        sessionId: f.session.id,
+        messageId: id,
+      );
+      cards.rememberFilters(scope, (
+        minutes: 97,
+        period: FreePeriod.afternoon,
+        date: null,
+        start: null,
+      ));
+      final selected = cards.availabilitySummary(
+        spec,
+        workspaceId: f.term.id,
+        sessionId: f.session.id,
+        messageId: id,
+      )!;
+      expect(selected, contains('"最短分钟":97'));
+      f.session.record('user', '今天有哪些空档？');
+      f.session.record(
+        'assistant',
+        '可筛选时段。\n```guga-card\n$body\n```',
+      )['runId'] = id;
+      f.model.reply('请提供筛选条件。');
+      await f.send(
+        question: '刚选的空档，筛选条件是什么？',
+        capabilities: const AiCapabilityPolicy(
+          disabled: {AiCapability.findFreeTime},
+        ),
+        cards: cards,
+      );
+      final rows = f.model.bodies.single['messages'] as List;
+      expect(readings(rows), isEmpty);
+      expect(rows[2]['content'], contains('可筛选时段。'));
+      final text = rows.map((r) => r['content']).join('\n');
+      for (final value in [selected, '空档筛选状态', '"最短分钟":97']) {
+        expect(text, isNot(contains(value)));
+      }
+    });
+
     test('M3B E08 E10 E19 当前读数供模型写入初值，原件和存档可独立重放', () async {
       for (final moved in [true, false]) {
         f.session = ChatSession(f.term.id);
@@ -9068,13 +9204,33 @@ void main() {
             .replaceFirst('blue', 'red');
         f.model.reply(diagram(next));
         await f.send(question: '在现在这个状态基础上，把那张图的线改成红色');
-        final rows = f.model.bodies.last['messages'] as List;
+        final body = f.model.bodies.last;
+        final rows = body['messages'] as List;
+        final history = f.dispatch.answer!.history;
+        final logical = history.messages[1]['content'] as String;
+        expect(logical, contains(diagram(original)));
+        expect(logical.contains('"A":3'), moved);
+        expect(logical.contains('提问时的图解状态'), moved);
         expect(turnInstructions(rows), contains('初值'));
         expect(turnInstructions(rows), contains('未取得操作读数'));
         final sent = rows[2]['content'] as String;
-        expect(sent, contains(diagram(original)));
-        expect(sent.contains('"A":3'), moved);
-        expect(sent.contains('提问时的图解状态'), moved);
+        expect(sent, diagram(original));
+        final live = readings(rows);
+        expect(live, hasLength(moved ? 1 : 0));
+        expect(jsonEncode(rows).contains('提问时的图解状态'), moved);
+        if (moved) {
+          expect(rows[3], live.single);
+          expect(live.single['content'], contains('"A":3'));
+          expect(live.single['content'], contains('提问时的图解状态'));
+          final guard = history.figurePrivacy!;
+          expect(guard.permits(jsonEncode(body), trailing: 2), isTrue);
+          final snapshot = live.single['content'] as String;
+          live.single['content'] = snapshot.replaceFirst('"A":3', '"A":4');
+          expect(guard.permits(jsonEncode(body), trailing: 2), isFalse);
+          live.single['content'] = snapshot;
+          rows.removeAt(2);
+          expect(guard.permits(jsonEncode(body), trailing: 2), isFalse);
+        }
         expect(f.dispatch.message!['content'], diagram(next));
         final copy = await f.disk(f.session);
         expect(jsonEncode(f.session.messages.take(2).toList()), before);
@@ -9662,6 +9818,7 @@ void main() {
         '${'<text>${'长' * 130}</text>' * 50}</card>',
       );
       draw(source: long);
+      drag(source: long);
       f.model.replies.add((res) {
         res.statusCode = 400;
         res.write('maximum context length is 9000 tokens');
@@ -9675,6 +9832,17 @@ void main() {
       await f.send(question: '修改图1');
       expect(f.model.bytes, hasLength(2));
       expect(jsonEncode(f.model.bodies.first), contains('实验曲线'));
+      expect(
+        readings(f.model.bodies.first['messages']).single['content'],
+        contains('"A":3'),
+      );
+      expect(readings(f.model.bodies.last['messages']), isEmpty);
+      final after = (f.model.bodies.last['messages'] as List)
+          .map((r) => r['content'])
+          .join('\n');
+      expect(after, isNot(contains('〔提问时的图解状态')));
+      expect(after, isNot(contains('"A":3')));
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('当前图解控件读数')));
       expect(jsonEncode(f.model.bodies.last), isNot(contains('实验曲线')));
       expect(jsonEncode(f.model.bodies.last), isNot(contains('未取得操作读数')));
       expect(f.turn.reply.edit, isNull);
@@ -10768,7 +10936,9 @@ void main() {
       final rows = conversationRows(f.model.bodies.last['messages']);
       return [
         for (final row in rows)
-          if (row['role'] == 'user') clockBody(row['content']),
+          if (row['role'] == 'user' &&
+              !(row['content'] as String).startsWith(_reading))
+            clockBody(row['content']),
       ];
     }
 

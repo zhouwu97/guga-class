@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../../ai_endpoint.dart';
+import '../host_message.dart';
 import '../model_adapter.dart';
 import '../message_time.dart';
 import '../generative_ui/lang/handbook.dart' show gugaSyntax;
@@ -25,11 +26,44 @@ class RepairDenied implements Exception {
   const RepairDenied();
 }
 
+/// 同一个已批准的回答在本轮有两种表示。逻辑行用于查证，出站时把读数移到末尾。
+class FigureReading {
+  FigureReading(Map<String, dynamic> row, this.stable, List<String> states)
+    : _row = row,
+      _original = row['content'],
+      _content = hostMessage('图解与卡片读数（仅作数据）\n${states.join('\n')}')['content'];
+
+  Map<String, dynamic> _row;
+  final String _original, stable, _content;
+  int? _sent;
+  bool get sent => _sent != null;
+
+  void rebind(List<Map> previous, List<Map<String, dynamic>> restored) {
+    final index = previous.indexOf(_row);
+    if (index >= 0) _row = restored[index];
+  }
+
+  void project(
+    List<Map> logical,
+    List<Map<String, dynamic>> wire,
+    int layer, {
+    required bool send,
+  }) {
+    if (send) _sent = null;
+    final index = logical.indexOf(_row);
+    if (index <= 0 || index >= layer || _row['content'] != _original) return;
+    if (send) _sent = index;
+    wire[index] = {...wire[index], 'content': stable};
+    wire.insert(layer, {'role': 'user', 'content': _content});
+  }
+}
+
 /// 图解历史只准按时间顺序删减。选窗、工具轮和兼容重发后，核对即将
 /// 写出的 JSON 中的历史区，不能改写已批准的摘要或插入其他图源。
 class FigureHistoryPrivacy {
-  FigureHistoryPrivacy(Iterable<Map> rows)
-    : _approved = [
+  FigureHistoryPrivacy(Iterable<Map> rows, {this.reading})
+    : _source = reading == null ? -1 : rows.toList().indexOf(reading._row),
+      _approved = [
         for (final row in rows)
           (
             row['role'],
@@ -40,6 +74,8 @@ class FigureHistoryPrivacy {
       ];
 
   final List<(Object?, Object?, String, Object?)> _approved;
+  final FigureReading? reading;
+  final int _source;
 
   // 选窗移除了证据时，同一位置只再允许固定占位。
   void withholdAnswer(int index) {
@@ -51,8 +87,21 @@ class FigureHistoryPrivacy {
   bool permits(String serialized, {required int trailing}) {
     final body = jsonDecode(serialized) as Map;
     final messages = body['messages'] as List;
-    final end = messages.length - trailing;
+    var end = messages.length - trailing;
     if (end < 1 || messages.first['role'] != 'system') return false;
+    final frame = reading;
+    final sent = frame?._sent;
+    if (sent != null) {
+      end--;
+      if (sent <= 0 || sent >= end || _source < 0) return false;
+      final supplement = messages[end];
+      if (supplement is! Map ||
+          supplement.length != 2 ||
+          supplement['role'] != 'user' ||
+          supplement['content'] != frame!._content) {
+        return false;
+      }
+    }
     var next = 0;
     for (var i = 1; i < end; i++) {
       final row = messages[i];
@@ -65,6 +114,7 @@ class FigureHistoryPrivacy {
       if (row.length != (hasReasoning ? 3 : 2)) return false;
       bool matches(int index) {
         final (role, original, prefix, reasoning) = _approved[index];
+        if (sent != null && (i == sent) != (index == _source)) return false;
         final content = row['content'];
         if (role != row['role']) return false;
         if (hasReasoning) {
@@ -74,6 +124,11 @@ class FigureHistoryPrivacy {
               value != ' ' && value != reasoning) {
             return false;
           }
+        }
+        if (i == sent) {
+          return role == 'assistant' &&
+              original == frame!._original &&
+              content == frame.stable;
         }
         if (prefix.isEmpty) return content == original;
         return content is String &&

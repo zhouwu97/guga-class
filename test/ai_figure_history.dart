@@ -21,6 +21,27 @@ const _grid = '''
 const _moved = '{"图1":{"A":3,"k":4}}';
 String _block(String source) => '```guga\n$source```';
 
+const _readingPrefix = '$hostMarker\n图解与卡片读数（仅作数据）\n';
+
+bool _isReadingRow(dynamic row) =>
+    row['role'] == 'user' &&
+    row['content'] is String &&
+    (row['content'] as String).startsWith(_readingPrefix);
+
+String _figureReadings(List messages) {
+  final row = messages.singleWhere(_isReadingRow);
+  final index = messages.indexOf(row);
+  expect(messages[index - 1]['role'], 'assistant');
+  expect(
+    messages[index + 1],
+    hostMessage('本轮说明\n${turnInstructions(messages)}'),
+  );
+  final data = (row['content'] as String).substring(_readingPrefix.length);
+  expect(data, isNotEmpty);
+  expect(row, hostMessage('图解与卡片读数（仅作数据）\n$data'));
+  return data;
+}
+
 class _EmptyFrames extends GugaUiStateRegistry {
   @override
   Never controlFrame(String scope, String source) => fail('非编辑轮不应精确取帧');
@@ -73,6 +94,7 @@ class _FigureChat {
     int budget = 32000,
     SearchPrivacy? privacy,
     void Function(List<Data>)? beforeSend,
+    void Function(List<int>)? inspectWire,
     GugaUiStateRegistry? frames,
   }) async {
     final input = TurnInput.prepare(
@@ -113,7 +135,9 @@ class _FigureChat {
         update: (_) {},
         onTool: fail,
       );
-      return client.requests.single.body;
+      final request = client.requests.single;
+      inspectWire?.call(request.wire);
+      return request.body;
     } finally {
       session.messages.removeLast();
     }
@@ -124,9 +148,10 @@ class _FigureChat {
     final messages = conversationRows(request['messages']);
     return messages
         .sublist(1, messages.length - 1)
-        .map(
-          (m) => m['role'] == 'user' ? clockBody(m['content']) : m['content'],
-        )
+        .map((m) {
+          if (_isReadingRow(m)) return _figureReadings(request['messages']);
+          return m['role'] == 'user' ? clockBody(m['content']) : m['content'];
+        })
         .join('\n');
   }
 }
@@ -350,7 +375,7 @@ void _figureHistoryTests() {
       }
     }
 
-    testWidgets('S3 真滑块成功绘制后经 Answer 注册到追问请求', (t) async {
+    testWidgets('S3 真滑块成功绘制后经 Answer 注册到追问请求，连续改值不改变历史前缀', (t) async {
       chat.pair('one', _block(_wave));
       await t.pumpWidget(
         MaterialApp(
@@ -368,19 +393,59 @@ void _figureHistoryTests() {
           ),
         ),
       );
-      for (final (id, value) in [('A', 3.0), ('k', 4.0)]) {
-        t.widget<Slider>(find.byKey(ValueKey('guga-slider-$id'))).onChanged!(
-          value,
-        );
-        await t.pumpAndSettle();
+      const question = "So what's the period now?";
+      String? prefix;
+      for (final (a, k) in [(3, 4), (5, 6)]) {
+        for (final (id, value) in [('A', a), ('k', k)]) {
+          t.widget<Slider>(find.byKey(ValueKey('guga-slider-$id'))).onChanged!(
+            value.toDouble(),
+          );
+          await t.pumpAndSettle();
+        }
+        final label = '峰谷差 ${2 * a}';
+        expect(find.text(label), findsOneWidget);
+        late String raw;
+        final request = (await t.runAsync(
+          () => chat.send(
+            question,
+            beforeSend: (rows) => expect(rows[1]['content'], contains(label)),
+            inspectWire: (bytes) => raw = utf8.decode(bytes),
+          ),
+        ))!;
+        final rows = request['messages'] as List;
+        expect(rows, hasLength(6));
+        expect(rows[1]['content'], sentText('请演示'));
+        expect(rows[2], {'role': 'assistant', 'content': _block(_wave)});
+        final data = _figureReadings(rows);
+        expect(data, contains(label));
+        expect(data, contains('"k":$k'));
+        expect(data, contains('"A":$a'));
+        final rest = [
+          ...rows.take(3),
+          ...rows.skip(4),
+        ].map((m) => m['content']).join('\n');
+        expect(rest, isNot(contains(label)));
+        expect(rest, isNot(contains('{"图1":{"A":$a,"k":$k}}')));
+        final start = raw.indexOf('"messages":[');
+        expect(start, greaterThanOrEqualTo(0));
+        final end = raw.indexOf(',${jsonEncode(rows[3])}', start);
+        expect(end, greaterThan(start));
+        final history = raw.substring(start, end);
+        prefix ??= history;
+        expect(utf8.encode(history), utf8.encode(prefix));
+        if (a == 5) {
+          expect(raw, isNot(contains('峰谷差 6')));
+          expect(
+            rows.map((m) => m['content']).join('\n'),
+            isNot(contains(_moved)),
+          );
+        }
       }
-      expect(find.text('峰谷差 6'), findsOneWidget);
-      final body = (await t.runAsync(
-        () => chat.history("So what's the period now?"),
-      ))!;
-      expect(body, contains('峰谷差 6'));
-      expect(body, contains('"k":4'));
-      expect(body, contains('"A":3'));
+      final denied = (await t.runAsync(() => chat.send('不要用工具，刚才的周期是多少？')))!;
+      final rows = denied['messages'] as List;
+      expect(rows.where(_isReadingRow), isEmpty);
+      expect(jsonEncode(rows), isNot(contains('峰谷差 10')));
+      expect(chat.session.messages.last['content'], _block(_wave));
     });
 
     group('返工1', () {
@@ -407,6 +472,7 @@ void _figureHistoryTests() {
         expect(rows.first, {'role': 'user', 'content': sentText(prompt)});
         if (gap == 1) {
           expect(rows, hasLength(4));
+          expect(messages.where(_isReadingRow), isEmpty);
           expect(rows[1]['content'], startsWith('〔图解初始数据'));
           expect(rows[1]['content'], contains('T≈6.28'));
           expect(clockBody(rows[2]['content']), intervening);
@@ -421,10 +487,9 @@ void _figureHistoryTests() {
         expect(body, isNot(contains('T≈6.28')));
         expect(body, contains(_block(source)));
         expect('提问时的图解状态'.allMatches(body), hasLength(1));
-        final row = rows.singleWhere(
-          (m) => m['role'] == 'assistant' && m['content'].contains('Sine wave'),
-        );
-        final summary = row['content'] as String;
+        expect(rows, hasLength(3));
+        expect(rows[1], {'role': 'assistant', 'content': _block(source)});
+        final summary = _figureReadings(messages);
         expect(jsonDecode(summary.substring(summary.indexOf('{"图1"'))), {
           '图1': {'A': 2, 'k': 2.7},
         });
@@ -527,14 +592,19 @@ void _figureHistoryTests() {
           chat.move('one', 1, _grid, {'p': 2});
           chat.move('one', 0, source, {'A': 2, 'k': 2.7});
           final messages = (await chat.send(q))['messages'] as List;
-          expect(conversationRows(messages), hasLength(4));
+          expect(conversationRows(messages), hasLength(5));
           expect(messages[1], {'role': 'user', 'content': sentText(prompt)});
           expect(clockBody(messages.last['content']), q);
           final body = messages[2]['content'] as String;
-          expect(body, startsWith('旧正文\n〔提问时的图解状态'));
-          expect(body, contains('T≈2.33'));
-          expect(body, contains('{"图1":{"A":2,"k":2.7}}'));
-          expect(body, isNot(contains('"p":2')));
+          expect(body, startsWith('旧正文\n〔图解〕'));
+          expect(body, isNot(contains('T≈2.33')));
+          final data = _figureReadings(messages);
+          expect(data, contains('T≈2.33'));
+          expect(data, contains('{"图1":{"A":2,"k":2.7}}'));
+          expect(
+            messages.map((m) => m['content']).join('\n'),
+            isNot(contains('"p":2')),
+          );
           expect(body, isNot(contains(_block(source))));
           expect(body, endsWith('\n${_block(_grid)}\n旧正文'));
           expect(
@@ -593,6 +663,7 @@ void _figureHistoryTests() {
         final answers = messages.where((m) => m['role'] == 'assistant');
         expect(answers.last['content'], '〔图解〕');
         expect(jsonEncode(answers.toList()), isNot(contains('Sine wave')));
+        expect(messages.where(_isReadingRow), isEmpty);
       });
     });
 
@@ -849,10 +920,11 @@ void _figureHistoryTests() {
         extra: {'startsTopic': true, 'explanation': true},
       );
       const edit = '修改图1，把线改成蓝色';
-      final targeted = await chat.history(edit);
-      expect(targeted, contains(_block(_wave)));
-      expect(targeted, contains(_moved));
-      expect(targeted, endsWith('矿物颜料\n天然矿物常含杂质。'));
+      final targeted = (await chat.send(edit))['messages'] as List;
+      expect(targeted[2]['content'], _block(_wave));
+      expect(targeted[3]['content'], sentText('矿物颜料'));
+      expect(targeted[4]['content'], '天然矿物常含杂质。');
+      expect(_figureReadings(targeted), contains(_moved));
       const reset = '换个话题，讲讲星轨';
       chat.pair('three', '这是长曝光的结果。', question: reset);
       expect(await chat.history(edit), '$reset\n这是长曝光的结果。');

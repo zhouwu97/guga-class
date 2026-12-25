@@ -31,8 +31,12 @@ class TurnHistory {
     this.protected,
     bool hasFigures, [
     this.edit,
-  ]) : figurePrivacy = hasFigures
-           ? FigureHistoryPrivacy(messages.take(messages.length - 1))
+    FigureReading? reading,
+  ]) : figurePrivacy = hasFigures || reading != null
+           ? FigureHistoryPrivacy(
+               messages.take(messages.length - 1),
+               reading: reading,
+             )
            : null;
 
   final List<Data> messages;
@@ -259,18 +263,43 @@ class TurnHistory {
       if (index == reply?.index) targetRow = row;
       if (index == previous) previousRow = row;
     }
-    if (sources != null) {
-      replay.project(
-        sessionId: session.id,
-        term: term,
-        allowTools: allow && !hasFigures,
-        sources: sources,
-        limit: AgentContext.limit(replayWindow),
-        credentials: credentials,
-        protected: protected,
+    FigureEditTarget? target;
+    FigureReading? reading;
+    LookupAnchor? lookup;
+    void separate(Data row, String stable, List<String> states) {
+      final text = row['content'];
+      if (states.isEmpty ||
+          text is! String ||
+          text == stable ||
+          sources?.withheld.contains(row) == true ||
+          !states.every(text.contains)) {
+        return;
+      }
+      reading = FigureReading(row, stable, states);
+    }
+
+    if (live != null &&
+        reply != null &&
+        targetRow != null &&
+        sources?.withheld.contains(targetRow) != true) {
+      final states = <String>[];
+      final a = original[reply.index];
+      final stable =
+          toolHistoryPrefix(completedToolLabels(a)) +
+          figureContext(
+            reply.text,
+            figures: HistoryFigure.inMessage(a),
+            source: source,
+            live: live,
+            permits: permits,
+            onReading: states.add,
+          );
+      separate(
+        targetRow,
+        hasWebHistory(a) ? webHistoryText(a, stable) : stable,
+        states,
       );
     }
-    FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
       final i = reply.index;
       final q = original[i - 1], a = original[i];
@@ -312,33 +341,42 @@ class TurnHistory {
           messageId: 'm$previous',
           cardId: 'ui$block',
         );
-        final projected =
+        String project({void Function(String)? onReading}) =>
             toolHistoryPrefix(completedToolLabels(a)) +
             figureContext(
               body,
               figures: const [],
-              onLookup: anchors.add,
+              permits: permits,
+              onLookup: onReading == null ? anchors.add : null,
+              onReading: onReading,
               current: (block) => figures.currentNumbers(scope(block)),
               displayedMetric: (block, doc, id) =>
                   figures.displayedMetric(scope(block), doc, id),
               vectorLabels: (block, doc, id) =>
                   figures.vectorLabels(scope(block), doc, id),
             );
+        final projected = project();
         previousRow['content'] = hasWebHistory(a)
             ? webHistoryText(a, projected)
             : projected;
-        final anchor = anchors.length == 1
-            ? anchors.single.followUp(question)
-            : null;
-        return TurnHistory._(rows, recent, anchor, protected, hasFigures);
-      }
-      if (allowAvailability &&
+        final states = <String>[];
+        final stable = project(onReading: states.add);
+        separate(
+          previousRow,
+          hasWebHistory(a) ? webHistoryText(a, stable) : stable,
+          states,
+        );
+        lookup = anchors.length == 1 ? anchors.single.followUp(question) : null;
+      } else if (allowAvailability &&
           decision.schedule &&
           decision.readTools.contains('find_free_time') &&
           a['runId'] is String &&
           body.contains('```guga-card') &&
           _selection.hasMatch(question)) {
         final cleaned = previousRow['content'] as String;
+        final states = <String>[];
+        final stable = StringBuffer();
+        var start = 0;
         previousRow['content'] = cleaned.replaceAllMapped(fences, (m) {
           if (m[1]?.trim() != 'guga-card' ||
               availabilityRequest('guga-card', m[2]!) == null) {
@@ -352,11 +390,40 @@ class TurnHistory {
             sessionId: session.id,
             messageId: a['runId'] as String,
           );
-          return summary == null ? m[0]! : '空档筛选状态（仅供参考，未授权写入）$summary';
+          if (summary == null) return m[0]!;
+          stable
+            ..write(cleaned.substring(start, m.start))
+            ..write('〔空档筛选〕');
+          start = m.end;
+          states.add('空档筛选状态（仅供参考，未授权写入）$summary');
+          return states.last;
         });
+        if (states.isNotEmpty) {
+          stable.write(cleaned.substring(start));
+          separate(previousRow, stable.toString(), states);
+        }
       }
     }
-    return TurnHistory._(rows, recent, null, protected, hasFigures, target);
+    if (sources != null) {
+      replay.project(
+        sessionId: session.id,
+        term: term,
+        allowTools: allow && !hasFigures && reading == null,
+        sources: sources,
+        limit: AgentContext.limit(replayWindow),
+        credentials: credentials,
+        protected: protected,
+      );
+    }
+    return TurnHistory._(
+      rows,
+      recent,
+      lookup,
+      protected,
+      hasFigures,
+      target,
+      reading,
+    );
   }
 
   // 图号在当前可见话题中按时间正序计数。标题、图号和指代必须指向同一块。

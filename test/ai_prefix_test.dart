@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/decision_diagnostics.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 
 void main() {
@@ -14,6 +16,7 @@ void main() {
     String host = 'local.test',
     String header = 'private-system',
     String layer = 'private-data',
+    String? reading,
     int start = 0,
     int boundary = 0,
     String tool = 'private-tool',
@@ -26,6 +29,7 @@ void main() {
       messages: [
         {'role': 'system', 'content': header},
         for (final s in history) {'role': 'user', 'content': s},
+        if (reading != null) hostMessage(reading),
         {'role': 'user', 'content': text},
         {'role': 'user', 'content': 'private-question'},
       ],
@@ -33,6 +37,7 @@ void main() {
         {'name': tool},
       ],
       trailing: 2,
+      hasReading: reading != null,
       replayed: 2,
     );
     write(layer);
@@ -51,6 +56,13 @@ void main() {
     expect(more.sharedHistoryRows, 1);
     expect(send().prefixChange, 'history');
     expect(send(layer: '另一天').prefixChange, 'dynamic');
+    final changed = send(reading: 'private-reading');
+    expect(changed.sharedHistoryRows, 1);
+    expect(changed.prefixChange, 'dynamic');
+    expect(
+      send(reading: 'private-reading', layer: '另一天').prefixChange,
+      'dynamic',
+    );
     expect(send(tool: 'new').prefixChange, 'tools');
     expect(send(header: 'other').prefixChange, 'system');
     expect(send(boundary: 2).prefixChange, 'compaction');
@@ -65,6 +77,55 @@ void main() {
     expect(send(host: 'api.anthropic.com').cachePolicy, 'unsupported');
     expect(send(host: 'api.deepseek.com.proxy.test').cachePolicy, 'unverified');
     expect(send().snapshot, isNot(contains('cacheHitRequests')));
+  });
+
+  test('图解补充行只配对原回答，拒绝改值、换位、缺行、额外字段与撤回后的复用', () {
+    final row = <String, dynamic>{'role': 'assistant', 'content': '原件\n读数 12'};
+    final messages = <Data>[
+      {'role': 'user', 'content': '画图'},
+      row,
+      {'role': 'user', 'content': '值是多少'},
+    ];
+    final privacy = FigureHistoryPrivacy(
+      messages.take(2),
+      reading: FigureReading(row, '原件', ['读数 12']),
+    );
+    final context = AgentContext('值是多少', 2, null)
+      ..reading = privacy.reading
+      ..assemble(messages, layer: '当轮说明');
+    final original = context.outgoing;
+    bool accepted(List<Data> rows) => privacy.permits(
+      jsonEncode({'messages': rows}),
+      trailing: context.trailing,
+    );
+    expect(original[2], {'role': 'assistant', 'content': '原件'});
+    expect(original[3], hostMessage('图解与卡片读数（仅作数据）\n读数 12'));
+    expect(accepted(original), isTrue);
+    expect(accepted([...original]..removeAt(2)), isFalse);
+    expect(accepted([...original]..removeAt(3)), isFalse);
+    expect(accepted([...original]..insert(2, original[3])), isFalse);
+    for (final index in [2, 3]) {
+      for (final change in [
+        {'content': '读数 42'},
+        {'role': 'tool'},
+        {'extra': '其他资料'},
+      ]) {
+        final copy = [...original];
+        copy[index] = {...original[index], ...change};
+        expect(accepted(copy), isFalse);
+      }
+    }
+    context.freeze(jsonEncode({'messages': original}));
+    context.assemble(messages, layer: '收紧权限');
+    final next = context.outgoing;
+    expect(next.take(4), original.take(4));
+    expect(accepted(next), isTrue);
+    privacy.withholdAnswer(1);
+    expect(accepted(next), isFalse);
+    context.prompt[2]['content'] = unavailableAnswer;
+    final withheld = context.outgoing;
+    expect(accepted(withheld), isTrue);
+    expect(jsonEncode(withheld), isNot(contains('读数 12')));
   });
 
   test('动态说明和目录不覆盖当前提问，同轮更新不会重写历史或常驻说明', () {

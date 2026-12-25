@@ -211,7 +211,9 @@
 
 [首次检查](../lib/features/ai/generative_ui/lang/inspection.dart)把展开后的可见节点交给 [GugaFigureSummary](../lib/features/ai/generative_ui/lang/figure_summary.dart)。`TurnAnswer.finish` 将通过检查、实际交付的块与原消息对应，修订后使用采纳的版本。旧存档第一次使用时补做本地首帧求值。缓存跟随消息生命期，正文或版本改变就失效。原会话仍存源码，摘要和临时操作不落盘。
 
-[ChatSession.outbound](../lib/features/ai/session.dart) 供历史组装、窗口估算和压缩共用。[figureContext](../lib/features/ai/generative_ui/figure_context.dart) 在原位写入不超过 300 个 UTF-16 码元的摘要。`Answer` 在控件事件成功绘制后向[状态注册表](../lib/features/ai/generative_ui/state.dart)登记，按工作区、会话、消息、块下标和原文匹配。同一条回复取最近一次成功交互。更新后的读数并入同一段，未操作的新图只给初值。追问无需特定措辞，明确换题、清空、场景、私密来源和工具轮限制回溯。
+[ChatSession.outbound](../lib/features/ai/session.dart) 供历史组装、窗口估算和压缩共用。[figureContext](../lib/features/ai/generative_ui/figure_context.dart) 为每张原生图生成不超过 300 个 UTF-16 码元的读数摘要。`Answer` 在控件事件成功绘制后向[状态注册表](../lib/features/ai/generative_ui/state.dart)登记，按工作区、会话、消息、块下标和原文匹配。同一条回复取最近一次成功交互。未操作的新图只给初值。追问无需特定措辞，明确换题、清空、场景、私密来源和工具轮限制回溯。
+
+本轮允许的图解读数和空档筛选状态在历史之后、本轮说明之前单独发出。历史原位保留已批准的原件或占位，不把实时值写回原回答。来源行出窗或被占位替换时一并撤下读数。[FigureHistoryPrivacy](../lib/features/ai/security/repair_privacy.dart) 在写出前核对来源行、补充行位置、字段与原始读数。一次工具往返沿用同一份快照。图解原件本身仍受紧邻关系、定位和授权约束，这些条件改变时历史中的原件也可能变成摘要。
 
 用户要求修改或复用时，[FigureEdit](../lib/features/ai/turn_shape.dart) 与 [TurnHistory](../lib/features/ai/turn_history.dart) 先按提问日期、话题内图号、标题和单图回复的正文引用取交集。没有这些限定时才用最近单图指代。省略指代的修改指令仅在紧邻的上一轮恰有一张合格图解、没有换题或其他目标限定时承接。[TurnInput](../lib/features/ai/turn_input.dart) 在推断新题前核对上一轮，[TurnDecision](../lib/features/ai/turn_decision.dart) 将这类指令保留在原话题。列举或解释要求的分句中出现动作词或图号，不据此取原件或放宽删除限制。纯提问、操作陈述、否定修改、紧邻多图或中间隔轮均不能单靠省略指代取图。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。
 

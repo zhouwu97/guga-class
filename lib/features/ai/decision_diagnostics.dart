@@ -41,6 +41,7 @@ class DecisionDiagnostics {
     required List<Map<String, dynamic>> tools,
     required int trailing,
     required int replayed,
+    bool hasReading = false,
   }) {
     final key = _session;
     if (prefixChange != null || key == null) return;
@@ -51,7 +52,8 @@ class DecisionDiagnostics {
       _ => 'unverified',
     };
     replayedToolCalls = replayed;
-    final end = messages.length - trailing;
+    final layer = messages.length - trailing;
+    final end = layer - (hasReading ? 1 : 0);
     final next = _Prefix(
       provider.hashCode,
       _start,
@@ -59,7 +61,10 @@ class DecisionDiagnostics {
       jsonEncode(messages.first).hashCode,
       jsonEncode(tools).hashCode,
       [for (var i = 1; i < end; i++) jsonEncode(messages[i]).hashCode],
-      messages[end]['content'].hashCode,
+      Object.hash(
+        hasReading ? messages[end]['content'] : null,
+        messages[layer]['content'],
+      ),
     );
     final previous = _prefixes[key];
     _prefixes[key] = next;
