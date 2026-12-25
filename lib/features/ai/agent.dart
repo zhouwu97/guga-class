@@ -29,6 +29,7 @@ import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
 import 'mcp/discovery.dart';
+import 'mcp/mcp.dart' show declinesMcp;
 import 'memory/memory_service.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_tools.dart';
@@ -42,6 +43,7 @@ import 'generative_ui/decision_marker.dart';
 import 'reply_intent.dart';
 import 'components/renderer.dart' show gugaCardProtocolPrompt;
 import 'skills.dart';
+import 'tool_declarations.dart';
 import 'tools.dart';
 import 'user_skills.dart';
 
@@ -234,6 +236,7 @@ Future<Completion> runAgent(
   final matchingSession =
       memoryPolicy == null ||
       memoryPolicy.providerUrl == e.url &&
+          memoryPolicy.activeWorkspaceId == term.id &&
           memoryPolicy.activeSessionId == sessionId;
   final withMemory = !hasAttachments && access.memory && matchingSession;
   if (!withMemory ||
@@ -248,8 +251,6 @@ Future<Completion> runAgent(
       capabilities.allows(AiCapability.writeMemory) &&
       memoryPolicy?.evaluate(MemoryOperation.autoWrite).isAllowed != false;
   final pending = <PendingMemoryConfirmation>[];
-  final fileTools = extraTools.where((t) => t.source == ToolSource.attachment);
-  final remoteTools = extraTools.where((t) => t.source == ToolSource.remote);
   var remoteRequested = false;
   run?.diagnostics?.skill = access.skill.name;
   bool active() =>
@@ -273,6 +274,29 @@ Future<Completion> runAgent(
       ? research
       : null;
   final extended = !noTools && budget >= 4096;
+  final fileTools = hasAttachments
+      ? snapshotTools(
+          extraTools.where((t) => t.source == ToolSource.attachment),
+        )
+      : const <AgentTool>[];
+  final remoteTools =
+      extraTools.isNotEmpty &&
+          extended &&
+          !story &&
+          !imported &&
+          !hasAttachments &&
+          matchingSession &&
+          memoryPolicy?.incognito != true &&
+          web?.mustSearch != true &&
+          !declinesMcp(question)
+      ? snapshotTools(
+          extraTools.where(
+            (t) =>
+                t.source == ToolSource.remote &&
+                t.remoteInfo?.current() != false,
+          ),
+        )
+      : const <AgentTool>[];
   final privacy = web?.privacy ?? SearchPrivacy();
   if (web != null || remoteTools.isNotEmpty) {
     privacy.said(question);
@@ -336,7 +360,7 @@ Future<Completion> runAgent(
           !hasAttachments &&
           aiBuiltinEnabled &&
           matchingSession &&
-          memoryPolicy?.activeWorkspaceId == term.id &&
+          memoryPolicy != null &&
           canLookUp() &&
           contextSearch != null &&
           identical(contextSearch.policy, memoryPolicy)
@@ -350,8 +374,7 @@ Future<Completion> runAgent(
           approveContext == null ||
           memoryService == null ||
           memoryPolicy == null ||
-          !matchingSession ||
-          memoryPolicy.activeWorkspaceId != term.id
+          !matchingSession
       ? null
       : ContextRequestTool(
           decision: decision,
@@ -388,13 +411,17 @@ Future<Completion> runAgent(
   final acting =
       actions != null &&
       native &&
+      memoryPolicy?.incognito != true &&
       access.explicitSkill?.scope.changes.isEmpty != true &&
       !selected.any((s) => s.external);
+  // 排计划会读取空档和已有计划，须满足本轮授权，而非仅检查全局能力开关。
+  final plansAllowed = queries.containsKey('find_free_time');
   var acted = false;
   bool canAct(String name) =>
       functions &&
       !imported &&
       !remoteRequested &&
+      (name != AgentActions.plan || plansAllowed) &&
       // 网页内容不能促成课表修改。复习计划可以参考网页，仍由用户确认。
       (name != AgentActions.change || !webRequested) &&
       (name != AgentActions.change ||
@@ -418,15 +445,9 @@ Future<Completion> runAgent(
 
   bool hasReadContext() =>
       contextTool?.read == true || contextSearch?.used == true;
+  // 宿主的常驻声明使用固定顺序。附件、参考、联网和远程目录只追加在后面，
+  // 既不根据问题关键词重排，也不为复用前缀而保留无权限的工具。
   final registry = <AgentTool>[
-    if (hasAttachments) ...fileTools,
-    if (!story &&
-        !hasAttachments &&
-        extended &&
-        web?.mustSearch != true &&
-        memoryPolicy?.incognito != true)
-      ...remoteTools,
-    if (contextTool != null && contextTool.available) contextTool.tool,
     ...lookup,
     for (final MapEntry(key: name, value: query) in queries.entries)
       AgentTool(query, toolNames[name]!, (args) {
@@ -488,10 +509,8 @@ Future<Completion> runAgent(
           }),
     if (!story && !noTools)
       ...calculationsFor(question, onLookup, previousLookup),
-    if (web != null) ...web.tools,
-    if (references != null) references.tool,
     if (acting) ...[
-      if (proposalKinds().isNotEmpty)
+      if (canAct(AgentActions.change))
         action(
           AgentActions.changeSchema(
             proposalKinds().where(capabilities.allowsKind).toSet(),
@@ -502,10 +521,9 @@ Future<Completion> runAgent(
             allowed: (item) => capabilities.allowsChange(item, proposalKinds()),
           ),
         ),
-      if (actions.confirmPlan != null &&
-          capabilities.allowsTool('find_free_time'))
+      if (actions.confirmPlan != null && plansAllowed)
         action(AgentActions.planSchema, '安排复习计划', actions.submitPlan),
-      if (actions.plans != null && capabilities.allowsTool('find_free_time'))
+      if (actions.plans != null && plansAllowed)
         AgentTool(AgentActions.plansSchema, '查看复习计划', (_) {
           final result = actions.listPlans();
           if (web != null || remoteTools.isNotEmpty) {
@@ -521,6 +539,11 @@ Future<Completion> runAgent(
         return '{"ok":true}';
       }),
     ],
+    if (contextTool != null && contextTool.available) contextTool.tool,
+    ...fileTools,
+    if (references != null) references.tool,
+    if (web != null) ...web.tools,
+    ...remoteTools,
   ];
 
   final byName = {for (final tool in registry) tool.name: tool};
@@ -579,6 +602,33 @@ Future<Completion> runAgent(
       discovery != null;
   limits.reserveAnswer = reserve;
 
+  // 工具声明和执行器的 offered 集合来自同一份筛选结果。恢复时既有次数仍占额度。
+  bool canOffer(String name, bool forceWeb) {
+    final tool = byName[name];
+    if (tool == null ||
+        blocked(name) != null ||
+        tool.remoteInfo?.current() == false ||
+        limits.remainingTools <= 0 ||
+        limits.attempts(name) >= tool.maximum ||
+        web?.available(name) == false) {
+      return false;
+    }
+    return switch (name) {
+      // 主动查到的历史和记忆经过外发检查。一份只读授权只用于回答，不能联网。
+      'web_search' =>
+        contextTool?.read != true &&
+            !(reserve &&
+                web?.provider is ResponsesWebSearchProvider &&
+                limits.remainingModels <= 2),
+      PromptSkills.name => !forceWeb && references?.available == true,
+      ContextSearch.search || ContextSearch.read => canLookUp(),
+      ContextRequestTool.name => contextTool?.available == true,
+      AgentActions.change || AgentActions.plan => canAct(name),
+      AgentActions.listing => !imported && plansAllowed,
+      _ => !webRequested || !writes(name),
+    };
+  }
+
   // 先留出生成空间，窗口是用户预算和已知接口容量中较小的值。
   final plan = ModelPlan(
     question,
@@ -622,6 +672,7 @@ Future<Completion> runAgent(
   );
   var resized = false;
   var offered = <String>{};
+  Data? offeredSkills;
   // 以本包快照为准。同名的已注册工具优先，外部服务的原名不能覆盖本机工具。
   AgentTool? unopened(String name) {
     if (discovery == null) return null;
@@ -679,46 +730,23 @@ Future<Completion> runAgent(
       final schemas = <Data>[
         if (functions && !finalRound)
           for (final schema in availableSchemas)
-            if (blocked(schema['function']['name']) == null &&
-                byName[schema['function']['name']]?.remoteInfo?.current() !=
-                    false &&
-                !(reserve &&
-                    web?.provider is ResponsesWebSearchProvider &&
-                    limits.remainingModels <= 2 &&
-                    schema['function']['name'] == 'web_search') &&
-                (references == null ||
-                    schema['function']['name'] != PromptSkills.name ||
-                    !forceWeb &&
-                        references.available &&
-                        !limits.attempted(PromptSkills.name) &&
-                        limits.remainingTools > 0) &&
-                !(webRequested && writes(schema['function']['name'])) &&
-                (!AgentActions.writes(schema['function']['name']) ||
-                    canAct(schema['function']['name'])) &&
-                // 主动查到的历史和记忆已逐条登记，检索词由外发检查把关。
-                // 一次性授权的资料只用于本次回答，仍不联网。
-                !(schema['function']['name'] == 'web_search' &&
-                    (contextTool?.read == true ||
-                        // 被外发检查挡下的检索也占调用次数，用完就撤下，不让整轮报错。
-                        !forceWeb &&
-                            limits.attempts('web_search') >=
-                                byName['web_search']!.maximum)) &&
-                (!lookup.any((t) => t.name == schema['function']['name']) ||
-                    canLookUp() &&
-                        limits.remainingTools > 0 &&
-                        limits.attempts(schema['function']['name']) <
-                            byName[schema['function']['name']]!.maximum) &&
-                (schema['function']['name'] != ContextRequestTool.name ||
-                    contextTool?.available == true) &&
-                (web?.available(schema['function']['name']) ?? true))
-              schema,
+            if (canOffer(schema['function']['name'], forceWeb))
+              schema['function']['name'] == PromptSkills.name
+                  ? references!.schema
+                  : schema,
       ];
       final next = {for (final s in schemas) s['function']['name'] as String};
+      final skills = next.contains(PromptSkills.name)
+          ? references!.schema
+          : null;
       if (!context.initial &&
-          (offered.length != next.length || !offered.containsAll(next))) {
+          (offered.length != next.length ||
+              !offered.containsAll(next) ||
+              !identical(offeredSkills, skills))) {
         diagnostics?.replan(ReplanReason.toolSetChanged);
       }
       offered = next;
+      offeredSkills = skills;
       final searchAllowed = offered.contains('web_search') && !remoteRequested;
       if (forceWeb && !searchAllowed) {
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
@@ -925,11 +953,11 @@ Future<Completion> runAgent(
       final bytes = utf8.encode(payload);
       void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
-        if (discovery != null &&
-            !discovery.current &&
-            offered.any(
-              (name) => name == McpDiscovery.name || name.startsWith('mcp_'),
-            )) {
+        if (offered.any(
+          (name) => name == McpDiscovery.name
+              ? discovery?.current != true
+              : byName[name]?.remoteInfo?.current() == false,
+        )) {
           deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
         }
         checkSources();
@@ -1234,6 +1262,11 @@ Future<Completion> runAgent(
           names.contains(PromptSkills.name) &&
           names.any(writes)) {
         throw const AiEndpointException('导入技能和记忆写入不能同时调用');
+      }
+      if (references?.hasImported == true &&
+          names.contains(PromptSkills.name) &&
+          names.any(AgentActions.writes)) {
+        throw const AiEndpointException('导入技能和课表或计划写入不能同时调用');
       }
       final remote = calls.where(
         (c) =>

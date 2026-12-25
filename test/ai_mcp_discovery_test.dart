@@ -191,7 +191,10 @@ void main() {
     f.model.reply('找到两本书');
     await f.send();
     expect(f.calls, ['library_search']);
-    expect(f.names(0).where((n) => n.startsWith('mcp_')), hasLength(12));
+    expect(f.names(0).take(f.names(1).length), f.names(1));
+    expect(f.names(0).skip(f.names(1).length), [
+      for (var i = 0; i < 12; i++) _id(i),
+    ]);
     final day = schoolToday();
     final current =
         '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
@@ -219,8 +222,8 @@ void main() {
   test(
     'B01 12 项远程工具首包、调用后和重试逐包冻结',
     () => freezePackets(0, const [
-      // b9b5e65
-      'annc5kg9NKdRkPBI4W3iFjhheNKlKPweAM0wprlq59w=',
+      // 直连 MCP 声明固定在宿主工具之后，键名排序。续包和重试沿用原摘要。
+      'lnLPsRy4caA14VLDgkHSGV3HGQM/7ku7HYU3tP6IIxQ=',
       'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
       'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
     ]),
@@ -229,7 +232,7 @@ void main() {
   test(
     'B37 07322f6 12 项 15838 字节目录首包、调用后和重试逐包冻结',
     () => freezePackets(75, const [
-      '6m3EDz3qTtWx5hPkbujoo8ZS3qpKyUh0oHkY0ogNx0w=',
+      'x7NTciUK/41yH2VijBjTpUN9j43togkZ4KGooodNyWU=',
       'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
       'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
     ]),
@@ -536,6 +539,26 @@ void main() {
   test('B35 组包后写出前撤权，已组装的原名名单不能发出', () async {
     await f.setup(_definitions(13));
     f.model.reply('不应发送');
+    f.run.checkpoint = ({required bool unsafe}) async {
+      final catalog = await McpCatalog.load();
+      await catalog.save(catalog.services.single, remove: true);
+    };
+    await expectLater(
+      f.send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          'message',
+          contains('授权已更改'),
+        ),
+      ),
+    );
+    expect(f.model.bytes, isEmpty);
+    expect(f.approvals, isEmpty);
+    expect(f.calls, isEmpty);
+  });
+  test('小目录在组包后写出前撤权，直连定义同样不能发出', () async {
+    await f.setup(_definitions(2, detail: 0));
     f.run.checkpoint = ({required bool unsafe}) async {
       final catalog = await McpCatalog.load();
       await catalog.save(catalog.services.single, remove: true);
