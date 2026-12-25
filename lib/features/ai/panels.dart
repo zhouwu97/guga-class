@@ -170,6 +170,9 @@ extension _Panels on _AssistantState {
     try {
       await storage.savePrefs({
         'pet': pet,
+        if (!autoCompact) 'auto_compact': false,
+        if (autoCompactThreshold != 75)
+          'auto_compact_threshold': autoCompactThreshold,
         if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
           'disabled_skills': [for (final s in disabledSkills) s.name],
         if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
@@ -849,6 +852,8 @@ extension _Panels on _AssistantState {
   String kilo(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
 
   Future<void> contextPanel() async {
+    await _preferencesReady;
+    if (!mounted) return;
     final action = await frosted<String>((ctx, update) {
       final ios = IosColors.of(ctx);
       final scheme = Theme.of(ctx).colorScheme;
@@ -928,13 +933,16 @@ extension _Panels on _AssistantState {
         if (!external) ...[
           IosGroup(
             footer:
-                '对话达到 40K Token 或设定的窗口比例时，以先达到的为准，在下次发送前压缩。会额外调用当前接口，可能产生费用。至少保留最近两轮原文，本地历史不变。',
+                '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。会额外调用当前接口，可能产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
             children: [
               IosRow(
-                title: '本次打开期间自动压缩',
+                title: '自动压缩',
                 trailing: IosSwitch(
                   value: autoCompact,
-                  onChanged: (v) => update(() => autoCompact = v),
+                  onChanged: (v) {
+                    update(() => autoCompact = v);
+                    unawaited(savePrefs());
+                  },
                 ),
               ),
               if (autoCompact)
@@ -957,6 +965,7 @@ extension _Panels on _AssistantState {
                         label: '$autoCompactThreshold%',
                         onChanged: (v) =>
                             update(() => autoCompactThreshold = v.round()),
+                        onChangeEnd: (_) => unawaited(savePrefs()),
                       ),
                     ],
                   ),

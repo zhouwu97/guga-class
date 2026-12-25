@@ -412,7 +412,7 @@ class _AssistantState extends State<AssistantPage>
 
   /// 身前的对话框里有要确认的内容。
   bool get _asking => _foreground?.ask.value != null;
-  bool autoCompact = false;
+  bool autoCompact = true;
   int autoCompactThreshold = 75;
   bool get external => endpoint == null;
   int? usage;
@@ -819,6 +819,16 @@ class _AssistantState extends State<AssistantPage>
         capabilityPolicy = AiCapabilityPolicy(
           disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
         );
+        // 缺少设置时使用新默认值。损坏的开关不应触发额外付费请求。
+        autoCompact =
+            !p.containsKey('auto_compact') || p['auto_compact'] == true;
+        final threshold = p['auto_compact_threshold'];
+        if (threshold is int &&
+            threshold >= 25 &&
+            threshold <= 95 &&
+            threshold % 5 == 0) {
+          autoCompactThreshold = threshold;
+        }
         if (p['pet'] is String) pet = p['pet'];
         _syncLivePet();
         if (aiBuiltinEnabled) {
@@ -844,6 +854,7 @@ class _AssistantState extends State<AssistantPage>
     } catch (_) {
       if (!mounted || !aiBuiltinEnabled) return;
       setState(() {
+        autoCompact = false;
         memoryEnabled = false;
         autoMemory = false;
         periodicReviewTurns = 0;

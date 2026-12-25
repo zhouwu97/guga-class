@@ -1195,7 +1195,7 @@ void main() {
   }
 
   for (final brightness in Brightness.values) {
-    testWidgets('CTX4 上下文面板窄屏 ${brightness.name}，自动压缩默认关闭，说明与时机可滚动查看', (
+    testWidgets('CTX4 上下文面板窄屏 ${brightness.name}，自动压缩默认开启，说明与时机可滚动查看', (
       t,
     ) async {
       final f = _Flow(t);
@@ -1209,15 +1209,17 @@ void main() {
       await f.tap(find.text('上下文'));
       final toggle = find.byType(IosSwitch);
       final note = find.text(
-        '对话达到 40K Token 或设定的窗口比例时，以先达到的为准，在下次发送前压缩。'
-        '会额外调用当前接口，可能产生费用。至少保留最近两轮原文，本地历史不变。',
+        '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。会额外调用当前接口，可能产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
       );
-      expect(find.text('本次打开期间自动压缩'), findsOneWidget);
-      expect(t.widget<IosSwitch>(toggle).value, isFalse);
-      expect(find.text('压缩时机'), findsNothing);
+      expect(find.text('自动压缩'), findsOneWidget);
+      expect(t.widget<IosSwitch>(toggle).value, isTrue);
+      expect(find.text('压缩时机'), findsOneWidget);
       expect(Theme.of(t.element(note)).brightness, brightness);
       expect(t.getSize(note).height, greaterThan(40));
       await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(find.text('压缩时机'), findsNothing);
       await f.tap(toggle);
       expect(t.widget<IosSwitch>(toggle).value, isTrue);
       expect(find.text('压缩时机'), findsOneWidget);
@@ -1226,7 +1228,8 @@ void main() {
       await t.ensureVisible(slider);
       await t.drag(slider, const Offset(-50, 0));
       await f.flush();
-      expect(t.widget<Slider>(slider).value, lessThan(75));
+      final threshold = t.widget<Slider>(slider).value;
+      expect(threshold, lessThan(75));
       final bottom = find.text('清空上下文，保留历史');
       await t.ensureVisible(bottom);
       await f.flush();
@@ -1240,6 +1243,24 @@ void main() {
       await f.flush();
       expect(find.text('参与对话'), findsNothing);
       expect(find.byTooltip('更多'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+      await f.flush();
+      final saved = await t.runAsync(() => f.reopen().prefs());
+      expect(saved!['auto_compact'], isFalse);
+      expect(saved['auto_compact_threshold'], threshold);
+      expect(saved['auto_memory'], isFalse);
+      await f.mount(brightness: brightness);
+      await f.flush();
+      await f.tap(find.byTooltip('更多'));
+      await t.ensureVisible(find.text('上下文'));
+      await f.tap(find.text('上下文'));
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(slider, findsNothing);
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<Slider>(slider).value, threshold);
+      await t.binding.handlePopRoute();
+      await f.flush();
       expect(f.model.bytes, isEmpty);
       expect(t.takeException(), isNull);
     });
