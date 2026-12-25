@@ -13,7 +13,10 @@ import 'session.dart';
 
 /// 在首包选窗前取得实际协议。摘要不包含本轮说明、技能正文、问题或附件。
 typedef SummaryPrefix = ({
+  AiEndpoint endpoint,
   Data header,
+  bool padded,
+  List<Data> Function(Data, ReasoningHistory) project,
   List<Data> tools,
   List<Data> history,
   int window,
@@ -173,7 +176,7 @@ class AgentContext {
         _timed[i] = (stamp: row.sentAt, text: row.text);
       } else if (row['role'] == 'assistant' &&
           !_missing(row) &&
-          !_includeReasoning(row)) {
+          !_includeReasoning(row, reasoning)) {
         // 首包未发的原值仍可用于同一轮的兼容重试。
         _omitted[i] = row['reasoning_content'];
       }
@@ -191,39 +194,58 @@ class AgentContext {
       reasoning == ReasoningHistory.fill &&
       prompt.any((row) => row['role'] == 'assistant' && _missing(row));
 
-  bool _includeReasoning(Data row) =>
+  bool _includeReasoning(Data row, ReasoningHistory mode) =>
       row['role'] == 'assistant' &&
-      switch (reasoning) {
+      switch (mode) {
         ReasoningHistory.normal => row['tool_calls'] != null && !_missing(row),
         ReasoningHistory.fill => true,
         ReasoningHistory.omit => false,
       };
 
-  Data _project(Data row) {
-    if (_includeReasoning(row)) {
+  Data _project(Data row, ReasoningHistory mode) {
+    if (_includeReasoning(row, mode)) {
       return _missing(row) ? {...row, 'reasoning_content': ' '} : row;
     }
     if (!row.containsKey('reasoning_content')) return row;
     return {...row}..remove('reasoning_content');
   }
 
+  // 普通请求和自动摘要共用同一条出站投影。原生工具组仍绑定一条逻辑回答。
+  void _append(
+    List<Data> result,
+    Data row,
+    ReasoningHistory mode, {
+    bool send = false,
+  }) {
+    if (mode == ReasoningHistory.fill &&
+        row['role'] == 'assistant' &&
+        !_missing(row)) {
+      final group = ReasoningReplay.expand(row, replayTools);
+      if (group != null) {
+        if (send) {
+          replayedToolCalls += group.where((m) => m['role'] == 'tool').length;
+        }
+        result.addAll(group);
+        return;
+      }
+    }
+    result.add(_project(row is TimedUserMessage ? row.outgoing : row, mode));
+  }
+
+  List<Data> projectHistoryRow(Data row, ReasoningHistory mode) {
+    final result = <Data>[];
+    _append(result, row, mode);
+    return result;
+  }
+
   List<Data> _wire(List<Data> rows, {bool send = false}) {
     final result = <Data>[];
-    final expand = reasoning == ReasoningHistory.fill;
     if (send) replayedToolCalls = 0;
-    if (expand) ReasoningReplay.beginProjection(rows);
+    if (reasoning == ReasoningHistory.fill) {
+      ReasoningReplay.beginProjection(rows);
+    }
     for (final row in rows) {
-      if (expand && row['role'] == 'assistant' && !_missing(row)) {
-        final group = ReasoningReplay.expand(row, replayTools);
-        if (group != null) {
-          if (send) {
-            replayedToolCalls += group.where((m) => m['role'] == 'tool').length;
-          }
-          result.addAll(group);
-          continue;
-        }
-      }
-      result.add(_project(row is TimedUserMessage ? row.outgoing : row));
+      _append(result, row, reasoning, send: send);
     }
     if (_excerpt.isNotEmpty) {
       final layer = result.length - trailing;

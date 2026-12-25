@@ -172,6 +172,17 @@ class ChatDispatch {
       const paused = SourceAccess.paused,
           gone = SourceAccess.deleted,
           ok = SourceAccess.available;
+      if (row['workspaceTools'] case final List names) {
+        final live = currentPolicy();
+        if (live == null ||
+            live.incognito ||
+            !decision.recallsSession ||
+            names.any(
+              (name) => !decision.allowsQuery(name, live.capabilities),
+            )) {
+          return paused;
+        }
+      }
       var state = ok;
       if (row['chatReferences'] != null || row['readChats'] != null) {
         final refs = chatSources(row);
@@ -226,6 +237,11 @@ class ChatDispatch {
         }
       }
       if (!used.keys.every(available.containsKey)) return paused;
+      if (row['replayMemories'] case final Map refs) {
+        if (refs.entries.any((e) => available[e.key]?.revision != e.value)) {
+          return gone;
+        }
+      }
       if (decision.refusesMemory &&
           used.isNotEmpty &&
           (isSummary ||
@@ -500,8 +516,18 @@ class ChatDispatch {
         credentials: settings.reservedTokens,
       );
       final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
-      if (chats.isNotEmpty) {
-        turn.sources.chatsCurrent = () => loaded.chatsCurrent(chats);
+      final summary = history.summarySources;
+      final fromReplay =
+          (summary.containsKey('workspaceTools') ||
+              summary.containsKey('replayMemories')) &&
+          turn.sources.visibleHistory.contains(summary);
+      if (fromReplay && summary.containsKey('workspaceTools')) {
+        turn.sources.replayedWorkspace = true;
+      }
+      if (fromReplay || chats.isNotEmpty) {
+        turn.sources.historyCurrent = () =>
+            (chats.isEmpty || loaded.chatsCurrent(chats)) &&
+            (!fromReplay || loaded.current([summary]));
       }
       if (historyStart != null) {
         run.diagnostics?.historyUs =

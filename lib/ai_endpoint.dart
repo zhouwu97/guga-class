@@ -150,37 +150,44 @@ Future<String> askAiEndpoint(
       var retry = false;
       final triedHistory = <ReasoningHistory>{};
       while (true) {
-        final history = summaryHistory?.call();
-        final effort = model.effort;
-        final payload = utf8.encode(
-          jsonEncode({
-            'model': e.model,
-            if (maxOutput != null) 'max_tokens': maxOutput,
-            ...effort,
-            'messages': [
-              ...?history?.rows,
-              {
-                'role': 'user',
-                'content': image == null
-                    ? prompt
-                    : [
-                        {'type': 'text', 'text': prompt},
-                        {
-                          'type': 'image_url',
-                          'image_url': {
-                            'url': 'data:$mime;base64,${base64Encode(image)}',
-                          },
-                        },
-                      ],
-              },
-            ],
-            if (summaryTools.isNotEmpty) 'tools': summaryTools,
-          }),
-        );
+        late Map<String, dynamic> effort;
+        var padded = false;
+        final summarizing = summaryHistory != null;
         void write(HttpClientRequest req, bool transientRetry) {
+          // 连接和重试等待期间授权、课表都可能变化。每次写出前重新核对投影。
+          final projected = summaryHistory?.call();
+          effort = model.effort;
+          padded =
+              projected?.rows.any((row) => row['reasoning_content'] == ' ') ??
+              false;
+          final payload = utf8.encode(
+            jsonEncode({
+              'model': e.model,
+              if (maxOutput != null) 'max_tokens': maxOutput,
+              ...effort,
+              'messages': [
+                ...?projected?.rows,
+                {
+                  'role': 'user',
+                  'content': image == null
+                      ? prompt
+                      : [
+                          {'type': 'text', 'text': prompt},
+                          {
+                            'type': 'image_url',
+                            'image_url': {
+                              'url': 'data:$mime;base64,${base64Encode(image)}',
+                            },
+                          },
+                        ],
+                },
+              ],
+              if (summaryTools.isNotEmpty) 'tools': summaryTools,
+            }),
+          );
           beforeSend?.call();
           limits.model(
-            input: history?.tokens ?? inputTokens,
+            input: projected?.tokens ?? inputTokens,
             output: maxOutput ?? 4096,
             compatibility: retry && !transientRetry,
             deferObservation: true,
@@ -195,7 +202,7 @@ Future<String> askAiEndpoint(
 
         Future<String?> read(int status, Stream<List<int>> bytes) async {
           // 鉴权拒绝与正文是否完整无关。不能因错误正文解码失败而继续发出本轮提问。
-          if (history != null && (status == 401 || status == 403)) {
+          if (summarizing && (status == 401 || status == 403)) {
             throw AiEndpointException(
               'AI 服务拒绝了请求（$status）',
               statusCode: status,
@@ -209,10 +216,10 @@ Future<String> askAiEndpoint(
           } on FormatException {
             data = null;
           }
-          if ((limits.observeUsage || history != null) && data is Map) {
+          if ((limits.observeUsage || summarizing) && data is Map) {
             final usage = TokenUsage.parse(data['usage']);
             if (limits.observeUsage) limits.observe(usage);
-            if (history != null && usage != null) {
+            if (summarizing && usage != null) {
               // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
               if (status == 200 && usage.complete) {
                 limits.usage(usage.input!, usage.output!);
@@ -221,17 +228,13 @@ Future<String> askAiEndpoint(
               }
             }
           }
-          if (history != null && (status == 400 || status == 422)) {
+          if (summarizing && (status == 400 || status == 422)) {
             final detail = ModelAdapter.rejectionDetail(body);
             if (detail.contains('reasoning_content')) {
               if (model.disabled) {
                 throw const AiEndpointException(ModelAdapter.historyError);
               }
-              model.rejectHistory(
-                detail,
-                triedHistory,
-                padded: model.reasoningHistory == ReasoningHistory.fill,
-              );
+              model.rejectHistory(detail, triedHistory, padded: padded);
               return null;
             }
           }
@@ -257,9 +260,7 @@ Future<String> askAiEndpoint(
             );
           }
           // 摘要是对后续历史的替代。被截断、拒绝或没有有效文字时不能提交。
-          if (data case {
-            'choices': [final Map choice, ...],
-          } when history != null) {
+          if (data case {'choices': [final Map choice, ...]} when summarizing) {
             final reason = choice['finish_reason'];
             final message = choice['message'];
             final calls = message is Map ? message['tool_calls'] : null;
@@ -285,7 +286,7 @@ Future<String> askAiEndpoint(
                   .whereType<Map>()
                   .where(
                     (p) =>
-                        history == null ||
+                        !summarizing ||
                         p['type'] == null ||
                         p['type'] == 'text' ||
                         p['type'] == 'output_text',
@@ -311,7 +312,7 @@ Future<String> askAiEndpoint(
               'prompt_tokens': final int input,
               'completion_tokens': final int output,
             },
-          } when history == null) {
+          } when !summarizing) {
             limits.usage(input, output);
           }
           return content;

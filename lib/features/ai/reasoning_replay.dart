@@ -190,7 +190,7 @@ final class ReasoningReplay {
         })
       >[];
 
-  // 挂在单轮出站副本上。普通历史、回查、摘要和按行选窗看不到原生工具轮。
+  // 挂在单轮出站副本上。普通历史、回查、手动压缩和按行选窗看不到原生工具轮。
   static final _traces = Expando<_ToolReplay>();
 
   static void rebind(Data original, Data copy) {
@@ -202,6 +202,13 @@ final class ReasoningReplay {
 
   static bool stale(Iterable<Data> rows) =>
       rows.any((row) => _traces[row]?.stale == true);
+
+  static Iterable<String> workspaceTools(Data row) {
+    final trace = _traces[row];
+    return trace != null && trace.expandedWorkspace
+        ? trace.names.where(toolNames.containsKey)
+        : const [];
+  }
 
   static bool hasWorkspace(Iterable<Data> rows) =>
       rows.any((row) => _traces[row]?.expandedWorkspace == true);

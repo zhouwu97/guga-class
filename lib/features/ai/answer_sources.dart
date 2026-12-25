@@ -38,7 +38,7 @@ class AnswerSources {
                 (row['tools'] as List).contains(contextRequestLabel);
       });
   bool hasWeb = false;
-  bool Function()? chatsCurrent;
+  bool Function()? historyCurrent;
   final _exposed = <String, int>{};
   bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};

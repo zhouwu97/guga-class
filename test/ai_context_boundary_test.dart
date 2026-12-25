@@ -1086,6 +1086,46 @@ void main() {
         f.session = await f.disk(f.session);
       }
 
+      test('自动摘要逐字节沿用主请求的思考和原生工具组，直至待压缩历史末尾', () async {
+        configure();
+        await recordNative();
+        respond('第二件也是木牌。', reasoning: '核对第二块木牌');
+        await f.send(question: '第二件是什么？');
+        final at = f.model.bytes.length;
+        respond('新登记了两件。', reasoning: '核对新增记录');
+        await f.send(question: '继续登记。');
+        respond('好。');
+        await f.send(question: '再登记。');
+        final index = f.model.bytes.length;
+        respond('木牌均值为五。');
+        respond('已整理。');
+        await f.send(question: '继续整理。', autoCompact: true);
+        expect(f.dispatch.compressed, isTrue);
+        expect(f.session.compactedTo, 4);
+        final main = f.model.bodies[at];
+        final rows = conversationRows(main['messages']).toList()..removeLast();
+        expect(rows.where((r) => r['role'] == 'tool'), hasLength(1));
+        expect(
+          rows.where((r) => r['role'] == 'assistant').map((r) => r[field]),
+          [traceNote, '得到统计数据', '核对第二块木牌'],
+        );
+        final summary = f.model.bodies[index];
+        expect(summary['tools'], main['tools']);
+        expect((summary['messages'] as List).length, rows.length + 1);
+        final prefix = '"messages":[${rows.map(jsonEncode).join(',')},';
+        for (final i in [at, index]) {
+          final raw = utf8.decode(f.model.bytes[i]);
+          expect(raw.contains(prefix), isTrue);
+          expect(raw.contains('"tools":${jsonEncode(main['tools'])}'), isTrue);
+        }
+        expect(
+          summary['messages'].last['content'],
+          contains('不要把思考过程和工具参数写进摘要，只写结论'),
+        );
+        expect(jsonEncode(f.session.context), isNot(contains(traceNote)));
+        expect(f.turn.run.state.toolNames, isEmpty);
+      });
+
       test('CTX2c 多步和批内多调用逐字成组回传，工具重发不增删，也不重复正文', () async {
         configure();
         f.model.replies.add((res) {
@@ -1564,6 +1604,86 @@ void main() {
         expect(replay['trace'], isNotNull);
         expect(jsonEncode(replay), isNot(contains(examId)));
       }
+
+      void recentRounds() {
+        for (var i = 0; i < 2; i++) {
+          f.session.record('user', '最近的笔记第$i条。');
+          f.session.record('assistant', '记下第$i条。');
+        }
+      }
+
+      for (final mode in ['可用', '切换模型', '课表变化', '撤权']) {
+        test('自动摘要课表工具组按主请求授权回放，$mode', () async {
+          await recordExam();
+          recentRounds();
+          const denied = AiCapabilityPolicy(disabled: {AiCapability.readExams});
+          if (mode == '课表变化') f.term.exams.single.name = '文学';
+          if (mode == '切换模型') {
+            final e = f.savedProfiles!.endpoint;
+            f.savedProfiles = EvalProfiles((
+              url: e.url,
+              key: e.key,
+              model: 'deepseek-v4-flash',
+              effort: e.effort,
+            ));
+          }
+          respond('考试结论X217');
+          respond('整理好了。');
+          final at = f.model.bytes.length;
+          await f.send(
+            question: '继续。',
+            autoCompact: true,
+            capabilities: mode == '撤权' ? denied : AiCapabilityPolicy.allowAll,
+          );
+          expect(f.dispatch.compressed, isTrue);
+          final summary = f.model.bodies[at];
+          final text = jsonEncode(summary['messages']);
+          for (final piece in [examId, examThought, examFinal]) {
+            expect(
+              text,
+              mode == '可用' ? contains(piece) : isNot(contains(piece)),
+            );
+          }
+          final saved = f.session = await f.disk(f.session);
+          if (mode != '可用') {
+            expect(saved.summarySources, isNot(contains('workspaceTools')));
+            return;
+          }
+          expect(saved.summarySources['workspaceTools'], ['get_exams']);
+          expect(jsonEncode(saved.summarySources), isNot(contains(examId)));
+          expect(jsonEncode(f.model.bodies.last), contains('考试结论X217'));
+          respond('继续。');
+          await f.send(question: '再看一眼。', capabilities: denied);
+          expect(jsonEncode(f.model.bodies.last), isNot(contains('考试结论X217')));
+        });
+      }
+
+      test('自动摘要回放中接触过的记忆随摘要登记，版本变化后撤下', () async {
+        configure();
+        f.authorizeHistory();
+        final item = await f.remember('我喜欢吉他弹唱');
+        await recordNative();
+        expect(f.session.messages.last['exposedMemories'], contains(item.id));
+        recentRounds();
+        respond('木牌记录Z771');
+        respond('整理好了。');
+        await f.send(question: '继续。', autoCompact: true);
+        expect(f.dispatch.compressed, isTrue);
+        expect(
+          jsonEncode(f.model.bodies[f.model.bodies.length - 2]),
+          contains(traceNote),
+        );
+        f.session = await f.disk(f.session);
+        final refs = {item.id: item.revision};
+        expect(f.session.summarySources['replayMemories'], refs);
+        expect(f.session.summarySources['usedMemories'], refs);
+        await f.store.updateItem(item.copyWith(text: '我喜欢古筝'));
+        respond('好。');
+        await f.send(question: '继续。');
+        final raw = jsonEncode(f.model.bodies.last);
+        expect(raw, isNot(contains('木牌记录Z771')));
+        expect(raw, isNot(contains(traceNote)));
+      });
 
       for (final mode in ['不变', '拒绝', '停用', '改动', '写前改动']) {
         test('CTX2c 课表$mode 时按本轮权限和实时结果核验', () async {

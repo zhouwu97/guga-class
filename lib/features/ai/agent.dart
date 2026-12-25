@@ -902,7 +902,10 @@ Future<Completion> runAgent(
       if (beforeHistoryFit != null &&
           (first || resized && round == 0 && size > contextLimit)) {
         final changed = await beforeHistoryFit((
+          endpoint: e,
           header: prompt.first,
+          padded: context.padded,
+          project: context.projectHistoryRow,
           tools: schemas,
           history: prompt.sublist(1, context.layerIndex),
           window: capacity,
@@ -1310,7 +1313,7 @@ Future<Completion> runAgent(
         if (context.replayedToolCalls > 0 ||
             hasReadContext() ||
             edit?.sent == true ||
-            answerSources?.chatsCurrent != null ||
+            answerSources?.historyCurrent != null ||
             answerSources?.hasMemory == true) {
           checkSources();
         }
@@ -1570,7 +1573,7 @@ Future<Completion> runAgent(
       if (context.replayedToolCalls > 0 ||
           hasReadContext() ||
           figureEdit?.call()?.sent == true ||
-          answerSources?.chatsCurrent != null ||
+          answerSources?.historyCurrent != null ||
           answerSources?.hasMemory == true) {
         checkSources();
       }

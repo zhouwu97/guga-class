@@ -14,6 +14,7 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'message_time.dart';
 import 'reasoning_replay.dart';
 import 'tool_history.dart';
+import 'tools.dart' show toolNames;
 import 'web_history.dart';
 
 export 'tool_history.dart' show contextRequestLabel;
@@ -104,8 +105,15 @@ Set<(String, int)> chatSources(Data row) => {
   ...sourceReferences(row['readChats'], 'sentAt'),
 };
 
-Data summaryDependencies(Iterable<Data> rows) {
+Data summaryDependencies(
+  Iterable<Data> rows, {
+  Map<String, int> replayed = const {},
+  Set<String> workspaceTools = const {},
+}) {
   final exposed = <String, int>{}, used = <String, int>{};
+  // 思考与参数可能使用正文未提及的资料。只继承版本与权限，不保存轨迹本身。
+  final revisions = <String, int>{...replayed};
+  final queries = <String>{...workspaceTools};
   final files = <(String, int)>{}, chats = <(String, int)>{};
   final web = <String, Data>{};
   var online = false;
@@ -114,6 +122,10 @@ Data summaryDependencies(Iterable<Data> rows) {
       sourceRevisions(row['exposedMemories'] ?? row['memoryRevisions']),
     );
     used.addAll(usedRevisions(row));
+    revisions.addAll(sourceRevisions(row['replayMemories']));
+    if (row['workspaceTools'] case final List tools) {
+      queries.addAll(tools.whereType<String>().where(toolNames.containsKey));
+    }
     files.addAll(sourceReferences(row['libraryRefs'], 'version'));
     files.addAll(sourceReferences(row['inheritedLibraryRefs'], 'version'));
     chats.addAll(chatSources(row));
@@ -127,12 +139,20 @@ Data summaryDependencies(Iterable<Data> rows) {
       );
     }
   }
-  if (exposed.isEmpty && files.isEmpty && chats.isEmpty && !online) {
+  exposed.addAll(revisions);
+  used.addAll(revisions);
+  if (exposed.isEmpty &&
+      files.isEmpty &&
+      chats.isEmpty &&
+      !online &&
+      queries.isEmpty) {
     return const {};
   }
   return {
     'exposedMemories': exposed,
     'usedMemories': {for (final id in used.keys) id: exposed[id]},
+    if (revisions.isNotEmpty) 'replayMemories': revisions,
+    if (queries.isNotEmpty) 'workspaceTools': queries.toList(),
     if (files.isNotEmpty)
       'libraryRefs': [
         for (final (id, version) in files) {'id': id, 'version': version},
@@ -155,6 +175,24 @@ bool _validSummarySources(Data data) {
         (e) => _validRevision(e) && exposed[e.key] == e.value,
       )) {
     return false;
+  }
+  if (data.containsKey('replayMemories')) {
+    final refs = data['replayMemories'];
+    if (refs is! Map ||
+        refs.isEmpty ||
+        !refs.entries.every(
+          (e) => _validRevision(e) && used[e.key] == e.value,
+        )) {
+      return false;
+    }
+  }
+  if (data.containsKey('workspaceTools')) {
+    final names = data['workspaceTools'];
+    if (names is! List ||
+        names.isEmpty ||
+        !names.every(toolNames.containsKey)) {
+      return false;
+    }
   }
   for (final (key, field) in const [
     ('libraryRefs', 'version'),
@@ -187,6 +225,8 @@ bool _validSummarySources(Data data) {
         const {
           'exposedMemories',
           'usedMemories',
+          'replayMemories',
+          'workspaceTools',
           'libraryRefs',
           'readChats',
           'webSources',

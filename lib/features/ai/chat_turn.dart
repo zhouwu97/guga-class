@@ -19,6 +19,7 @@ import 'host_message.dart';
 import 'history_window.dart' show shortPairs;
 import 'model_adapter.dart';
 import 'notice_review.dart';
+import 'reasoning_replay.dart';
 import 'research.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
@@ -296,16 +297,24 @@ class ChatTurn {
     var end = begin;
     var scannedTo = latest;
     var count = 0;
-    final task = hostMessage(instructions);
+    // 只有同一主请求的出站副本可以回放。手动压缩、旧档原始字段和其他接口仍隔离。
+    final sharedHistory = !manual && prefix?.endpoint == endpoint
+        ? prefix
+        : null;
+    final replay =
+        sharedHistory != null &&
+        sharedHistory.history.any((row) => row['reasoning_content'] != null);
+    final task = hostMessage(
+      replay ? '$instructions\n不要把思考过程和工具参数写进摘要，只写结论。' : instructions,
+    );
     final adapter = run.modelFor(endpoint);
     bool needsPadding() {
       if (adapter.reasoningHistory != ReasoningHistory.fill) return false;
-      if (!adapter.rejectsSpace) return true;
+      if (!adapter.rejectsSpace || replay && !sharedHistory.padded) return true;
       adapter.disableThinking();
       return false;
     }
 
-    // 压缩只使用可见正文。协议要求思考字段时按日常历史的规则补空格。
     final pad = needsPadding();
     const paddingWeight = 24; // ,"reasoning_content":" "
     // 预留只影响选取多少历史。推理和正文共用接口输出额度。
@@ -320,6 +329,9 @@ class ChatTurn {
               (schemas.isEmpty ? 0 : tokenWeight(jsonEncode(schemas)) + 1);
     var weight = tokenWeight(jsonEncode([task])) + fixed;
     final costs = <int>[];
+    final textCosts = <int>[];
+    int wireCost(Data row) => tokenWeight(jsonEncode(row)) + 1;
+    if (replay) ReasoningReplay.beginProjection(sharedHistory.history);
     final indices = <int?>[];
     var hasSummary = false;
     for (final (:index, :row, :tools) in history) {
@@ -330,7 +342,7 @@ class ChatTurn {
       final timed = index == null
           ? hostMessage(row['content'])
           : TimedUserMessage.attach(row, view.messages[index]['sentAt']);
-      // 首包的同一行还须通过摘要的来源检查。摘要不继承额外图源、思考或工具轨迹。
+      // 先按未展开的一问一答复核来源和正文，原生工具组不改变来源下标。
       final shared = prefix?.history.elementAtOrNull(rows.length);
       if (prefix != null &&
           (shared == null ||
@@ -348,9 +360,15 @@ class ChatTurn {
           tokenWeight(jsonEncode(outgoing)) +
           1 +
           (pad && row['role'] == 'assistant' ? paddingWeight : 0);
-      costs.add(cost);
+      textCosts.add(cost);
+      final actual = replay
+          ? sharedHistory
+                .project(shared!, adapter.reasoningHistory)
+                .fold<int>(0, (sum, item) => sum + wireCost(item))
+          : cost;
+      costs.add(actual);
       indices.add(index);
-      weight += cost;
+      weight += actual;
       if (index == null) hasSummary = true;
       if (prefix == null && weight > room * 4) {
         scannedTo = index ?? begin;
@@ -385,8 +403,7 @@ class ChatTurn {
       end += 2;
     }
     rows.removeRange(count, rows.length);
-    // 原生工具结果只存在于回放层，摘要投影在这之前已经去掉整组调用。
-    // 仍超窗时从最旧的完整轮次开始省略，保住已有摘要和最后一轮。
+    // 与主请求一样把原生工具组视为不可拆分的一条回答，超窗按完整轮次省略。
     final lead = hasSummary ? 1 : 0;
     var start = lead;
     // 无上限反馈时将可省略的正文减半。固定协议和旧摘要在小窗口里可能已占一半。
@@ -416,17 +433,40 @@ class ChatTurn {
       yield* rows.skip(start);
     }
 
+    final replayed = <String, int>{};
+    final workspaceTools = <String>{};
     ({List<Data> rows, int tokens}) project() {
       final fill = needsPadding();
       final history = <Data>[if (prefix != null) prefix.header];
       var input = fixed + tokenWeight(jsonEncode([task]));
-      for (final row in selected()) {
-        input += tokenWeight(jsonEncode(row)) + 1;
-        if (fill && row['role'] == 'assistant') {
-          history.add({...row, 'reasoning_content': ' '});
-          input += paddingWeight;
+      replayed.clear();
+      workspaceTools.clear();
+      if (replay) ReasoningReplay.beginProjection(sharedHistory.history);
+      for (var i = 0; i < count; i++) {
+        if (i >= lead && i < start) continue;
+        final row = rows[i];
+        if (replay) {
+          final original = sharedHistory.history[i];
+          final group = sharedHistory.project(
+            original,
+            adapter.reasoningHistory,
+          );
+          for (final item in group) {
+            history.add(item);
+            input += wireCost(item);
+          }
+          if (fill && original['reasoning_content'] != null) {
+            replayed.addAll(sources.replayRevisions[original] ?? const {});
+            workspaceTools.addAll(ReasoningReplay.workspaceTools(original));
+          }
         } else {
-          history.add(row);
+          input += wireCost(row);
+          if (fill && row['role'] == 'assistant') {
+            history.add({...row, 'reasoning_content': ' '});
+            input += paddingWeight;
+          } else {
+            history.add(row);
+          }
         }
       }
       if (input > room * 4) {
@@ -456,7 +496,11 @@ class ChatTurn {
               remainingBeforeWrite = run.budget.remainingModels;
               prefix?.authorize();
               if (!active()) throw const AiEndpointException('已停止');
-              if (currentSources?.call(originals) == false || !active()) {
+              if (replayed.entries.any(
+                    (e) => sources.replayAllowed?.call(e.key, e.value) != true,
+                  ) ||
+                  currentSources?.call(originals) == false ||
+                  !active()) {
                 throw const AiEndpointException('资料授权已变化，请重新发送');
               }
             },
@@ -500,10 +544,15 @@ class ChatTurn {
       }
     }
     bool included(int i) => i < lead || i >= start && i < count;
-    final dependencies = summaryDependencies([
-      for (final (i, row) in originals.indexed)
-        if (included(sourcePositions[i])) row,
-    ]);
+    if (replay) sharedHistory.authorize();
+    final dependencies = summaryDependencies(
+      [
+        for (final (i, row) in originals.indexed)
+          if (included(sourcePositions[i])) row,
+      ],
+      replayed: replayed,
+      workspaceTools: workspaceTools,
+    );
     final executed = <String>{
       for (final (i, tools) in toolSets.indexed)
         if (included(i)) ...tools,
@@ -551,7 +600,7 @@ class ChatTurn {
             rows[i + 1]['content'] == unavailableAnswer) {
           return null;
         }
-        return ((costs[i] + costs[i + 1] + 3) ~/ 4) + 4;
+        return ((textCosts[i] + textCosts[i + 1] + 3) ~/ 4) + 4;
       });
       pairs.addAll(positions.map((i) => indices[i + lead]!));
     }

@@ -256,7 +256,7 @@ class TurnAnswer {
     var candidate = history.edit;
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
-    if (turn.sources.chatsCurrent case final valid?) {
+    if (turn.sources.historyCurrent case final valid?) {
       checks.add(valid);
       reply.historyCurrent = historyCurrent;
     }
