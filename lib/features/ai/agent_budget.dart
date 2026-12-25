@@ -247,6 +247,17 @@ class AgentBudget {
       ..addAll(report.counts);
   }
 
+  /// 摘要即使被截断也可能计费。先补足实报超过预留的部分，完整返回后再正常结算。
+  void reserveReported(TokenUsage usage) {
+    if (_reservedInput == null || !active) return;
+    final input = math.max(_reservedInput!, usage.input ?? 0);
+    final output = math.max(_reservedOutput!, usage.output ?? 0);
+    _input += input - _reservedInput!;
+    _output += output - _reservedOutput!;
+    _reservedInput = input;
+    _reservedOutput = output;
+  }
+
   /// 只在供应商返回拆分用量时结算预留。失败或没有计量的调用保留预估。
   void usage(int input, int output) {
     if (_reservedInput == null || input < 0 || output < 0 || !active) return;

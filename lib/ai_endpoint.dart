@@ -192,6 +192,13 @@ Future<String> askAiEndpoint(
         }
 
         Future<String?> read(int status, Stream<List<int>> bytes) async {
+          // 鉴权拒绝与正文是否完整无关。不能因错误正文解码失败而继续发出本轮提问。
+          if (history != null && (status == 401 || status == 403)) {
+            throw AiEndpointException(
+              'AI 服务拒绝了请求（$status）',
+              statusCode: status,
+            );
+          }
           final body = await bytes.transform(utf8.decoder).join();
           limits.check();
           Object? data;
@@ -200,8 +207,17 @@ Future<String> askAiEndpoint(
           } on FormatException {
             data = null;
           }
-          if (limits.observeUsage && data is Map) {
-            limits.observe(TokenUsage.parse(data['usage']));
+          if ((limits.observeUsage || history != null) && data is Map) {
+            final usage = TokenUsage.parse(data['usage']);
+            if (limits.observeUsage) limits.observe(usage);
+            if (history != null && usage != null) {
+              // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
+              if (status == 200 && usage.complete) {
+                limits.usage(usage.input!, usage.output!);
+              } else {
+                limits.reserveReported(usage);
+              }
+            }
           }
           if (history != null && (status == 400 || status == 422)) {
             final detail = ModelAdapter.rejectionDetail(body);
@@ -276,7 +292,7 @@ Future<String> askAiEndpoint(
               'prompt_tokens': final int input,
               'completion_tokens': final int output,
             },
-          }) {
+          } when history == null) {
             limits.usage(input, output);
           }
           return content;

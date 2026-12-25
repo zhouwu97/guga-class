@@ -253,7 +253,7 @@ void main() {
       'describe_numbers',
       'lookup_trace',
     });
-    expect(system(r), isNot(contains('第一周周一是')));
+    expect(combinedInstructions(r['messages']), isNot(contains('第一周周一是')));
     final refused = await capture('不要读取个人资料', services: true);
     expect(names(refused), {
       'web_search',

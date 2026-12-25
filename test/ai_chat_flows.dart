@@ -3275,6 +3275,8 @@ void _singleFlowTests() {
     expect(plans.plansFor(workspaceId), isEmpty);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
+    // 页面退出后加密存档仍可能在排队，等最终写入完成再清理临时目录。
+    await flow.drainChatWrites();
   });
 
   testWidgets('S5 旧工作簿备份往返保留字段，正式请求只用统一手册与业务协议', (tester) async {

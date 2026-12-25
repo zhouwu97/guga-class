@@ -186,9 +186,10 @@ class ChatTurn {
     ];
   }
 
-  // 失败只影响当前内存会话。没有发送的尝试不计，手动压缩始终可以重试。
+  // 失败只影响当前内存会话。手动压缩始终可以重试。
   static final _deferred =
       Expando<({String model, int start, int boundary, int retryAfter})>();
+  bool _summaryFailed = false;
 
   bool get deferAutoCompact {
     final previous = _deferred[target];
@@ -348,9 +349,11 @@ class ChatTurn {
     }
 
     final dependencies = summaryDependencies(originals);
-    final before = run.budget.counts['modelRequests']!;
+    // 只接住摘要生成失败。发送前核验和预算拒绝都不能作为继续发送的理由。
+    int? remainingBeforeWrite;
+    String? result;
     try {
-      final result = await run.budget.wait(
+      result = await run.budget.wait(
         askAiEndpoint(
           client,
           endpoint,
@@ -360,6 +363,7 @@ class ChatTurn {
           budget: run.budget,
           maxOutput: run.budget.policy.capped ? 4096 : null,
           beforeSend: () {
+            remainingBeforeWrite = run.budget.remainingModels;
             if (!active()) throw const AiEndpointException('已停止');
             if (currentSources?.call(originals) == false || !active()) {
               throw const AiEndpointException('资料授权已变化，请重新发送');
@@ -367,40 +371,50 @@ class ChatTurn {
           },
         ),
       );
-      if (!active()) return false;
-      if (reload != null) {
-        final valid = await reload();
-        if (!valid(originals) || !active()) return paused();
+    } on AiEndpointException catch (error) {
+      if (!active() ||
+          error.statusCode == 401 ||
+          error.statusCode == 403 ||
+          remainingBeforeWrite == run.budget.remainingModels) {
+        rethrow;
       }
-      final summary = clean(result).trim();
-      if (summary.isEmpty ||
-          estimateTokens(
-                jsonEncode([
-                  ChatSession.summaryRow(summary, executed, dependencies),
-                ]),
-              ) >=
-              estimateTokens(text)) {
+      _summaryFailed = true;
+      if (manual) rethrow;
+    }
+    if (!active()) throw const AiEndpointException('已停止');
+    if (reload != null) {
+      final valid = await reload();
+      if (!valid(originals) || !active()) {
+        throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
+      }
+    }
+    final summary = result == null ? '' : clean(result).trim();
+    if (summary.isEmpty ||
+        estimateTokens(
+              jsonEncode([
+                ChatSession.summaryRow(summary, executed, dependencies),
+              ]),
+            ) >=
+            estimateTokens(text)) {
+      _summaryFailed = true;
+      if (manual) {
         throw const AiEndpointException('摘要没有节省空间，已保留上下文');
       }
-      target.compact(
-        end,
-        summary,
-        story: current.story,
-        tools: executed,
-        sources: dependencies,
-        fromOriginals: !identical(view, target),
-      );
-    } catch (_) {
-      if (active() && run.budget.counts['modelRequests']! > before) {
-        _deferred[target] = (
-          model: adapter.id,
-          start: target.accessFrom,
-          boundary: target.compactedTo,
-          retryAfter: target.validTurnCount + 3,
-        );
+      if (!active() || currentSources?.call(originals) == false) {
+        throw const AiEndpointException('资料授权已变化，请重新发送');
       }
-      rethrow;
+      run.budget.allocation(1, 1);
+      run.activity('自动压缩未完成，保留原文继续回答');
+      return false;
     }
+    target.compact(
+      end,
+      summary,
+      story: current.story,
+      tools: executed,
+      sources: dependencies,
+      fromOriginals: !identical(view, target),
+    );
     _deferred[target] = null;
     run.diagnostics?.compactedRows = end - begin;
     run.activity('压缩上下文');
@@ -525,6 +539,15 @@ class ChatTurn {
       ErrorLog.instance.add(ErrorKind.ai, reason, title: '回答没有完成');
     }
     final accepted = active();
+    // 当轮仍可能靠原文正常作答。等本轮结束后再数接下来的三个有效轮次。
+    if (accepted && _summaryFailed && run.adapter != null) {
+      _deferred[target] = (
+        model: run.adapter!.id,
+        start: target.accessFrom,
+        boundary: target.compactedTo,
+        retryAfter: target.validTurnCount + 3,
+      );
+    }
     if (accepted) _recordModel?.call(success);
     if (!accepted) _before.rollback();
     run.finish(failed: !success, stopped: !accepted);

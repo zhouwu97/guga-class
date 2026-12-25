@@ -4533,53 +4533,131 @@ void main() {
         });
       }
 
-      Future<void> truncatedAutoSummary() async {
+      const fallback = '自动压缩未完成，保留原文继续回答';
+      const incomplete = '未完成的陶盘摘要';
+      const followUp = '接着核对陶盘。';
+      const response = '陶盘仍在原处。';
+
+      String summaryResponse(String reason) => jsonEncode({
+        'choices': [
+          {
+            'finish_reason': reason == 'length' ? 'length' : 'stop',
+            'message': {
+              'content': switch (reason) {
+                '不节省' => incomplete * 300,
+                '完整' => '新陶盘摘要',
+                _ => incomplete,
+              },
+              if (reason == '拒绝') 'refusal': '拒绝生成',
+            },
+          },
+        ],
+      });
+
+      Future<void> failedAutoSummary(String reason) async {
         final item = await seed();
         pair(3, item);
         pair(4);
         pair(5);
+        final s = f.session;
         final before = state();
-        final history = jsonEncode(f.session.messages);
+        final count = s.validTurnCount;
+        final original = jsonEncode(s.messages);
         final start = f.model.bytes.length;
-        f.model.replies.add((res) {
-          res.write(
-            jsonEncode({
-              'choices': [
-                {
-                  'finish_reason': 'length',
-                  'message': {'content': '未完成的陶盘摘要'},
-                },
-              ],
-            }),
-          );
-        });
-        await expectLater(
-          f.send(question: '本轮问题尚未发送', autoCompact: true),
-          throwsA(
-            isA<AiEndpointException>().having(
-              (e) => e.message,
-              '错误',
-              '摘要未完整生成，已保留上下文',
-            ),
-          ),
-        );
-        expect(f.model.bytes, hasLength(start + 1));
-        expect(f.turn.run.budget.counts['modelRequests'], 1);
+        // 500 沿用接口层的两次传输重试，耗尽后才交还给正式问答。
+        final attempts = reason == '500' ? 3 : 1;
+        for (var i = 0; i < attempts; i++) {
+          f.model.replies.add((res) {
+            if (int.tryParse(reason) case final status?) {
+              res.statusCode = status;
+              res.headers.set(HttpHeaders.retryAfterHeader, '0');
+            }
+            res.write(summaryResponse(reason));
+          });
+        }
+        f.model.reply(response);
+        await f.send(question: followUp, autoCompact: true);
+        expect(f.model.bytes, hasLength(start + attempts + 1));
+        expect(f.turn.run.budget.counts['modelRequests'], attempts + 1);
         expect(f.dispatch.compressed, isFalse);
-        expect(f.turn.sent, isFalse);
-        expect(f.model.bodies.last['messages'].last, _summaryRequest);
-        expect(raw(), contains('暗红陶盘'));
-        expect(raw(), isNot(contains('本轮问题尚未发送')));
-        expect(state(), before);
-        expect(jsonEncode(f.session.messages), history);
+        expect(f.dispatch.sent, isTrue);
         expect(
-          jsonEncode((await f.disk(f.session)).toJson()),
-          isNot(contains('未完成的陶盘摘要')),
+          f.turn.run.state.activities.where((a) => a == fallback),
+          hasLength(1),
         );
+        final summary = f.model.bodies[start];
+        expect(summary['messages'].last, _summaryRequest);
+        expect(jsonEncode(summary), contains('暗红陶盘'));
+        expect(jsonEncode(summary), isNot(contains(followUp)));
+        for (var i = 1; i < attempts; i++) {
+          expect(f.model.bytes[start + i], orderedEquals(f.model.bytes[start]));
+        }
+        final rows = conversationRows(f.model.bodies.last['messages']);
+        expect(rows.first['role'], 'system');
+        expect(rows[1]['content'], endsWith('暗红陶盘'));
+        for (var i = 1; i <= 5; i++) {
+          expect(rows[2 * i]['content'], endsWith('陶盘编号$i号'));
+          expect(rows[2 * i + 1]['content'], s.messages[2 * i + 1]['content']);
+        }
+        expect(rows.last['content'], f.sentQuestion);
+        expect(raw(), isNot(contains('陶盘编号0号')));
+        expect(raw(), isNot(contains('按时间顺序压缩以上历史')));
+        for (final hidden in [fallback, incomplete, '拒绝生成']) {
+          expect(raw(), isNot(contains(hidden)));
+        }
+        expect(state(), before);
+        expect(s.validTurnCount, count + 1);
+        expect(jsonEncode(s.messages.take(12).toList()), original);
+        expect(s.messages.last['content'], response);
+        final saved = await f.disk(s);
+        expect(saved.messages.last['content'], response);
+        expect(saved.summarySources, s.summarySources);
+        expect(jsonEncode(saved.toJson()), isNot(contains(incomplete)));
       }
 
-      test('自动摘要 length 后跳过三个已完成轮次，失败轮不计，第四轮恢复自动摘要', () async {
-        await truncatedAutoSummary();
+      for (final reason in ['400', '500', '拒绝', '不节省']) {
+        test('自动摘要$reason 时保留原历史与来源，记录活动后继续正式回答', () async {
+          await failedAutoSummary(reason);
+        });
+      }
+
+      test('长对话自动摘要截断，正式请求与关闭自动压缩时选取相同历史', () async {
+        final s = f.session;
+        for (var i = 1; i <= 45; i++) {
+          s.record('user', '第$i组陶盘的纹样？');
+          s.record('assistant', '第$i组图案：${'陶' * 850}')['reasoning'] = '旧推理$i';
+        }
+        expect(s.shouldCompact(32000), isTrue);
+        final original = jsonEncode(s.messages);
+        final control = ChatSession.read(jsonDecode(jsonEncode(s.toJson())));
+        f.model.replies.add((res) => res.write(summaryResponse('length')));
+        f.model.reply(response);
+        await f.send(question: followUp, autoCompact: true, at: startTime);
+        expect(f.model.bytes, hasLength(2));
+        expect(f.model.bodies.first['messages'].last, _summaryRequest);
+        expect(f.turn.run.state.activities, contains(fallback));
+        expect(s.compactedTo, 0);
+        expect(s.summary, isEmpty);
+        expect(jsonEncode(s.messages.take(90).toList()), original);
+        final sent = conversationRows(f.model.bodies.last['messages']);
+        expect(sent.length, inExclusiveRange(2, 92));
+        expect(sent[sent.length - 2]['content'], startsWith('第45组图案'));
+        expect(sent.last['content'], f.sentQuestion);
+        for (final hidden in [incomplete, '旧推理', fallback]) {
+          expect(jsonEncode(f.model.bodies), isNot(contains(hidden)));
+        }
+        f.session = control;
+        f.model.reply(response);
+        await f.send(question: followUp, at: startTime);
+        expect(f.model.bytes, hasLength(3));
+        expect(
+          jsonEncode(conversationRows(f.model.bodies.last['messages'])),
+          jsonEncode(sent),
+        );
+      });
+
+      test('自动摘要 length 当轮继续回答，再跳过三个有效轮次，失败轮不计，第四轮恢复', () async {
+        await failedAutoSummary('length');
         final s = f.session;
         final before = state();
         final count = s.validTurnCount;
@@ -4602,6 +4680,7 @@ void main() {
           expect(f.model.bytes, hasLength(start + 1 + i));
           expect(f.turn.run.budget.counts['modelRequests'], 1);
           expect(f.dispatch.compressed, isFalse);
+          expect(f.turn.run.state.activities, isNot(contains(fallback)));
           expect(
             f.model.bodies.last['messages'].last['content'],
             endsWith('继续核对第$i次。'),
@@ -4629,21 +4708,36 @@ void main() {
         final afterFailure = jsonEncode(
           f.model.bodies.skip(start + 1).toList(),
         );
-        for (final hidden in ['未完成的陶盘摘要', '本轮正式请求失败', '本轮问题尚未发送']) {
+        for (final hidden in [incomplete, '本轮正式请求失败', fallback]) {
           expect(afterFailure, isNot(contains(hidden)));
         }
       });
 
       test('自动摘要 length 后手动压缩可以立即重试，保留来源并解除等待', () async {
-        await truncatedAutoSummary();
+        await failedAutoSummary('length');
         final start = f.model.bytes.length;
         final before = state();
-        final failed = f.model.bytes.last;
+        final failed = (f.model.bodies[start - 2]['messages'] as List)
+            .cast<Data>();
+        final original = conversationRows(f.model.bodies.last['messages']);
         await compact('陶盘纹样已经核对。');
         expect(f.model.bytes, hasLength(start + 1));
-        expect(f.model.bytes.last, orderedEquals(failed));
+        // 继续回答后新增一轮，原来倒数第二轮可纳入此次手动压缩。
+        expect(
+          f.model.bytes.last,
+          orderedEquals(
+            _summaryBytes([
+              ...failed.take(failed.length - 1),
+              original[8],
+              original[9],
+            ]),
+          ),
+        );
+        expect(raw(), contains('陶盘编号4号'));
+        expect(raw(), isNot(contains('陶盘编号5号')));
+        expect(raw(), isNot(contains(followUp)));
         expect(f.dispatch.compressed, isTrue);
-        expect(f.session.compactedTo, 8);
+        expect(f.session.compactedTo, 10);
         expect(f.session.summary, '陶盘纹样已经核对。');
         expect(
           f.session.summarySources['usedMemories'],
@@ -4656,9 +4750,146 @@ void main() {
         expect(f.model.bytes, hasLength(start + 3));
         expect(f.model.bodies[start + 1]['messages'].last, _summaryRequest);
         expect(f.session.summary, '核对完成。');
-        expect(f.session.compactedTo, 10);
-        expect(raw(), isNot(contains('未完成的陶盘摘要')));
+        expect(f.session.compactedTo, 12);
+        expect(raw(), isNot(contains(incomplete)));
       });
+
+      for (final change in ['撤回授权', '删除来源']) {
+        for (final reason in ['完整', 'length']) {
+          test('自动摘要已发出后$change，返回$reason 都不再发送正式请求', () async {
+            final item = await seed();
+            pair(3, item);
+            pair(4);
+            pair(5);
+            final start = f.model.bytes.length;
+            final history = jsonEncode(f.session.messages);
+            final before = state();
+            f.model.replies.add((res) async {
+              if (change == '撤回授权') {
+                f.consents.revokeOrigin(origin());
+              } else {
+                await f.store.remove(item.id);
+              }
+              res.write(summaryResponse(reason));
+            });
+            f.model.reply('不应收到正式请求。');
+            await expectLater(
+              f.send(question: followUp, autoCompact: true),
+              throwsA(
+                isA<AiEndpointException>().having(
+                  (e) => e.message,
+                  '错误',
+                  '部分回答依据的资料暂时不可用，已保留上下文',
+                ),
+              ),
+            );
+            expect(f.model.bytes, hasLength(start + 1));
+            expect(f.turn.run.budget.counts['modelRequests'], 1);
+            expect(f.model.bodies.last['messages'].last, _summaryRequest);
+            expect(raw(), contains('暗红陶盘'));
+            expect(raw(), contains('陶盘编号3号'));
+            expect(raw(), isNot(contains(followUp)));
+            expect(f.turn.run.state.activities, isNot(contains(fallback)));
+            expect(f.dispatch.compressed, isFalse);
+            expect(f.dispatch.sent, isFalse);
+            expect(state(), before);
+            expect(jsonEncode(f.session.messages), history);
+            final saved = jsonEncode((await f.disk(f.session)).toJson());
+            for (final hidden in [incomplete, '新陶盘摘要', followUp]) {
+              expect(saved, isNot(contains(hidden)));
+            }
+          });
+        }
+      }
+
+      for (final stop in [
+        '预算不足',
+        '摘要耗尽预算',
+        '截断实报超预算',
+        '用户取消',
+        '401',
+        '401 无效 UTF-8',
+        '403',
+      ]) {
+        test('自动摘要时$stop，停止发送并保留原文和历史来源', () async {
+          final item = await seed();
+          pair(3, item);
+          pair(4);
+          pair(5);
+          final start = f.model.bytes.length;
+          final history = jsonEncode(f.session.messages);
+          final before = state();
+          final budget = AgentBudget(
+            policy: TaskLimits(
+              input: stop == '截断实报超预算' ? 16000 : 0,
+              output: switch (stop) {
+                '预算不足' => 1024,
+                '摘要耗尽预算' => 4096,
+                _ => 0,
+              },
+            ),
+          );
+          if (stop != '预算不足') {
+            f.model.replies.add((res) {
+              if (stop == '用户取消') f.turn.stop();
+              if (int.tryParse(stop) case final code?) res.statusCode = code;
+              if (stop == '401 无效 UTF-8') {
+                res.statusCode = HttpStatus.unauthorized;
+                res.add([0xff, 0xfe]);
+                return;
+              }
+              if (stop == '截断实报超预算') {
+                final body = jsonDecode(summaryResponse('length'));
+                body['usage'] = {
+                  'prompt_tokens': 20000,
+                  'completion_tokens': 45,
+                };
+                res.write(jsonEncode(body));
+                return;
+              }
+              res.write(summaryResponse('length'));
+            });
+          }
+          f.model.reply('不应收到正式请求。');
+          await expectLater(
+            f.send(question: followUp, autoCompact: true, continued: budget),
+            throwsA(
+              stop.startsWith('401')
+                  ? isA<AiEndpointException>().having(
+                      (e) => e.statusCode,
+                      '状态码',
+                      401,
+                    )
+                  : isA<AiEndpointException>(),
+            ),
+          );
+          final count = stop == '预算不足' ? 0 : 1;
+          expect(f.model.bytes, hasLength(start + count));
+          expect(budget.counts['modelRequests'], count);
+          if (count == 1) {
+            expect(f.model.bodies.last['messages'].last, _summaryRequest);
+            expect(raw(), isNot(contains(followUp)));
+          }
+          if (stop == '摘要耗尽预算') {
+            expect(f.model.bodies.last['max_tokens'], 4096);
+            expect(budget.snapshot['output'], 4096);
+          }
+          if (stop == '截断实报超预算') {
+            final estimated =
+                estimateTokens(jsonEncode(f.model.bodies.last['messages'])) +
+                32;
+            expect(estimated, lessThan(1000));
+            expect(budget.snapshot['input'], 20000);
+            expect(budget.snapshot['output'], 45);
+            expect(budget.counts['inputTokens'], 20000);
+          }
+          expect(f.turn.run.state.activities, isNot(contains(fallback)));
+          expect(f.dispatch.sent, isFalse);
+          expect(f.dispatch.compressed, isFalse);
+          expect(state(), before);
+          expect(jsonEncode(f.session.messages), history);
+        });
+      }
 
       test('只有一轮短回答时按实际发送行核算，正文缩短仍可能没有节省', () async {
         pair(1);
