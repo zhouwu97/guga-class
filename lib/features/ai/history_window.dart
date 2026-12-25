@@ -216,6 +216,26 @@ bool _contains(String text, String term) {
   return false;
 }
 
+// 首轮也必须短且完整。先保首轮，其余从新到旧，让后来的更正优先，发出时恢复原顺序。
+List<int> shortPairs(int count, int budget, int? Function(int) cost) {
+  final kept = <int>[];
+  void take(int i) {
+    final tokens = cost(i);
+    if (tokens == null || tokens > 256 || tokens > budget) return;
+    budget -= tokens;
+    kept.add(i);
+  }
+
+  if (count > 0 && budget > 0) {
+    take(0);
+    for (var i = count - 1; i > 0 && budget > 0; i--) {
+      take(i);
+    }
+    kept.sort();
+  }
+  return kept;
+}
+
 // 从对话起点重算越界事件。只在越界时移动起点，释放约半个窗口。
 // 同样的完整问答、相同容量得到同一结果，无需向会话写入第二个游标。
 (List<int>, int)? _tail(_Input input, List<_Turn> turns, int capacity) {
@@ -260,24 +280,12 @@ bool _contains(String text, String term) {
   if (turns.any((turn) => turn.cost > available)) return null;
   var (left, used, reserved) = start(ceiling);
   if (used + reserved > available) (left, used, reserved) = start(available);
-  var space = math.min(reserved, available - used);
-  final kept = <int>[];
-  // 首轮也必须短且完整。预算不足时先保首轮，其余从新到旧选，让后来的更正优先。
-  // 按原顺序发出，只使用本批起点以前的问答，不根据当前问题或新追加的行换选。
-  void take(int i) {
-    final turn = turns[i];
-    if (!short(turn) || turn.cost > space) return;
-    kept.add(i);
-    space -= turn.cost;
-  }
-
-  if (left > begin && space > 0) {
-    take(begin);
-    for (var i = left - 1; i > begin && space > 0; i--) {
-      take(i);
-    }
-    kept.sort();
-  }
+  final kept = shortPairs(left - begin, math.min(reserved, available - used), (
+    i,
+  ) {
+    final turn = turns[begin + i];
+    return short(turn) ? turn.cost : null;
+  }).map((i) => begin + i);
   final ids = [
     if (pinned) 0,
     for (final i in kept) ...[turns[i].first, turns[i].first + 1],

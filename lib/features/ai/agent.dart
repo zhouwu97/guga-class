@@ -899,13 +899,15 @@ Future<Completion> runAgent(
         checkSources();
       }
 
-      if (first && beforeHistoryFit != null) {
+      if (beforeHistoryFit != null &&
+          (first || resized && round == 0 && size > contextLimit)) {
         final changed = await beforeHistoryFit((
           header: prompt.first,
           tools: schemas,
           history: prompt.sublist(1, context.layerIndex),
           window: capacity,
           input: size,
+          historyRoom: () => context.historyRoom(schemas, capacity),
           output: maxTokens ?? plan.output,
           authorize: authorizeSources,
         ));
@@ -1257,7 +1259,7 @@ Future<Completion> runAgent(
           );
           if (!active()) throw const AiEndpointException('已停止');
           adapter.accepted(fields);
-          if (resized && !supplement) adapter.confirmWindow(capacity);
+          if (!supplement) adapter.confirmWindow(capacity);
           _meter(limits, result);
           return result;
         } on Exception catch (error) {

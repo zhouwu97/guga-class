@@ -112,7 +112,7 @@ void main() {
       (128000, 75, 40000),
       (32000, 75, 24000),
       (64000, 50, 32000),
-      (4096, 70, 2868),
+      (16000, 70, 11200),
     ]) {
       test('窗口 $window 的 $threshold% 与 40K 取小，本地或接口达到 $trigger 即触发', () {
         final s = history(4);
@@ -128,6 +128,15 @@ void main() {
         expect(ready(1), isTrue);
       });
     }
+
+    test('8K 以下不自动压缩，大额输出预留或主请求接近上限时提前压缩', () {
+      final s = history(4);
+      for (final w in [1024, 4096, 8192]) {
+        expect(s.shouldCompact(w, input: w * 2, usage: 40000), isFalse);
+      }
+      expect(s.shouldCompact(32000, input: 19999, output: 8000), isFalse);
+      expect(s.shouldCompact(32000, input: 20000, output: 8000), isTrue);
+    });
 
     test('旧问题被隐藏、回答失败或仅剩未答问题时不构成可压缩轮次', () {
       final s = history(5);
@@ -159,10 +168,10 @@ void main() {
     });
 
     for (final (window, threshold, target) in [
-      (128000, 75, 16000),
-      (32000, 75, 9600),
-      (32000, 50, 6400),
-      (4096, 75, 1024),
+      (128000, 75, 20480),
+      (32000, 75, 5120),
+      (32000, 50, 5120),
+      (16000, 75, 2560),
     ]) {
       test('窗口 $window 阈值 $threshold% 连续保留最近约 $target token，向前多一轮就超出', () {
         final s = history(160, width: 200);
@@ -196,7 +205,7 @@ void main() {
 
     test('完整后缀恰好装下时保留，按用户时间和投影增量计费，不读隐藏轨迹', () {
       final s = history(8, width: 200);
-      fill(s, 8, 2400);
+      fill(s, 8, 1280);
       final plain = s.tokens;
       final question = s.messages[8], answer = s.messages[9];
       answer['replay'] = {'model': 'test', 'text': '思考' * 3000};

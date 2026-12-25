@@ -2858,13 +2858,8 @@ class _AssistantState extends State<AssistantPage>
     try {
       final done = await dispatch.execute(
         allowTavily: widget.allowTavily,
-        autoCompact:
-            autoCompact &&
-            session.shouldCompact(
-              profiles.effectiveWindow,
-              threshold: autoCompactThreshold,
-              usage: usage,
-            ),
+        autoCompact: autoCompact,
+        previousUsage: usage,
         autoCompactThreshold: autoCompactThreshold,
         informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,

@@ -283,6 +283,7 @@ class ChatDispatch {
     required bool allowTavily,
     required bool autoCompact,
     int autoCompactThreshold = 75,
+    int? previousUsage,
     required Future<bool> Function() informRecipient,
     Future<String> Function(SearchSource)? readPage,
     required ApproveContext approveContext,
@@ -315,6 +316,7 @@ class ChatDispatch {
         query == null &&
         !input.compress &&
         autoCompact &&
+        session.messages.length - session.historyFrom >= 4 &&
         !decision.switchesTopic &&
         !turn.deferAutoCompact;
     Future<bool> compress(SummaryPrefix? prefix) async {
@@ -422,10 +424,22 @@ class ChatDispatch {
     }
     run.diagnostics?.newTopic = decision.startsTopic;
     if (!automatic) sentQuestion();
+    var attempted = false;
+    int? compactedWindow;
     Future<bool> beforeFit(SummaryPrefix prefix) async {
-      final changed = await compress(prefix);
-      sentQuestion();
-      return changed;
+      if (attempted) return false;
+      if (session.shouldCompact(
+        prefix.window,
+        usage: previousUsage,
+        threshold: autoCompactThreshold,
+        input: prefix.input,
+        output: prefix.output,
+      )) {
+        attempted = true;
+        if (await compress(prefix)) compactedWindow = prefix.window;
+      }
+      if (!sent) sentQuestion();
+      return compressed;
     }
 
     List<AgentTool>? tools;
@@ -519,6 +533,7 @@ class ChatDispatch {
       _check();
       final completion = answer = TurnAnswer(
         beforeHistoryFit: beforeHistoryFit,
+        compactedWindow: compactedWindow,
         extraTools: extraTools,
         persona: companion ? companionPrompt : '',
         actions: decision.noTools || decision.story || policy.incognito

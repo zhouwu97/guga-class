@@ -42,6 +42,7 @@ import 'web_search.dart';
 class TurnAnswer {
   TurnAnswer({
     this.beforeHistoryFit,
+    this.compactedWindow,
     required this.approveContext,
     required this.turn,
     required this.endpoint,
@@ -73,6 +74,7 @@ class TurnAnswer {
   final String persona;
 
   final BeforeHistoryFit? beforeHistoryFit;
+  final int? compactedWindow;
   final ChatTurn turn;
   final ApproveContext? approveContext;
   final AiEndpoint endpoint;
@@ -345,7 +347,7 @@ class TurnAnswer {
         beforeHistoryFit: beforeHistoryFit,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
-        budget: settings.effectiveWindow,
+        budget: compactedWindow ?? settings.effectiveWindow,
         extraTools: extraTools,
         selected: selected,
         automatic: automatic,

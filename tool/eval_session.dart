@@ -575,9 +575,8 @@ Future<EvalAnswer> askEvalCase(
           allowTavily: false,
           actions: act?.actions,
           approveMcp: mcp == null ? null : (_) async => true,
-          autoCompact:
-              task.expectCompact &&
-              session.shouldCompact(profiles.effectiveWindow, usage: usage),
+          autoCompact: task.expectCompact,
+          previousUsage: usage,
           informRecipient: () async => EvalProfiles.webStub,
           // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
           approveContext: (_) async =>

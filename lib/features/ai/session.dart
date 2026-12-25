@@ -385,6 +385,25 @@ class ChatSession {
         discardSummary();
         _cleanedSourcesOnRead = true;
       }
+      // 只保存已压缩区中的问题下标。旧档没有引用时只使用摘要。
+      if (data['summaryPairs'] case final List indexes
+          when hasRanges && summary.isNotEmpty) {
+        var next = accessFrom;
+        final valid = <int>[];
+        for (final i in indexes) {
+          if (i is! int ||
+              i < next ||
+              i + 1 >= compactedTo ||
+              messages[i]['role'] != 'user' ||
+              messages[i + 1]['role'] != 'assistant') {
+            valid.clear();
+            break;
+          }
+          valid.add(i);
+          next = i + 2;
+        }
+        _summaryPairs = List.unmodifiable(valid);
+      }
       // C1 重写会移除双边界。每次读取都按当前文件判定，不能沿用上次的来源。
       _legacyTaskNeedsMatch = !hasRanges && legacy > 0;
       if (pendingTask != null && !canResumeTask) {
@@ -402,6 +421,7 @@ class ChatSession {
   final String id, term;
   String title = '', summary = '';
   Data summarySources = const {};
+  List<int> _summaryPairs = const [];
   // 只用于出站。摘要正文仍供本地查看，模型不能为摘要添加成功记录。
   Set<String> _summaryTools = const {};
   // 由本地对话边界生成。即便模型摘要遗漏角色，也不会恢复业务工具权限。
@@ -475,6 +495,7 @@ class ChatSession {
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < compactedTo ? '' : summary
       ..summarySources = index < compactedTo ? const {} : summarySources
+      .._summaryPairs = index < compactedTo ? const [] : _summaryPairs
       .._summaryTools = index < compactedTo ? const {} : _summaryTools
       ..storySummary = index >= compactedTo && storySummary
       .._accessFrom = min(index, accessFrom)
@@ -717,12 +738,41 @@ class ChatSession {
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
+    bool includePairs = true,
   }) sync* {
     if (start == null &&
         summary.isNotEmpty &&
         (summarySources.isEmpty ||
             memoryAllowed?.call(summarySources) == true)) {
       yield (index: null, row: _summary, tools: _summaryTools);
+      if (includePairs) {
+        for (final i in _summaryPairs) {
+          if (i < accessFrom ||
+              i + 1 >= compactedTo ||
+              i + 1 >= messages.length ||
+              messages[i]['role'] != 'user' ||
+              messages[i + 1]['role'] != 'assistant') {
+            continue;
+          }
+          final q = _historyAccess(i, accessFrom, memoryAllowed);
+          final a = _historyAccess(i + 1, accessFrom, memoryAllowed);
+          if (q != _HistoryAccess.full || a != _HistoryAccess.full) continue;
+          for (final index in [i, i + 1]) {
+            final m = messages[index];
+            final tools = completedToolLabels(m);
+            yield (
+              index: index,
+              tools: tools,
+              row: _contextRow(
+                m,
+                _HistoryAccess.full,
+                prefix: toolHistoryPrefix(tools),
+                permits: permits,
+              ),
+            );
+          }
+        }
+      }
     }
     for (
       var i = max(compactedTo, start ?? compactedTo);
@@ -783,6 +833,18 @@ class ChatSession {
     var total = 2; // []
     if (summary.isNotEmpty && _allAvailable(summarySources)) {
       total += tokenWeight(jsonEncode(_summary));
+      for (final i in _summaryPairs) {
+        if (_historyAccess(i, accessFrom, _allAvailable) !=
+                _HistoryAccess.full ||
+            _historyAccess(i + 1, accessFrom, _allAvailable) !=
+                _HistoryAccess.full) {
+          continue;
+        }
+        total +=
+            _rowWeight(messages[i], _HistoryAccess.full) +
+            _rowWeight(messages[i + 1], _HistoryAccess.full) +
+            2;
+      }
     }
     for (var i = compactedTo; i < messages.length; i++) {
       if (stopAt != null && (total + 3) ~/ 4 >= stopAt) break;
@@ -828,14 +890,28 @@ class ChatSession {
       min(40000, (window * threshold + 99) ~/ 100);
 
   /// 由调用方检查自动压缩开关。服务商计量可能缺失，或只包含上次选窗的内容。
-  bool shouldCompact(int window, {int threshold = 75, int? usage}) {
-    final trigger = _compactTrigger(window, threshold);
-    return window > 0 &&
-        threshold > 0 &&
-        messages.length - historyFrom >= 6 &&
-        ((usage ?? 0) >= trigger ||
+  bool shouldCompact(
+    int window, {
+    int threshold = 75,
+    int? usage,
+    int input = 0,
+    int output = 0,
+  }) {
+    // 小于等于 8K 时手册与工具可能已占满请求，自动摘要不再单独收费。
+    if (window <= 8192) return false;
+    final reply = max(output, (window ~/ 8).clamp(128, 4096));
+    final summary = min(4096, window ~/ 8);
+    final trigger = min(
+      _compactTrigger(window, threshold),
+      window - reply - summary,
+    );
+    final minimum = input > window - reply ? 2 : 3;
+    return threshold > 0 &&
+        messages.length - historyFrom >= minimum * 2 &&
+        (input >= trigger ||
+            (usage ?? 0) >= trigger ||
             _projectedTokens(stopAt: trigger) >= trigger) &&
-        _recentPairs().take(3).length == 3;
+        _recentPairs().take(minimum).length == minimum;
   }
 
   // 沿用日常历史的权限投影。孤立问题、失败回答和隐藏的问答不占最近两轮。
@@ -853,19 +929,23 @@ class ChatSession {
     }
   }
 
-  /// 自动压缩尽量连续保留最近四成触发量，给摘要留约 2K。始终保留最近两轮。
-  int automaticSplit(int window, {int threshold = 75}) {
+  /// 从最近完整问答倒推，保留约 16% 窗口，同时给摘要与下次发送留出余量。
+  int automaticSplit(int window, {int threshold = 75, int? historyRoom}) {
     final trigger = _compactTrigger(window, threshold);
-    final limit = 4 * min(trigger * 2 ~/ 5, max(0, trigger - 2048));
+    final limit = 4 * min(window * 16 ~/ 100, max(0, trigger - 2048));
     var weight = 1; // 数组两端方括号减去首项前的逗号。
     var rounds = 0, first = compactedTo, lastTwo = compactedTo;
     for (final (i, q, a) in _recentPairs()) {
       if (rounds >= 2 && weight >= limit) return first;
-      if (weight < limit) {
+      if (weight < limit || historyRoom != null && rounds < 2) {
         final question = messages[i];
         weight += _rowWeight(question, q) + _rowWeight(messages[i + 1], a) + 2;
         final timed = TimedUserMessage.attach(question, question['sentAt']);
         if (timed is TimedUserMessage) weight += tokenWeight(timed.prefix);
+      }
+      // 仅在两轮原文连同摘要确实超窗时才允许缩短保留区，不拆分一轮。
+      if (historyRoom != null && weight > historyRoom * 4) {
+        return rounds == 0 ? i + 2 : first;
       }
       if (rounds >= 2 && weight > limit) return first;
       first = i;
@@ -899,6 +979,7 @@ class ChatSession {
     Set<String> tools = const {},
     Data sources = const {},
     bool fromOriginals = false,
+    List<int> pairs = const [],
   }) {
     if (value.trim().isEmpty ||
         end <= (fromOriginals ? accessFrom : compactedTo) ||
@@ -907,6 +988,7 @@ class ChatSession {
     }
     summary = value.trim();
     summarySources = sources;
+    _summaryPairs = List.unmodifiable(pairs);
     _summaryTools = Set.unmodifiable(tools);
     storySummary = story;
     _compactedTo = end;
@@ -921,6 +1003,7 @@ class ChatSession {
   void discardSummary() {
     summary = '';
     summarySources = const {};
+    _summaryPairs = const [];
     _summaryTools = const {};
     storySummary = false;
     _compactedTo = accessFrom;
@@ -996,6 +1079,7 @@ class ChatSession {
     if (summarySources.isNotEmpty)
       'sourcedSummary': {'text': summary, ...summarySources},
     if (_summaryTools.isNotEmpty) 'summaryTools': _summaryTools.toList(),
+    if (_summaryPairs.isNotEmpty) 'summaryPairs': _summaryPairs,
     if (storySummary) 'storySummary': true,
     'accessFrom': accessFrom,
     'compactedTo': compactedTo,
@@ -1019,6 +1103,7 @@ class ChatCheckpoint {
       summary = s.summary,
       _summarySources = s.summarySources,
       _summaryTools = s._summaryTools,
+      _summaryPairs = s._summaryPairs,
       storySummary = s.storySummary,
       provider = s.provider,
       _resetEpoch = s._resetEpoch,
@@ -1033,6 +1118,7 @@ class ChatCheckpoint {
   final String summary;
   final Data _summarySources;
   final Set<String> _summaryTools;
+  final List<int> _summaryPairs;
   final bool storySummary;
   final String? provider;
   final int _resetEpoch, accessFrom, compactedTo, reviewed;
@@ -1058,6 +1144,7 @@ class ChatCheckpoint {
       ..summary = summary
       ..summarySources = _summarySources
       .._summaryTools = _summaryTools
+      .._summaryPairs = _summaryPairs
       ..storySummary = storySummary
       .._compactedTo = compactedTo
       .._accessFrom = accessFrom

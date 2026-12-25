@@ -18,6 +18,7 @@ typedef SummaryPrefix = ({
   List<Data> history,
   int window,
   int input,
+  int Function() historyRoom,
   int output,
   void Function() authorize,
 });
@@ -364,6 +365,10 @@ class AgentContext {
       schemas,
     ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
   );
+
+  int historyRoom(List<Data> schemas, int capacity) =>
+      limit(capacity) -
+      _estimate([prompt.first, ...prompt.skip(layerIndex)], schemas);
 
   int size(List<Data> schemas, int limit) {
     var chars = 0;
