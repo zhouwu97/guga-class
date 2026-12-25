@@ -758,6 +758,9 @@ void _webRoundTests() {
     );
     await flow.start();
     await flow.send(question);
+    final initial = flow.client.requests.single.body['messages'] as List;
+    expect(initial.first['content'], contains(researchPrompt));
+    expect(turnInstructions(initial), isNot(contains(researchPrompt)));
     const first =
         '总览\n\n~~~guga\n<card title="展期总览"><text>五月和六月</text></card>\n~~~';
     final firstText = first.replaceAll('~~~', '\x60\x60\x60');
@@ -768,6 +771,10 @@ void _webRoundTests() {
     await flow.flush(6);
     expect(flow.client.requests, hasLength(2));
     await result(flow, 1, 'spring');
+    final searched = flow.client.requests[2].body['messages'] as List;
+    expect(searched.first['content'], contains(researchPrompt));
+    expect(searched.first['content'], isNot(contains('网页生成完整自包含的 html ')));
+    expect(turnInstructions(searched), contains('本轮涉及网页资料。'));
     flow.client.responses[2].delta(middle);
     await flow.query(2, 'fetch_url', {'source': 1});
     expect(reads, 1);
@@ -882,6 +889,9 @@ void _webRoundTests() {
       await flow.start(profile: {'web_mode': off ? 'off' : 'required'});
       await flow.send(off ? question : '不要联网，$question');
       expect(flow.client.requests, hasLength(1));
+      final rows = flow.client.requests.single.body['messages'] as List;
+      expect(combinedInstructions(rows), isNot(contains(researchPrompt)));
+      expect(turnInstructions(rows), contains('本轮不能访问网页'));
       expect(
         jsonEncode(flow.client.requests.single.body['tools']),
         isNot(contains('web_search')),

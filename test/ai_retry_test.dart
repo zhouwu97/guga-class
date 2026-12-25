@@ -6,11 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
-import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
-import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
@@ -21,6 +19,7 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart'
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fixtures/ai_layers.dart';
 
 class _FigurePrivacy extends FigureHistoryPrivacy {
   _FigurePrivacy() : super(const []);
@@ -569,14 +568,21 @@ void main() {
         {
           'role': 'system',
           'content':
-              '$gugaHandbook\n$gugaAnswerStrategy\n${AgentContext.standing}',
+              '$gugaHandbook\n$gugaAnswerStrategy\n'
+              '本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。\n$context',
         },
-        hostMessage('本轮说明\n本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。\n$context'),
         {'role': 'user', 'content': text},
       ],
       'stream_options': {'include_usage': true},
     });
-    expect(bytes, orderedEquals(utf8.encode(expected)));
+    final rows = server.bodies.single['messages'] as List;
+    expect(rows, hasLength(3));
+    expect(turnInstructions(rows), contains('本轮禁止使用工具'));
+    expect(bytes.length, utf8.encode(expected).length + layerBytes(rows));
+    expect(
+      utf8.encode(beforeLayers(utf8.decode(bytes))),
+      orderedEquals(utf8.encode(expected)),
+    );
     expect(run.budget.reportSupplemented, isFalse);
   });
 

@@ -763,10 +763,9 @@ void main() {
     test('页面没有提供时仍用原来的变更代码块', () async {
       final (_, _, _, model) = await play((m) => m.reply('好的'), actions: false);
       expect(offered(model, 0), isNot(contains('change_schedule')));
-      expect(
-        turnInstructions(model.bodies[0]['messages']),
-        contains('json 围栏块'),
-      );
+      final rows = model.bodies[0]['messages'] as List;
+      expect(rows.first['content'], contains('json 围栏块'));
+      expect(turnInstructions(rows), isNot(contains('json 围栏块')));
     });
 
     test('提供动手工具时不再教模型写变更代码块', () async {

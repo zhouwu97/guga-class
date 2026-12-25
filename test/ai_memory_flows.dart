@@ -957,11 +957,16 @@ void _memoryFlows() {
     final prefix = '$gugaHandbook\n$gugaAnswerStrategy';
     for (int i = 0; i < 4; i++) {
       expect(f.system(i), startsWith(prefix));
-      final l3 = turnInstructions(f.client.requests[i].body['messages']);
-      expect(
-        f.client.requests[i].body['messages'].first,
-        f.client.requests.first.body['messages'].first,
-      );
+      final rows = f.client.requests[i].body['messages'] as List;
+      final system = rows.first['content'] as String;
+      final l3 = turnInstructions(rows);
+      expect(system.contains('memory_candidates'), i > 0);
+      expect(l3, isNot(contains('memory_candidates')));
+      expect(system, isNot(contains(fact)));
+      expect(system, isNot(contains('访谈录音')));
+      if (i > 1) {
+        expect(rows.first, f.client.requests[1].body['messages'].first);
+      }
       debugPrint(
         'M3B L3 stage=$i chars=${l3.length} bytes=${utf8.encode(l3).length} estimated=${estimateTokens(l3)} deltaChars=${f.system(i).length - f.system(0).length}',
       );

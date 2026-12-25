@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart' show parseAiReply;
@@ -67,6 +68,7 @@ void main() {
     int window = 32000,
     AiSkill? skill,
     bool hybrid = true,
+    bool candidates = false,
     List<UserSkill> automatic = const [],
     List<UserSkill> selected = const [],
     List<AgentTool> extra = const [],
@@ -81,6 +83,7 @@ void main() {
       {'role': 'user', 'content': q},
     ],
     hybridSkills: hybrid,
+    automaticCandidates: candidates,
     automatic: automatic,
     selected: selected,
     extraTools: extra,
@@ -121,6 +124,42 @@ void main() {
       body: body,
       auto: auto,
       source: external ? UserSkillSource.external : UserSkillSource.user,
+    );
+  }
+
+  for (final online in [false, true]) {
+    test(
+      '普通聊天${online ? "自动联网" : "关闭联网"}首包只请求一次，完整本轮说明不超过 300 token',
+      () async {
+        final provider = _Search();
+        final web = AgentResearch(
+          mode: online ? WebSearchMode.auto : WebSearchMode.off,
+          provider: provider,
+          active: () => true,
+          onStage: (_) {},
+          run: run,
+        );
+        addTearDown(web.close);
+        const question = '水为什么会结冰？';
+        model.reply('温度降低时，水分子会形成有序的晶体结构。');
+        await ask(q: question, hybrid: false, candidates: true, research: web);
+        expect(model.bytes, hasLength(1));
+        expect(run.budget.counts['modelRequests'], 1);
+        expect(provider.calls, 0);
+        expect(tools(0).contains('web_search'), online);
+        final rows = messages(0);
+        expect(rows, hasLength(3));
+        expect(rows.last['content'], question);
+        expect(system(0).contains(researchPrompt), online);
+        expect(system(0), contains('memory_candidates'));
+        expect(system(0), isNot(contains('今天是 ')));
+        expect(turnInstructions(rows), contains('今天是 '));
+        expect(turnInstructions(rows), isNot(contains('memory_candidates')));
+        expect(turnInstructions(rows), isNot(contains(researchPrompt)));
+        final tokens = estimateTokens(jsonEncode(rows[1]));
+        debugPrint('普通聊天 本轮说明 estimatedTokens=$tokens web=${web.mode.name}');
+        expect(tokens, lessThanOrEqualTo(300));
+      },
     );
   }
 

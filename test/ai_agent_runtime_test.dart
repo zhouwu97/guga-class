@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/notice_review.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
@@ -287,9 +288,16 @@ void main() {
         ], approve: () {});
         final initial = got.first['messages'] as List;
         final after = got[1]['messages'] as List;
-        final before = conversationRows(initial);
-        expect(conversationRows(after).take(before.length), before);
-        expect(after.first, initial.first);
+        final before = conversationRows(initial).skip(1);
+        expect(conversationRows(after).skip(1).take(before.length), before);
+        final header = '${AgentContext.header()['content']}\n';
+        for (final rows in [initial, after]) {
+          expect(rows.first['content'], startsWith(header));
+          expect(rows.first['content'], isNot(contains('隐私偏好')));
+          expect(turnInstructions(rows), isNot(contains(researchPrompt)));
+        }
+        expect(initial.first['content'], contains(researchPrompt));
+        expect(after.first['content'].contains(researchPrompt), mode == 'web');
         expect(turnInstructions(after), isNot(turnInstructions(initial)));
         expect(got.last['messages'].first, after.first);
         expect(turnInstructions(got.last['messages']), turnInstructions(after));
@@ -299,6 +307,11 @@ void main() {
         if (mode != 'context') {
           expect(turnInstructions(after), contains('禁止输出 HTML'));
           expect(combinedInstructions(after), isNot(contains('课程用 {')));
+          expect(combinedInstructions(after), isNot(contains('考试用 {')));
+          expect(
+            combinedInstructions(after),
+            isNot(contains('网页生成完整自包含的 html')),
+          );
         }
         expect(
           (run.diagnostics!.snapshot['replans']

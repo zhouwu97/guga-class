@@ -25,7 +25,8 @@ import 'package:guga_schedule/features/ai/web_search.dart' show SearchSource;
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
-import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
+import 'package:guga_schedule/features/ai/research.dart'
+    show SearchPrivacy, researchPrompt;
 import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
@@ -314,12 +315,31 @@ void main() {
       // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
       String baseline(_Request req) {
         final messages = req.body['messages'] as List;
+        final system = messages.first['content'] as String;
+        final layer = turnInstructions(messages);
+        for (final rule in [
+          clockHint,
+          '网页生成完整自包含的 html ',
+          '```guga-card',
+          '课程用 {"courses":',
+          '考试用 {"exams":',
+        ]) {
+          expect(system, contains(rule));
+          expect(layer, isNot(contains(rule)));
+        }
+        for (final value in ['今天是 ', '作息 [', '本轮开放的格式与操作：']) {
+          expect(system, isNot(contains(value)));
+          expect(layer, contains(value));
+        }
         expect(
           messages[identical(req, follow) ? 3 : 1],
-          hostMessage('本轮说明\n${turnInstructions(messages)}'),
+          hostMessage('本轮说明\n$layer'),
         );
         final original = beforeLayers(utf8.decode(req.wire));
-        expect(req.wire.length, utf8.encode(original).length + layerBytes);
+        expect(
+          req.wire.length,
+          utf8.encode(original).length + layerBytes(messages),
+        );
         final wire = beforeClock(original);
         return identical(req, follow)
             ? wire.replaceFirst(jsonEncode('$prefix五'), jsonEncode('五'))
@@ -751,16 +771,24 @@ void main() {
     expect(req.body, isNot(contains('tools')));
     expect(req.headers.values['accept'], contains('text/event-stream'));
     expect(req.headers.values['accept-encoding'], 'identity');
-    final system = combinedInstructions(req.body['messages']);
-    expect(system, isNot(contains('用户喜欢例子')));
-    expect(system, isNot(contains('```guga-card')));
-    expect(system, isNot(contains('不可泄露')));
-    expect(system, isNot(contains('"kind"')));
-    expect(system, startsWith('# 咕嘎图解手册'));
-    // 单独核对 C2b 的共享提示，其余内容仍受原有 9600 字符上限约束。
-    debugPrint('不启用工具的系统提示 ${system.length} 字符');
-    expect(system, contains(lookupHint));
-    expect(system.replaceFirst(lookupHint, '').length, lessThan(9600));
+    final rows = req.body['messages'] as List;
+    final instructions = combinedInstructions(rows);
+    expect(instructions, isNot(contains('用户喜欢例子')));
+    expect(instructions, isNot(contains('```guga-card')));
+    expect(instructions, isNot(contains('课程用 {"courses":')));
+    expect(instructions, isNot(contains('考试用 {"exams":')));
+    expect(instructions, isNot(contains('不可泄露')));
+    expect(instructions, isNot(contains('"kind"')));
+    expect(instructions, startsWith('# 咕嘎图解手册'));
+    // 精确核对新增信封与权限概览，原提示扣除 C2b 公共说明后仍受 9600 字符上限约束。
+    debugPrint('不启用工具的系统与本轮说明 ${instructions.length} 字符');
+    expect(rows.first['content'], contains(lookupHint));
+    expect(turnInstructions(rows), isNot(contains(lookupHint)));
+    expect(turnInstructions(rows), contains('本轮开放的格式与操作：HTML。'));
+    final original = beforeLayers(utf8.decode(req.wire));
+    expect(req.wire.length, utf8.encode(original).length + layerBytes(rows));
+    final String previous = jsonDecode(original)['messages'].first['content'];
+    expect(previous.replaceFirst(lookupHint, '').length, lessThan(9600));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();

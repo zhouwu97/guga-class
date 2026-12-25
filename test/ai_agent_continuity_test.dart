@@ -185,7 +185,7 @@ void main() {
         await send(question: text);
         final original = utf8.encode(withLookupHint(expected));
         final sent = model.bytes.single;
-        expect(sent.length, original.length + layerBytes);
+        expect(sent.length, original.length + layerBytes(rows(0)));
         expect(
           utf8.encode(beforeLayers(utf8.decode(sent))),
           orderedEquals(original),
@@ -274,7 +274,7 @@ void main() {
         if (fill) row['replay'] = {'model': adapter.id, 'text': '核对$i'};
       }
 
-      String? schemas;
+      String? schemas, header;
       Future<({String prefix, int start, int used, int room})> request(
         ChatSession chat,
         String q,
@@ -332,7 +332,11 @@ void main() {
           turnInstructions(sent).contains(HistoryWindow.notice),
           offset > 0,
         );
-        expect(sent.first, AgentContext.header());
+        header ??= sent.first['content'];
+        expect(sent.first['content'], header);
+        expect(header, startsWith('${AgentContext.header()['content']}\n'));
+        expect(header, contains('用户消息开头的首个〔日期 星期 时间〕'));
+        expect(header, isNot(contains('今天是 ')));
         expect(packet['tools'], isNotEmpty);
         schemas ??= jsonEncode(packet['tools']);
         expect(raw.contains('"tools":$schemas'), isTrue);
@@ -451,11 +455,11 @@ void main() {
     expect(session.messages.first['content'], '塑性形变');
     expect(combinedInstructions(rows(2)), isNot(contains('塑性形变')));
   });
-  test('C1-05 候选限制只在本轮说明中出现一次', () async {
+  test('C1-05 候选限制只在系统协议中出现一次', () async {
     twice();
     await send(candidates: true);
-    expect(turnInstructions(rows(0)), contains('memory_candidates'));
-    expect(system(0), isNot(contains('memory_candidates')));
+    expect(system(0), contains('memory_candidates'));
+    expect(turnInstructions(rows(0)), isNot(contains('memory_candidates')));
     prefix(0, 1);
     prefix(1, 2);
     expect(rows(1).map((r) => r['role']), [
@@ -467,8 +471,8 @@ void main() {
     ]);
     for (var i = 0; i < 3; i++) {
       const rule = '进入工具流程后不要输出记忆 JSON';
-      expect(rule.allMatches(turnInstructions(rows(i))), hasLength(1));
-      expect(jsonEncode(conversationRows(rows(i))), isNot(contains(rule)));
+      expect(rule.allMatches(system(i)), hasLength(1));
+      expect(jsonEncode(rows(i).skip(1).toList()), isNot(contains(rule)));
       expect(jsonEncode(rows(i)), isNot(contains('已进入工具流程')));
     }
   });

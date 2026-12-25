@@ -2729,10 +2729,9 @@ void _chatFlowTests() {
     final workspaceId = flow.store.book.active.id;
     await flow.send('查询考试与空档，给我复习计划');
     await flow.until(() => flow.client.requests.isNotEmpty);
-    expect(
-      turnInstructions(flow.client.requests.single.body['messages']),
-      contains('study_plan'),
-    );
+    final rows = flow.client.requests.single.body['messages'] as List;
+    expect(rows.first['content'], contains('study_plan'));
+    expect(turnInstructions(rows), isNot(contains('study_plan {')));
     await flow.query(0, 'get_exams', {});
     await flow.query(1, 'find_free_time', {
       'from': '2027-05-03',
@@ -3166,12 +3165,12 @@ void _singleFlowTests() {
     flow.store.book = restored;
     await flow.start();
     await flow.send('帮我做复习计划');
-    final system = combinedInstructions(
-      flow.client.requests.single.body['messages'],
-    );
+    final rows = flow.client.requests.single.body['messages'] as List;
+    final system = rows.first['content'] as String;
     expect(system, startsWith(gugaHandbook));
     expect(system, contains('```guga-card'));
-    expect(system, isNot(contains('guga-ui')));
+    expect(turnInstructions(rows), isNot(contains('```guga-card')));
+    expect(combinedInstructions(rows), isNot(contains('guga-ui')));
     await flow.reply(0, '请补充日期。');
     expect(chat.saved!.messages.last['uiLanguage'], 'v2');
     expect(restored.toJson(), jsonDecode(saved));

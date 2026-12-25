@@ -669,7 +669,8 @@ void main() {
       ]);
       final messages = requests.last['messages'] as List;
       expect(messages.last['role'], 'user');
-      expect(turnInstructions(messages), contains('进入工具流程后不要输出记忆 JSON'));
+      expect(messages.first['content'], contains('进入工具流程后不要输出记忆 JSON'));
+      expect(turnInstructions(messages), isNot(contains('进入工具流程后不要输出记忆 JSON')));
       final result = messages.last;
       expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
       expect(result['content'], contains('未授权'));

@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
+import 'package:guga_schedule/features/ai/research.dart' show researchPrompt;
 import 'package:guga_schedule/features/ai/session.dart';
+
+import 'ai_clock.dart' show clockHint;
 
 const _prefix = '$hostMarker\n本轮说明\n';
 
@@ -23,9 +26,9 @@ int _layerIndex(List rows) {
       rows.first.length != 2 ||
       !HandbookLevel.values.any(
         (level) => [false, true].any(
-          (hybrid) =>
-              rows.first['content'] ==
-              level.compose(AgentContext.standing, hybrid: hybrid),
+          (hybrid) => (rows.first['content'] as String).startsWith(
+            level.compose(AgentContext.standing, hybrid: hybrid),
+          ),
         ),
       )) {
     throw StateError('主请求应有固定系统说明和唯一一条本轮说明');
@@ -42,14 +45,72 @@ List<Data> conversationRows(List rows) =>
 String combinedInstructions(List rows) {
   final instructions = turnInstructions(rows);
   final system = rows.first['content'] as String;
-  return system.substring(0, system.length - AgentContext.standing.length) +
-      instructions;
+  return '$system\n$instructions';
 }
 
-int get layerBytes =>
-    utf8.encode(jsonEncode(AgentContext.standing)).length -
-    2 +
-    utf8.encode(',${jsonEncode(hostMessage('本轮说明\n'))}').length;
+const _access = '本轮开放的格式与操作：';
+
+int layerBytes(List rows) {
+  final permission = turnInstructions(
+    rows,
+  ).split('\n').singleWhere((line) => line.startsWith(_access));
+  return utf8
+          .encode(jsonEncode('${AgentContext.standing}\n$permission'))
+          .length -
+      2 +
+      utf8.encode(',${jsonEncode(hostMessage('本轮说明\n'))}').length;
+}
+
+// 仅对旧冻结样本的已知字段还原顺序。撤掉新增权限概览，保留协议、资料及指引原文。
+String _original(List rows) {
+  final system = rows.first['content'] as String;
+  final marker = system.indexOf(AgentContext.standing);
+  final lead = system.substring(0, marker);
+  final rules =
+      system.substring(marker + AgentContext.standing.length).split('\n')
+        ..removeAt(0);
+  final dynamicRows = turnInstructions(rows).split('\n');
+  final clock = rules.isNotEmpty && rules.last == clockHint;
+  if (clock) rules.removeLast();
+  final permission = dynamicRows.indexWhere((line) => line.startsWith(_access));
+  if (permission == -1) {
+    if (rules.isNotEmpty) throw StateError('固定协议缺少本轮权限');
+    return lead + [...dynamicRows, if (clock) clockHint].join('\n');
+  }
+  final date = dynamicRows.indexWhere(
+    (line) => line.startsWith('你是咕嘎 AI。今天是 '),
+  );
+  if (date < 0 || date >= permission || rules.isEmpty) {
+    throw StateError('冻结包缺少正式对话字段');
+  }
+  final common = [
+    rules.removeAt(0),
+    if (rules.isNotEmpty && rules.first.startsWith('网页生成完整自包含的 html '))
+      rules.removeAt(0),
+    if (rules.isNotEmpty && rules.first == researchPrompt) rules.removeAt(0),
+  ];
+  final tail = dynamicRows.skip(permission + 1).toList();
+  final flags = [
+    if (tail.isNotEmpty && tail.first.startsWith('本轮涉及网页资料。')) tail.removeAt(0),
+    if (tail.isNotEmpty && tail.first.startsWith('查询时只返回 ')) tail.removeAt(0),
+    if (tail.isNotEmpty && tail.first.startsWith('只读任务，')) tail.removeAt(0),
+  ];
+  final changes = rules.indexWhere(
+    (line) =>
+        line.startsWith('仅用户明确要求变更时，') ||
+        line.startsWith('用户要改课表或考试时调用 change_schedule'),
+  );
+  rules.insertAll(changes == -1 ? rules.length : changes, flags);
+  return lead +
+      [
+        ...dynamicRows.take(date + 1),
+        ...common,
+        ...dynamicRows.getRange(date + 1, permission),
+        ...rules,
+        if (clock) clockHint,
+        ...tail,
+      ].join('\n');
+}
 
 /// 冻结包只撤销说明分层。直接替换原字符串的两处字节，保留其他字段的原始编码。
 String beforeLayers(String raw) {
@@ -69,10 +130,7 @@ String beforeLayers(String raw) {
       layer.allMatches(raw).length != 1) {
     throw StateError('分层请求中的系统说明或本轮说明字节不匹配');
   }
-  final old = jsonEncode({
-    'role': 'system',
-    'content': combinedInstructions(rows),
-  });
+  final old = jsonEncode({'role': 'system', 'content': _original(rows)});
   return raw
       .replaceRange(offset, offset + layer.length, '')
       .replaceRange(start, start + header.length, old);
