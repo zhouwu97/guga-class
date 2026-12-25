@@ -306,6 +306,8 @@ Future<Completion> runAgent(
     privacy.protectTerm(term);
     if (named != null) {
       for (final skill in selected) {
+        privacy.protectValues([skill.name]);
+        privacy.protectText(skill.name);
         privacy.protectText(skill.body);
       }
     }
@@ -1011,6 +1013,14 @@ Future<Completion> runAgent(
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
+        if (first &&
+            offered.contains(PromptSkills.name) &&
+            (web != null || remoteTools.isNotEmpty)) {
+          for (final value in catalog.directoryValues) {
+            privacy.protectValues([value]);
+            privacy.protectText(value);
+          }
+        }
         if (context.replayedWorkspace) answerSources?.replayedWorkspace = true;
         sent?.call();
         if (diagnostics != null) {
