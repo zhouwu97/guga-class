@@ -280,6 +280,7 @@ class ChatDispatch {
   Future<bool> execute({
     required bool allowTavily,
     required bool autoCompact,
+    int autoCompactThreshold = 75,
     required Future<bool> Function() informRecipient,
     Future<String> Function(SearchSource)? readPage,
     required ApproveContext approveContext,
@@ -318,6 +319,7 @@ class ChatDispatch {
         settings.effectiveWindow,
         clean: visibleReply,
         manual: input.compress,
+        threshold: autoCompactThreshold,
         access: loaded.access,
         currentSources: loaded.current,
         reload: () async =>

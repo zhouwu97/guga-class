@@ -132,6 +132,7 @@ Future<String> askAiEndpoint(
   HttpClient client,
   AiEndpoint e,
   String prompt, {
+  ({List<Map<String, dynamic>> rows, int tokens}) Function()? summaryHistory,
   List<int>? image,
   String mime = 'image/jpeg',
   void Function()? beforeSend,
@@ -146,14 +147,22 @@ Future<String> askAiEndpoint(
     return await limits.withinDeadline(() async {
       final exchange = ModelExchange(client, limits);
       var retry = false;
+      final triedHistory = <ReasoningHistory>{};
       while (true) {
+        final history = summaryHistory?.call();
+        final sendMax =
+            maxOutput != null &&
+            (history == null ||
+                limits.policy.capped ||
+                model.offers('max_tokens'));
         final effort = model.effort;
         final payload = utf8.encode(
           jsonEncode({
             'model': e.model,
-            if (maxOutput != null) 'max_tokens': maxOutput,
+            if (sendMax) 'max_tokens': maxOutput,
             ...effort,
             'messages': [
+              ...?history?.rows,
               {
                 'role': 'user',
                 'content': image == null
@@ -174,7 +183,7 @@ Future<String> askAiEndpoint(
         void write(HttpClientRequest req, bool transientRetry) {
           beforeSend?.call();
           limits.model(
-            input: inputTokens,
+            input: history?.tokens ?? inputTokens,
             output: maxOutput ?? 4096,
             compatibility: retry && !transientRetry,
             deferObservation: true,
@@ -199,6 +208,26 @@ Future<String> askAiEndpoint(
           if (limits.observeUsage && data is Map) {
             limits.observe(TokenUsage.parse(data['usage']));
           }
+          if (history != null && (status == 400 || status == 422)) {
+            final detail = ModelAdapter.rejectionDetail(body);
+            if (detail.contains('reasoning_content')) {
+              if (model.disabled) {
+                throw const AiEndpointException(ModelAdapter.historyError);
+              }
+              model.rejectHistory(
+                detail,
+                triedHistory,
+                padded: model.reasoningHistory == ReasoningHistory.fill,
+              );
+              return null;
+            }
+            if (sendMax &&
+                !limits.policy.capped &&
+                detail.contains('max_tokens')) {
+              model.fallback('max_tokens', '取消可选输出上限后重试');
+              return null;
+            }
+          }
           if (model.rejectEffort(status, body)) return null;
           if (endpointTimeout(status, data) case final error?) {
             throw error;
@@ -219,6 +248,21 @@ Future<String> askAiEndpoint(
               statusCode: status,
               busy: modelBusy(body),
             );
+          }
+          // 摘要是对后续历史的替代。被截断、拒绝或要求调用工具时，不能提交部分正文。
+          if (data case {
+            'choices': [final Map choice, ...],
+          } when history != null) {
+            final reason = choice['finish_reason'];
+            final message = choice['message'];
+            final calls = message is Map ? message['tool_calls'] : null;
+            if (reason != null && reason != 'stop' ||
+                calls != null && (calls is! List || calls.isNotEmpty) ||
+                message is Map &&
+                    (message['function_call'] != null ||
+                        message['refusal'] != null)) {
+              throw const AiEndpointException('摘要未完整生成，已保留上下文');
+            }
           }
           // 少数兼容接口把内容拆成多段 {type: text}。
           final content = switch (data) {

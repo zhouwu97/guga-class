@@ -2860,8 +2860,12 @@ class _AssistantState extends State<AssistantPage>
         allowTavily: widget.allowTavily,
         autoCompact:
             autoCompact &&
-            tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
-            session.split > session.compactedTo,
+            session.shouldCompact(
+              profiles.effectiveWindow,
+              threshold: autoCompactThreshold,
+              usage: usage,
+            ),
+        autoCompactThreshold: autoCompactThreshold,
         informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,
         approveMcp: (request) => approve(() => askMcp(context, request)),

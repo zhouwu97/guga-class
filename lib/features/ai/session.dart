@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
+import 'message_time.dart';
 import 'reasoning_replay.dart';
 import 'tool_history.dart';
 import 'web_history.dart';
@@ -48,9 +49,10 @@ const _sessionVault = FlutterSecureStorage(
 );
 const _sessionKeyName = 'ai.session.key';
 
-int estimateTokens(String text) => (_tokenWeight(text) + 3) ~/ 4;
+int estimateTokens(String text) => (tokenWeight(text) + 3) ~/ 4;
 
-int _tokenWeight(String text) {
+/// 以四分之一 token 为单位累加，完整序列只在最后向上取整。
+int tokenWeight(String text) {
   var quarters = 0;
   for (final r in text.runes) {
     quarters += r < 128 ? 1 : 5;
@@ -773,46 +775,104 @@ class ChatSession {
     if (messages.length - compactedTo < 256) {
       return estimateTokens(jsonEncode(outbound(memoryAllowed: _allAvailable)));
     }
+    return _projectedTokens();
+  }
+
+  // 自动压缩只需知道是否达到阈值，无需拼接整份会话或继续估算后面的行。
+  int _projectedTokens({int? stopAt}) {
     var total = 2; // []
-    if (summary.isNotEmpty) total += _tokenWeight(jsonEncode(_summary));
+    if (summary.isNotEmpty && _allAvailable(summarySources)) {
+      total += tokenWeight(jsonEncode(_summary));
+    }
     for (var i = compactedTo; i < messages.length; i++) {
+      if (stopAt != null && (total + 3) ~/ 4 >= stopAt) break;
       final access = _historyAccess(i, historyFrom, _allAvailable);
       if (access == _HistoryAccess.hidden) continue;
-      final m = messages[i];
       if (total > 2) total++; // ,
-      final role = m['role'], body = m['content'];
-      final prefix = toolHistoryPrefix(completedToolLabels(m));
-      if (role is! String ||
-          body is! String ||
-          m['status'] != null ||
-          hasWebHistory(m)) {
-        total += _tokenWeight(
-          jsonEncode(_contextRow(m, access, prefix: prefix)),
-        );
-        continue;
-      }
-      var cached = _weights[m];
-      if (cached == null ||
-          cached.role != role ||
-          cached.body != body ||
-          cached.prefix != prefix ||
-          cached.access != access ||
-          cached.version != m['uiLanguage']) {
-        cached = (
-          role: role,
-          body: body,
-          prefix: prefix,
-          access: access,
-          version: m['uiLanguage'],
-          weight: _tokenWeight(
-            jsonEncode(_contextRow(m, access, prefix: prefix)),
-          ),
-        );
-        _weights[m] = cached;
-      }
-      total += cached.weight;
+      total += _rowWeight(messages[i], access);
     }
     return (total + 3) ~/ 4;
+  }
+
+  static int _rowWeight(Data m, _HistoryAccess access) {
+    final role = m['role'], body = m['content'];
+    final prefix = toolHistoryPrefix(completedToolLabels(m));
+    if (role is! String ||
+        body is! String ||
+        m['status'] != null ||
+        m['hasImages'] == true ||
+        hasWebHistory(m)) {
+      return tokenWeight(jsonEncode(_contextRow(m, access, prefix: prefix)));
+    }
+    var cached = _weights[m];
+    if (cached == null ||
+        cached.role != role ||
+        cached.body != body ||
+        cached.prefix != prefix ||
+        cached.access != access ||
+        cached.version != m['uiLanguage']) {
+      cached = (
+        role: role,
+        body: body,
+        prefix: prefix,
+        access: access,
+        version: m['uiLanguage'],
+        weight: tokenWeight(jsonEncode(_contextRow(m, access, prefix: prefix))),
+      );
+      _weights[m] = cached;
+    }
+    return cached.weight;
+  }
+
+  static int _compactTrigger(int window, int threshold) =>
+      min(40000, (window * threshold + 99) ~/ 100);
+
+  /// 由调用方检查自动压缩开关。服务商计量可能缺失，或只包含上次选窗的内容。
+  bool shouldCompact(int window, {int threshold = 75, int? usage}) {
+    final trigger = _compactTrigger(window, threshold);
+    return window > 0 &&
+        threshold > 0 &&
+        messages.length - historyFrom >= 6 &&
+        ((usage ?? 0) >= trigger ||
+            _projectedTokens(stopAt: trigger) >= trigger) &&
+        _recentPairs().take(3).length == 3;
+  }
+
+  // 沿用日常历史的权限投影。孤立问题、失败回答和隐藏的问答不占最近两轮。
+  Iterable<(int, _HistoryAccess, _HistoryAccess)> _recentPairs() sync* {
+    final from = historyFrom;
+    for (var i = messages.length - 2; i >= from; i--) {
+      if (messages[i]['role'] != 'user' ||
+          messages[i + 1]['role'] != 'assistant') {
+        continue;
+      }
+      final q = _historyAccess(i, from, _allAvailable);
+      if (q == _HistoryAccess.hidden) continue;
+      final a = _historyAccess(i + 1, from, _allAvailable);
+      if (a != _HistoryAccess.hidden) yield (i, q, a);
+    }
+  }
+
+  /// 自动压缩尽量连续保留最近四成触发量，给摘要留约 2K。始终保留最近两轮。
+  int automaticSplit(int window, {int threshold = 75}) {
+    final trigger = _compactTrigger(window, threshold);
+    final limit = 4 * min(trigger * 2 ~/ 5, max(0, trigger - 2048));
+    var weight = 1; // 数组两端方括号减去首项前的逗号。
+    var rounds = 0, first = compactedTo, lastTwo = compactedTo;
+    for (final (i, q, a) in _recentPairs()) {
+      if (rounds >= 2 && weight >= limit) return first;
+      if (weight < limit) {
+        final question = messages[i];
+        weight += _rowWeight(question, q) + _rowWeight(messages[i + 1], a) + 2;
+        final timed = TimedUserMessage.attach(question, question['sentAt']);
+        if (timed is TimedUserMessage) weight += tokenWeight(timed.prefix);
+      }
+      if (rounds >= 2 && weight > limit) return first;
+      first = i;
+      if (++rounds == 2) lastTwo = i;
+    }
+    // 用量也可能来自手册、附件和工具。保留量能放下全部原文时，仍允许压缩早期问答。
+    return rounds > 2 ? lastTwo : compactedTo;
   }
 
   int get split {

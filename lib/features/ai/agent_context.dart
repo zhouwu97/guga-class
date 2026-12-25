@@ -140,6 +140,31 @@ class AgentContext {
 
   Data _header() =>
       header(level: _level, hybrid: hybrid, protocols: protocols.join('\n'));
+
+  // 只记已实际发出的固定说明。会话释放时一并释放，不保存提问、工具表或本轮资料。
+  static final _headers =
+      Expando<({String model, int start, int boundary, String content})>();
+
+  void rememberHeader(ChatSession session, String model) {
+    _headers[session] = (
+      model: model,
+      start: session.accessFrom,
+      boundary: session.compactedTo,
+      content: prompt.first['content'],
+    );
+  }
+
+  static Data? summaryHeader(ChatSession session, String model) {
+    final saved = _headers[session];
+    if (saved == null ||
+        saved.model != model ||
+        saved.start != session.accessFrom ||
+        saved.boundary != session.compactedTo) {
+      return null;
+    }
+    return {'role': 'system', 'content': saved.content};
+  }
+
   Data _instructions() => {
     'role': 'user',
     'content':

@@ -91,6 +91,74 @@ void main() {
     });
   }
 
+  group('摘要请求', () {
+    late ChatTurn turn;
+    late ChatSession session;
+    setUp(() {
+      session = ChatSession(term.id);
+      for (var i = 0; i < 4; i++) {
+        session.record('user', '第 $i 次清点');
+        session.record('assistant', '剩下五件')['replay'] = {
+          'text': '隐藏的过程',
+          'model': 'test',
+        };
+      }
+      turn = HttpOverrides.runWithHttpOverrides(
+        () => ChatTurn(
+          target: session,
+          budget: AgentBudget(),
+          isCurrent: () => true,
+          publish: (_) {},
+          onTimeout: () => fail('压缩超时'),
+        ),
+        LoopbackHttp(),
+      );
+      turn.run.start();
+      addTearDown(() => turn.finish(success: true));
+    });
+
+    Future<bool> compact() =>
+        turn.compact(server.endpoint, 32000, clean: (s) => s, manual: true);
+
+    test('要求回传历史思考时只补空格，仍被拒绝则关闭思考，逐包计费', () async {
+      error(400, text: 'reasoning_content is required');
+      error(422, text: 'reasoning_content is required');
+      server.reply('库存五件');
+      expect(await compact(), isTrue);
+      expect(session.compactedTo, 4);
+      expect(turn.run.budget.counts['compatibilityRetries'], 2);
+      expect(server.bytes, hasLength(3));
+      for (final (i, body) in server.bodies.indexed) {
+        expect(body['thinking'], i == 2 ? {'type': 'disabled'} : null);
+        expect(body, isNot(contains('tools')));
+        expect(jsonEncode(body), isNot(contains('隐藏的过程')));
+        final rows = body['messages'] as List;
+        expect(rows, hasLength(5));
+        for (final row in [rows[1], rows[3]]) {
+          expect(row, {
+            'role': 'assistant',
+            'content': '剩下五件',
+            if (i == 1) 'reasoning_content': ' ',
+          });
+        }
+        expect(
+          turn.run.budget.requestUsage[i]['estimatedInputTokens'],
+          estimateTokens(jsonEncode(rows)) + 32,
+        );
+      }
+    });
+
+    test('明确拒绝可选输出上限仅回退一次，保持历史原样', () async {
+      error(400, text: 'max_tokens unsupported');
+      server.reply('库存五件');
+      expect(await compact(), isTrue);
+      expect(server.bytes, hasLength(2));
+      final initial = server.bodies.first;
+      expect(initial.remove('max_tokens'), 2048);
+      expect(server.bodies.last, initial);
+    });
+  });
+
   test('繁忙一次后成功，观测开关不改变首发或重试字节，预算逐次计量', () async {
     for (final observe in [true, false]) {
       if (!observe) run = start(AgentBudget(observeUsage: false));

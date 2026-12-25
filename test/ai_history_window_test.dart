@@ -6,6 +6,134 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  group('自动压缩', () {
+    ChatSession history(int turns, {int width = 0}) =>
+        ChatSession('w')
+          ..messages = [
+            for (var i = 0; i < turns; i++) ...[
+              {'role': 'user', 'content': '提问 $i'},
+              {'role': 'assistant', 'content': '回答 $i${'春' * width}'},
+            ],
+          ];
+
+    // 只在测试中用单字节字符精确填到指定边界，保留原始 JSON 行的分隔符和转义。
+    void fill(ChatSession s, int from, int target) {
+      final before = jsonEncode(s.context.sublist(from));
+      final extra = target * 4 - tokenWeight(before);
+      expect(extra, isNonNegative);
+      s.messages[from + 1]['content'] += 'a' * extra;
+      expect(estimateTokens(jsonEncode(s.context.sublist(from))), target);
+    }
+
+    for (final (window, threshold, trigger) in [
+      (128000, 75, 40000),
+      (32000, 75, 24000),
+      (64000, 50, 32000),
+      (4096, 70, 2868),
+    ]) {
+      test('窗口 $window 的 $threshold% 与 40K 取小，本地或接口达到 $trigger 即触发', () {
+        final s = history(4);
+        bool ready([int? usage]) =>
+            s.shouldCompact(window, threshold: threshold, usage: usage);
+        expect(ready(trigger - 1), isFalse);
+        expect(ready(trigger), isTrue);
+        fill(s, 0, trigger - 1);
+        expect(ready(), isFalse);
+        s.messages.first['content'] += 'a';
+        expect(s.tokens, trigger);
+        expect(ready(), isTrue);
+        expect(ready(1), isTrue);
+      });
+    }
+
+    test('旧问题被隐藏、回答失败或仅剩未答问题时不构成可压缩轮次', () {
+      final s = history(5);
+      s.messages[1]['contextRead'] = true;
+      s.messages[3]['externalTool'] = true;
+      s.messages[5]['failed'] = true;
+      s.record('user', '还没有回答');
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      expect(s.automaticSplit(128000), s.compactedTo);
+      s.messages[5].remove('failed');
+      expect(s.shouldCompact(128000, usage: 40000), isTrue);
+      expect(s.automaticSplit(128000), 6);
+    });
+
+    test('短历史由服务商用量触发时只留两轮，已压缩和已重置记录不参与下一轮', () {
+      final s = history(5);
+      expect(s.shouldCompact(128000, usage: 40000), isTrue);
+      final cut = s.automaticSplit(128000);
+      expect(cut, s.split);
+      expect(cut, 6);
+      s.compact(cut, '简短摘要');
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      s.record('user', '再问一次');
+      s.record('assistant', '答复');
+      expect(s.automaticSplit(128000), 8);
+      s.reset();
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      expect(s.automaticSplit(128000), s.accessFrom);
+    });
+
+    for (final (window, threshold, target) in [
+      (128000, 75, 16000),
+      (32000, 75, 9600),
+      (32000, 50, 6400),
+      (4096, 75, 1024),
+    ]) {
+      test('窗口 $window 阈值 $threshold% 连续保留最近约 $target token，向前多一轮就超出', () {
+        final s = history(160, width: 200);
+        final before = jsonEncode(s.toJson());
+        expect(s.shouldCompact(window, threshold: threshold), isTrue);
+        final cut = s.automaticSplit(window, threshold: threshold);
+        final rows = s.context;
+        expect(cut.isEven, isTrue);
+        expect(cut, inInclusiveRange(2, s.split - 2));
+        int cost(int from) => estimateTokens(jsonEncode(rows.sublist(from)));
+        expect(cost(cut), lessThanOrEqualTo(target));
+        expect(cost(cut - 2), greaterThan(target));
+        expect(jsonEncode(s.toJson()) == before, isTrue);
+      });
+    }
+
+    test('超短窗口或巨大最近问答不拆轮，跳过夹在其间的一次性资料', () {
+      final s = history(8);
+      s.messages[13]['tools'] = [contextRequestLabel];
+      expect(s.automaticSplit(1024), 10);
+      s.messages.last['content'] = '长' * 35000;
+      expect(s.shouldCompact(128000), isTrue);
+      expect(s.automaticSplit(128000), 10);
+      expect(s.contextFrom(10).map((row) => row['role']), [
+        'user',
+        'assistant',
+        'user',
+        'assistant',
+      ]);
+    });
+
+    test('完整后缀恰好装下时保留，按用户时间和投影增量计费，不读隐藏轨迹', () {
+      final s = history(8, width: 200);
+      fill(s, 8, 2400);
+      final plain = s.tokens;
+      final question = s.messages[8], answer = s.messages[9];
+      answer['replay'] = {'model': 'test', 'text': '思考' * 3000};
+      answer['reasoning'] = '隐藏推理' * 1000;
+      expect(s.automaticSplit(8000), 8);
+      question['sentAt'] = DateTime.utc(2026, 1, 1).millisecondsSinceEpoch;
+      expect(s.automaticSplit(8000), 10);
+      expect(s.tokens, plain);
+      question.remove('sentAt');
+      expect(s.automaticSplit(8000), 8);
+      answer['tools'] = ['查询考试'];
+      expect(s.automaticSplit(8000), 10);
+      answer.remove('tools');
+      question['hasImages'] = true;
+      expect(s.automaticSplit(8000), 10);
+      question.remove('hasImages');
+      expect(s.automaticSplit(8000), 8);
+    });
+  });
+
   const note = '[[GUGA_TOOLS 已成功执行：查询课程。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]';
   test('AG-2b R2 长历史计数和选窗随执行说明变化，原文及角色不变', () async {
     final s = ChatSession('w')

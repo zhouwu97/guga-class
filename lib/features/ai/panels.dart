@@ -923,7 +923,8 @@ extension _Panels on _AssistantState {
         ),
         if (!external) ...[
           IosGroup(
-            footer: '达到设定比例后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
+            footer:
+                '对话达到 40K Token 或设定的窗口比例时，以先达到的为准，在下次发送前压缩。会额外调用当前接口，可能产生费用。至少保留最近两轮原文，本地历史不变。',
             children: [
               IosRow(
                 title: '本次打开期间自动压缩',

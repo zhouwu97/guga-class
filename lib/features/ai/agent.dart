@@ -140,6 +140,7 @@ Future<Completion> runAgent(
   bool Function()? stillActive,
   MemoryPolicy? memoryPolicy,
   String? sessionId,
+  ChatSession? summarySession,
   void Function(PendingMemoryConfirmation)? onPendingMemoryConfirmation,
   void Function(int count)? onMemorySaved,
   int? maxTokens,
@@ -1020,6 +1021,9 @@ Future<Completion> runAgent(
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
+        if (first && summarySession != null) {
+          context.rememberHeader(summarySession, adapter.id);
+        }
         if (first &&
             offered.contains(PromptSkills.name) &&
             (web != null || remoteTools.isNotEmpty)) {

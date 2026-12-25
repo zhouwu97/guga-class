@@ -15,6 +15,7 @@ import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/companion.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/live2d/p2l.dart';
 import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
@@ -25,9 +26,11 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:guga_schedule/ios.dart' show IosSwitch;
 
 import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
+import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 
 // 正式配置只接受 HTTPS。只把这个测试地址映射到本机回环服务。
@@ -1191,6 +1194,105 @@ void main() {
     });
   }
 
+  for (final brightness in Brightness.values) {
+    testWidgets('CTX4 上下文面板窄屏 ${brightness.name}，自动压缩默认关闭，说明与时机可滚动查看', (
+      t,
+    ) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.select('已有对话');
+      t.view.physicalSize = const Size(340, 560);
+      await f.mount(brightness: brightness);
+      await f.flush();
+      await f.tap(find.byTooltip('更多'));
+      await t.ensureVisible(find.text('上下文'));
+      await f.tap(find.text('上下文'));
+      final toggle = find.byType(IosSwitch);
+      final note = find.text(
+        '对话达到 40K Token 或设定的窗口比例时，以先达到的为准，在下次发送前压缩。'
+        '会额外调用当前接口，可能产生费用。至少保留最近两轮原文，本地历史不变。',
+      );
+      expect(find.text('本次打开期间自动压缩'), findsOneWidget);
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(find.text('压缩时机'), findsNothing);
+      expect(Theme.of(t.element(note)).brightness, brightness);
+      expect(t.getSize(note).height, greaterThan(40));
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isTrue);
+      expect(find.text('压缩时机'), findsOneWidget);
+      final slider = find.byType(Slider);
+      expect(t.widget<Slider>(slider).value, 75);
+      await t.ensureVisible(slider);
+      await t.drag(slider, const Offset(-50, 0));
+      await f.flush();
+      expect(t.widget<Slider>(slider).value, lessThan(75));
+      final bottom = find.text('清空上下文，保留历史');
+      await t.ensureVisible(bottom);
+      await f.flush();
+      expect(bottom.hitTestable(), findsOneWidget);
+      expect(note.hitTestable(), findsOneWidget);
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(slider, findsNothing);
+      await t.binding.handlePopRoute();
+      await f.flush();
+      expect(find.text('参与对话'), findsNothing);
+      expect(find.byTooltip('更多'), findsOneWidget);
+      expect(f.model.bytes, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('CTX4 同一会话热身后压缩复用主请求前缀，排除当轮说明和最近两轮', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    final s = ChatSession(f.store.book.activeId)
+      ..title = '手工笔记'
+      ..provider = _origin;
+    for (var i = 0; i < 3; i++) {
+      s.record('user', '第$i号器皿的表面有什么纹路？');
+      s.record('assistant', '第$i号器皿边缘有一圈浅色的波纹，中间是连贯的折线。')['reasoning'] =
+          '不可回传的思考过程$i';
+    }
+    var ready = false;
+    unawaited(f.disk.save(s).then((_) => ready = true));
+    await f.until(() => ready);
+    await f.select(s.title);
+    await f.send('继续描述最右侧的纹路');
+    final first = f.model.bodies.single['messages'] as List;
+    expect(first.first['role'], 'system');
+    expect(turnInstructions(first), contains('本轮开放的格式与操作'));
+    await f.finish(0, '折线外有细密的斜纹。');
+    await f.tap(find.byTooltip('更多'));
+    await f.tap(find.text('上下文'));
+    await f.tap(find.text('压缩上下文'));
+    await f.until(() => f.model.bytes.length == 2);
+    final summary = f.model.bodies.last;
+    expect(summary, isNot(contains('tools')));
+    expect(summary['max_tokens'], 2048);
+    final rows = summary['messages'] as List;
+    expect(rows, hasLength(6));
+    expect(
+      jsonEncode(rows.take(5).toList()),
+      jsonEncode(first.take(5).toList()),
+    );
+    expect(rows.last, {
+      'role': 'user',
+      'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。'),
+    });
+    final raw = utf8.decode(f.model.bytes.last);
+    for (final text in ['不可回传的思考过程', '本轮开放的格式与操作', '第2号器皿', '最右侧的纹路']) {
+      expect(raw, isNot(contains(text)));
+    }
+    await f.finish(1, '前两件器皿都有波纹和折线。');
+    final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+    expect(saved.compactedTo, 4);
+    expect(saved.messages, hasLength(8));
+    expect(saved.messages.last['content'], '折线外有细密的斜纹。');
+  });
+
   for (final compact in [false, true]) {
     testWidgets('CTX1d-r1 常驻记忆的面板条数与实际历史一致，压缩=$compact', (t) async {
       final f = _Flow(t);
@@ -1207,6 +1309,7 @@ void main() {
       for (var i = 0; i < 4; i++) {
         s.record('user', '看看第$i号陶片');
         s.record('assistant', '第$i号陶片的边缘有云形刻纹，中央是浅色水波。')
+          ..['reasoning'] = '仅供本机显示的思考$i'
           ..['exposedMemories'] = {item.id: item.revision}
           ..['usedMemories'] = {item.id: item.revision};
       }
@@ -1229,7 +1332,20 @@ void main() {
         await panel();
         await f.tap(find.text('压缩上下文'));
         await f.until(() => f.model.bytes.isNotEmpty);
-        expect(utf8.decode(f.model.bytes.single), contains('第0号陶片'));
+        final summary = f.model.bodies.single;
+        expect(summary, isNot(contains('tools')));
+        expect(summary['max_tokens'], 2048);
+        expect(summary['messages'], [
+          for (var i = 0; i < 2; i++) ...[
+            {'role': 'user', 'content': sentText('看看第$i号陶片')},
+            {'role': 'assistant', 'content': '第$i号陶片的边缘有云形刻纹，中央是浅色水波。'},
+          ],
+          {'role': 'user', 'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。')},
+        ]);
+        final raw = utf8.decode(f.model.bytes.single);
+        expect(raw, contains('第0号陶片'));
+        expect(raw, isNot(contains(item.text)));
+        expect(raw, isNot(contains('仅供本机显示的思考')));
         await f.finish(0, '陶片边缘有云纹');
         final saved = (await f.read()).singleWhere((v) => v.id == s.id);
         expect(saved.summarySources['usedMemories'], {item.id: item.revision});
@@ -1244,7 +1360,10 @@ void main() {
       expect(turnInstructions(rows), contains(item.text));
       expect(rows.first['content'], isNot(contains(item.text)));
       expect(rows.last['content'], endsWith('再看看纹路'));
-      if (compact) expect(rows[1]['content'], contains('陶片边缘有云纹'));
+      if (compact) {
+        expect(rows[1]['content'], contains('陶片边缘有云纹'));
+        expect(jsonEncode(rows), isNot(contains('第0号陶片')));
+      }
       final visible = conversationRows(rows).length - 2;
       expect(visible, compact ? 5 : 8);
       await f.finish(compact ? 1 : 0, '好的。');
