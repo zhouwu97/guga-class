@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../test/fixtures/ai_clock.dart';
+import '../test/fixtures/ai_layers.dart';
 import 'eval_csv.dart';
 
 void main() {
@@ -34,7 +36,9 @@ void main() {
           await request.response.close();
           return;
         }
-        final q = messages.last['content'];
+        final q = probe
+            ? messages.last['content']
+            : clockBody(messages.last['content']);
         final answer = q == first ? '折月号' : '样本 $base $key';
         final data = {
           'choices': [
@@ -106,11 +110,17 @@ void main() {
         expect(messages.take(messages.length - 2), bodies[i - 1]['messages']);
       }
       final actual = bodies.skip(6).take(3);
-      final follow = actual.singleWhere(
-        (b) => b['messages'].last['content'] == last,
-      );
-      expect(follow['messages'][1]['content'], first);
-      expect(follow['messages'][2]['content'], '折月号');
+      List rowsFor(String query) => actual.singleWhere(
+        (b) => clockBody(b['messages'].last['content']) == query,
+      )['messages'];
+      final start = rowsFor(first);
+      final follow = rowsFor(last);
+      expect(conversationRows(follow), hasLength(4));
+      expect(follow.first, start.first);
+      expect(follow[1], start.last);
+      expect(follow[1]['content'], sentText(first));
+      expect(follow[2]['content'], '折月号');
+      expect(follow.last['content'], sentText(last));
       expect(jsonEncode(actual.toList()), isNot(contains('0123456789abcdef ')));
       final metrics = File('${out.path}/metrics.md').readAsStringSync();
       expect(metrics, contains('额外输入 10 / 11'));

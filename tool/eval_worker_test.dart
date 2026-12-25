@@ -21,7 +21,7 @@ import 'package:guga_schedule/features/ai/token_usage.dart';
 import 'lang_capture.dart';
 import 'eval_csv.dart';
 import 'eval_probe.dart';
-import 'eval_run.dart' show evalMcpPadKB;
+import 'eval_run.dart' show evalMcpPadKB, evalWindow;
 import 'eval_session.dart';
 
 GugaFrameCheck _probe() {
@@ -441,6 +441,21 @@ const _turnKeys = [
   'tasks',
   'steps',
   ...evalCacheFields,
+  'configuredModel',
+  'effectiveWindow',
+  'responseModel',
+  'startedAt',
+  'taskPassed',
+  'toolOutcomes',
+  'reasoningHistory',
+  'prefixChange',
+  'sharedHistoryRows',
+  'replayedToolCalls',
+  'compressed',
+  'compactedRows',
+  'selectedHistory',
+  'replans',
+  'cachePolicy',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
@@ -684,6 +699,7 @@ void main() {
             ),
             mcpMode: env['GUGA_EVAL_MCP'],
             mcpPadKB: evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']),
+            window: evalWindow(env['GUGA_EVAL_WINDOW']),
           );
     EvalProbe? probe;
     void metrics() => _metrics(file, out, expectations, questions.keys, probe);

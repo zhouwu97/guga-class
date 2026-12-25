@@ -4,7 +4,7 @@
 
 ## 运行
 
-先安装项目锁定依赖，设置环境变量 `GUGA_EVAL_BASE_URL`、`GUGA_EVAL_MODEL` 和 `GUGA_EVAL_API_KEY`，不要把密钥放进命令行或 CSV。建议使用 HTTPS。非 Windows 环境用 `CJK_FONT` 指向本地中文字体，可用 `SYMBOL_FONT` 指定符号字体。示例用仓库内自建的公开输入。
+先安装项目锁定依赖。在线评测需设置环境变量 `GUGA_EVAL_BASE_URL`、`GUGA_EVAL_MODEL` 和 `GUGA_EVAL_API_KEY`，不要把密钥放进命令行或 CSV。建议使用 HTTPS。非 Windows 环境用 `CJK_FONT` 指向本地中文字体，可用 `SYMBOL_FONT` 指定符号字体。示例用仓库内自建的公开输入。
 
 ```powershell
 dart tool/eval_run.dart --effort low build/public.csv v2 build/public-out
@@ -18,7 +18,46 @@ flutter test --no-pub --reporter expanded tool/eval_smoke_test.dart
 - `--effort` 可取 `none`、`low`、`medium`、`high`、`xhigh`、`max`。默认与应用初值同为 `low`。头部 `effort=` 是配置值。除 `none` 外，实际发送遵循应用型号规则与接口反馈。接口拒绝字段可触发兼容重试。每个进程只在内存里复用本接口的观测。选 `none` 时聊天和修图均省略 `reasoning_effort` 和 `thinking`，服务端是否自行推理由服务端决定。
 - 默认单进程，每轮使用应用的 180 秒任务预算。可用 `--model-timeout` 指定整轮秒数，单次传输仍受分阶段时限约束。并发按题拆分，同题的轮次始终串行。复现实验需固定并发数与输入顺序。
 - `GUGA_EVAL_SKILLS` 取 `A`（默认，完整手册）或 `B`（精简手册及可选参考）。工作进程据此编译 `GUGA_HYBRID_SKILLS`。同题对跑时固定输入、接口、模型、推理档位和并发数，分开输出。启动和续跑都校验目录档位，旧版记录按 A 处理。
-- `--resume` 跳过已完成题，未完成题从首轮空库重跑。保留汇总中的旧尝试。旧版只有题级数据时不补造逐轮指标。记录已有档位时拒绝混档续跑。题号、输入文件、模型和接口一致性仍需操作者核对。致命接口错误会停止调度，普通请求失败会记录后继续，应核对失败行和未完成题，不能只看进程退出码。
+- `--resume` 跳过已完成题，未完成题从首轮空库重跑，汇总保留旧尝试。致命接口错误会停止调度，普通请求失败会记录后继续，应核对失败行和未完成题，不能只看进程退出码。
+- 续跑在启动工作进程和接口探测前核对手册、已记录的思考档位，以及 `summary.csv` 各次尝试中的配置型号和有效窗口。只要一轮的 `configuredModel` 或 `effectiveWindow` 与本次配置冲突，就拒绝续跑并提示换目录。比较使用 `GUGA_EVAL_MODEL` 和 `GUGA_EVAL_WINDOW`，窗口未设置时按当前默认的 32000 Token 核对。交付时的路由型号不参与校验。旧记录缺少型号或窗口仍可续跑，缺失的指标保留为空。请另行核对题号、输入文件、接口及旧记录中缺失的配置。
+
+### 复现公开上下文题
+
+[上下文评测工具](../tool/eval_context.dart)可离线生成两套固定的合成题。下面两条命令会创建父目录，只接受新文件名。复测直接使用生成好的同一份 CSV。
+
+```powershell
+dart tool/eval_context.dart --prepare build/context-short.csv
+dart tool/eval_context.dart --prepare-long build/context-long.csv
+```
+
+|题集|题号|检查内容|
+|---|---|---|
+|短题|correction|两次约定组名后，只回复最新组名。|
+|短题|tool-history|连续两轮调用 `calculate`，第二轮在上轮结果上加 19。历史工具轨迹是否发到接口，另查回放计数与接收方记录。|
+|短题|tool-recovery|先尝试除零，获知失败后再次调用计算器修正分母，最后只答整数。|
+|长题|history-18|连续提交 18 份观测笔记，第 19 轮询问首份笔记的提交编号。此题关闭自动压缩。|
+|长题|compact|连续提交 8 份更长的笔记，第 9 轮询问首份编号。除答对外，还须至少有一轮实际完成压缩。|
+
+只检查题目、判分和报告时，可以用本机模拟接口跑回归，无需真实模型密钥。
+
+```powershell
+flutter test --no-pub --reporter expanded tool/eval_context_test.dart
+```
+
+**以下命令会向配置的模型发送请求并可能产生费用。** 长题会多轮携带历史，先核对预算。使用仅配置了上述接口变量和必要字体的独立终端，保持其它评测开关为默认值。可选的 `GUGA_EVAL_WINDOW` 接受 1024 至 10000000 的整数，单位为 Token。只有核实了接口窗口才设置此值，未设置时采用应用解析的有效窗口。用 `turns.csv` 的 `effectiveWindow` 核对实际档位。
+
+下面以同一配置独立运行短题三次为例。每次使用空的新目录，每个目录保留一份完整报告。长题单列，重复时同样更换目录。
+
+```powershell
+$env:GUGA_EVAL_SKILLS = 'A'
+foreach ($round in 1..3) {
+    dart tool/eval_run.dart --effort low --concurrency 1 build/context-short.csv v2 "build/short-$round"
+    if ($LASTEXITCODE -ne 0) { throw "第 $round 批中断，请检查该目录" }
+}
+dart tool/eval_run.dart --effort low --concurrency 1 build/context-long.csv v2 build/long-1
+```
+
+复测时固定构建、题目及顺序、接口、配置型号、窗口、思考档位、手册、并发、超时和其它开关。做版本或档位对照时，每组只改变待比较的条件，使用相同次数的独立批次。记录运行顺序、时间和首尾探测，逐批查看波动与失败样本，再看合并结果。`--resume` 会重用已完成题，不能充当独立重复。真实接口表现、缓存效果和费用仍待用户按[公开验收规范](ai-acceptance.md)验收。
 
 ### 接口探测
 
@@ -54,8 +93,53 @@ three,接着解释,介绍矩阵|换个例子|介绍函数|继续,maybe,3|5,no
 |expect_visual|可省略整列。提供时每行填 yes、maybe 或 no，只用于末轮出图统计。|
 |新会话|可选。用竖线分隔要在发送前开启新会话的轮号。第一道前置问题为 1，最后的 question 也占一轮。只接受 2 到总轮数之间的不重复整数。|
 |记忆|可选。yes 表示仅对该题的模拟用户启用自动记忆，并允许给指定接口发送该题记忆。no 或空为关闭。换会话本身不会开启授权。|
+|expect_answer|可选。填写后要求全部轮次完成，末轮交付正文去掉首尾空白后与标准答案完全相同。此列留空则不自动评分。|
+|expect_tool|可选。须有标准答案。每一轮都要有该名称工具的成功记录，末轮答对也不能弥补前置轮缺失的调用。|
+|expect_recovery|可选，yes、no 或空。yes 还须填写工具名，并要求至少一轮出现该工具失败后恢复的证据。|
+|expect_compact|可选，yes、no 或空。yes 须有标准答案，同时开启本题自动压缩并要求至少一轮 `compressed=true`。no 或空时本工具不开启自动压缩。|
 
-第二题前两轮共享会话，第三轮只有同题记忆可被召回。第三题在第 3 和第 5 轮开始前重置会话。每题使用新的空白学期、随机密钥及独立临时加密库，换会话时替换消息和图解状态，题末清理临时库。授权后通过正式的 `MemoryPolicy`、`ChatDispatch`、`MemoryService` 核验，工具不代按确认键。不会读取应用的实际配置、聊天记录或记忆。聊天记录检索、周期整理、联网、远程工具、额外上下文批准和真实控件操作不在此命令的覆盖范围。真实课表需从正式入口单独观察。
+压缩题每轮发送前调用应用的 `shouldCompact`。默认阈值取 40000 Token 与有效窗口 75% 向上取整的较小值。已有至少三组可用问答，且本地历史估算或上轮用量达到阈值才触发。换会话后上轮用量清空。即使题目很长，也不能仅凭题长判定压缩成功。
+
+上例的第二题前两轮共享会话，第三轮只有同题记忆可被召回。第三题在第 3 和第 5 轮开始前重置会话。每题使用新的空白学期、随机密钥及独立临时加密库，换会话时替换消息和图解状态，题末清理临时库。授权后通过正式的 `MemoryPolicy`、`ChatDispatch`、`MemoryService` 核验，工具不代按确认键。不会读取应用的实际配置、聊天记录或记忆。聊天记录检索、周期整理、联网、远程工具、额外上下文批准和真实控件操作不在上述示例的覆盖范围。真实课表需从正式入口单独观察。
+
+## 上下文分档报告
+
+汇总只在本地读取各目录的 `summary.csv`，向标准输出写 Markdown。可以逐次查看，也可以一次传入多个目录。每个目录只传一次，报告会计入每一次尝试，包括失败和续跑。
+
+```powershell
+dart tool/eval_context.dart build/short-1
+dart tool/eval_context.dart build/short-1 build/short-2 build/short-3
+dart tool/eval_context.dart build/long-1
+```
+
+报告按 `configuredModel`、`effort`、`skillsVariant` 和 `effectiveWindow` 四项分组。单次尝试内同一字段出现不同值时标为「混合」，缺失标为「未知」。题集、构建和接口地址不参与分组，这些条件不同的批次应分别汇总。没有逐轮明细的旧尝试在表外单列。比率附带分子和分母，分母为零时显示「未知」。
+
+|指标|读法|
+|---|---|
+|交付响应型号|配置名可能是路由别名。`responseModel` 取交付阶段收到的响应流中格式有效且一致的 `model` 标识。报告列出组内观测到的型号及缺报轮数。缺失、无效或同一流里相互冲突的标识均不以配置名补齐。工具中间请求、修订及压缩的实际路由需按 `startedAt` 等信息核对接收方记录。|
+|完成率与任务成功率|完成率按状态已知的尝试计算，分子为 `completed`。成功率按末条记录有布尔值 `taskPassed` 的尝试计算，分子为已完成且通过全部要求的尝试。前置轮失败也计入有评分题的失败。未评分尝试单列。|
+|失败后工具恢复率|恢复工具轮数除以失败工具轮数。出现 `failed` 记失败轮，同轮内至少一次同名工具在更大 `request` 序号上返回 `success` 才记恢复轮。同批并列成功、换工具、下轮再试或 `unconfirmed` 均不算。每轮最多计一次，恢复后答错仍可能整题失败。任一轮缺 `toolOutcomes` 时两项总数均为「未知」，恢复率只用有记录的轮计算。|
+|历史回放与压缩|按轮累加 `replayedToolCalls`、`sharedHistoryRows` 和 `compactedRows`，另计 `compressed=true` 的轮数。任一轮缺报某项时对应总数为「未知」。可结合逐轮表中的 `reasoningHistory`、`selectedHistory` 和 `replans` 排查历史选择与重试。|
+|缓存策略与前缀变化|按轮列出 `cachePolicy` 和 `prefixChange` 的分布，缺报列为「未知」。策略区分隐式缓存（implicit）、当前协议未支持（unsupported）和未核实（unverified）。前缀比较同会话各轮首个实际发出的主请求，可区分系统、工具、历史、动态说明等变化。策略和前缀记录本身不能证明接口命中。|
+|预算请求与实发请求|前者累加 `modelRequests`，后者统计 `requestUsage` 中的请求数。任一轮缺对应字段时，该项总数显示「未知」。缺用量明细的轮数单列，覆盖率仅针对有明细的请求。|
+|缓存可比覆盖与 Token 读取率|前者为同时有有效读取量和可比输入量的请求占明细请求的比例。后者用这些请求的读取总量除以输入总量。合并时先求和，缺报不补零。还须单独核对每批 `metrics.md` 的探测和自检状态。|
+
+### 可选的成本估算
+
+价格表按配置型号精确匹配，以下为虚构样例，可存为 `build/context-prices.csv`。第一行保留原顺序，每种型号只列一次。币种用三个大写字母，后四列分别为普通输入、输出、缓存读取、缓存写入每百万 Token 的非负有限单价。
+
+```csv
+model,currency,input,output,read,write
+sample-model,CNY,2,8,0.5,2
+```
+
+```powershell
+dart tool/eval_context.dart --prices build/context-prices.csv build/short-1 build/short-2 build/short-3
+```
+
+仅为已核实按该配置统一计价的型号提供价格。若别名按实际路由分别收费，交付型号不足以给整轮定价，应省略这一价格行并查账单。每个请求按 `((总输入－读取－写入) × 输入价 + 读取 × 读取价 + 写入 × 写入价 + 输出 × 输出价) / 1000000` 估算。
+
+缺少单价、实报输入或输出，存在缓存异常、负值或读写之和超过输入时，该请求不计价。读或写缺报时，只有对应单价等于普通输入价才可按零参与这项计算。报告显示可计价部分之和及其请求覆盖率，无一可计价时金额为「未知」。探测、自检及外部服务费用另计，不能用部分估算代替总账单。
 
 ## 输出和统计口径
 

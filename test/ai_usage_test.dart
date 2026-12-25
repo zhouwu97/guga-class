@@ -23,6 +23,36 @@ Stream<List<int>> _events(List<Data> events) => Stream.value(
 );
 
 void main() {
+  test('流内型号变化只使交付型号未知，正文和实际用量照常结算', () async {
+    for (final last in [null, 'a-1', 'b-2', '不符合标识格式']) {
+      final answer = await readCompletion(
+        _events([
+          {
+            'model': 'a-1',
+            'choices': [
+              {
+                'delta': {'content': '收到'},
+              },
+            ],
+          },
+          {
+            if (last != null) 'model': last,
+            'choices': [],
+            'usage': {'prompt_tokens': 13, 'completion_tokens': 2},
+          },
+        ]),
+        (_) {},
+      );
+      expect(
+        answer.responseModel,
+        last == null || last == 'a-1' ? 'a-1' : null,
+      );
+      expect(answer.text, '收到');
+      expect(answer.usage, 15);
+      expect(answer.reportedUsage!.counts, isNot(contains('model')));
+    }
+  });
+
   test('重试前的错误响应与截断末帧上报分别记账，不释放预算', () async {
     final model = await ModelLoopback.start();
     model.replies.add((res) {
@@ -348,6 +378,30 @@ void main() {
       expect(budget.requestUsage[1]['cacheReadTokens'], 0);
       expect(budget.requestUsage.last['cacheUnknownRequests'], 1);
     }
+  });
+
+  test('读取与写入合计超出输入时保留实报原值，剔除不可比的分子和分母', () {
+    final budget = AgentBudget(observeUsage: true);
+    for (final write in [20, 40, 101]) {
+      budget.model();
+      budget.observe(
+        TokenUsage.parse({
+          'prompt_tokens': 100,
+          'completion_tokens': 1,
+          if (write < 100) 'prompt_cache_hit_tokens': 80,
+          'cache_write_tokens': write,
+        }),
+      );
+    }
+    final counts = budget.usageCounts;
+    expect(counts['usageRequests'], 3);
+    expect(counts['reportedInputTokens'], 300);
+    expect(counts['cacheReadTokens'], 160);
+    expect(counts['cacheWriteTokens'], 161);
+    expect(counts['cacheAnomalies'], 2);
+    expect(counts['cacheComparableRequests'], 1);
+    expect(counts['cacheComparableReadTokens'], 80);
+    expect(counts['cacheComparableInputTokens'], 100);
   });
 
   test('不同输入口径混报只留原值，错误读取类型不能触发备用字段', () {

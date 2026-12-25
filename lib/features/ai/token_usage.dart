@@ -20,7 +20,10 @@ class TokenUsage {
   final bool ambiguous;
   bool get complete => input != null && output != null;
   bool get abnormal =>
-      ambiguous || read != null && input != null && read! > input!;
+      ambiguous ||
+      (read ?? 0) < 0 ||
+      (write ?? 0) < 0 ||
+      input != null && (read ?? 0) > input! - (write ?? 0);
 
   Map<String, int> get counts => {
     'reportedRequests': 1,

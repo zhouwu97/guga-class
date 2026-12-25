@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/ai_settings.dart';
@@ -38,11 +39,19 @@ const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
 
 // 评测进程只复用该接口的能力观测，不访问应用的系统安全存储。
 class EvalProfiles extends AiProfiles {
-  EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0})
+  EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0, int? window})
     : super([
         {
           'key': endpoint.key,
           'web_mode': mcpMode == null && !webStub ? 'off' : 'auto',
+          if (window != null) ...{
+            'model': endpoint.model,
+            'limit': window,
+            'customLimit': true,
+            'taskLimits': {
+              endpoint.model: {'window': window},
+            },
+          },
         },
       ]);
 
@@ -191,6 +200,7 @@ class _Capture extends AgentReply {
   _Capture({required super.run, required super.active})
     : super(publish: (_) {});
   String original = '';
+  String? responseModel;
   GugaReplyAudit? audit;
   Object? repairFailure;
   int? finalizeStartMs;
@@ -205,6 +215,7 @@ class _Capture extends AgentReply {
     required Future<String> Function(String prompt) repair,
   }) async {
     original = answer.text;
+    responseModel = answer.responseModel;
     this.audit = audit;
     finalizeStartMs = run.budget.elapsed.inMilliseconds;
     delivery.start();
@@ -458,11 +469,13 @@ Future<EvalAnswer> askEvalCase(
   late GugaUiStateRegistry figures;
   late EvalAnswer answer;
   var number = 0;
+  int? usage;
   try {
     for (final (i, q) in task.questions.indexed) {
       if (i == 0 || task.starts.contains(i + 1)) {
         session = ChatSession(term.id);
         figures = GugaUiStateRegistry();
+        usage = null;
         number++;
       }
       final target = i == task.questions.length - 1
@@ -490,11 +503,36 @@ Future<EvalAnswer> askEvalCase(
         'session': number,
         'status': 'request_failed',
         'effort': endpoint.effort,
+        'configuredModel': endpoint.model,
+        'effectiveWindow': profiles.effectiveWindow,
+        'startedAt': DateTime.now().toUtc().toIso8601String(),
       };
       turns.add(row);
+      // 只记录工具名、请求序号与结果类别。等待确认、拒绝和中止不视为成功。
+      final outcomes = <String, Data>{};
+      final events = turn.run.events.listen((event) {
+        switch (event) {
+          case ag.ToolCallStartEvent(:final toolCallId, :final toolCallName):
+            outcomes[toolCallId] = {
+              'name': toolCallName,
+              'request': turn.run.budget.counts['modelRequests'],
+              'result': 'unconfirmed',
+            };
+          case ag.CustomEvent(
+            name: 'guga.tool_error',
+            value: {'toolCallId': final String id},
+          ):
+            outcomes[id]?['result'] = 'failed';
+          case ag.ToolCallResultEvent(:final toolCallId):
+            outcomes[toolCallId]?['result'] = 'success';
+          default:
+            break;
+        }
+      });
       profiles.webSent.clear();
       act?.log.clear();
       var finished = false;
+      ChatDispatch? dispatch;
       try {
         final input = TurnInput.prepare(
           session: session,
@@ -506,7 +544,7 @@ Future<EvalAnswer> askEvalCase(
           userSkills: skills,
         );
         if (input == null) throw const FormatException('无法准备本轮问题');
-        final dispatch = ChatDispatch(
+        dispatch = ChatDispatch(
           turn: turn,
           input: input,
           settings: profiles,
@@ -527,7 +565,9 @@ Future<EvalAnswer> askEvalCase(
           allowTavily: false,
           actions: act?.actions,
           approveMcp: mcp == null ? null : (_) async => true,
-          autoCompact: false,
+          autoCompact:
+              task.expectCompact &&
+              session.shouldCompact(profiles.effectiveWindow, usage: usage),
           informRecipient: () async => EvalProfiles.webStub,
           // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
           approveContext: (_) async =>
@@ -536,6 +576,7 @@ Future<EvalAnswer> askEvalCase(
           notice: (_) {},
           currentPolicy: () => policy,
         );
+        usage = dispatch.answer?.usage;
         final message = dispatch.message!;
         final changes = dispatch.answer!.saved;
         final body = evalSafeText(message['content'] as String, endpoint);
@@ -570,13 +611,29 @@ Future<EvalAnswer> askEvalCase(
         row['status'] = 'completed';
       } finally {
         if (!finished) turn.finish(success: false);
+        await events.cancel();
         final m = turn.run.metrics;
         final budget = turn.run.budget;
         final capture = turn.reply;
         final diagnostics = turn.run.diagnostics;
+        final snapshot = diagnostics?.snapshot;
         final usage = budget.usageCounts;
         row.addAll({
+          if (dispatch != null) 'compressed': dispatch.compressed,
           'inputTokens': budget.snapshot['input'],
+          'responseModel': capture.responseModel,
+          'toolOutcomes': outcomes.values.toList(),
+          'reasoningHistory': turn.run.adapter?.reasoningHistory.name,
+          for (final key in const [
+            'cachePolicy',
+            'prefixChange',
+            'sharedHistoryRows',
+            'replayedToolCalls',
+            'compactedRows',
+            'selectedHistory',
+            'replans',
+          ])
+            if (snapshot?[key] != null) key: snapshot![key],
           if (EvalProfiles.webStub) ...{
             'webSent': [...profiles.webSent],
             'toolNames': [...turn.run.state.toolNames],
@@ -649,6 +706,9 @@ Future<EvalAnswer> askEvalCase(
                 e.key: e.value,
           },
         });
+        if (row['status'] != 'completed' || i == task.questions.length - 1) {
+          row['taskPassed'] = task.passed(turns);
+        }
         row.updateAll((_, value) => _safeExport(value, endpoint));
       }
     }

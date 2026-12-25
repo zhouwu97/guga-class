@@ -226,6 +226,11 @@ class Completion {
   final bool observeUsage;
   String text = '', reasoning = '';
   String summary = '';
+  // 仅供交付时核验路由，不进入会话。缺报、格式异常和流内型号变化均为未知。
+  static final _modelId = RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]{0,127}$');
+  String? _responseModel;
+  bool _ambiguousModel = false;
+  String? get responseModel => _ambiguousModel ? null : _responseModel;
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
   // 原预算只接受 Chat 的完整拆分。其他口径和部分报告仅用于观测。
   int? contextUsage, chatInputTokens, chatOutputTokens;
@@ -250,6 +255,16 @@ class Completion {
   String? finishReason;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
+    final model = event['model'];
+    if (!_ambiguousModel && model != null && model != _responseModel) {
+      if (_responseModel == null &&
+          model is String &&
+          _modelId.hasMatch(model)) {
+        _responseModel = model;
+      } else {
+        _ambiguousModel = true;
+      }
+    }
     if (event['usage'] case final Map raw) {
       // 自动压缩沿用原读数，优先显式总量，否则沿用首次完整拆分的和。
       if (raw['total_tokens'] case final int n when n >= 0) contextUsage = n;

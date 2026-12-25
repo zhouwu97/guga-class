@@ -10,6 +10,8 @@ import 'package:guga_schedule/features/ai/completion.dart';
 import 'package:guga_schedule/features/ai/token_usage.dart';
 
 import '../test/fixtures/ai_clock.dart';
+import '../test/fixtures/ai_layers.dart'
+    show conversationRows, turnInstructions;
 import 'eval_csv.dart';
 import 'eval_probe.dart';
 import 'eval_worker_test.dart' show evalFailureMessage;
@@ -229,6 +231,14 @@ void main() {
     final b = await run('B');
     expect(b.exitCode, 0, reason: '${b.stdout}\n${b.stderr}');
     expect(packets, hasLength(2));
+    final initial = packets.first['messages'] as List;
+    final followUp = packets.last['messages'] as List;
+    expect(conversationRows(initial), hasLength(2));
+    expect(
+      jsonEncode(followUp.take(initial.length).toList()),
+      jsonEncode(initial),
+    );
+    expect(turnInstructions(followUp), contains('本轮开放的格式与操作：'));
     final metrics = File('$out/metrics.md').readAsStringSync();
     expect(metrics, contains('有效上报覆盖率 0.0%（0/2）'));
     expect(metrics, contains('未知请求占比 100.0%（2/2）'));
@@ -373,10 +383,25 @@ void main() {
             expect(body['thinking'], {'type': 'enabled'});
           }
         }
-        expect(bodies['接着讲']!['messages'].length, 4);
+        final initial = bodies[fact]!['messages'] as List;
+        final followUp = bodies['接着讲']!['messages'] as List;
+        expect(conversationRows(initial), hasLength(2));
+        final history = conversationRows(followUp);
+        expect(history, hasLength(4));
+        expect(history[1], initial.last);
+        expect(history[2]['role'], 'assistant');
+        expect(history[2]['content'], '好的。');
+        expect(history.last['content'], sentText('接着讲'));
         final fresh = bodies['怎样整理访谈录音？']!['messages'] as List;
-        expect(fresh, hasLength(2));
-        expect(fresh.first['content'], contains(fact));
+        expect(conversationRows(fresh), hasLength(2));
+        expect(turnInstructions(fresh), contains(fact));
+        expect(jsonEncode(conversationRows(fresh)), isNot(contains(fact)));
+        for (final rows in [initial, followUp, fresh]) {
+          expect(jsonEncode(rows.first), jsonEncode(initial.first));
+          expect(rows.first['content'], isNot(contains(fact)));
+          expect(rows.first['content'], isNot(contains('本轮开放的格式与操作：')));
+          expect(turnInstructions(rows), contains('本轮开放的格式与操作：'));
+        }
         expect(jsonEncode(bodies['换个例子']), isNot(contains(fact)));
         final metrics = File('$out/metrics.md').readAsStringSync();
         expect(
@@ -695,7 +720,10 @@ void main() {
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
       final question = clockBody(body['messages'].last['content']);
       if (question == 'b') {
-        expect((body['messages'] as List).length, greaterThanOrEqualTo(6));
+        expect(
+          conversationRows(body['messages']).length,
+          greaterThanOrEqualTo(6),
+        );
       }
       seen.add(question);
       active++;
@@ -1148,7 +1176,11 @@ void main() {
         File('${out.path}/two.md.final.md').readAsStringSync(),
         invalid.replaceFirst('<unknown/>', '<card>修复完成</card>'),
       );
-      expect(requests[2]['messages'].length, 6);
+      final rows = conversationRows(requests[2]['messages']);
+      expect(rows, hasLength(6));
+      expect(rows[1]['content'], sentText('先看甲'));
+      expect(rows[3]['content'], sentText('再看乙'));
+      expect(rows.last['content'], sentText('图示, "A"'));
       expect(
         requests[2]['messages'][0]['content'].toString().startsWith('# 咕嘎图解手册'),
         isTrue,
