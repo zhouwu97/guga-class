@@ -3967,6 +3967,39 @@ void main() {
       expect(text, endsWith('弹性形变'));
     });
 
+    test('修改更早的图时仅记录压缩历史不一致，下一轮普通提问仍正常压缩', () async {
+      draw();
+      for (var i = 0; i < 3; i++) {
+        f.session.record('user', '实验记录Q317 第$i项');
+        f.session.record('assistant', '第$i项记录了振幅和周期。');
+      }
+      const edit = '修改第一张图，把曲线改成红色。';
+      f.model.reply(diagram(original.replaceFirst('blue', 'red')));
+      await f.send(question: edit, autoCompact: true);
+      expect(f.turn.reply.edit?.source, original);
+      expect(f.model.bodies, hasLength(1));
+      expect(f.dispatch.compressed, isFalse);
+      expect(f.session.compactedTo, 0);
+      final diagnostics = f.turn.run.diagnostics!.snapshot;
+      expect(diagnostics['replans'], {'compactionHistoryMismatch': 1});
+      for (final private in [edit, '实验曲线', '实验记录Q317', 'Math.sin']) {
+        expect(jsonEncode(diagnostics), isNot(contains(private)));
+      }
+
+      const summary = '前面在讨论振幅和周期。';
+      f.model.reply(summary);
+      f.model.reply('周期是重复一次需要的时间。');
+      await f.send(question: '周期是什么意思？', autoCompact: true);
+      expect(f.dispatch.compressed, isTrue);
+      expect(f.model.bodies, hasLength(3));
+      expect(f.model.bodies[1]['messages'].last, _summaryRequest);
+      expect(jsonEncode(f.model.bodies[1]), isNot(contains('Math.sin')));
+      expect(f.session.compactedTo, greaterThan(0));
+      expect(f.session.summary, summary);
+      expect(jsonEncode(f.model.bodies.last), contains(summary));
+      expect(f.turn.run.diagnostics!.snapshot['replans'], isNull);
+    });
+
     test('压缩工作单 摘要与完整主请求逐字节共享工具和历史前缀', () async {
       for (var i = 0; i < 6; i++) {
         f.session.record('user', '第$i件图案是哪种？');

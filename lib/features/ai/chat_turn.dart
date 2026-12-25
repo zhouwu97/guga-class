@@ -11,6 +11,7 @@ import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
 import 'agent_context.dart';
 import 'completion.dart' show ContextRejection;
+import 'decision_diagnostics.dart';
 import 'agent_reply.dart';
 import 'answer_sources.dart';
 import 'agent_run.dart';
@@ -348,6 +349,8 @@ class ChatTurn {
           (shared == null ||
               shared['role'] != timed['role'] ||
               shared['content'] != timed['content'])) {
+        // 例如改图时主请求含原件，摘要只允许占位。仅跳过本轮，不启动失败冷却。
+        run.diagnostics?.replan(ReplanReason.compactionHistoryMismatch);
         return paused();
       }
       final visible = shared ?? timed;

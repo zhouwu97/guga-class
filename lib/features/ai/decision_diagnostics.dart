@@ -9,6 +9,7 @@ enum ReplanReason {
   toolSetChanged,
   externalPolicyChanged,
   capacityExceeded,
+  compactionHistoryMismatch,
   providerWindowReduced,
   toolProtocolFallback,
   parameterFallback,
