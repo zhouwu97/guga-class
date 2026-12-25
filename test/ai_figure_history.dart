@@ -121,7 +121,7 @@ class _FigureChat {
 
   Future<String> history(String q, {SearchPrivacy? privacy}) async {
     final request = await send(q, privacy: privacy);
-    final messages = request['messages'] as List;
+    final messages = conversationRows(request['messages']);
     return messages
         .sublist(1, messages.length - 1)
         .map(
@@ -294,7 +294,7 @@ void _figureHistoryTests() {
       debugPrint('M3A 四图冷读 us n=40 p50=${elapsed[19]} p95=${elapsed[37]}');
       debugPrint('M3A 四图复读 us n=40 p50=${cached[19]} p95=${cached[37]}');
       for (final (i, r) in requests.indexed) {
-        final messages = r['messages'] as List;
+        final messages = conversationRows(r['messages']);
         expect(messages, hasLength(2 * i + 2));
         final previous = messages.skip(1).toList();
         final adjacent = i > 0 && samples[i - 1].$2.startsWith('```guga');
@@ -401,7 +401,8 @@ void _figureHistoryTests() {
 
       void expectHistory(List messages, String question, {required int gap}) {
         expect(clockBody(messages.last['content']), question);
-        final rows = messages.sublist(1, messages.length - 1);
+        final conversation = conversationRows(messages);
+        final rows = conversation.sublist(1, conversation.length - 1);
         final body = rows.map((m) => m['content']).join('\n');
         expect(rows.first, {'role': 'user', 'content': sentText(prompt)});
         if (gap == 1) {
@@ -526,7 +527,7 @@ void _figureHistoryTests() {
           chat.move('one', 1, _grid, {'p': 2});
           chat.move('one', 0, source, {'A': 2, 'k': 2.7});
           final messages = (await chat.send(q))['messages'] as List;
-          expect(messages, hasLength(4));
+          expect(conversationRows(messages), hasLength(4));
           expect(messages[1], {'role': 'user', 'content': sentText(prompt)});
           expect(clockBody(messages.last['content']), q);
           final body = messages[2]['content'] as String;
@@ -1125,9 +1126,9 @@ void _figureHistoryTests() {
       expect(wide['messages'][2]['content'], _block(long));
       expect(jsonEncode(small['messages']), isNot(contains('<caption>长')));
       expect(clockBody(small['messages'].last['content']), '修改第一张图');
-      expect(wide['messages'][0]['content'], contains('编辑原图时'));
-      expect(plain['messages'][0]['content'], contains('编辑原图时'));
-      expect(small['messages'][0]['content'], isNot(contains('编辑原图时')));
+      expect(turnInstructions(wide['messages']), contains('编辑原图时'));
+      expect(turnInstructions(plain['messages']), contains('编辑原图时'));
+      expect(combinedInstructions(small['messages']), isNot(contains('编辑原图时')));
       expect(plain['messages'][2]['content'], _block(long));
     });
 

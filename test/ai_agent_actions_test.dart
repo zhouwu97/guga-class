@@ -19,6 +19,7 @@ import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fixtures/ai_layers.dart';
 
 /// 开学在上周一，今天总在学期内。
 LocalTerm _term() {
@@ -763,7 +764,7 @@ void main() {
       final (_, _, _, model) = await play((m) => m.reply('好的'), actions: false);
       expect(offered(model, 0), isNot(contains('change_schedule')));
       expect(
-        (model.bodies[0]['messages'] as List).first['content'],
+        turnInstructions(model.bodies[0]['messages']),
         contains('json 围栏块'),
       );
     });
@@ -775,7 +776,7 @@ void main() {
         containsAll(['change_schedule', 'save_study_plan', 'plan_steps']),
       );
       expect(
-        (model.bodies[0]['messages'] as List).first['content'],
+        combinedInstructions(model.bodies[0]['messages']),
         allOf(contains('change_schedule'), isNot(contains('json 围栏块'))),
       );
     }, skip: !aiBuiltinEnabled);

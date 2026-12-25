@@ -428,6 +428,7 @@ class ChatDispatch {
     bool memoryAllowed(Data row) =>
         loaded.access(row) == SourceAccess.available;
 
+    run.diagnostics?.bind(session, history.accessFrom, history.compactedTo);
     final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
     turn.sources.replayAllowed = (id, revision) {
       final live = currentPolicy();

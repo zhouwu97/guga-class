@@ -53,7 +53,7 @@ String _candidates(List<Data> candidates) =>
 
 extension on _ChatFlow {
   String system(int index) =>
-      client.requests[index].body['messages'].first['content'] as String;
+      combinedInstructions(client.requests[index].body['messages']);
   Future<void> ask(int index, String text) async {
     await send(text);
     await until(() => client.requests.length > index);
@@ -937,10 +937,9 @@ void _memoryFlows() {
     await f.fresh();
     await f.ask(2, question);
     expect(f.system(2), contains(fact));
-    expect(
-      jsonEncode(f.client.requests[2].body['messages'].skip(1).toList()),
-      isNot(contains(fact)),
-    );
+    final instructions = f.client.requests[2].body['messages'] as List;
+    expect(turnInstructions(instructions), contains(fact));
+    expect(jsonEncode(conversationRows(instructions)), isNot(contains(fact)));
     await f.complete(2, '分段转写。');
     await f.fresh();
     await t.runAsync(
@@ -958,7 +957,11 @@ void _memoryFlows() {
     final prefix = '$gugaHandbook\n$gugaAnswerStrategy';
     for (int i = 0; i < 4; i++) {
       expect(f.system(i), startsWith(prefix));
-      final l3 = f.system(i).substring(prefix.length);
+      final l3 = turnInstructions(f.client.requests[i].body['messages']);
+      expect(
+        f.client.requests[i].body['messages'].first,
+        f.client.requests.first.body['messages'].first,
+      );
       debugPrint(
         'M3B L3 stage=$i chars=${l3.length} bytes=${utf8.encode(l3).length} estimated=${estimateTokens(l3)} deltaChars=${f.system(i).length - f.system(0).length}',
       );
@@ -1089,7 +1092,7 @@ void _memoryFlows() {
     await f.ask(2, '上次说的偏好是什么？');
     final body = f.client.requests[2].body;
     final saved = f.chat!.saved!.messages;
-    final originals = (body['messages'] as List).where(
+    final originals = conversationRows(body['messages']).where(
       (row) => row['role'] == 'user' && clockBody(row['content']) == fact,
     );
     expect(originals, hasLength(2));

@@ -19,6 +19,73 @@ enum ReplanReason {
 class DecisionDiagnostics {
   String skill = 'free';
   int? selectedHistory;
+  int compactedRows = 0, replayedToolCalls = 0;
+  int? sharedHistoryRows;
+  String? prefixChange;
+  String? cachePolicy;
+  // 只随内存中的会话对象存活。进程内散列用于比较，绝不进入 snapshot 或存档。
+  static final _prefixes = Expando<_Prefix>();
+  Object? _session;
+  int _start = 0, _boundary = 0;
+  void bind(Object session, int start, int boundary) {
+    _session = session;
+    _start = start;
+    _boundary = boundary;
+  }
+
+  /// 每轮仅比较第一个真正写出的主请求。后续兼容重试仍由 replans 单独记录。
+  void prefix({
+    required String provider,
+    required String host,
+    required List<Map<String, dynamic>> messages,
+    required List<Map<String, dynamic>> tools,
+    required int trailing,
+    required int replayed,
+  }) {
+    final key = _session;
+    if (prefixChange != null || key == null) return;
+    // 只描述当前聊天协议。中转服务即使沿用上游模型名，也不能据此推断缓存能力。
+    cachePolicy = switch (host) {
+      'api.openai.com' || 'api.deepseek.com' => 'implicit',
+      'api.anthropic.com' => 'unsupported',
+      _ => 'unverified',
+    };
+    replayedToolCalls = replayed;
+    final end = messages.length - trailing;
+    final next = _Prefix(
+      provider.hashCode,
+      _start,
+      _boundary,
+      jsonEncode(messages.first).hashCode,
+      jsonEncode(tools).hashCode,
+      [for (var i = 1; i < end; i++) jsonEncode(messages[i]).hashCode],
+      messages[end]['content'].hashCode,
+    );
+    final previous = _prefixes[key];
+    _prefixes[key] = next;
+    var same = 0;
+    if (previous != null && previous.start == _start) {
+      while (same < previous.rows.length &&
+          same < next.rows.length &&
+          previous.rows[same] == next.rows[same]) {
+        same++;
+      }
+    }
+    sharedHistoryRows = same;
+    prefixChange = switch (previous) {
+      null => 'cold',
+      _ when previous.provider != next.provider => 'provider',
+      _ when previous.start != _start => 'reset',
+      _ when previous.boundary != _boundary || compactedRows > 0 =>
+        'compaction',
+      _ when previous.system != next.system => 'system',
+      _ when previous.tools != next.tools => 'tools',
+      _ when same < previous.rows.length => 'history',
+      _ when previous.dynamicLayer != next.dynamicLayer => 'dynamic',
+      _ => 'append',
+    };
+  }
+
   int? historyUs, firstDispatchMs;
   int? handbookBytes, systemBytes;
   bool skillOffered = false;
@@ -60,6 +127,11 @@ class DecisionDiagnostics {
     if (historyUs != null) 'historyUs': historyUs!,
     if (firstDispatchMs != null) 'firstDispatchMs': firstDispatchMs!,
     if (selectedHistory != null) 'selectedHistory': selectedHistory!,
+    if (prefixChange != null) 'prefixChange': prefixChange!,
+    if (cachePolicy != null) 'cachePolicy': cachePolicy!,
+    if (sharedHistoryRows != null) 'sharedHistoryRows': sharedHistoryRows!,
+    'replayedToolCalls': replayedToolCalls,
+    'compactedRows': compactedRows,
     'systemChars': _system,
     'messagesChars': _messages,
     'schemasChars': _tools,
@@ -85,4 +157,18 @@ class DecisionDiagnostics {
       );
     }
   }
+}
+
+final class _Prefix {
+  const _Prefix(
+    this.provider,
+    this.start,
+    this.boundary,
+    this.system,
+    this.tools,
+    this.rows,
+    this.dynamicLayer,
+  );
+  final int provider, start, boundary, system, tools, dynamicLayer;
+  final List<int> rows;
 }

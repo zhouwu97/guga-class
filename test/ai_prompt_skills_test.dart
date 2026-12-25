@@ -19,6 +19,7 @@ import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fixtures/ai_layers.dart';
 
 class _Search extends Fake implements SearchProvider {
   @override
@@ -401,7 +402,7 @@ void main() {
     expect((await ask()).text, '好');
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.budget.counts['modelRequests'], 3);
-    expect(messages(1).take(2), messages(0));
+    expect(messages(1).take(messages(0).length), messages(0));
     expect(messages(2), messages(1));
     expect(tools(1), isNot(contains(load)));
     final result = messages(1).last;
@@ -584,7 +585,7 @@ void main() {
     for (final i in [1, 2]) {
       expect(tools(i), isEmpty);
       expect(system(i), startsWith(gugaHandbook));
-      expect(system(i), isNot(contains(load)));
+      expect(combinedInstructions(messages(i)), isNot(contains(load)));
     }
     expect(messages(2).last['content'], contains('本机查询结果'));
     expect(run.state.toolNames, ['get_exams']);
@@ -594,7 +595,7 @@ void main() {
     await ask(q: '不要使用任何工具，解释一下函数');
     expect(tools(0), isEmpty);
     expect(system(0), startsWith(gugaHandbook));
-    expect(system(0), isNot(contains(load)));
+    expect(combinedInstructions(messages(0)), isNot(contains(load)));
   });
   test('M4-18 加载参考不改变读取权限，不允许提案', () async {
     model.tool(load, both);
@@ -611,7 +612,7 @@ void main() {
     expect(tools(0), contains(load));
     expect(tools(1), isNot(contains('get_schedule')));
     expect(tools(1), isNot(contains('update_memory')));
-    expect(system(1), contains('只读任务'));
+    expect(turnInstructions(messages(1)), contains('只读任务'));
   });
   test('M4-19 八种 AiSkill 的工具集合在加载前后与 A 一致', () async {
     for (final skill in AiSkill.values) {

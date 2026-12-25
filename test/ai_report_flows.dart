@@ -121,7 +121,7 @@ void _reportTests() {
       final result = await _reportRun(client, run, question: q);
       expect(result.text, '好的');
       expect(
-        client.requests.single.body['messages'].first['content'],
+        combinedInstructions(client.requests.single.body['messages']),
         isNot(contains(ReportWriting.prompt)),
         reason: q,
       );
@@ -583,7 +583,7 @@ void _reportTests() {
         expect(run.budget.reportSupplemented, isFalse);
         expect(server.bytes, hasLength(requests));
         expect(
-          server.bodies.first['messages'].first['content'],
+          turnInstructions(server.bodies.first['messages']),
           contains(ReportWriting.prompt),
         );
         for (final retry in server.bytes.skip(1)) {
@@ -616,7 +616,7 @@ $_studyReportTail''';
     final client = _Client([_reportResponse(draft), _reportResponse('多余的补写')]);
     final result = await _reportRun(client, run, question: '帮我做一份期末三周学习规划');
     expect(
-      client.requests.first.body['messages'].first['content'],
+      turnInstructions(client.requests.first.body['messages']),
       contains(ReportWriting.prompt),
     );
     expect(client.requests, hasLength(1), reason: '计划已收尾，不应再发起补写');
@@ -864,7 +864,8 @@ $_studyReportTail''';
       final system = messages.first['content'] as String;
       expect(system, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
       expect(messages.last['content'], q);
-      final layer = system.split(gugaAnswerStrategy).last;
+      expect(system, isNot(contains(ReportWriting.prompt)));
+      final layer = turnInstructions(messages);
       if (q.contains(_reportQuestion)) {
         expect(layer, contains('报告写法'), reason: '正式请求的 L3 应附带报告写法');
         expect(layer, contains(ReportWriting.prompt));
@@ -1080,7 +1081,7 @@ void _reportChatTests() {
     expect(messages.last['role'], 'user');
     expect(messages.last['content'], contains('接着'));
     expect(messages.last['content'], contains('不重复'));
-    expect(messages.first['content'], contains(ReportWriting.prompt));
+    expect(turnInstructions(messages), contains(ReportWriting.prompt));
     final response = flow.client.responses.last;
     response.delta(more);
     await flow.flush();

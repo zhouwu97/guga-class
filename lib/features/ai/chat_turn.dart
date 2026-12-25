@@ -330,6 +330,7 @@ class ChatTurn {
       sources: dependencies,
       fromOriginals: !identical(view, target),
     );
+    run.diagnostics?.compactedRows = end - begin;
     run.activity('压缩上下文');
     return true;
   }

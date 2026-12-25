@@ -20,6 +20,7 @@ import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 import '../tool/eval_csv.dart';
 import '../tool/eval_session.dart';
 import 'ai_loopback.dart';
+import 'fixtures/ai_layers.dart';
 
 const _host = 'https://chat.example.org';
 String _id(int index) => 'mcp_123456789abc_$index';
@@ -204,9 +205,9 @@ void main() {
           const DartSha256()
               .hashSync(
                 utf8.encode(
-                  utf8
-                      .decode(bytes)
-                      .replaceFirst(current, '今天是 2026-12-20，周日。'),
+                  beforeLayers(
+                    utf8.decode(bytes),
+                  ).replaceFirst(current, '今天是 2026-12-20，周日。'),
                 ),
               )
               .bytes,
@@ -216,7 +217,7 @@ void main() {
     expect(hashes, expected);
   }
 
-  // 原始出站字节仅固定当天日期、星期。第三包为 503 后的传输重试。
+  // 撤销说明分层并固定日期、星期后与原始字节对照。第三包为 503 后的传输重试。
   const skipFreeze =
       !aiBuiltinEnabled || bool.fromEnvironment('GUGA_HYBRID_SKILLS');
   test(

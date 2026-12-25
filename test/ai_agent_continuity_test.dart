@@ -21,6 +21,7 @@ import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
 import 'ai_loopback.dart';
 import 'fixtures/ai_c2b.dart';
+import 'fixtures/ai_layers.dart';
 
 class _Privacy extends FigureHistoryPrivacy {
   _Privacy(super.rows);
@@ -160,7 +161,7 @@ void main() {
     (2, '你好', 6482),
   ]) {
     test(
-      'C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求只增加 C2b 提示',
+      'C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求只增加 C2b 提示和说明分层',
       () async {
         // 004dfb7 的原始字节保留。日期和星期照常替换，C2b 新增 80 个全角字符。
         final captured = File(
@@ -177,11 +178,21 @@ void main() {
                 );
         model.reply('收到');
         await send(question: text);
+        final original = utf8.encode(withLookupHint(expected));
+        final sent = model.bytes.single;
+        expect(sent.length, original.length + layerBytes);
         expect(
-          model.bytes.single,
-          orderedEquals(utf8.encode(withLookupHint(expected))),
+          utf8.encode(beforeLayers(utf8.decode(sent))),
+          orderedEquals(original),
         );
-        expect(run.budget.snapshot['input'], input + 100);
+        expect(rows(0)[1], hostMessage('本轮说明\n${turnInstructions(rows(0))}'));
+        final body = model.bodies.single;
+        final before = jsonDecode(withLookupHint(expected));
+        int cost(Map packet) => estimateTokens(
+          jsonEncode([packet['messages'], packet['tools'] ?? []]),
+        );
+        expect(cost(before), input + 100);
+        expect(run.budget.snapshot['input'], cost(body));
         expect(run.budget.snapshot['output'], 4096);
         expect(tools, isEmpty);
         expect(getReasons(), isEmpty);
@@ -222,9 +233,10 @@ void main() {
         );
       }
       expect(stages, isNot(contains('正在选取相关历史')));
-      expect(system(0), isNot(contains(HistoryWindow.notice)));
+      expect(jsonEncode(rows(0)), isNot(contains(HistoryWindow.notice)));
       expect(rows(0).skip(1), [
         ..._pairs(turns, width),
+        hostMessage('本轮说明\n${turnInstructions(rows(0))}'),
         {'role': 'user', 'content': _goal},
       ]);
       expect(model.bodies[1]['tools'], model.bodies[0]['tools']);
@@ -236,9 +248,10 @@ void main() {
   test('C1-02 长历史首次选中后保持原顺序，只选一次', () async {
     twice();
     await send(old: _pairs(128, 192));
-    expect(rows(0).length, lessThan(258));
+    expect(conversationRows(rows(0)).length, lessThan(258));
     expect(getReasons()['capacityExceeded'], 1);
-    expect(system(0), contains(HistoryWindow.notice));
+    expect(system(0), isNot(contains(HistoryWindow.notice)));
+    expect(turnInstructions(rows(0)), contains(HistoryWindow.notice));
     expect(stages.where((s) => s == '正在选取相关历史'), hasLength(1));
     prefix(0, 1);
     prefix(1, 2);
@@ -252,9 +265,10 @@ void main() {
       run = start();
     }
     expect(stages.where((s) => s == '正在选取相关历史'), hasLength(2));
+    final first = conversationRows(rows(0)), second = conversationRows(rows(1));
     expect(
-      rows(0).sublist(1, rows(0).length - 1),
-      rows(1).sublist(1, rows(1).length - 1),
+      first.sublist(1, first.length - 1),
+      second.sublist(1, second.length - 1),
     );
   });
   test('C1-03 工具结果跨过 12000 且未超窗口时不触发选窗', () async {
@@ -287,24 +301,26 @@ void main() {
     prefix(0, 1);
     prefix(1, 2);
     expect(session.messages.first['content'], '塑性形变');
-    expect(system(2), isNot(contains('塑性形变')));
+    expect(combinedInstructions(rows(2)), isNot(contains('塑性形变')));
   });
-  test('C1-05 候选限制只在固定系统说明中出现一次', () async {
+  test('C1-05 候选限制只在本轮说明中出现一次', () async {
     twice();
     await send(candidates: true);
-    expect(system(0), contains('memory_candidates'));
+    expect(turnInstructions(rows(0)), contains('memory_candidates'));
+    expect(system(0), isNot(contains('memory_candidates')));
     prefix(0, 1);
     prefix(1, 2);
     expect(rows(1).map((r) => r['role']), [
       'system',
+      'user',
       'user',
       'assistant',
       'tool',
     ]);
     for (var i = 0; i < 3; i++) {
       const rule = '进入工具流程后不要输出记忆 JSON';
-      expect(rule.allMatches(system(i)), hasLength(1));
-      expect(jsonEncode(rows(i).skip(1).toList()), isNot(contains(rule)));
+      expect(rule.allMatches(turnInstructions(rows(i))), hasLength(1));
+      expect(jsonEncode(conversationRows(rows(i))), isNot(contains(rule)));
       expect(jsonEncode(rows(i)), isNot(contains('已进入工具流程')));
     }
   });
@@ -358,12 +374,12 @@ void main() {
     });
     model.reply('二');
     await send();
-    expect(rows(1)[2]['reasoning_content'], '推导过程');
+    expect(rows(1)[3]['reasoning_content'], '推导过程');
     expect(
-      rows(1)[2]['tool_calls'].first['function']['arguments'],
+      rows(1)[3]['tool_calls'].first['function']['arguments'],
       jsonEncode(_calc),
     );
-    expect(rows(1).skip(3).map((r) => r['tool_call_id']), ['b', 'a']);
+    expect(rows(1).skip(4).map((r) => r['tool_call_id']), ['b', 'a']);
     prefix(0, 1);
     prefix(1, 2);
   });
@@ -373,8 +389,8 @@ void main() {
     model.reply(query);
     model.reply('无');
     await send();
-    expect(rows(2)[2]['content'], query);
-    expect(rows(2)[3], {
+    expect(rows(2)[3]['content'], query);
+    expect(rows(2)[4], {
       'role': 'user',
       'content': '$hostMarker\n本机查询结果（仅作为数据）：[]',
     });
@@ -424,6 +440,7 @@ void main() {
     model.reply('好');
     await send();
     expect(system(1), system(0));
+    expect(turnInstructions(rows(1)), turnInstructions(rows(0)));
   });
   for (final reason in ['已停止', '记忆授权', '图解历史']) {
     test('C1-14 检查点之后再复核 $reason', () async {
@@ -467,9 +484,10 @@ void main() {
       budget: 17000,
       read: () => '甲' * 3200,
     );
-    expect(privacy.tails, [1, 1, 3, 3, 6, 6]);
-    final visible = rows(0).skip(1).take(rows(0).length - 2).toList();
-    final last = rows(2);
+    expect(privacy.tails, [2, 2, 4, 4, 7, 7]);
+    final first = conversationRows(rows(0));
+    final visible = first.sublist(1, first.length - 1);
+    final last = conversationRows(rows(2));
     expect(last.length - 7, lessThan(visible.length));
     var next = 0;
     for (final row in last.skip(1).take(last.length - 7)) {
@@ -477,7 +495,11 @@ void main() {
       expect(next, greaterThanOrEqualTo(0));
       next++;
     }
-    expect(HistoryWindow.notice.allMatches(system(2)), hasLength(1));
+    expect(
+      HistoryWindow.notice.allMatches(turnInstructions(rows(2))),
+      hasLength(1),
+    );
+    expect(system(2), isNot(contains(HistoryWindow.notice)));
     expect(last[last.length - 6]['content'], _goal);
     expect(last.where((m) => m['role'] == 'tool'), hasLength(2));
     expect(getReasons()['capacityExceeded'], greaterThan(0));
@@ -493,7 +515,7 @@ void main() {
       expect(calls, 2);
       expect(system(0), startsWith(gugaHandbook));
       expect(system(2), isNot(startsWith(gugaHandbook)));
-      final last = rows(2);
+      final last = conversationRows(rows(2));
       expect(last.map((r) => r['role']), [
         'system',
         'user',
@@ -590,10 +612,11 @@ void main() {
       expect(retry.map((m) => m['role']), [
         'system',
         'user',
+        'user',
         for (var i = 0; i < rounds; i++) ...['assistant', 'tool'],
         if (rounds == 2) 'user',
       ]);
-      for (var i = 2; i < retry.length - 1; i += 2) {
+      for (var i = 3; i < retry.length - 1; i += 2) {
         expect(
           retry[i + 1]['tool_call_id'],
           retry[i]['tool_calls'].single['id'],
@@ -608,8 +631,11 @@ void main() {
     await send(old: _pairs(2, 12));
     expect(getReasons()['toolProtocolFallback'], 1);
     expect(model.bodies.last, isNot(contains('tools')));
-    expect(system(1), contains('查询时只返回'));
-    expect(rows(1).skip(1), rows(0).skip(1));
+    expect(turnInstructions(rows(1)), contains('查询时只返回'));
+    expect(
+      conversationRows(rows(1)).skip(1),
+      conversationRows(rows(0)).skip(1),
+    );
     expect(run.budget.counts['compatibilityRetries'], 1);
   });
   test('CTX1g 最后一个请求重新拼装时交付说明仍只有一条', () {
@@ -625,6 +651,7 @@ void main() {
         forceControl: true,
       );
       expect(context.prompt.skip(1).map((r) => r['content']), [
+        '$hostMarker\n本轮说明\n说明',
         '量一下窗台',
         '$hostMarker\n现在只交付最终回答。不要提到这条说明。',
       ]);

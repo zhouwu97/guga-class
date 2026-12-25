@@ -28,6 +28,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
+import 'fixtures/ai_layers.dart';
 
 // 正式配置只接受 HTTPS。只把这个测试地址映射到本机回环服务。
 const _origin = 'https://model.invalid';
@@ -1240,12 +1241,14 @@ void main() {
       await f.send('再看看纹路');
       final rows = f.model.bodies.last['messages'] as List;
       expect(rows.first['role'], 'system');
-      expect(rows.first['content'], contains(item.text));
+      expect(turnInstructions(rows), contains(item.text));
+      expect(rows.first['content'], isNot(contains(item.text)));
       expect(rows.last['content'], endsWith('再看看纹路'));
       if (compact) expect(rows[1]['content'], contains('陶片边缘有云纹'));
-      expect(rows.length - 2, compact ? 5 : 8);
+      final visible = conversationRows(rows).length - 2;
+      expect(visible, compact ? 5 : 8);
       await f.finish(compact ? 1 : 0, '好的。');
-      expect(label, '${rows.length - 2} 条（含摘要）');
+      expect(label, '$visible 条（含摘要）');
     });
   }
 

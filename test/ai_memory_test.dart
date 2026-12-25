@@ -18,6 +18,8 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'fixtures/ai_layers.dart';
+
 class _LocalHttp extends HttpOverrides {}
 
 class _RecordingChat extends ChatStorage {
@@ -536,10 +538,11 @@ void main() {
         onTool: (_) {},
         budget: 32000,
       );
-      final sys1 = requests.first['messages'][0]['content'] as String;
-      expect(sys1, contains('用户的长期偏好'));
-      expect(sys1, contains('每天晚上 10 点后不安排新任务'));
-      expect(sys1, isNot(contains('memory_candidates')));
+      final first = requests.first['messages'] as List;
+      expect(turnInstructions(first), contains('用户的长期偏好'));
+      expect(turnInstructions(first), contains('每天晚上 10 点后不安排新任务'));
+      expect(first.first['content'], isNot(contains('每天晚上 10 点后不安排新任务')));
+      expect(jsonEncode(first), isNot(contains('memory_candidates')));
 
       // 临时对话：memorySection 与 memoryProtocol 均为空
       await runAgent(
@@ -558,9 +561,11 @@ void main() {
         onTool: (_) {},
         budget: 32000,
       );
-      final sys2 = requests.last['messages'][0]['content'] as String;
-      expect(sys2, isNot(contains('用户的长期偏好')));
-      expect(sys2, isNot(contains('记忆规则')));
+      final last = requests.last['messages'] as List;
+      expect(last.first, first.first);
+      expect(jsonEncode(last), isNot(contains('用户的长期偏好')));
+      expect(jsonEncode(last), isNot(contains('每天晚上 10 点后不安排新任务')));
+      expect(jsonEncode(last), isNot(contains('记忆规则')));
     });
 
     testWidgets('完整版：侧栏记忆入口、引用记忆展开与临时对话不落盘', (tester) async {

@@ -64,6 +64,7 @@ import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
 import 'fixtures/ai_c2b.dart';
 import 'fixtures/ai_clock.dart';
+import 'fixtures/ai_layers.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
@@ -310,9 +311,16 @@ void main() {
         rows.singleWhere((m) => m['role'] == 'assistant')['content'],
         '$prefix五',
       );
-      // R2 只允许追问包在原回答前多出这一段，移除精确的 JSON 字节后沿用旧哈希。
+      // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
       String baseline(_Request req) {
-        final wire = beforeClock(utf8.decode(req.wire));
+        final messages = req.body['messages'] as List;
+        expect(
+          messages[identical(req, follow) ? 3 : 1],
+          hostMessage('本轮说明\n${turnInstructions(messages)}'),
+        );
+        final original = beforeLayers(utf8.decode(req.wire));
+        expect(req.wire.length, utf8.encode(original).length + layerBytes);
+        final wire = beforeClock(original);
         return identical(req, follow)
             ? wire.replaceFirst(jsonEncode('$prefix五'), jsonEncode('五'))
             : wire;
@@ -400,8 +408,9 @@ void main() {
         onTool: (_) => fail('unexpected tool'),
         update: (_) {},
       );
-      final instructions =
-          client.requests.single.body['messages'].first['content'];
+      final instructions = combinedInstructions(
+        client.requests.single.body['messages'],
+      );
       expect(instructions, startsWith(gugaHandbook));
       expect(instructions, contains('```guga'));
       expect(instructions, isNot(contains('guga-ui')));
@@ -742,7 +751,7 @@ void main() {
     expect(req.body, isNot(contains('tools')));
     expect(req.headers.values['accept'], contains('text/event-stream'));
     expect(req.headers.values['accept-encoding'], 'identity');
-    final system = req.body['messages'][0]['content'] as String;
+    final system = combinedInstructions(req.body['messages']);
     expect(system, isNot(contains('用户喜欢例子')));
     expect(system, isNot(contains('```guga-card')));
     expect(system, isNot(contains('不可泄露')));
@@ -1223,7 +1232,7 @@ void main() {
     expect(chat.saved!.messages[3]['explanation'], isTrue);
     final follow = await turn(2, '这一步为什么能复用？', '因为状态只由子问题决定。');
     expect(jsonEncode(follow), contains('重叠子问题'));
-    expect(follow.sublist(1, 4), lesson.skip(1));
+    expect(follow.sublist(1, 4), conversationRows(lesson).skip(1));
     expect(chat.saved!.messages, hasLength(6));
     expect(chat.saved!.messages.first['content'], '下周的空闲时间');
     expect(client.requests, hasLength(3));
@@ -1273,14 +1282,15 @@ void main() {
       final sent = client.requests.last.body;
       expect(sent['model'], _profile['model']);
       expect(sent['reasoning_effort'], 'low');
-      expect(sent['messages'], hasLength(2 * turns.length));
+      final conversation = conversationRows(sent['messages']);
+      expect(conversation, hasLength(2 * turns.length));
       expect(
-        (sent['messages'] as List)
+        conversation
             .where((m) => m['role'] == 'user')
             .map((m) => clockBody(m['content'])),
         turns,
       );
-      final instructions = sent['messages'][0]['content'] as String;
+      final instructions = combinedInstructions(sent['messages']);
       first ??= instructions;
       expect(instructions, first);
       expect(instructions, startsWith(gugaHandbook));
@@ -1318,7 +1328,7 @@ void main() {
     await flow.send('这一步为什么往这边走？');
     final messages = flow.client.requests.single.body['messages'] as List;
     expect(messages.first['content'], startsWith(gugaHandbook));
-    final context = messages[messages.length - 2]['content'] as String;
+    final context = messages[messages.length - 3]['content'] as String;
     expect(context, contains('"当前目标":31'));
     expect(context, contains('"当前步骤":2'));
     expect(context, contains('40 大于 31'));
@@ -1436,7 +1446,7 @@ void main() {
       expect(client.requests, hasLength(4));
       final body = client.requests.last.body['messages'] as List;
       expect(
-        body
+        conversationRows(body)
             .skip(1)
             .map(
               (m) =>
@@ -1781,7 +1791,7 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
     await flush();
     final history = client.requests.last.body['messages'] as List;
-    final referenced = history[history.length - 2]['content'] as String;
+    final referenced = history[history.length - 3]['content'] as String;
     expect(referenced, contains('"选中日期":"2027-05-07"'));
     expect(referenced, contains('"当前时段":"下午"'));
     expect(referenced, contains('"最短分钟":120'));

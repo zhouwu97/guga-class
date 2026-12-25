@@ -26,6 +26,8 @@ import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'fixtures/ai_layers.dart';
+
 const _course =
     '{"name":"线代","date":"2026-12-15","start_section":1,"end_section":2}';
 const _exam = '{"name":"英语","date":"2026-12-21","start":"09:00"}';
@@ -388,7 +390,7 @@ void main() {
         (t) => t['function']['name'],
       );
       expect(names.where(toolNames.containsKey).toSet(), expected);
-      expect(request['messages'].first['content'], contains('只读任务'));
+      expect(turnInstructions(request['messages']), contains('只读任务'));
       await expectLater(
         _chat(
           text,
@@ -548,7 +550,7 @@ void main() {
         input: explicit,
         term: term,
       )).single;
-      final prompt = request['messages'].first['content'];
+      final prompt = combinedInstructions(request['messages']);
       expect(prompt, contains('考试修改用 update'));
       expect(prompt, isNot(contains('课程用 {')));
       await expectLater(
@@ -623,7 +625,7 @@ void main() {
       final req = (await _chat(_compound, [
         {'content': '正常回答'},
       ], capabilities: caps)).single;
-      final prompt = req['messages'].first['content'] as String;
+      final prompt = combinedInstructions(req['messages']);
       expect(prompt, isNot(contains('私有召回片段')));
       expect(prompt, isNot(contains(automaticCandidatePrompt)));
       expect(prompt.contains('课程用 {'), blocked == AiCapability.readExams);
@@ -667,7 +669,7 @@ void main() {
       ]);
       final messages = requests.last['messages'] as List;
       expect(messages.last['role'], 'user');
-      expect(messages.first['content'], contains('进入工具流程后不要输出记忆 JSON'));
+      expect(turnInstructions(messages), contains('进入工具流程后不要输出记忆 JSON'));
       final result = messages.last;
       expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
       expect(result['content'], contains('未授权'));

@@ -31,6 +31,8 @@ import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:timetable/timetable.dart' show Course, CourseSource;
 
+import 'fixtures/ai_layers.dart';
+
 // 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
 Data _savedLookup(LookupAnchor anchor) => {
   'kind': 'lookup',
@@ -285,15 +287,18 @@ void main() {
         ], approve: () {});
         final initial = got.first['messages'] as List;
         final after = got[1]['messages'] as List;
-        expect(after.skip(1).take(initial.length - 1), initial.skip(1));
-        expect(after.first['content'], isNot(initial.first['content']));
+        final before = conversationRows(initial);
+        expect(conversationRows(after).take(before.length), before);
+        expect(after.first, initial.first);
+        expect(turnInstructions(after), isNot(turnInstructions(initial)));
         expect(got.last['messages'].first, after.first);
+        expect(turnInstructions(got.last['messages']), turnInstructions(after));
         expect(names(got[1]), isNot(contains(read)));
         expect(names(got[1]), isNot(contains('request_context')));
         if (mode != 'web') expect(names(got[1]), isNot(contains('web_search')));
         if (mode != 'context') {
-          expect(after.first['content'], contains('禁止输出 HTML'));
-          expect(after.first['content'], isNot(contains('课程用 {')));
+          expect(turnInstructions(after), contains('禁止输出 HTML'));
+          expect(combinedInstructions(after), isNot(contains('课程用 {')));
         }
         expect(
           (run.diagnostics!.snapshot['replans']

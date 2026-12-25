@@ -890,8 +890,8 @@ Future<Completion> runAgent(
       final editing = edit?.included(prompt, context.trailing) == true;
       // 选窗后才添加本轮提示。紧窗优先保留完整原件，不挤占正常回答的预算。
       if (edit != null && editing) {
-        final header = prompt.first;
-        prompt[0] = {
+        final header = prompt[context.layerIndex];
+        prompt[context.layerIndex] = {
           ...header,
           'content': [
             header['content'],
@@ -904,7 +904,7 @@ Future<Completion> runAgent(
         if (guided <= contextLimit) {
           size = guided;
         } else {
-          prompt[0] = header;
+          prompt[context.layerIndex] = header;
         }
       }
       // 计入当前请求的完整预留，以及下一次交付的输入和必要控制消息。
@@ -1014,6 +1014,14 @@ Future<Completion> runAgent(
         if (context.replayedWorkspace) answerSources?.replayedWorkspace = true;
         sent?.call();
         if (diagnostics != null) {
+          diagnostics.prefix(
+            provider: adapter.id,
+            host: chatCompletionsUri(e.url).host,
+            messages: outgoing,
+            tools: schemas,
+            trailing: context.trailing,
+            replayed: context.replayedToolCalls,
+          );
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
           diagnostics.systemBytes ??= utf8
               .encode(prompt.first['content'])

@@ -791,7 +791,9 @@ void _modelTests() {
       final bytes = utf8.encode(system.substring(0, end));
       expect(bytes, utf8.encode('$gugaHandbook\n'));
       prefixes.add(bytes);
-      expect(system.contains('召回甲'), i == 0);
+      expect(system, isNot(contains('召回甲')));
+      expect(system, client.requests.first.body['messages'].first['content']);
+      expect(turnInstructions(body['messages']).contains('召回甲'), i == 0);
       expect(body.containsKey('tools'), i == 0);
       expect(run.metrics['modelRequests'], 1);
       await Future<void>.delayed(const Duration(milliseconds: 5));
