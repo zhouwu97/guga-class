@@ -25,6 +25,8 @@ class HistoryWindow {
     required int remaining,
     int? capacity,
     bool padded = false,
+    bool excerpt = false,
+    bool includeSetup = false,
   }) async {
     if (current <= 0 || remaining <= 0) {
       selected = 0;
@@ -46,6 +48,8 @@ class HistoryWindow {
       query: query,
       budget: remaining,
       capacity: capacity,
+      excerpt: excerpt,
+      includeSetup: includeSetup,
     );
     // 轮数很少的对话也可能有很长的正文。分词和排序不能阻塞停止按钮。
     final large =
@@ -63,6 +67,8 @@ typedef _Input = ({
   String query,
   int budget,
   int? capacity,
+  bool excerpt,
+  bool includeSetup,
 });
 
 Future<List<int>> _inBackground(_Input input) =>
@@ -240,7 +246,10 @@ List<int> _select(_Input input) {
     }
     var cost = 0;
     for (var i = start; i < end; i++) {
-      cost += estimateTokens(jsonEncode(rows[i].text)) + rows[i].extra + 10;
+      final body = jsonEncode(rows[i].text);
+      cost += input.excerpt
+          ? estimateTokens(jsonEncode(body)) + rows[i].extra + 13
+          : estimateTokens(body) + rows[i].extra + 10;
     }
     turns.add(_Turn(start, end, cost));
     start = end;
@@ -251,7 +260,8 @@ List<int> _select(_Input input) {
     if (recent != null) return recent;
   }
   // 能装下时不做相关性筛选，避免单个命中词让其余历史消失。
-  if (turns.fold<int>(0, (sum, turn) => sum + turn.cost) <= input.budget) {
+  if (!input.excerpt &&
+      turns.fold<int>(0, (sum, turn) => sum + turn.cost) <= input.budget) {
     return List.generate(rows.length, (i) => i);
   }
   final picked = <int>{};
@@ -267,19 +277,25 @@ List<int> _select(_Input input) {
   }
 
   // 保留会话设定、摘要和连续的近期轮次。选取单位为完整问答。
-  take(0);
-  if (turns.first.end == 1) take(1);
-  take(turns.length - 1);
+  if (!input.excerpt) {
+    take(0);
+    if (turns.first.end == 1) take(1);
+    take(turns.length - 1);
+  }
   final reserve = left ~/ 2;
   // 保留连续的最近几轮。
-  for (var i = turns.length - 2; i > 0 && i >= turns.length - 6; i--) {
+  for (
+    var i = turns.length - 2;
+    !input.excerpt && input.budget >= 512 && i > 0 && i >= turns.length - 6;
+    i--
+  ) {
     if (turns[i].cost > left - reserve) break;
     take(i);
   }
   final terms = _terms(input.query);
   final direct = terms.length;
   // 预算内排序统一参考最近两轮用户发言，不推断本轮是否追问。
-  for (final turn in turns.reversed.take(2)) {
+  for (final turn in turns.reversed.take(input.excerpt ? 0 : 2)) {
     if (!rows[turn.first].user) continue;
     for (final word in _terms(rows[turn.first].text).take(24)) {
       if (!terms.contains(word)) terms.add(word);
@@ -311,6 +327,10 @@ List<int> _select(_Input input) {
   final specific = math.min(absolute, math.max(3, rarest * 2));
   for (var i = 0; i < hits.length; i++) {
     final matches = hits[i];
+    // 大段重复背景共有的词不能区分任意两组候选。
+    if (input.excerpt && turns.length > 5 && matches.length == turns.length) {
+      continue;
+    }
     // 近期发言自身的编号常是唯一匹配。它已在保留区，不能据此收窄候选。
     if (i >= direct && matches.every(picked.contains)) continue;
     final idf = math.log(
@@ -367,6 +387,18 @@ List<int> _select(_Input input) {
   final candidates = focused
       ? ranked.where((i) => distinctive.contains(i) || endpoints.contains(i))
       : ranked;
+  if (input.excerpt) {
+    // 被裁区的末尾不是本轮话题。只取直接相关的完整问答，不用相邻或随机背景补齐。
+    for (final i in candidates) {
+      take(i);
+      if (picked.length == 5) break;
+    }
+    if (input.includeSetup && picked.isNotEmpty && picked.length < 5) take(0);
+    return [
+      for (final i in picked.toList()..sort())
+        for (var j = turns[i].first; j < turns[i].end; j++) j,
+    ];
+  }
   final anchors = <int>[];
   final other = left ~/ 4;
   final nearby = left ~/ 5;

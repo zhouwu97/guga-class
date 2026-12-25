@@ -85,6 +85,51 @@ class AnswerSources {
 
   // 后续包会重新解码首包，跨包只保留历史区内的位置。
   final _required = <int, ({int original, Set<int> users})>{};
+
+  // 首包即使遭到协议拒绝，已写出的来源也不能撤销。另存原投影的配对和
+  // 证据身份，供缩窗或改用文本协议后补选，不把首包选窗的下标用于重试。
+  final _earlier =
+      Map<
+        Data,
+        ({Data question, Data original, bool private, List<Data> users})
+      >.identity();
+
+  void rememberEarlier(List<Data> prior) {
+    for (var i = 1; i < prior.length; i++) {
+      final answer = prior[i], question = prior[i - 1];
+      final original = history[answer];
+      if (original == null ||
+          answer['role'] != 'assistant' ||
+          question['role'] != 'user' ||
+          answer['content'] is! String ||
+          answer['content'] == unavailableAnswer ||
+          question['content'] is! String ||
+          (question['content'] as String).startsWith(hostMarker) ||
+          withheld.contains(answer)) {
+        continue;
+      }
+      final users = _required[i]?.users;
+      if (users != null && users.any((index) => index < 0 || index >= i)) {
+        continue;
+      }
+      _earlier[answer] = (
+        question: question,
+        original: original,
+        private: privateInputs.contains(question),
+        users: users == null
+            ? const []
+            : [for (final index in users) prior[index]],
+      );
+    }
+  }
+
+  bool allowEarlier(Data question, Data answer, Set<Data> selected) {
+    final pair = _earlier[answer];
+    return pair != null &&
+        identical(pair.question, question) &&
+        pair.users.every(selected.contains);
+  }
+
   void requireOriginals(int position, Data row, Set<int> users) {
     if (users.contains(-1)) {
       _withhold(row);
@@ -94,6 +139,7 @@ class AnswerSources {
   }
 
   void _withhold(Data row) {
+    _earlier.remove(row);
     row.remove('reasoning_content');
     row['content'] = unavailableAnswer;
     withheld.add(row);
@@ -145,6 +191,7 @@ class AnswerSources {
     List<Data> prompt, {
     required bool injected,
     bool replay = false,
+    List<Data> earlier = const [],
   }) {
     final unknown =
         history.isNotEmpty &&
@@ -156,6 +203,24 @@ class AnswerSources {
         if (history[row] case final original? when !withheld.contains(row))
           (row, original),
     ];
+    var privateEarlier = false;
+    if (earlier.isNotEmpty) {
+      final registered = Set<Data>.identity()
+        ..addAll(_sent.map((e) => e.$2))
+        ..addAll(rows.map((e) => e.$2));
+      for (var i = 1; i < earlier.length; i += 2) {
+        final answer = earlier[i];
+        final pair = _earlier[answer];
+        if (pair == null ||
+            !identical(pair.question, earlier[i - 1]) ||
+            !registered.add(pair.original)) {
+          continue;
+        }
+        privateEarlier |= pair.private;
+        // 节选只包含正文，不能按原行上的思考或工具轨迹追加授权依赖。
+        rows.add(({'content': answer['content']}, pair.original));
+      }
+    }
     for (final (row, original) in rows) {
       if (replay && row['reasoning_content'] != null) {
         final refs = replayRevisions[row];
@@ -185,6 +250,7 @@ class AnswerSources {
       _dependencies.addAll(result.revisions.keys);
     }
     return () {
+      _sentPrivateInput |= privateEarlier;
       if (privateInputs.isNotEmpty) {
         _sentPrivateInput |= prompt.any(privateInputs.contains);
         privateInputs.clear();

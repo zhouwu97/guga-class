@@ -77,6 +77,16 @@ class FigureHistoryPrivacy {
   final FigureReading? reading;
   final int _source;
 
+  bool permitsExcerpt(int index, Map row) {
+    if (index < 0 || index >= _approved.length || index == _source) {
+      return false;
+    }
+    final (role, content, prefix, _) = _approved[index];
+    return row['role'] == role &&
+        row['content'] == content &&
+        (row is TimedUserMessage ? row.prefix : '') == prefix;
+  }
+
   // 选窗移除了证据时，同一位置只再允许固定占位。
   void withholdAnswer(int index) {
     if (_approved[index].$1 == 'assistant') {

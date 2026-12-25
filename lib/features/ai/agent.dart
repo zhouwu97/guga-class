@@ -219,6 +219,11 @@ Future<Completion> runAgent(
   final diagnostics = run?.diagnostics;
   final context = AgentContext(question, messages.length - 1, diagnostics);
   context.reading = figurePrivacy?.reading;
+  if (messages.length > 2) {
+    final prior = messages.sublist(0, messages.length - 1);
+    context.rememberHistory(prior);
+    answerSources?.rememberEarlier(prior);
+  }
   final named = aiBuiltinEnabled && selected.isNotEmpty
       ? selected.map((s) => s.instruction).join('\n')
       : null;
@@ -938,6 +943,22 @@ Future<Completion> runAgent(
         context.reasoning = adapter.reasoningHistory;
         size = context.size(schemas, contextLimit);
       }
+      if (!offered.contains(ContextSearch.search)) {
+        size = await context.addEarlier(
+          size: size,
+          room: contextLimit,
+          schemas: schemas,
+          allowed: answerSources?.allowEarlier,
+          approved: figurePrivacy?.permitsExcerpt,
+          story: story,
+          active: active,
+          edit: edit?.historyContent,
+          affordable: (extra) => limits.canAfford(
+            extra,
+            (maxTokens ?? plan.output).clamp(1, capacity - size),
+          ),
+        );
+      }
       final requested = (maxTokens ?? plan.output).clamp(1, capacity - size);
       final sendMax = adapter.sendOutputLimit(
         capped: limits.policy.capped,
@@ -992,6 +1013,7 @@ Future<Completion> runAgent(
       Future<void> write(HttpClientRequest req, bool transientRetry) async {
         final sent = answerSources?.prepare(
           prompt,
+          earlier: context.earlier,
           replay: context.reasoning == ReasoningHistory.fill,
           injected: !story && memorySection.isNotEmpty,
         );
