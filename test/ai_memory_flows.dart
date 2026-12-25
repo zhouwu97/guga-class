@@ -1068,9 +1068,11 @@ void _memoryFlows() {
     await t.drag(slider, Offset(t.getSize(slider).width, 0));
     await t.pumpAndSettle();
     await f.ask(1, 'So what is the period now?');
-    final adjacent = f.client.requests[1].body['messages'][2]['content'];
+    final messages = f.client.requests[1].body['messages'] as List;
+    final adjacent = messages[2]['content'];
     expect(adjacent, contains('波形实验'));
-    expect(adjacent, contains('"k":6'));
+    expect(adjacent, isNot(contains('"k":6')));
+    expect(_figureReadings(messages), contains('"k":6'));
     await f.complete(1, '周期是圆周率的三分之一。');
     await f.ask(2, 'and the maximum slope?');
     final history = f.client.requests.last.body['messages']
@@ -1436,14 +1438,14 @@ void _memoryFlows() {
     ]) {
       expect(sys, isNot(contains(marker)), reason: marker);
     }
-    expect(
-      utf8
-          .encode(
-            sys.substring(sys.indexOf('其他对话中的用户原话'), sys.indexOf('只能通过本轮开放')),
-          )
-          .length,
-      lessThanOrEqualTo(1200),
-    );
+    final layer = turnInstructions(f.client.requests[1].body['messages']);
+    final start = layer.indexOf('其他对话中的用户原话');
+    expect(start, greaterThanOrEqualTo(0));
+    final end = layer.indexOf('\n本轮开放的格式与操作：', start);
+    expect(end, greaterThan(start));
+    final evidence = layer.substring(start, end);
+    expect(evidence, contains(quote));
+    expect(utf8.encode(evidence).length, lessThanOrEqualTo(1200));
     debugPrint('M3B L3 history delta=${sys.length - f.system(0).length} chars');
     await f.complete(1, '青铜。');
     expect(find.textContaining('参考聊天记录 · 材料评审'), findsOneWidget);

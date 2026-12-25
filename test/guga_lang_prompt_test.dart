@@ -20,6 +20,8 @@ import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'fixtures/ai_layers.dart';
+
 const questions = ['你好', '一年有几个月？', '二维数组', '只要文字，解释一下坐标系', '我明天有哪些课？'];
 
 class _Local extends HttpOverrides {}
@@ -187,12 +189,14 @@ void main() {
       final r = await capture(q, services: true);
       final s = system(r);
       expect(s, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
-      expect(s.contains('用户本轮要求只用文字'), q.startsWith('只要文字'));
+      final instructions = turnInstructions(r['messages']);
+      expect(instructions.contains('用户本轮要求只用文字'), q.startsWith('只要文字'));
+      expect(s, isNot(contains('用户本轮要求只用文字')));
       expect(s, isNot(contains('guga-ui')));
       expect(jsonEncode(r['tools']), isNot(contains('guga-ui')));
       expect(s, isNot(contains('```svg')));
       common ??= s;
-      expect(s.replaceFirst('用户本轮要求只用文字，请不要画图。\n', ''), common);
+      expect(s, common);
       expect(names(r), {
         'get_schedule',
         'get_exams',
@@ -214,7 +218,7 @@ void main() {
       ).intersection({'check_conflicts', 'get_statistics', 'find_free_time'}),
       isEmpty,
     );
-    expect(system(agenda), contains('只读任务'));
+    expect(turnInstructions(agenda['messages']), contains('只读任务'));
     expect(system(agenda), isNot(contains('课程用 {')));
     if (aiBuiltinEnabled) {
       File('build/v2-system-prompt.md').writeAsStringSync(common!);
@@ -229,7 +233,8 @@ void main() {
       expect(request, isNot(contains('tools')));
       expect(system(request), startsWith(gugaHandbook));
       final plain = await capture('只要文字，解释乱序到达');
-      expect(system(plain), contains('请不要画图'));
+      expect(turnInstructions(plain['messages']), contains('请不要画图'));
+      expect(system(plain), isNot(contains('请不要画图')));
     }
   });
   test('v2 权限拒绝禁止相应复合工具和读取，个人数据拒绝仍有效', () async {
