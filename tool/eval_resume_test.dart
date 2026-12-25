@@ -23,27 +23,80 @@ void main() {
     addTearDown(() => out.deleteSync(recursive: true));
   });
 
-  test('旧记录缺少标识仍可续跑，按配置名核对，未指定窗口时与工作进程一致', () {
-    String? check(int? window) => evalConfigConflict(
-      out,
-      'A',
-      resume: (model: endpoint.model, window: window),
+  String? check(int? window) => evalConfigConflict(
+    out,
+    'A',
+    resume: (model: endpoint.model, window: window),
+  );
+
+  void writeTurns(List<Map> turns) {
+    summary.writeAsStringSync(
+      'id,turns\n${evalCsvRow(['demo', jsonEncode(turns)])}\n',
     );
+  }
+
+  test('旧记录缺少标识仍可续跑，按配置名核对，未指定窗口时与工作进程一致', () {
     summary.writeAsStringSync('id,status\nold,completed\n');
     expect(check(64000), isNull);
     for (final window in [null, 64000]) {
       final effective = EvalProfiles(endpoint, window: window).effectiveWindow;
-      final turns = [
+      writeTurns([
         {'responseModel': 'other-route'},
         {'configuredModel': endpoint.model, 'effectiveWindow': effective},
-      ];
-      summary.writeAsStringSync(
-        'id,turns\n${evalCsvRow(['demo', jsonEncode(turns)])}\n',
-      );
+      ]);
       expect(check(window), isNull);
       expect(check(effective), isNull);
       expect(check(window == null ? 64000 : null), 'GUGA_EVAL_WINDOW');
     }
+  });
+
+  test('同一配置逐轮保留接口调低的窗口，续跑不能把反馈值当成新配置', () async {
+    for (final window in [null, 64000]) {
+      final profiles = EvalProfiles(endpoint, window: window);
+      final configured = window ?? 32000;
+      final initial = profiles.windowRecord;
+      expect(initial, {'effectiveWindow': configured});
+      final adapter = profiles.adapterFor(endpoint)..reportedWindow(16000);
+      await profiles.remember(endpoint, adapter);
+      expect(profiles.windowRecord, initial);
+      adapter.confirmWindow(16000);
+      await profiles.remember(endpoint, adapter);
+      expect(profiles.adapterFor(endpoint).feedbackWindow, 16000);
+      final reduced = profiles.windowRecord;
+      expect(reduced, {
+        'configuredWindow': configured,
+        'effectiveWindow': 16000,
+      });
+      expect(initial, {'effectiveWindow': configured});
+      expect(EvalProfiles(endpoint, window: window).windowRecord, initial);
+      for (final history in [
+        [reduced],
+        [initial, reduced],
+      ]) {
+        writeTurns(history);
+        expect(check(window), isNull);
+        expect(check(configured), isNull);
+        expect(check(16000), 'GUGA_EVAL_WINDOW');
+        expect(check(window == null ? 64000 : null), 'GUGA_EVAL_WINDOW');
+      }
+    }
+  });
+
+  test('记录了原窗口时必须有有效范围内的整数实际窗口', () {
+    for (final invalid in [
+      {'configuredWindow': 64000},
+      {'configuredWindow': null, 'effectiveWindow': 64000},
+      {'configuredWindow': '64000', 'effectiveWindow': 32000},
+      for (final value in [null, '', 1023, 64001, 16000.5, '16000'])
+        {'configuredWindow': 64000, 'effectiveWindow': value},
+    ]) {
+      writeTurns([invalid]);
+      expect(check(64000), 'GUGA_EVAL_WINDOW', reason: '$invalid');
+    }
+    writeTurns([
+      {'configuredWindow': 64000, 'effectiveWindow': 1024},
+    ]);
+    expect(check(64000), isNull);
   });
 
   test('串行和并行续跑在启动工作进程前拒绝任一尝试中的配置冲突', () async {
@@ -57,6 +110,12 @@ void main() {
       ({'configuredModel': 'old-model'}, null, 1, 'GUGA_EVAL_MODEL'),
       ({'effectiveWindow': 32000}, '64000', 2, 'GUGA_EVAL_WINDOW'),
       ({'effectiveWindow': 64000}, null, 1, 'GUGA_EVAL_WINDOW'),
+      (
+        {'configuredWindow': 64000, 'effectiveWindow': 32000},
+        null,
+        2,
+        'GUGA_EVAL_WINDOW',
+      ),
     ]) {
       final compatible = {
         ...current,

@@ -10,10 +10,14 @@ class TaskSettingsPage extends StatefulWidget {
     required this.initial,
     required this.model,
     required this.window,
+    this.feedbackWindow = 0,
+    this.onWindowRechecked,
   });
   final TaskLimits initial;
   final String model;
   final int window;
+  final int feedbackWindow;
+  final VoidCallback? onWindowRechecked;
   @override
   State<TaskSettingsPage> createState() => _TaskSettingsState();
 }
@@ -28,6 +32,7 @@ class _TaskSettingsState extends State<TaskSettingsPage> {
       ),
   };
   final _errors = <String, String>{};
+  bool _editedWindow = false;
 
   @override
   void dispose() {
@@ -67,6 +72,7 @@ class _TaskSettingsState extends State<TaskSettingsPage> {
     if (v.cost > 0 && (v.inputPrice <= 0 || v.outputPrice <= 0)) {
       return showDockToast(context, '请同时填写输入和输出单价');
     }
+    if (_editedWindow && v.window > 0) widget.onWindowRechecked?.call();
     Navigator.pop(context, v);
   }
 
@@ -81,6 +87,7 @@ class _TaskSettingsState extends State<TaskSettingsPage> {
       decimal: _decimal.contains(key),
     ),
     onChanged: (_) {
+      if (key == 'window') _editedWindow = true;
       if (_errors.containsKey(key)) setState(() => _errors.remove(key));
     },
   );
@@ -99,7 +106,7 @@ class _TaskSettingsState extends State<TaskSettingsPage> {
           IosGroup(
             header: '当前模型',
             footer:
-                '${AiProfiles.windowSummary(widget.window, widget.initial.window)}。',
+                '${AiProfiles.windowSummary(widget.window, widget.initial.window, feedback: widget.feedbackWindow)}。',
             children: [IosRow(title: widget.model)],
           ),
           IosGroup(

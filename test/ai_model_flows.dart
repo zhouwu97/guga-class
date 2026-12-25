@@ -748,6 +748,262 @@ void _modelTests() {
     expect(run.metrics['outputFallbacks'], isNull);
     expect(run.metrics['compatibilityRetries'], 1);
   });
+
+  group('窗口反馈', () {
+    Future<void> confirm(AiProfiles settings, int limit) async {
+      final e = settings.endpoint!;
+      final adapter = settings.adapterFor(e)
+        ..reportedWindow(limit)
+        ..confirmWindow(limit);
+      await settings.remember(e, adapter);
+    }
+
+    test('仅确认后的上限可重载，按协议路径和模型隔离', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final adapter = settings.adapterFor(e)..reportedWindow(8192);
+      expect(adapter.feedbackWindow, 0);
+      await settings.remember(e, adapter);
+      expect((await AiProfiles.load()).feedbackWindow, 0);
+      adapter.confirmWindow(8192);
+      expect(adapter.feedbackWindow, 8192);
+      await settings.remember(e, adapter);
+      expect(settings.feedbackWindow, 8192);
+      final loaded = await AiProfiles.load();
+      expect(loaded.limit, 258000);
+      expect(loaded.taskLimits.window, 0);
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+      expect(loaded.adapterFor(e).feedbackWindow, 8192);
+      final records = jsonEncode(loaded.active['observations']);
+      for (final private in [e.url, e.model, e.key]) {
+        expect(records, isNot(contains(private)));
+      }
+      for (final (url, model) in [
+        ('https://example.org/v2', e.model),
+        ('https://other.example/v1', e.model),
+        (e.url, 'other-model'),
+      ]) {
+        loaded.active.addAll({'url': url, 'model': model});
+        expect(loaded.adapterFor(loaded.endpoint!).feedbackWindow, 0);
+        expect(loaded.feedbackWindow, 0);
+        expect(loaded.effectiveWindow, 32000);
+      }
+      loaded.active.addAll({
+        'url': '${e.url}/chat/completions/',
+        'model': e.model,
+        'key': 'rotated',
+      });
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+    });
+
+    test('取配置、手动核对与接口反馈中较小的值，未核对时不超过 32K', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      await confirm(settings, 64000);
+      expect(settings.feedbackWindow, 64000);
+      expect(settings.effectiveWindow, 32000);
+      for (final (limit, verified, expected) in [
+        (258000, 128000, 64000),
+        (258000, 16000, 16000),
+        (8192, 16000, 8192),
+        (4096, 0, 4096),
+      ]) {
+        settings.active.addAll({
+          'limit': limit,
+          'taskLimits': {
+            e.model: {'window': verified},
+          },
+        });
+        await settings.persist();
+        await confirm(settings, 64000);
+        final loaded = await AiProfiles.load();
+        expect(loaded.limit, limit);
+        expect(loaded.taskLimits.window, verified);
+        expect(loaded.feedbackWindow, 64000);
+        expect(loaded.effectiveWindow, expected);
+      }
+    });
+
+    for (final (limit, expected) in [(258000, 200000), (128000, 128000)]) {
+      test('配置 $limit 时重核 200K 清除旧反馈，迟到对话无法写回，新反馈仍可生效', () async {
+        _seed();
+        final settings = await AiProfiles.load();
+        final e = settings.endpoint!;
+        settings.active['limit'] = limit;
+        await settings.persist();
+        await confirm(settings, 8000);
+        final old = settings.adapterFor(e)..toolResult(true);
+        final separate = await AiProfiles.load();
+        final other = separate.adapterFor(e)..toolResult(false);
+        expect(old.feedbackWindow, 8000);
+        expect(other.feedbackWindow, 8000);
+
+        Future<void> check(int feedback, int effective) async {
+          for (final profiles in [settings, await AiProfiles.load()]) {
+            expect(profiles.limit, limit);
+            expect(profiles.taskLimits.window, 200000);
+            expect(profiles.feedbackWindow, feedback);
+            expect(profiles.adapterFor(e).feedbackWindow, feedback);
+            expect(profiles.effectiveWindow, effective);
+          }
+        }
+
+        settings.active['taskLimits'] = {
+          e.model: {'window': 200000},
+        };
+        await settings.persist();
+        await check(0, expected);
+        await settings.remember(e, old);
+        await check(0, expected);
+        await separate.remember(e, other);
+        await check(0, expected);
+
+        await confirm(settings, 16000);
+        await check(16000, 16000);
+        await settings.remember(e, old);
+        await separate.remember(e, other);
+        await check(16000, 16000);
+        settings.active['taskLimits'] = {
+          e.model: {'window': 200000, 'output': 12000},
+        };
+        await settings.persist();
+        await check(16000, 16000);
+        expect((await AiProfiles.load()).taskLimits.output, 12000);
+
+        final prior = settings.adapterFor(e);
+        await settings.persist(recheckedWindow: true);
+        await check(0, expected);
+        await settings.remember(e, prior);
+        await check(0, expected);
+      });
+    }
+
+    test('旧版 reportedWindow 和无效反馈不改变生效窗口或其他观测', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final id = settings.adapterFor(e).id;
+      for (final bad in [null, -1, 0, 1023, 10000001, '8192', 8192.5, true]) {
+        FlutterSecureStorage.setMockInitialValues({
+          'ai.profiles': jsonEncode([
+            {
+              ..._profile,
+              'observations': {
+                id: {
+                  'reportedWindow': 4096,
+                  if (bad != null) 'feedbackWindow': bad,
+                  'stream_options': false,
+                },
+              },
+            },
+          ]),
+        });
+        final loaded = await AiProfiles.load();
+        final adapter = loaded.adapterFor(e);
+        expect(adapter.offers('stream_options'), isFalse);
+        expect(adapter.feedbackWindow, 0, reason: '反馈为 $bad');
+        expect(loaded.feedbackWindow, 0);
+        expect(loaded.effectiveWindow, 32000);
+      }
+    });
+
+    test('迟到的大窗口或无关观测不能放大已收紧的窗口', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final stale = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final larger = settings.adapterFor(e)
+        ..reportedWindow(16000)
+        ..confirmWindow(16000);
+      final other = stale.adapterFor(e)..toolResult(true);
+      await confirm(settings, 8192);
+      await settings.remember(e, larger);
+      expect(settings.feedbackWindow, 8192);
+      expect((await AiProfiles.load()).feedbackWindow, 8192);
+      await stale.remember(e, other);
+      final loaded = await AiProfiles.load();
+      expect(loaded.adapterFor(e).snapshot['toolSuccesses'], 1);
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+      await confirm(loaded, 4096);
+      expect((await AiProfiles.load()).effectiveWindow, 4096);
+    });
+
+    for (final brightness in Brightness.values) {
+      testWidgets('窄屏大字 $brightness 显示生效窗口，保留手动询问和高级设置折叠', (t) async {
+        _size(t, const Size(320, 660));
+        _seed();
+        await confirm(await AiProfiles.load(), 8192);
+        final reply = _Response(200)
+          ..chunk(
+            jsonEncode(ModelLoopback.answer('{"context_window_tokens":64000}')),
+          );
+        unawaited(reply.events.close());
+        final client = _Client([reply]);
+        final previous = HttpOverrides.current;
+        addTearDown(() => HttpOverrides.global = previous);
+        HttpOverrides.global = _Overrides(client);
+        await t.pumpWidget(
+          _app(const AiSettingsPage(), brightness: brightness, scale: 1.6),
+        );
+        await t.pumpAndSettle();
+        final advanced = find.text('高级设置');
+        final summary = find.textContaining('当前实际生效窗口 8192');
+        final source = find.textContaining('接口反馈');
+        final ask = find.text('询问模型窗口大小');
+        expect(summary, findsNothing);
+        expect(source, findsNothing);
+        expect(ask, findsNothing);
+        await t.scrollUntilVisible(
+          advanced,
+          150,
+          scrollable: find
+              .descendant(
+                of: find.byType(ListView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await t.pumpAndSettle();
+        await t.tap(advanced);
+        await t.pumpAndSettle();
+        await t.ensureVisible(summary);
+        await t.pumpAndSettle();
+        expect(summary.hitTestable(), findsOneWidget);
+        expect(source.hitTestable(), findsOneWidget);
+        expect(find.textContaining('配置上限 258K'), findsOneWidget);
+        expect(find.text('额外请求一次，结果需核对'), findsOneWidget);
+        expect(client.requests, isEmpty);
+        await t.ensureVisible(ask);
+        await t.pumpAndSettle();
+        await t.tap(ask);
+        await t.pumpAndSettle();
+        expect(client.requests, hasLength(1));
+        expect(
+          client.requests.single.body['messages'].single['content'],
+          contains('context_window_tokens'),
+        );
+        expect(find.textContaining('配置上限 64K'), findsOneWidget);
+        expect(summary, findsOneWidget);
+        expect(source, findsOneWidget);
+        expect((await AiProfiles.load()).effectiveWindow, 8192);
+        await t.pump(const Duration(seconds: 5));
+        await t.ensureVisible(advanced);
+        await t.pumpAndSettle();
+        await t.tap(advanced);
+        await t.pumpAndSettle();
+        expect(summary, findsNothing);
+        expect(source, findsNothing);
+        expect(ask, findsNothing);
+        expect(t.takeException(), isNull);
+      });
+    }
+  });
+
   testWidgets('M2A S4 设置同时显示配置上限、生效窗口与核实来源', (t) async {
     _size(t, const Size(420, 1080));
     for (final verified in [0, 64000, 512000]) {

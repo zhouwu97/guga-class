@@ -1340,50 +1340,89 @@ void _providerContextTests() {
         ],
       ],
   );
-  testWidgets('M2A S3 服务端明确返回更低上限时只在本轮局部缩窗，真实计数并保留全部原文', (tester) async {
-    final rejected = _Response(400)
-      ..chunk(
-        jsonEncode({
-          'error': {
-            'message': 'request exceeds the available context size',
-            'n_ctx': 2048,
-            'n_prompt_tokens': 9103,
-          },
-        }),
-      );
-    unawaited(rejected.events.close());
-    final chat = seed();
-    final flow = _ChatFlow(tester, [
-      rejected,
-      _Response(200),
-      _Response(200),
-    ], chat: chat);
-    await flow.start();
-    await tester.tap(find.byTooltip('对话列表'));
-    await tester.pumpAndSettle();
-    await flow.tap('短窗口对话');
-    await flow.send('M5P9 去哪？');
-    await flow.flush(8);
-    expect(flow.client.requests, hasLength(2));
-    final first = flow.client.requests.first.body['messages'] as List;
-    final again = flow.client.requests.last.body['messages'] as List;
-    expect(conversationRows(first), hasLength(204));
-    expect(estimateTokens(jsonEncode(again)), lessThan(2048));
-    expect(jsonEncode(again), contains('青山'));
-    expect(again.last, first.last);
-    expect(again.length, lessThan(first.length));
-    await flow.reply(1, '青山。');
-    expect(chat.saved!.messages, hasLength(204));
-    expect(chat.saved!.messages.last['runMetrics']['modelRequests'], 2);
-    expect(chat.saved!.messages.last['runMetrics']['contextFallbacks'], 1);
-    expect(chat.saved!.messages.last['activities'].join(), contains('2048'));
-    await flow.send('继续沿着原来的路线走。');
-    expect(
-      conversationRows(flow.client.requests.last.body['messages']),
-      hasLength(206),
+  for (final success in [true, false]) {
+    testWidgets(
+      'M2A S3 缩窗重试${success ? "成功后下一轮沿用 2048" : "失败后下一轮仍使用原窗口"}，真实计数并保留全部原文',
+      (tester) async {
+        final rejected = _Response(400)
+          ..chunk(
+            jsonEncode({
+              'error': {
+                'message': 'request exceeds the available context size',
+                'n_ctx': 2048,
+                'n_prompt_tokens': 9103,
+              },
+            }),
+          );
+        unawaited(rejected.events.close());
+        final chat = seed();
+        final original = chat.create('original').messages;
+        final retry = _Response(success ? 200 : 422);
+        final flow = _ChatFlow(tester, [
+          rejected,
+          retry,
+          _Response(200),
+        ], chat: chat);
+        await flow.start();
+        await tester.tap(find.byTooltip('对话列表'));
+        await tester.pumpAndSettle();
+        await flow.tap('短窗口对话');
+        await flow.send('M5P9 去哪？');
+        await flow.flush(8);
+        expect(flow.client.requests, hasLength(2));
+        final first = flow.client.requests.first.body['messages'] as List;
+        final again = flow.client.requests.last.body['messages'] as List;
+        expect(conversationRows(first), hasLength(204));
+        expect(estimateTokens(jsonEncode(first)), greaterThan(2048));
+        expect(estimateTokens(jsonEncode(again)), lessThan(2048));
+        expect(jsonEncode(again), contains('青山'));
+        expect(again.last, first.last);
+        expect(again.length, lessThan(first.length));
+        if (success) {
+          await flow.reply(1, '青山。');
+        } else {
+          retry.chunk('{"error":{"message":"invalid request"}}');
+          unawaited(retry.events.close());
+          await flow.flush(8);
+          expect(chat.saved!.messages.last['failed'], isTrue);
+        }
+        expect(flow.client.requests, hasLength(2));
+        expect(chat.saved!.messages, hasLength(204));
+        expect(chat.saved!.messages.take(original.length), original);
+        expect(chat.saved!.messages.last['runMetrics']['modelRequests'], 2);
+        expect(chat.saved!.messages.last['runMetrics']['contextFallbacks'], 1);
+        expect(
+          chat.saved!.messages.last['activities'].join(),
+          contains('2048'),
+        );
+        final saved = chat.saved!.messages;
+        const followUp = '继续沿着原来的路线走。';
+        await flow.send(followUp);
+        expect(flow.client.requests, hasLength(3));
+        final next = flow.client.requests.last;
+        final rows = next.body['messages'] as List;
+        final raw = utf8.decode(next.wire);
+        expect(clockBody(rows.last['content']), followUp);
+        expect(raw, contains('青山'));
+        if (success) {
+          expect(estimateTokens(raw), lessThanOrEqualTo(2048));
+          expect(rows.length, lessThan(first.length));
+          expect(raw, contains('青山。'));
+        } else {
+          expect(estimateTokens(jsonEncode(rows)), greaterThan(2048));
+          final history = conversationRows(rows);
+          expect(history, hasLength(204));
+          expect(history.sublist(1, history.length - 1), original);
+          expect(raw, isNot(contains('M5P9 去哪？')));
+        }
+        await flow.reply(2, '我们动身。');
+        expect(flow.client.requests, hasLength(3));
+        expect(chat.saved!.messages, hasLength(206));
+        expect(chat.saved!.messages.take(saved.length), saved);
+        expect(chat.saved!.messages.last['runMetrics']['modelRequests'], 1);
+      },
     );
-    await flow.reply(2, '我们动身。');
-  });
+  }
   testWidgets('输入本身超限或没有可信的上下文上限时拒绝无效重发，不回显服务端正文', (tester) async {
     final chat = _Chat();
     final errors = [

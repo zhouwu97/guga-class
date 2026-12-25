@@ -279,7 +279,10 @@ Future<Completion> runAgent(
           !declinesWeb(question)
       ? research
       : null;
-  final extended = !noTools && budget >= 4096;
+  final adapter = run?.modelFor(e) ?? ModelAdapter(e);
+  final feedback = adapter.feedbackWindow;
+  var capacity = feedback > 0 && feedback < budget ? feedback : budget;
+  final extended = !noTools && capacity >= 4096;
   final fileTools = hasAttachments
       ? snapshotTools(
           extraTools.where((t) => t.source == ToolSource.attachment),
@@ -342,7 +345,6 @@ Future<Completion> runAgent(
   if (hybridSkills && !context.hybrid) {
     diagnostics?.skillFallbackReason = 'no_tools';
   }
-  final adapter = run?.modelFor(e) ?? ModelAdapter(e);
   var webRequested = false;
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
@@ -645,7 +647,6 @@ Future<Completion> runAgent(
     ceiling: access.maxSteps,
     story: story,
   );
-  var capacity = budget;
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
@@ -1238,6 +1239,7 @@ Future<Completion> runAgent(
           );
           if (!active()) throw const AiEndpointException('已停止');
           adapter.accepted(fields);
+          if (resized && !supplement) adapter.confirmWindow(capacity);
           _meter(limits, result);
           return result;
         } on Exception catch (error) {

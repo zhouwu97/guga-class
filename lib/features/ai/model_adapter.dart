@@ -31,6 +31,8 @@ class ModelAdapter {
     for (final key in _numbers) {
       if (saved[key] case final int n when n >= 0) _profile[key] = n;
     }
+    final feedback = savedFeedback(saved);
+    if (feedback != 0) _profile['feedbackWindow'] = feedback;
   }
 
   static String identity(AiEndpoint e) => base64Url.encode(
@@ -56,6 +58,7 @@ class ModelAdapter {
     'turnMs',
     'reportedWindow',
     'verifiedWindow',
+    'windowRevision',
   ];
   final String id;
   final Map<String, dynamic> _initial;
@@ -267,9 +270,38 @@ class ModelAdapter {
     if (success) add('toolSuccesses');
   }
 
-  void reportedWindow(int limit) => _profile['reportedWindow'] = limit;
-  void verifyWindow(int limit) {
+  // 旧档的 reportedWindow 只说明接口报过错，不代表缩窗后成功收到了回复。
+  static int savedFeedback(Object? record) => switch (record) {
+    {'feedbackWindow': final int n} when n >= 1024 && n <= 10000000 => n,
+    _ => 0,
+  };
+
+  int get feedbackWindow => savedFeedback(_profile);
+  int? _pendingWindow;
+
+  void reportedWindow(int limit) {
+    _profile['reportedWindow'] = limit;
+    _pendingWindow = limit;
+  }
+
+  void confirmWindow(int limit) {
+    if (limit != _pendingWindow || limit < 1024 || limit > 10000000) return;
+    _pendingWindow = null;
+    if (feedbackWindow == 0 || limit < feedbackWindow) {
+      _profile['feedbackWindow'] = limit;
+    }
+  }
+
+  int get windowRevision => _profile['windowRevision'] as int? ?? 0;
+  int get verifiedWindow => _profile['verifiedWindow'] as int? ?? 0;
+
+  void verifyWindow(int limit, {bool rechecked = false}) {
     if (limit >= 1024 && limit <= 10000000) {
+      if (rechecked) {
+        _profile['windowRevision'] = windowRevision + 1;
+        _profile.remove('feedbackWindow');
+        _pendingWindow = null;
+      }
       _profile['verifiedWindow'] = limit;
     } else {
       _profile.remove('verifiedWindow');

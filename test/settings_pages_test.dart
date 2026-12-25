@@ -22,6 +22,7 @@ void main() {
   Future<List<TaskLimits?>> openLimits(
     WidgetTester t, [
     TaskLimits initial = const TaskLimits(),
+    VoidCallback? onWindowRechecked,
   ]) async {
     final results = <TaskLimits?>[];
     await t.pumpWidget(
@@ -37,6 +38,7 @@ void main() {
                       initial: initial,
                       model: 'example-model',
                       window: 128000,
+                      onWindowRechecked: onWindowRechecked,
                     ),
                   ),
                 ),
@@ -96,6 +98,29 @@ void main() {
     });
   });
 
+  testWidgets('只改预算不撤销窗口反馈，主动重填同一容量且保存成功才重新核对', (t) async {
+    screen(t, const Size(393, 1200));
+    const initial = TaskLimits(window: 200000);
+    var checks = 0;
+    final first = await openLimits(t, initial, () => checks++);
+    await t.enterText(field('input'), '16000');
+    await t.tap(find.text('保存'));
+    await t.pumpAndSettle();
+    expect(first.single!.input, 16000);
+    expect(checks, 0);
+    final second = await openLimits(t, initial, () => checks++);
+    await t.enterText(field('window'), '20');
+    await t.tap(find.text('保存'));
+    await t.pumpAndSettle();
+    expect(second, isEmpty);
+    expect(checks, 0);
+    await t.enterText(field('window'), '200000');
+    await t.tap(find.text('保存'));
+    await t.pumpAndSettle();
+    expect(second.single!.window, 200000);
+    expect(checks, 1);
+  });
+
   testWidgets('两个页面在窄屏、深色和大字号下不溢出，返回键可用', (t) async {
     screen(t, const Size(320, 640));
     for (final brightness in Brightness.values) {
@@ -105,6 +130,7 @@ void main() {
           initial: TaskLimits(),
           model: 'provider/a-very-long-model-name-for-narrow-screens',
           window: 128000,
+          feedbackWindow: 8192,
         ),
       ]) {
         final nav = GlobalKey<NavigatorState>();
@@ -124,6 +150,10 @@ void main() {
         nav.currentState!.push(MaterialPageRoute(builder: (_) => page));
         await t.pumpAndSettle();
         expect(find.byType(IosGroupedPage), findsOneWidget);
+        if (page is TaskSettingsPage) {
+          expect(find.textContaining('当前实际生效窗口 8192'), findsOneWidget);
+          expect(find.textContaining('接口反馈 8192'), findsOneWidget);
+        }
         await t.drag(find.byType(Scrollable).first, const Offset(0, -900));
         await t.pumpAndSettle();
         expect(t.takeException(), isNull);

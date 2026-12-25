@@ -630,12 +630,13 @@ extension _Panels on _AssistantState {
     Future<void> change(
       BuildContext ctx,
       StateSetter update,
-      void Function() fn,
-    ) async {
+      void Function() fn, {
+      bool recheckedWindow = false,
+    }) async {
       if (!ctx.mounted || !mounted) return;
       fn();
       try {
-        await profiles.persist();
+        await profiles.persist(recheckedWindow: recheckedWindow);
       } catch (_) {
         notice('未能保存设置，请重试');
       }
@@ -708,6 +709,7 @@ extension _Panels on _AssistantState {
                 icon: Icons.speed_rounded,
                 title: '任务预算与恢复',
                 onTap: () async {
+                  var rechecked = false;
                   final limits = await Navigator.push<TaskLimits>(
                     ctx,
                     aiRoute(
@@ -716,6 +718,8 @@ extension _Panels on _AssistantState {
                         initial: profiles.taskLimits,
                         model: e.model,
                         window: profiles.limit,
+                        feedbackWindow: profiles.feedbackWindow,
+                        onWindowRechecked: () => rechecked = true,
                       ),
                     ),
                   );
@@ -725,7 +729,7 @@ extension _Panels on _AssistantState {
                         ...?profiles.active['taskLimits'] as Map?,
                         e.model: limits.toJson(),
                       };
-                    });
+                    }, recheckedWindow: rechecked);
                   }
                 },
               ),

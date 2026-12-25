@@ -315,14 +315,20 @@ String? evalConfigConflict(
         return skills;
       }
       if (resume == null) continue;
-      final model = row['configuredModel'], window = row['effectiveWindow'];
+      final model = row['configuredModel'];
       if (model != null && model != '' && model != resume.model) {
         return 'GUGA_EVAL_MODEL';
       }
-      // 与 AiProfiles.windowFor 的未核实窗口一致。此处仅比较，不向工作进程声明已核实。
-      if (window != null &&
-          window != '' &&
-          window != (resume.window ?? 32000)) {
+      // 旧版仅记录实际窗口，当时它就是原配置。未核实按工作进程默认的 32K 比对。
+      final effective = row['effectiveWindow'];
+      final hasConfigured = row.containsKey('configuredWindow');
+      if (!hasConfigured && (effective == null || effective == '')) continue;
+      final configured = hasConfigured ? row['configuredWindow'] : effective;
+      if (configured is! int ||
+          configured != (resume.window ?? 32000) ||
+          effective is! int ||
+          effective < 1024 ||
+          effective > configured) {
         return 'GUGA_EVAL_WINDOW';
       }
     }

@@ -83,16 +83,29 @@ class AiProfiles {
     return TaskLimits.read(limits is Map ? limits[active['model']] : null);
   }
 
-  static int windowFor(int limit, int verified) =>
-      (verified >= 1024 ? verified : 32000).clamp(1024, limit);
-  int get effectiveWindow => windowFor(limit, taskLimits.window);
+  static int windowFor(int limit, int verified, {int feedback = 0}) {
+    final configured = (verified >= 1024 ? verified : 32000).clamp(1024, limit);
+    return feedback >= 1024 && feedback < configured ? feedback : configured;
+  }
 
-  static String windowSummary(int limit, int verified) {
-    final actual = _windowLabel(windowFor(limit, verified));
+  int get feedbackWindow {
+    final e = endpoint;
+    return e == null ? 0 : adapterFor(e).feedbackWindow;
+  }
+
+  int get effectiveWindow =>
+      windowFor(limit, taskLimits.window, feedback: feedbackWindow);
+
+  static String windowSummary(int limit, int verified, {int feedback = 0}) {
+    final size = windowFor(limit, verified, feedback: feedback);
+    final actual = _windowLabel(size);
     final source = verified >= 1024
         ? '任务预算中已核对接口上限 ${_windowLabel(verified)}'
         : '接口容量未核实，为避免超限，最多按 32K 使用';
-    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$source';
+    final accepted = size < windowFor(limit, verified)
+        ? '接口反馈 $actual，缩窗重试成功后沿用该上限。在任务预算中重新填写并保存已核对容量可清除反馈'
+        : source;
+    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$accepted';
   }
 
   ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) {
@@ -106,7 +119,7 @@ class AiProfiles {
     return ModelAdapter(e, activity: activity);
   }
 
-  bool _cache(AiEndpoint e, ModelAdapter adapter) {
+  bool _cache(AiEndpoint e, ModelAdapter adapter, {bool rechecked = false}) {
     if (adapter.id != ModelAdapter.identity(e)) return false;
     final record = adapter.snapshot;
     var changed = false;
@@ -119,8 +132,17 @@ class AiProfiles {
       final records = <String, dynamic>{
         if (old is Map<String, dynamic>) ...old,
       };
-      records.remove(adapter.id);
-      records[adapter.id] = record;
+      // 手动核对划定新的起点。核对前发出的请求不能把已经清除的反馈写回来。
+      final saved = records.remove(adapter.id);
+      final revision = saved is Map ? saved['windowRevision'] ?? 0 : 0;
+      if (!rechecked && revision != adapter.windowRevision) continue;
+      // 同一版本内，迟到的大窗口或无关观测也不能放大已确认的容量。
+      final previous = rechecked ? 0 : ModelAdapter.savedFeedback(saved);
+      records[adapter.id] =
+          previous > 0 &&
+              (adapter.feedbackWindow == 0 || previous < adapter.feedbackWindow)
+          ? {...record, 'feedbackWindow': previous}
+          : record;
       while (records.length > 32) {
         records.remove(records.keys.first);
       }
@@ -234,11 +256,18 @@ class AiProfiles {
     return write;
   }
 
-  Future<void> persist() {
+  Future<void> persist({bool recheckedWindow = false}) {
     final e = endpoint;
     if (e != null &&
         (taskLimits.window > 0 || active['observations'] != null)) {
-      _cache(e, adapterFor(e)..verifyWindow(taskLimits.window));
+      final adapter = adapterFor(e);
+      final verified = taskLimits.window;
+      final rechecked =
+          verified >= 1024 &&
+          verified <= 10000000 &&
+          (recheckedWindow || verified != adapter.verifiedWindow);
+      adapter.verifyWindow(verified, rechecked: rechecked);
+      _cache(e, adapter, rechecked: rechecked);
     }
     final snapshot = jsonEncode(items);
 
@@ -485,7 +514,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final verified = limits is Map && item?['url'] == current.url
         ? TaskLimits.read(limits[current.model]).window
         : 0;
-    return AiProfiles.windowSummary(limit, verified);
+    final feedback = problem == null
+        ? profiles!.adapterFor(current).feedbackWindow
+        : 0;
+    return AiProfiles.windowSummary(limit, verified, feedback: feedback);
   }
 
   /// 地址要是 https，免得 API Key 明文过网。

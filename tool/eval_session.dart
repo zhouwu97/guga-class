@@ -89,6 +89,16 @@ class EvalProfiles extends AiProfiles {
   final int mcpPadKB;
   Map<String, Object> _observations = {};
 
+  // 每轮开始时取值。接口反馈只改变实际窗口，续跑仍按原配置核对。
+  Map<String, int> get windowRecord {
+    final configured = AiProfiles.windowFor(limit, taskLimits.window);
+    final effective = effectiveWindow;
+    return {
+      'effectiveWindow': effective,
+      if (effective < configured) 'configuredWindow': configured,
+    };
+  }
+
   @override
   ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) =>
       _Adapter(e, saved: _observations, activity: activity);
@@ -504,7 +514,7 @@ Future<EvalAnswer> askEvalCase(
         'status': 'request_failed',
         'effort': endpoint.effort,
         'configuredModel': endpoint.model,
-        'effectiveWindow': profiles.effectiveWindow,
+        ...profiles.windowRecord,
         'startedAt': DateTime.now().toUtc().toIso8601String(),
       };
       turns.add(row);

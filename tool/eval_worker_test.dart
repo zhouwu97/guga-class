@@ -456,6 +456,7 @@ const _turnKeys = [
   'selectedHistory',
   'replans',
   'cachePolicy',
+  'configuredWindow',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
