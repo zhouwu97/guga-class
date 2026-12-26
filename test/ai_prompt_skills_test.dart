@@ -592,6 +592,8 @@ void main() {
     },
   ]) {
     test('M4-11 首次计算失败后参考失败仍保留 L1 回答 $invalid', () async {
+      // 明确只余三包，保留末轮收起工具的核对，不依赖提问的措辞。
+      start(spent: 6);
       model.tool('calculate', {});
       model.tool(load, invalid);
       model.reply('继续回答');
@@ -749,7 +751,18 @@ void main() {
       expect(tools(index + 2), tools(index), reason: skill.name);
     }
   });
+  test('M4-20 仍有工具轮次时也不能外发课表修图', () async {
+    model.tool(load, both);
+    model.tool('get_exams', {});
+    model.reply('好');
+    await ask();
+    final reply = AgentReply(run: run, active: () => true, publish: (_) {});
+    expect(reply.repairSources, isNotEmpty);
+    expect(tools(2), isNotEmpty);
+    expect(tools(2), isNot(contains(load)));
+  });
   test('M4-20 混入课表查询仍阻止外发修图', () async {
+    start(spent: 6);
     model.tool(load, both);
     model.tool('get_exams', {});
     model.reply('好');

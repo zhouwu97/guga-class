@@ -155,6 +155,15 @@ void main() {
     });
   }
 
+  // 普通技能最多五步，最后一步专用于交付。
+  const lastTool = 4;
+  void throughLimit() {
+    for (var i = 0; i < lastTool; i++) {
+      model.tool('calculate', _calc);
+    }
+    model.reply('三');
+  }
+
   void twice() {
     model.tool('calculate', _calc);
     model.tool('calculate', _calc);
@@ -477,9 +486,9 @@ void main() {
     }
   });
   test('C1-06 最后一个完整调用组后紧跟一次交付指令，不再开放工具', () async {
-    twice();
+    throughLimit();
     await send();
-    final last = rows(2);
+    final last = rows(lastTool);
     expect(last.last['role'], 'user');
     expect(last.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     expect(
@@ -492,8 +501,10 @@ void main() {
     );
     expect(model.bodies.last, isNot(contains('tools')));
     expect(getReasons()['toolSetChanged'], 1);
-    expect(tools, hasLength(2));
-    prefix(1, 2);
+    expect(tools, hasLength(lastTool));
+    for (var i = 1; i <= lastTool; i++) {
+      prefix(i - 1, i);
+    }
   });
   test('C1-07 多工具批次的调用编号、参数、推理和结果完整保序', () async {
     model.replies.add(
@@ -627,33 +638,35 @@ void main() {
   test('C1-15 缩窗后按实际出站尾部核对图解历史，不恢复排除项', () async {
     final old = _pairs(130, 88);
     final privacy = _Privacy(old);
-    model.tool('read_file', {});
-    model.tool('read_file', {});
+    for (var i = 0; i < lastTool; i++) {
+      model.tool('read_file', {});
+    }
+    var calls = 0;
     model.reply('好');
     await send(
       old: old,
       privacy: privacy,
       budget: 17000,
-      read: () => '甲' * 3200,
+      read: () => ++calls <= 2 ? '小页$calls' : '甲' * 3200,
     );
-    expect(privacy.tails, [2, 2, 4, 4, 7, 7]);
+    expect(privacy.tails, [2, 2, 4, 4, 6, 6, 8, 8, 11, 11]);
     final first = conversationRows(rows(0));
     final visible = first.sublist(1, first.length - 1);
-    final last = conversationRows(rows(2));
-    expect(last.length - 7, lessThan(visible.length));
+    final last = conversationRows(rows(lastTool));
+    expect(last.length - 11, lessThan(visible.length));
     var next = 0;
-    for (final row in last.skip(1).take(last.length - 7)) {
+    for (final row in last.skip(1).take(last.length - 11)) {
       next = visible.indexWhere((m) => m['content'] == row['content'], next);
       expect(next, greaterThanOrEqualTo(0));
       next++;
     }
     expect(
-      HistoryWindow.notice.allMatches(turnInstructions(rows(2))),
+      HistoryWindow.notice.allMatches(turnInstructions(rows(lastTool))),
       hasLength(1),
     );
-    expect(system(2), isNot(contains(HistoryWindow.notice)));
-    expect(last[last.length - 6]['content'], _goal);
-    expect(last.where((m) => m['role'] == 'tool'), hasLength(2));
+    expect(system(lastTool), isNot(contains(HistoryWindow.notice)));
+    expect(last[last.length - 10]['content'], _goal);
+    expect(last.where((m) => m['role'] == 'tool'), hasLength(lastTool));
     expect(getReasons()['capacityExceeded'], greaterThan(0));
   });
   for (final same in [true, false]) {
@@ -675,8 +688,8 @@ void main() {
         'tool',
         'assistant',
         'tool',
-        'user',
       ]);
+      expect(model.bodies.last['tools'], isNotEmpty);
       for (final i in [1, 2]) {
         expect(
           last[2 * i + 1]['tool_call_id'],
@@ -736,9 +749,12 @@ void main() {
     expect(getReasons()['parameterFallback'], 3);
     expect(run.budget.counts['compatibilityRetries'], 3);
   });
-  for (final (field, rounds) in [('stream_options', 1), ('max_tokens', 2)]) {
+  for (final (field, rounds) in [
+    ('stream_options', 1),
+    ('max_tokens', lastTool),
+  ]) {
     test('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
-      // 同一工具不会触发多来源续期，第二次返回后进入末轮交付。
+      // 最后一次工具返回后进入末轮交付，回退时不重复追加。
       for (var i = 0; i < rounds; i++) {
         model.tool('calculate', _calc);
       }
@@ -759,14 +775,14 @@ void main() {
               m['role'] == 'user' &&
               m['content'].startsWith('$hostMarker\n现在只交付最终回答'),
         ),
-        hasLength(rounds == 2 ? 1 : 0),
+        hasLength(rounds == lastTool ? 1 : 0),
       );
       expect(retry.map((m) => m['role']), [
         'system',
         'user',
         'user',
         for (var i = 0; i < rounds; i++) ...['assistant', 'tool'],
-        if (rounds == 2) 'user',
+        if (rounds == lastTool) 'user',
       ]);
       for (var i = 3; i < retry.length - 1; i += 2) {
         expect(
@@ -824,17 +840,17 @@ void main() {
     for (final observe in [true, false]) {
       if (!observe) run = start(observe: false);
       error('stream_options');
-      twice();
+      throughLimit();
       await send(question: '计算 CANARY-GOAL-91');
       final d = run.diagnostics!.snapshot;
       expect(getReasons(), {'parameterFallback': 1, 'toolSetChanged': 1});
       expect(jsonEncode(d), isNot(contains('CANARY')));
       expect(jsonEncode(d), isNot(contains('PRIVATE-ECHO')));
       expect(jsonEncode(d), isNot(contains('calculate')));
-      expect(run.budget.requestUsage, hasLength(observe ? 4 : 0));
+      expect(run.budget.requestUsage, hasLength(observe ? lastTool + 2 : 0));
       expect(run.metrics, isNot(contains('replans')));
       expect(run.budget.snapshot, isNot(contains('replans')));
     }
-    expect(model.bytes.take(4), model.bytes.skip(4));
+    expect(model.bytes.take(lastTool + 2), model.bytes.skip(lastTool + 2));
   });
 }

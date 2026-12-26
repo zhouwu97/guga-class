@@ -310,9 +310,8 @@ void main() {
     expect(skills.last, AiSkill.agenda);
     expect(requests[1]['messages'].last['content'], contains('error'));
     final last = requests[2]['messages'] as List;
-    expect(last.last['role'], 'user');
-    expect(last.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
-    expect(last[last.length - 2], {
+    expect(requests[2]['tools'], isNotEmpty);
+    expect(last.last, {
       'role': 'tool',
       'tool_call_id': 'call2',
       'content': '[]',
@@ -345,6 +344,9 @@ void main() {
       ),
     );
     expect(requests.length, 3);
+    final forced = requests.last['messages'].last;
+    expect(forced['role'], 'user');
+    expect(forced['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     expect(requests[1]['tools'], isNotEmpty);
     expect(requests.last.containsKey('tools'), isFalse);
   });
