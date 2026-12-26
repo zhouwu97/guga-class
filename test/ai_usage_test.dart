@@ -86,7 +86,7 @@ void main() {
       LoopbackHttp(),
     );
     addTearDown(() => client.close(force: true));
-    final budget = AgentBudget();
+    final budget = AgentBudget(requestLimit: 2);
     final result = await runAgent(
       client,
       model.endpoint,
@@ -109,9 +109,9 @@ void main() {
     expect(budget.usageCounts['cacheComparableReadTokens'], 6);
     expect(
       budget.snapshot['input'],
-      budget.usageCounts['estimatedInputTokens'],
+      budget.requestUsage.first['estimatedInputTokens']! + 20,
     );
-    expect(budget.counts['inputTokens'], isNull);
+    expect(budget.counts['inputTokens'], 20);
   });
   test('Responses 搜索只结算 response.completed.response 的用量', () async {
     const event = {
@@ -155,7 +155,7 @@ void main() {
       Future<AgentBudget> send(bool enabled) async {
         final budget = AgentBudget(
           observeUsage: enabled,
-          policy: const TaskLimits(input: 50000, output: 7500),
+          policy: const TaskLimits(input: 50000, output: 18000),
         );
         if (retry) {
           model.replies.add((res) {
@@ -239,7 +239,7 @@ void main() {
         expect(bodies[1]['messages'].last['role'], 'tool');
         expect(jsonDecode(bodies[1]['messages'].last['content'])['value'], 3);
         expect(on.counts['toolAttempts'], 1);
-        expect(bodies[1]['max_tokens'], 3404);
+        expect(bodies[1]['max_tokens'], 8000);
       }
       if (retry) {
         expect(bodies.first, contains('stream_options'));

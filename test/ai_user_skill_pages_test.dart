@@ -710,14 +710,14 @@ void main() {
     await f.records();
     expect(find.text('已完成'), findsOneWidget);
     await f.tap(find.text('已完成'));
-    expect(find.text('已用技能：课堂提纲'), findsOneWidget);
+    expect(find.text('已选择：课堂提纲'), findsOneWidget);
     expect(find.text('技能 · 自由对话'), findsNothing);
     expect(find.textContaining('新名称'), findsNothing);
     await f.tap(find.byTooltip('查看过程'));
     await f.tap(find.textContaining('详细信息 ›'));
-    expect(find.text('自动选用：复习卡片'), findsOneWidget);
+    expect(find.text('已加载：复习卡片'), findsOneWidget);
     expect(find.text('技能 · 自由对话'), findsNothing);
-    expect(find.textContaining('已用技能：复习卡片'), findsNothing);
+    expect(find.textContaining('已选择：复习卡片'), findsNothing);
   });
 
   testWidgets('A2 旧消息保留并用的专用技能，无自定义时仍显示自由对话', (t) async {
@@ -732,11 +732,11 @@ void main() {
     await f.records();
     await f.tap(find.text('已完成'));
     expect(find.text('技能 · 查询日程'), findsOneWidget);
-    expect(find.text('已用技能：课堂提纲'), findsOneWidget);
+    expect(find.text('已选择：课堂提纲'), findsOneWidget);
     await f.tap(find.byTooltip('查看过程'));
     await f.tap(find.textContaining('详细信息 ›'));
     expect(find.text('技能 · 自由对话'), findsOneWidget);
-    expect(find.textContaining('自动选用：'), findsNothing);
+    expect(find.textContaining('已加载：'), findsNothing);
   });
 
   testWidgets('A2 旧版无命令、无自动标志的技能快照仍显示自动选用', (t) async {
@@ -747,9 +747,9 @@ void main() {
     await f.records();
     await f.tap(find.byTooltip('查看过程'));
     await f.tap(find.textContaining('详细信息 ›'));
-    expect(find.text('自动选用：复习卡片'), findsOneWidget);
+    expect(find.text('已加载：复习卡片'), findsOneWidget);
     expect(find.text('技能 · 自由对话'), findsNothing);
-    expect(find.text('已用技能：复习卡片'), findsNothing);
+    expect(find.text('已选择：复习卡片'), findsNothing);
   });
 
   for (final brightness in Brightness.values) {

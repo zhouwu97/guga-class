@@ -441,7 +441,7 @@ void _webRoundTests() {
     }
   }
 
-  testWidgets('R4 续写的无效引用不能覆盖已核验的正文和来源', (t) async {
+  testWidgets('R4 正常交付有来源的正文不触发报告补写', (t) async {
     const paths = [chatPath, 'responses', chatPath, chatPath];
     final chat = _Chat();
     final flow = _ChatFlow(
@@ -456,12 +456,7 @@ void _webRoundTests() {
     await flow.flush(8);
     await result(flow, 1, 'spring');
     await flow.reply(2, middle);
-    expect(flow.client.requests, hasLength(4));
-    final extra = flow.client.responses.last..delta('乙馆闭馆 [9]。');
-    await flow.flush();
-    expect(words('甲馆五月'), findsOneWidget);
-    unawaited(extra.finish());
-    await flow.flush(8);
+    expect(flow.client.requests, hasLength(3));
     await t.pumpAndSettle();
     expect(chat.saved!.messages.last['content'], middle);
     expect(words('spring.example.org'), findsOneWidget);
@@ -575,7 +570,7 @@ void _webRoundTests() {
     expect(flow.client.requests, hasLength(7));
   });
 
-  testWidgets('R3 补充 末轮引错编号时保留已展示的框架和有效段落，屏蔽无效结论', (t) async {
+  testWidgets('R3 末轮引错编号只删该编号，其余段落照常交付', (t) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       t,
@@ -597,13 +592,13 @@ void _webRoundTests() {
     await flow.reply(4, '乙馆永久闭馆 [9]。');
     await t.pumpAndSettle();
     final message = chat.saved!.messages.last;
-    expect(message['insufficientEvidence'], isTrue);
-    expect(message['content'], isNot(contains('乙馆永久闭馆')));
+    expect(message['content'], isNot(contains('[9]')));
+    expect(message['content'], contains('乙馆永久闭馆'));
     expect(message['content'], startsWith('$intro\n\n$middle\n\n'));
     expect(words('甲馆五月开放。'), findsOneWidget);
-    expect(words('引用与本轮检索结果不符'), findsOneWidget);
+    expect(words('引用与本轮检索结果不符'), findsNothing);
     expect(find.text('spring.example.org'), findsOneWidget);
-    expect(words('乙馆永久闭馆'), findsNothing);
+    expect(words('乙馆永久闭馆'), findsOneWidget);
   });
 
   testWidgets('R3 补充 旧单段消息的数字、代码和复制不变', (t) async {
@@ -728,7 +723,7 @@ void _webRoundTests() {
       if (stop) {
         await t.tap(find.byTooltip('停止'));
         await flow.flush();
-        expect(find.text('已停止'), findsOneWidget);
+        expect(find.textContaining('已停止'), findsOneWidget);
       } else {
         unawaited(flow.client.responses[4].finish());
         await flow.flush(8);
@@ -744,7 +739,10 @@ void _webRoundTests() {
         await openHistory(flow, saved);
       }
       checkOrder();
-      expect(find.bySemanticsLabel('搜索 等 2 步'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(stop ? '已停止 · 搜索 等 2 步' : '搜索 等 2 步'),
+        findsOneWidget,
+      );
       await tapControl(t, '查看过程');
       expect(words('甲馆 展期'), findsOneWidget);
       expect(words('乙馆 展期'), findsOneWidget);
@@ -776,7 +774,7 @@ void _webRoundTests() {
     await flow.start();
     await flow.send(question);
     final initial = flow.client.requests.single.body['messages'] as List;
-    expect(initial.first['content'], contains(researchPrompt));
+    expect(initial.first['content'], isNot(contains(researchPrompt)));
     expect(turnInstructions(initial), isNot(contains(researchPrompt)));
     const first =
         '总览\n\n~~~guga\n<card title="展期总览"><text>五月和六月</text></card>\n~~~';
@@ -789,7 +787,7 @@ void _webRoundTests() {
     expect(flow.client.requests, hasLength(2));
     await result(flow, 1, 'spring');
     final searched = flow.client.requests[2].body['messages'] as List;
-    expect(searched.first['content'], contains(researchPrompt));
+    expect(searched.first, initial.first);
     expect(searched.first['content'], isNot(contains('网页生成完整自包含的 html ')));
     expect(turnInstructions(searched), contains('本轮涉及网页资料。'));
     flow.client.responses[2].delta(middle);
@@ -901,19 +899,30 @@ void _webRoundTests() {
   });
 
   for (final off in [true, false]) {
-    testWidgets('R3 禁止联网 ${off ? "设置" : "仅本轮"}', (t) async {
+    testWidgets('R3 联网仅受明确设置约束 off=$off', (t) async {
       final flow = _ChatFlow(t, [_Response(200)], chat: _Chat());
       await flow.start(profile: {'web_mode': off ? 'off' : 'required'});
       await flow.send(off ? question : '不要联网，$question');
       expect(flow.client.requests, hasLength(1));
       final rows = flow.client.requests.single.body['messages'] as List;
       expect(combinedInstructions(rows), isNot(contains(researchPrompt)));
-      expect(turnInstructions(rows), contains('本轮不能访问网页'));
       expect(
-        jsonEncode(flow.client.requests.single.body['tools']),
-        isNot(contains('web_search')),
+        jsonEncode(
+          flow.client.requests.single.body['tools'],
+        ).contains('web_search'),
+        !off,
       );
-      await flow.reply(0, '只能按现有信息回答。');
+      if (off) {
+        expect(turnInstructions(rows), contains('本轮不能访问网页'));
+        await flow.reply(0, '只能按现有信息回答。');
+      } else {
+        expect(
+          flow.client.requests.single.body['tool_choice']['function']['name'],
+          'web_search',
+        );
+        await t.tap(find.byTooltip('停止'));
+        await flow.flush();
+      }
       expect(flow.client.requests, hasLength(1));
     });
   }

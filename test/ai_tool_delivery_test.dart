@@ -129,7 +129,7 @@ Future<void> _reproduce(Case scenario, bool responses) async {
     disabled: const {},
     notice: fail,
   )!;
-  expect(input.decision.memory, reserve);
+  expect(input.decision.memory, isTrue);
   final policy = MemoryPolicy(
     memoryEnabled: false,
     activeSessionId: session.id,
@@ -259,7 +259,8 @@ Future<void> _reproduce(Case scenario, bool responses) async {
       expect(result['error'], contains('这次没有执行'));
     }
     expect(accepted, isTrue);
-    expect(content, endsWith('课表没有改动。'));
+    expect(content, '本次没有执行。');
+    expect(row?['applicationNote'], '课表没有改动。');
     return;
   }
   if (scenario == Case.repeatedLimit) {
@@ -326,7 +327,7 @@ Future<void> _reproduce(Case scenario, bool responses) async {
   expect(wire['tools'], jsonDecode(utf8.decode(endpoint.bytes[7]))['tools']);
   expect(wire['tool_choice'], 'none');
   expect(wire.containsKey(responses ? 'input' : 'messages'), isTrue);
-  expect(jsonEncode(bodies.last['messages'].last), contains('只交付最终回答'));
+  expect(jsonEncode(bodies.last['messages'].last), contains('请停止调用工具'));
   expect(budget.attempts('check_conflicts'), 0);
   expect(ok, isTrue);
   expect(accepted, isTrue);

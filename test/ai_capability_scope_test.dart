@@ -511,7 +511,7 @@ void main() {
         term: term,
       )).single;
       final prompt = combinedInstructions(request['messages']);
-      expect(prompt, contains('考试修改用 update'));
+      expect(prompt, isNot(contains('考试修改用 update')));
       expect(prompt, isNot(contains('课程用 {')));
       await expectLater(
         _chat(explicit.question, [
@@ -585,8 +585,8 @@ void main() {
       final prompt = combinedInstructions(req['messages']);
       expect(prompt, isNot(contains('私有召回片段')));
       expect(prompt, isNot(contains('memory_candidates')));
-      expect(prompt.contains('课程用 {'), blocked == AiCapability.readExams);
-      expect(prompt.contains('考试用 {'), blocked == AiCapability.readSchedule);
+      expect(prompt, isNot(contains('课程用 {')));
+      expect(prompt, isNot(contains('考试用 {')));
       expect(prompt, isNot(contains('混合变更时')));
     }
   });
@@ -646,10 +646,7 @@ void main() {
       );
       expect(pending, hasLength(external ? 0 : 1));
       if (external) {
-        expect(
-          jsonEncode(requests.last['tools']),
-          isNot(contains('update_memory')),
-        );
+        expect(requests.last['tools'], requests.first['tools']);
       }
       pending.clear();
       expect(await store.load(), isEmpty);

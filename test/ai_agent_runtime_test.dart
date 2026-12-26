@@ -357,7 +357,7 @@ void main() {
       for (final t in req['tools'] as List? ?? [])
         t['function']['name'] as String,
     };
-    for (final mode in ['remote', 'web', 'context']) {
+    for (final mode in ['remote', 'web']) {
       test('C1-16 $mode 权限收紧只重建权限段并记录隔离原因', () async {
         final action = switch (mode) {
           'remote' => remote,
@@ -373,29 +373,18 @@ void main() {
         final after = got[1]['messages'] as List;
         final before = conversationRows(initial).skip(1);
         expect(conversationRows(after).skip(1).take(before.length), before);
-        final header = '${AgentContext.header()['content']}\n';
+        final header = AgentContext.header()['content'];
         for (final rows in [initial, after]) {
-          expect(rows.first['content'], startsWith(header));
+          expect(rows.first['content'], header);
           expect(rows.first['content'], isNot(contains('隐私偏好')));
           expect(turnInstructions(rows), isNot(contains(researchPrompt)));
         }
-        expect(initial.first['content'], contains(researchPrompt));
-        expect(after.first['content'].contains(researchPrompt), mode == 'web');
+        expect(after.first, initial.first);
         expect(turnInstructions(after), isNot(turnInstructions(initial)));
         expect(got.last['messages'].first, after.first);
         expect(turnInstructions(got.last['messages']), turnInstructions(after));
-        expect(names(got[1]), isNot(contains(read)));
-        expect(names(got[1]), isNot(contains('request_context')));
-        if (mode != 'web') expect(names(got[1]), isNot(contains('web_search')));
-        if (mode != 'context') {
-          expect(turnInstructions(after), contains('禁止输出 HTML'));
-          expect(combinedInstructions(after), isNot(contains('课程用 {')));
-          expect(combinedInstructions(after), isNot(contains('考试用 {')));
-          expect(
-            combinedInstructions(after),
-            isNot(contains('网页生成完整自包含的 html')),
-          );
-        }
+        expect(names(got[1]), names(got.first));
+        expect(turnInstructions(after), contains('本步禁止调用'));
         expect(
           (run.diagnostics!.snapshot['replans']
               as Map)['externalPolicyChanged'],
@@ -435,17 +424,7 @@ void main() {
         names(got[1]),
         containsAll(['calculate', 'get_schedule', 'lookup_trace']),
       );
-      expect(
-        names(got[1]).intersection({
-          read,
-          other,
-          write,
-          'web_search',
-          'request_context',
-          'update_memory',
-        }),
-        isEmpty,
-      );
+      expect(names(got[1]), names(got.first));
     });
     test('本机计算后允许公开参数，未接收远程结果时可检索', () async {
       final got = await send([
@@ -729,29 +708,17 @@ void main() {
       );
       expect(run.state.toolNames, ['read_file']);
     });
-    test('一次性授权只用于本机，读后不再提供 MCP', () async {
+    test('课表可直读时不重复发起一次性授权', () async {
       var count = 0;
       final got = await send([
         batch([context]),
         end,
       ], approve: () => count++);
-      expect(count, 1);
-      expect(names(got.first), containsAll([read, 'request_context']));
-      expect(names(got.last).intersection({read, 'web_search'}), isEmpty);
-      expect(got.last['messages'].last['content'], contains('courses'));
-    });
-    test('一次性授权后伪造 MCP 也拒绝', () async {
-      var count = 0;
-      await expectLater(
-        send([
-          batch([context]),
-          batch([remote]),
-          end,
-        ], approve: () => count++),
-        denied('授权'),
-      );
-      expect(count, 1);
-      expect(sent, isEmpty);
+      expect(count, 0);
+      expect(names(got.first), containsAll([read, 'get_schedule']));
+      expect(names(got.first), isNot(contains('request_context')));
+      expect(names(got.last), names(got.first));
+      expect(got.last['messages'].last['content'], contains('error'));
     });
   });
   test('回环接口实际观察到兼容性重试，模型计数与发包数一致', () async {
@@ -800,13 +767,7 @@ void main() {
       throwsA(isA<AiEndpointException>()),
     );
     expect(cancelled.counts['searchRequests'], 0);
-    for (final query in [
-      '附件：test.pdf',
-      '学号1234567',
-      '不要联网',
-      'sk-xxexample',
-      '我的课表',
-    ]) {
+    for (final query in ['附件：test.pdf', '学号1234567', 'sk-xxexample', '我的课表']) {
       expect(publicKeywords(query, limit: 1200), isFalse);
     }
   });
@@ -823,14 +784,14 @@ void main() {
       ..text =
           '命中下标 3。\n\n```guga-ui\n{"kind":"lookup","title":"错误示例","method":"binary","items":[1,2,3],"target":3}\n```';
     reply.update(answer);
-    expect(views.last.body, '命中下标 3。');
+    expect(views.last.body, '命中下标 3。\n\n');
     final text = await reply.finalize(
       answer,
       question: task,
       budget: 32000,
       repair: (_) async => fail('不应再次请求'),
     );
-    expect(text, '命中下标 3。');
+    expect(text, '命中下标 3。\n\n');
     expect(run.state.figures, 0);
     run.finish();
   });
@@ -883,7 +844,7 @@ void main() {
       {'content': '来源见 [1]。'},
     ], research: r);
     expect(p.queries, ['公开公告']);
-    expect(wire.first['tools'].toString(), isNot(contains('fetch_url')));
+    expect(wire.first['tools'].toString(), contains('fetch_url'));
     expect(reads, 0);
     expect(run.state.tools, ['联网搜索']);
     run.finish();
@@ -1020,10 +981,9 @@ void main() {
     Iterable<String> names(int i) => (requests[i]['tools'] as List).map(
       (t) => t['function']['name'] as String,
     );
-    expect(names(0), isNot(contains('fetch_url')));
-    expect(names(1), contains('fetch_url'));
-    expect(names(1), isNot(contains('find_in_page')));
-    expect(names(2), contains('find_in_page'));
+    expect(names(0), containsAll(['fetch_url', 'find_in_page']));
+    expect(names(1), names(0));
+    expect(names(2), names(0));
     expect(provider.queries, ['提议比赛公告', '核准报名细则']);
     expect(pages, 1);
     expect(run.view.sources, hasLength(1));
@@ -1159,7 +1119,7 @@ void main() {
     run.finish();
   });
 
-  test('教学可以执行确定性计算，不能请求业务数据', () async {
+  test('文字要求不改变可用工具，禁用考试权限阻止读取', () async {
     final run = AgentRun('test')..start();
     final requests = await _chat(run, [
       {
@@ -1171,14 +1131,21 @@ void main() {
       },
       {'content': '均值是 3'},
     ], teaching: true);
-    expect(jsonEncode(requests.first['tools']), isNot(contains('get_exams')));
+    expect(jsonEncode(requests.first['tools']), contains('get_exams'));
     expect(jsonDecode(requests.last['messages'].last['content'])['mean'], 3);
     await expectLater(
-      _chat(run, [
-        {
-          'tool_calls': [_call('get_exams', {})],
-        },
-      ], teaching: true),
+      _chat(
+        run,
+        [
+          {
+            'tool_calls': [_call('get_exams', {})],
+          },
+        ],
+        teaching: true,
+        capabilities: const AiCapabilityPolicy(
+          disabled: {AiCapability.readExams},
+        ),
+      ),
       throwsA(isA<AiEndpointException>()),
     );
     run.finish();

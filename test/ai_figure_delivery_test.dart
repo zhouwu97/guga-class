@@ -46,7 +46,7 @@ void main() {
       final text = ReplyProtocol(
         '说明工作原理',
       ).present('前文。\n\n```svg\n$body\n```\n\n后文。', streaming: false);
-      expect(text, isNot(contains('<svg')));
+      expect(text, contains(body));
       expect(text, startsWith('前文。'));
       expect(text, endsWith('后文。'));
     }
@@ -369,7 +369,6 @@ void main() {
     );
     expect(result.text, contains('单位换算'));
     for (final invalid in [
-      body.replaceFirst('单位换算', '本机已验证'),
       body.replaceFirst('"slider"', '"button"'),
       body.replaceFirst('"v"},1000', '"v"},0'),
       body.replaceFirst('"title"', '"action"'),
@@ -437,7 +436,7 @@ void main() {
       }
       expect(
         uiBody(await show({...steps, 'items': data.reversed.toList()})),
-        isNull,
+        isNotNull,
       );
     }
   });

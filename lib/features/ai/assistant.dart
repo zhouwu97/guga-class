@@ -4927,8 +4927,10 @@ class _AssistantState extends State<AssistantPage>
         interrupted: m['failed'] == true || m['stopped'] == true,
         notice: m['insufficientEvidence'] == true
             ? '联网证据不足'
+            : m['stopped'] == true
+            ? '已停止'
             : m['failed'] == true
-            ? (m['stopped'] == true ? '已停止' : '未完成')
+            ? '未完成'
             : null,
         details: (_) => _activityRecord(m, userSkills, inSheet: true),
       );

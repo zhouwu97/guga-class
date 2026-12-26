@@ -721,8 +721,9 @@ Future<Completion> runAgent(
   }
 
   var answerOnly = false;
-  String joinDraft(String body, String extra) {
+  String joinDraft(String body, String extra, {bool streaming = false}) {
     if (body.isEmpty) return extra;
+    if (streaming && body.startsWith(extra)) return body;
     if (extra.startsWith(body)) extra = extra.substring(body.length);
     if (!body.endsWith('\n') &&
         RegExp(r'^(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)').hasMatch(extra)) {
@@ -1374,6 +1375,7 @@ Future<Completion> runAgent(
                       ..text = joinDraft(
                         priorText,
                         stripHostMarker(value.text, streaming: true),
+                        streaming: true,
                       ),
                   );
                 }

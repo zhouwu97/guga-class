@@ -202,8 +202,6 @@ void main() {
     const sample =
         '```guga\n{@state x=1}<slider min={0} max={4} bind:value={x}/>'
         '<metric value={2/x}/>\n```';
-    const note = '新图没有画成功，下面保留的是原来的图。';
-    const fullNote = '$note文中提到的改动没有生效。';
 
     Future<(String, GugaReplyAudit, AgentRun)> check(
       WidgetTester t,
@@ -238,7 +236,7 @@ void main() {
     testWidgets('等价图通过绘制检查后提示图没有变化，不按正文猜测修改结果', (t) async {
       for (final lead in ['', '已经改好。\n', '原图已经符合要求。\n']) {
         final (body, audit, run) = await check(t, '$lead$original');
-        expect(body.trimRight(), '图没有变化，下面保留的是原来的图。\n\n$lead$original');
+        expect(body.trimRight(), '$lead$original');
         expect(body, isNot(contains('没有画成功')));
         expect(audit.accepted, isEmpty);
         expect(run.budget.repairRequests, 0);
@@ -255,7 +253,7 @@ void main() {
         render: (code, _) => code == source ? null : '无法绘制',
       );
       expect(audit.before.single.unchanged, isTrue);
-      expect(body.trimRight(), '$note\n\n$original');
+      expect(body.trimRight(), original);
       expect(run.state.processSteps.last.status, StepStatus.failed);
       expect(run.budget.repairRequests, 0);
     });
@@ -279,10 +277,7 @@ void main() {
         expect(run.budget.repairRequests, requests);
         final same = draft == original;
         expect(audit.before.single.unchanged, same);
-        expect(
-          body.trimRight(),
-          same ? '图没有变化，下面保留的是原来的图。\n\n$original' : '$note\n\n$original',
-        );
+        expect(body.trimRight(), original);
         expect(replyBlocks(body).single.source, source);
         expect(audit.delivered.keys.single, original);
         final summary = audit.delivered[original]!;
@@ -314,7 +309,7 @@ void main() {
     testWidgets('改图失败保留原件与前后正文，不再追加失败卡', (t) async {
       const intro = '已修改原图。拖动“振幅”滑块。';
       final (body, audit, _) = await check(t, '$intro\n$bad\n点击按钮。');
-      expect(body, '$fullNote\n\n$intro\n$original\n点击按钮。');
+      expect(body, '$intro\n$original\n点击按钮。');
       expect(audit.degraded, 1);
     });
 
@@ -335,7 +330,7 @@ void main() {
     testWidgets('行内图与围栏图互换时保留原件源码和同行后文', (t) async {
       const inline = '<card><text>原图</text></card>';
       final (body, audit, _) = await check(t, bad, edit: inline);
-      expect(body, '$note\n\n$inline');
+      expect(body, inline);
       expect(audit.delivered.keys.single, inline);
       expect(replyBlocks(body).single.source, inline);
 
@@ -373,7 +368,7 @@ void main() {
     testWidgets('围栏未闭合时恢复被吞入的后文并按原件核对', (t) async {
       const tail = '拖动滑块观察。';
       final (body, _, run) = await check(t, '```guga\n<text>新图</text>\n$tail');
-      expect(body, '$fullNote\n\n$original\n$tail');
+      expect(body, '$original\n$tail');
       expect(run.budget.repairRequests, 0);
     });
 

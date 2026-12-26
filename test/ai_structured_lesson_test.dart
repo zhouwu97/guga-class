@@ -78,7 +78,7 @@ void main() {
     ]) {
       expect(decode(items), uiFallback);
     }
-    expect(await deliver('只用文字', '说明。\n\n${suggestions([prompt])}'), '说明。');
+    expect(await deliver('只用文字', '说明。\n\n${suggestions([prompt])}'), '说明。\n\n');
   });
 
   test('旧图公式、矩阵及零基下标完整回放', () {

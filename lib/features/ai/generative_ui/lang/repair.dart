@@ -6,6 +6,7 @@ import '../../memory/memory_filter.dart';
 import '../../process_step.dart';
 import '../../security/repair_privacy.dart';
 import '../../session.dart' show estimateTokens;
+import '../figure_notice.dart';
 import 'delivery_text.dart';
 import 'guga_lang.dart';
 import 'figure_patch.dart';
@@ -43,6 +44,7 @@ class GugaReplyAudit {
   final accepted = <int, GugaInspection>{};
   // 不覆盖首稿报告，也不把被拒的修复稿计入 accepted。
   String? rejectedEdit;
+  String? notice;
   List<GugaInspection> get after => [
     for (final (i, r) in before.indexed) accepted[i] ?? r,
   ];
@@ -479,6 +481,7 @@ Future<String> checkGugaReply(
         patches.length != 1 ||
         all.any((b) => b.language == 'guga')) {
       run.activity('图解修改缺少唯一原件或修改稿，未应用');
+      record.notice = FigureNotice.missing.text;
       record.degraded++;
       run.degraded++;
       final out = StringBuffer();
@@ -512,7 +515,13 @@ Future<String> checkGugaReply(
   }
   final blocks = all.where((b) => b.language == 'guga').toList();
   if (blocks.isEmpty) return body;
-  final edit = blocks.length == 1 ? editSource : null;
+  // 原封不动返回已发送的唯一原件时，也能客观确认图没有变化。
+  final edit = blocks.length == 1
+      ? editSource ??
+            originals.values
+                .where((source) => source == blocks.single.source)
+                .singleOrNull
+      : null;
   final mixed = edit != null && (editBusiness || all.any(figureBusinessBlock));
   if (rewrite != null) {
     record.before = const [GugaInspection('校验', renderError: '无法合并图解修改')];
@@ -588,6 +597,7 @@ Future<String> checkGugaReply(
     out.write(text);
   }
 
+  var unavailable = 0;
   final failed = <int>[];
   for (final b in all) {
     append(body.substring(start, b.start));
@@ -627,6 +637,13 @@ Future<String> checkGugaReply(
       continue;
     }
     failed.add(i);
+    if (r.initialFailure ||
+        edit != null ||
+        b.incomplete ||
+        r.renderError != null ||
+        r.empty) {
+      unavailable++;
+    }
     if ((r.editFailure ?? record.rejectedEdit) case final reason?) {
       out.write(failedFigure(alternative: '本次修改未通过检查，$reason。原图保留在之前的消息中。'));
     } else if (edit != null ||
@@ -651,7 +668,15 @@ Future<String> checkGugaReply(
   if (record.before.every((r) => !r.failed)) {
     run.activity('图解无需修复');
   }
+  if (unavailable > 0) record.notice = FigureNotice.unavailable(unavailable);
   if (kept) {
+    record.notice =
+        (unchanged
+                ? FigureNotice.unchanged
+                : prose
+                ? FigureNotice.notApplied
+                : FigureNotice.kept)
+            .text;
     record.degraded++;
     run.activity(unchanged ? '图解 1 · 图没有变化，已保留原图' : ProcessStep.keptOriginal);
   }

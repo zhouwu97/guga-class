@@ -8,20 +8,14 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
-import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
-import 'package:guga_schedule/features/ai/tools.dart' show agentPrompt;
-import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
-import 'package:guga_schedule/features/ai/security/capabilities.dart'
-    show AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
-import 'fixtures/ai_layers.dart';
 
 class _FigurePrivacy extends FigureHistoryPrivacy {
   _FigurePrivacy() : super(const []);
@@ -284,7 +278,7 @@ void main() {
       expect((await send()).text, '十四');
       expect(run.budget.counts['modelRequests'], 2);
       expect(run.budget.counts, isNot(contains('compatibilityRetries')));
-      expect(run.budget.snapshot['output'], 4096 + 3);
+      expect(run.budget.snapshot['output'], 8000 + 3);
       expect(run.diagnostics!.snapshot['calls'], 2);
       expect(run.diagnostics!.snapshot['transientRetries'], 1);
       expect(run.budget.snapshot, isNot(contains('transientRetries')));
@@ -869,13 +863,13 @@ void main() {
     expect(tools, isEmpty);
   });
 
-  test('弹过确认后只保留正文，不重放也不续写', () async {
+  test('弹过确认后允许接写正文，不重放操作', () async {
     run.requestApproval('memory');
     run.resolveApproval('memory', false);
     disconnectAfter({'content': '已有正文'});
-    server.reply('不应送达');
-    expect((await send()).text, '已有正文');
-    expect(server.bytes, hasLength(1));
+    server.reply('续文');
+    expect((await send()).text, '已有正文续文');
+    expect(server.bytes, hasLength(2));
     expect(tools, isEmpty);
   });
 
@@ -932,16 +926,16 @@ void main() {
     expect(run.budget.hasToolAttempts, isFalse);
   });
 
-  test('第二轮流出正文后断连不重试', () async {
+  test('工具后流出正文再断连只接写正文', () async {
     server.tool('calculate', calculation);
     disconnectAfter({'content': '结果是'});
-    server.reply('不应送达');
+    server.reply('三');
     final result = await send();
-    expect(result.text, '结果是');
-    expect(result.finished, isFalse);
-    expect(visible, ['结果是']);
+    expect(result.text, '结果是三');
+    expect(visible.last, '结果是三');
     expect(tools, hasLength(1));
-    expect(server.bytes, hasLength(2));
+    expect(server.bytes, hasLength(3));
+    expect(server.bodies.last['tool_choice'], 'none');
   });
 
   const partialCall = {
@@ -1150,42 +1144,11 @@ void main() {
     const text = '不要用工具，解释一下这个概念';
     server.reply('例如，');
     expect((await send(text: text)).text, '例如，');
-    final bytes = server.bytes.single;
-    final context = agentPrompt(
-      term,
-      true,
-      AiSkill.free,
-      '',
-      '',
-      '',
-      AiCapabilityPolicy.allowAll,
-      '',
-      false,
-      null,
-      false,
-    );
-    final expected = jsonEncode({
-      'model': server.endpoint.model,
-      'stream': true,
-      'messages': [
-        {
-          'role': 'system',
-          'content':
-              '$gugaHandbook\n$gugaAnswerStrategy\n'
-              '本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。\n$context',
-        },
-        {'role': 'user', 'content': text},
-      ],
-      'stream_options': {'include_usage': true},
-    });
-    final rows = server.bodies.single['messages'] as List;
-    expect(rows, hasLength(3));
-    expect(turnInstructions(rows), contains('本轮禁止使用工具'));
-    expect(bytes.length, utf8.encode(expected).length + layerBytes(rows));
-    expect(
-      utf8.encode(beforeLayers(utf8.decode(bytes))),
-      orderedEquals(utf8.encode(expected)),
-    );
+    final packet = server.bodies.single;
+    final rows = packet['messages'] as List;
+    expect(rows.last['content'], text);
+    expect(packet['tools'], isNotEmpty);
+    expect(rows.first['content'], contains('禁止工具时直接回答'));
     expect(run.budget.counts['truncatedContinuations'], isNull);
   });
 

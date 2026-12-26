@@ -423,10 +423,13 @@ void _transportTests() {
     unawaited(response.finish());
   });
 
-  testWidgets('长文末段更新剩余时间，补写也挂住时保留两段且不再补写', (t) async {
+  testWidgets('长文末段更新剩余时间，接写用尽最后一个请求后保留两段', (t) async {
     final budget = _NearDeadline();
     final run = AgentRun('late-body', budget: budget)..start();
     addTearDown(run.finish);
+    while (budget.remainingModels > 2) {
+      budget.model();
+    }
     final response = _Response(200);
     final next = _Response(200);
     final client = _Client([response, next]);
@@ -450,7 +453,7 @@ void _transportTests() {
     expect(answer.text, '上段中段下段');
     expect(answer.interrupted, isTrue);
     expect(client.requests, hasLength(2));
-    expect(run.budget.counts['reportSupplements'], 1);
+    expect(run.budget.snapshot['truncatedContinuations'], 1);
   });
 
   testWidgets('续写在等响应头时到期只能交付首稿，取消仍生效', (t) async {
@@ -590,7 +593,7 @@ void _transportTests() {
     expect(run.budget.hasToolAttempts, isFalse);
   });
 
-  testWidgets('弹过确认后正文挂住，保留已写部分且不自动重发', (t) async {
+  testWidgets('弹过确认后正文挂住，只接写正文', (t) async {
     final run = AgentRun('approved-idle')..start();
     addTearDown(run.finish);
     run.requestApproval('memory');
@@ -605,9 +608,9 @@ void _transportTests() {
     await flushModel(t);
     expect(response.events.hasListener, isFalse);
     final answer = await result;
-    expect(answer.text, '已有正文');
-    expect(answer.interrupted, isTrue);
-    expect(client.requests, hasLength(1));
+    expect(answer.text, '已有正文好的');
+    expect(client.requests, hasLength(2));
+    expect(client.requests.last.body['tool_choice'], 'none');
     unawaited(response.finish());
     await flushModel(t);
   });
@@ -1065,7 +1068,7 @@ void _profileTests() {
       inputPrice: 1,
       outputPrice: 1,
       cost: 1,
-      output: 3000,
+      output: 11000,
     );
     final run = AgentRun('cost', budget: AgentBudget(policy: policy))..start();
     addTearDown(run.finish);
@@ -1075,10 +1078,10 @@ void _profileTests() {
       _ok(),
     ]);
     await expectLater(
-      _sendModel(client, run, maxTokens: 2000),
+      _sendModel(client, run),
       throwsA(isA<AiEndpointException>()),
     );
-    expect(client.requests.map((r) => r.body['max_tokens']), [2000, 1000]);
+    expect(client.requests.map((r) => r.body['max_tokens']), [8000, 3000]);
     expect(run.metrics['estimatedMicros'], greaterThan(3000));
     expect(run.metrics['effortFallbacks'], 1);
     expect(run.metrics['outputFallbacks'], isNull);
@@ -1381,15 +1384,18 @@ void _profileTests() {
       final end = system.indexOf(gugaAnswerStrategy);
       expect(end, greaterThan(0));
       final bytes = utf8.encode(system.substring(0, end));
-      expect(bytes, utf8.encode('$gugaHandbook\n'));
+      expect(bytes, utf8.encode('$gugaHandbookWithoutExamples\n'));
       prefixes.add(bytes);
       expect(system, isNot(contains('召回甲')));
-      expect(system, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
-      expect(system.contains('```guga-card'), i == 0);
+      expect(
+        system,
+        startsWith('$gugaHandbookWithoutExamples\n$gugaAnswerStrategy\n'),
+      );
+      expect(system, contains('guga-card'));
       final layer = turnInstructions(body['messages']);
       expect(layer, isNot(contains('```guga-card')));
-      expect(layer.contains('召回甲'), i == 0);
-      expect(body.containsKey('tools'), i == 0);
+      expect(layer, contains('召回甲'));
+      expect(body['tools'], isNotEmpty);
       expect(run.metrics['modelRequests'], 1);
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
@@ -1397,37 +1403,11 @@ void _profileTests() {
   });
 
   test('M2A S6 回答策略涵盖结构选择和首帧核对', () {
-    for (final point in [
-      '难点',
-      '纯文字',
-      '静态图',
-      '内容多可长答',
-      '总览、分项、建议和行动清单',
-      '默认每节一张',
-      '至少两个分析维度',
-      '结论',
-      '依据',
-      '目录',
-      '摘要',
-      '简短框架',
-      '明确修正',
-      '不重复',
-      '无新增价值',
-      '来源',
-      '交互',
-      '单个知识点',
-      '双轴',
-      '箭头',
-      '读数',
-      '曲线',
-      '可见元素',
-      'JavaScript',
-      '装饰卡片',
-    ]) {
+    for (final point in ['首帧', '极值', '单位', '读数', '可见控件', '原件', '不可重叠']) {
       expect(gugaAnswerStrategy, contains(point));
     }
   });
-  test('M2A 动态输出保留交付形式，步数统一取技能上限，普通轮一次完成', () async {
+  test('固定预留和步数不随问题变化，普通轮不带上限', () async {
     final outputs = <int>[];
     final steps = <int>[];
     for (final question in [
@@ -1456,14 +1436,8 @@ void _profileTests() {
       outputs.add(body['max_tokens']);
       steps.add(run.metrics['stepLimit']!);
     }
-    for (final n in outputs.skip(1).take(3)) {
-      expect(n, greaterThan(outputs.first));
-    }
-    expect(outputs[4], 8192);
-    expect(outputs[5], outputs.first);
-    expect(steps, [5, 5, 5, 5, 5, 5, 1]);
-    expect(steps.last, 1);
-    expect(steps.every((n) => n <= 5), isTrue);
+    expect(outputs, everyElement(8000));
+    expect(steps, everyElement(AgentBudget.maxModels));
     final ordinary = AgentRun('ordinary')..start();
     addTearDown(ordinary.finish);
     final client = _Client([_ok()]);
@@ -1694,7 +1668,10 @@ void _timedPageTests() {
     await flow.send('再说明一次');
     await flow.until(() => chat.saved?.messages.length == 4);
     final next = flow.client.requests.last.body;
-    expect(next['messages'].first['content'], startsWith(gugaHandbook));
+    expect(
+      next['messages'].first['content'],
+      startsWith(gugaHandbookWithoutExamples),
+    );
     expect(jsonEncode(next['tools']), contains('calculate'));
     final saved = await AiProfiles.load();
     final stats = saved.adapterFor(saved.endpoint!).snapshot;
@@ -1702,11 +1679,12 @@ void _timedPageTests() {
     expect(stats['toolSuccesses'], 1);
     expect(stats['firstMs'], isA<int>());
     expect(stats['turnMs'], greaterThanOrEqualTo(stats['firstMs'] as int));
-    expect(flow.client.requests[0].body['max_tokens'], 4096);
-    expect(
-      flow.client.requests[2].body['max_tokens'],
-      greaterThan(flow.client.requests[0].body['max_tokens']),
-    );
+    expect(flow.client.requests.map((r) => r.body['max_tokens']), [
+      8000,
+      8000,
+      8000,
+      8000,
+    ]);
   });
 }
 
@@ -1759,7 +1737,7 @@ void _profilePageTests() {
     ]);
     expect(
       requests.last.body['messages'].first['content'],
-      startsWith(gugaHandbook),
+      startsWith(gugaHandbookWithoutExamples),
     );
     expect(requests.last.body['tools'], isNotEmpty);
     expect(chat.saved!.messages.last['activities'].join(), contains('已观测'));

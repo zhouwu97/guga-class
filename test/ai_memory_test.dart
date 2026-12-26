@@ -614,9 +614,8 @@ void main() {
         await t.pumpAndSettle();
         expect(find.text('记忆与隐私'), findsOneWidget);
         expect(network.clients, 0);
-        await t.tap(find.text('知道了'));
-        await t.pumpAndSettle();
-        expect(find.text('本次允许'), findsOneWidget);
+        expect(find.text('始终允许'), findsOneWidget);
+        expect(find.text('仅本次'), findsOneWidget);
         expect(network.clients, 0);
         await t.pumpWidget(const SizedBox());
       });

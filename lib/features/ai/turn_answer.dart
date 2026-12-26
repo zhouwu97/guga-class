@@ -621,6 +621,9 @@ class TurnAnswer {
       ),
     );
     _check();
+    if (audit.notice case final notice?) {
+      turn.reply.disclosure = (turn.reply.disclosure ?? '') + notice;
+    }
     // 拼接、去协议和卡片校验均可能改变正文，只允许最终通过的对象进入确认队列。
     changes = validatedChanges(
       content,

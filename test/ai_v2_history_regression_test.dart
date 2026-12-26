@@ -337,7 +337,7 @@ void main() {
       return answer['content'] as String;
     }
 
-    test('紧邻图解带操作帧，隔轮保留初始摘要，明确换题不携带', () {
+    test('紧邻图解带操作帧，隔轮保留初始摘要，措辞不改变范围', () {
       const value = '{"图1":{"n":7}}';
       expect(request('解释刚才的读数'), contains(value));
       session.record('assistant', '这是当前读数。')['uiLanguage'] = 'v2';
@@ -345,7 +345,7 @@ void main() {
       session.record('assistant', '计算过程。')['uiLanguage'] = 'v2';
       expect(request('介绍二分查找'), _initial);
       session.messages.removeLast();
-      expect(request('换个话题，介绍二分查找'), isEmpty);
+      expect(request('换个话题，介绍二分查找'), _initial);
       expect(session.messages[1]['content'], _figure);
     });
 
@@ -366,7 +366,7 @@ void main() {
       figures.rememberControls('$other/0', _source, {'n': 5});
       figures.clearSession(session.id);
       // 会话读数已清空，仍可提供紧邻原件，不能附加本会话或其他会话的读数。
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), '〔图 1 原件〕\n$_figure');
       expect(session.context[1]['content'], _initial);
       expect(session.messages[1]['content'], _figure);
       expect(figures.controlValues('$other/0', _source), {'n': 5});

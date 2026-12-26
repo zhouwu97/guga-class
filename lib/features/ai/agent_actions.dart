@@ -6,6 +6,7 @@ import '../../ai_import.dart';
 import '../workspaces/workspace.dart';
 import 'agent_runtime.dart';
 import 'generative_ui/actions.dart' show StudyPlanDraft;
+import 'generative_ui/figure_notice.dart';
 import 'plans/plan_confirmation.dart' show scheduleStudyDraft;
 import 'plans/study_plan_model.dart';
 import 'process_step.dart';
@@ -41,13 +42,20 @@ class ActionReceipts {
       note?.endsWith(_memory) == true ? note! : (note ?? '') + _memory;
   static String? previous(Object? stored) {
     if (stored is! String || stored.isEmpty) return null;
-    for (final a in ['', _none, _partial, _uncertain]) {
-      for (final b in ['', _plan]) {
-        if (stored == a + b || stored == a + b + _memory) {
-          return '上轮应用说明：$stored';
-        }
+    if (stored.length > 160) return null;
+    var rest = stored;
+    // 与交付顺序一致：课表、计划、图解、记忆。只接受完整的固定说明。
+    for (final first in [_none, _partial, _uncertain]) {
+      if (rest.startsWith(first)) {
+        rest = rest.substring(first.length);
+        break;
       }
     }
+    if (rest.startsWith(_plan)) rest = rest.substring(_plan.length);
+    if (rest.endsWith(_memory)) {
+      rest = rest.substring(0, rest.length - _memory.length);
+    }
+    if (rest.isEmpty || FigureNotice.valid(rest)) return '上轮应用说明：$stored';
     return null;
   }
 

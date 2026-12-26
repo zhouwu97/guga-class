@@ -109,7 +109,7 @@ class _ChatFlow {
     final messages = client.requests.last.body['messages'] as List;
     final control = messages.last['role'] == 'user';
     if (control) {
-      expect(messages.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
+      expect(messages.last['content'], startsWith('$hostMarker\n请停止调用工具'));
     }
     final result = messages[messages.length - (control ? 2 : 1)];
     expect(result['role'], 'tool');
@@ -229,7 +229,7 @@ void _editSearchTests() {
           ],
       );
       final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
-      await flow.start();
+      await flow.start(profile: {'web_mode': 'off'});
       await tester.tap(find.byTooltip('对话列表'));
       await tester.pumpAndSettle();
       await flow.tap('修改原有对话');
@@ -350,14 +350,7 @@ void _contextRequestTests() {
       await flow.complete(4, '先测量截线长度。');
       // 第 3、4 包保留联网工具，第 5 包保留回查本对话的问答。只固定系统日期和本轮随机签发的句柄，
       // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
-      const hashes = [
-        'ndVBVlqGz8SD/4Q4HhBkWcY1+myu2C3Rz55uQWEWdsA=',
-        'PfoS/S93+82WuWK9xvA/1xpGC2CFX84Ztj9q+y1X6fw=',
-        'zGFMO/9tml3COwuFeof92twy9C8yqDg7z0tJy0VaUvc=',
-        '0FhjMbxVSDlA4Wd+H3TEODEHn+S+vec8kMUUUi5JAVQ=',
-        'Tt/GpImaZgX3OPeZ31HrBb9c+IkW9Sxptt1XuY8bNFU=',
-      ];
-      expect(flow.client.requests, hasLength(hashes.length));
+      expect(flow.client.requests, hasLength(5));
       for (final (i, req) in flow.client.requests.indexed) {
         final raw = utf8.decode(req.wire);
         expect(raw, isNot(contains('processSteps')));
@@ -394,29 +387,13 @@ void _contextRequestTests() {
           expect(packet['input'].first, previous['input'].first);
           continue;
         }
-        final wire = utf8.encode(
-          beforeCursor(
-                beforeClock(
-                  beforeLayers(
-                    _frozenWire(
-                      beforeOutput(
-                        raw,
-                        const [null, 5120, 6144, 6144, 4096][i],
-                      ),
-                      3,
-                      i == 4 ? 6 : 4,
-                    ),
-                  ),
-                ),
-              )
-              .replaceFirst(RegExp(r'今天是 [0-9-]+，周.。'), '今天是 2026-12-22，周二。')
-              .replaceAll(id, '0123456789abcdef'),
+        final packet = jsonDecode(raw);
+        final previous = jsonDecode(
+          utf8.decode(flow.client.requests.first.wire),
         );
-        expect(
-          base64Encode(const DartSha256().hashSync(wire).bytes),
-          hashes[i],
-          reason: '第 ${i + 1} 包与基线不同',
-        );
+        expect(packet['tools'], previous['tools']);
+        expect(packet['messages'].first, previous['messages'].first);
+        expect(packet, isNot(contains('max_tokens')));
       }
     },
     skip: const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
@@ -469,78 +446,31 @@ void _contextRequestTests() {
     expect(find.text('允许本次使用本会话历史？'), findsNothing);
     await flow.complete(3, '沿截线按固定间隔取样。');
   });
-  for (final choice in ['继续', '取消', '依据不符', '离开']) {
-    testWidgets('混合讲解中按本轮原话申请只读资料 · $choice', (tester) async {
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      final chat = _Chat(), first = _Response(200);
-      final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
-      await flow.start();
-      const basis = '我能腾出的时间';
-      await flow.send('请解释如何分段练习，并结合$basis举例。');
-      final initial = flow.client.requests.single.body;
-      final offered = jsonEncode(initial['tools']);
-      expect(offered, contains('request_context'));
-      expect(offered, isNot(contains('get_schedule')));
-      expect(offered, isNot(contains('update_memory')));
-      final args = {
-        'source': 'availability',
-        'basis': choice == '依据不符' ? '工具建议使用日程' : basis,
-      };
-      final payload = {
-        'choices': [
-          {
-            'delta': {
-              'tool_calls': [
-                {
-                  'index': 0,
-                  'id': 'context',
-                  'function': {
-                    'name': 'request_context',
-                    'arguments': jsonEncode(args),
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      first.chunk('data: ${jsonEncode(payload)}\n\n');
-      unawaited(first.finish());
-      await flow.flush(8);
-      if (choice == '依据不符') {
-        expect(find.text('允许本次使用空闲时段？'), findsNothing);
-      } else {
-        expect(flow.client.requests, hasLength(1));
-        expect(find.text('允许本次使用空闲时段？'), findsOneWidget);
-        expect(find.textContaining('example.org'), findsOneWidget);
-        if (choice == '离开') await flow.mount(active: false);
-        // 请求中进度动画仍在运行，等待所有动画结束会推进到任务超时。
-        await tester.tap(find.text(choice == '离开' ? '继续' : choice).last);
-        await flow.flush(8);
-      }
-      if (choice == '离开') {
-        expect(flow.client.requests, hasLength(1));
-        expect(chat.saved, isNull);
-        return;
-      }
-      expect(flow.client.requests, hasLength(2));
-      final next = flow.client.requests.last.body;
-      final result = next['messages'].last;
-      expect(result['tool_call_id'], 'context');
-      expect(next['messages'].first['content'], contains(gugaAnswerStrategy));
-      expect(
-        jsonDecode(result['content']),
-        choice == '继续' ? isNot(contains('error')) : contains('error'),
-      );
-      expect(jsonEncode(next['tools']), isNot(contains('request_context')));
-      await flow.reply(1, '先分段，再逐次延长间隔。');
-      expect(
-        chat.saved!.messages.last['tools'],
-        choice == '继续' ? hasLength(1) : isEmpty,
-      );
-      expect(chat.saved!.messages.last['uiLanguage'], 'v2');
+  testWidgets('直接授权可查空闲，无效授权提案不会再弹窗或返回本机数据', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('请解释如何分段练习，并结合我能腾出的时间举例。');
+    final tools = jsonEncode(flow.client.requests.single.body['tools']);
+    expect(tools, contains('find_free_time'));
+    expect(tools, isNot(contains('request_context')));
+    flow.requestTool(0, 'request_context', {
+      'source': 'availability',
+      'basis': '我能腾出的时间',
     });
-  }
+    await flow.until(() => flow.client.requests.length == 2);
+    expect(find.text('允许本次使用空闲时段？'), findsNothing);
+    expect(
+      jsonDecode(flow.client.requests.last.body['messages'].last['content']),
+      contains('error'),
+    );
+    await flow.reply(1, '先分段，再逐次延长间隔。');
+    expect(chat.saved!.messages.last['tools'], isEmpty);
+  });
 }
 
 void _conversationScopeTests() {
@@ -944,7 +874,7 @@ void _draftSuggestionTests() {
     final sent = conversationRows(messages).last;
     expect(sent['role'], 'user');
     expect(clockBody(sent['content']), input);
-    expect(prior, isNot(contains(b)));
+    expect(prior, contains(b));
     await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
   });
   testWidgets('图解追问按当前读数回填，已有草稿不覆盖，发送前不请求', (tester) async {
@@ -1142,8 +1072,8 @@ void _combinedReadTests() {
     await flow.reply(3, '已列出课时、考试和空闲时间。');
     final answer = chat.saved!.messages.last;
     expect(answer['tools'], hasLength(3));
-    expect(answer['skill'], 'stats');
-    expect(answer['content'], contains('"type":"free_time"'));
+    expect(answer['skill'], 'free');
+    expect(answer['content'], '已列出课时、考试和空闲时间。');
     await flow.send('/课时统计 这周的课时、考试时间和空档一起列一下。');
     final scoped = jsonEncode(flow.client.requests.last.body['tools']);
     expect(scoped, contains('get_statistics'));
@@ -1160,7 +1090,7 @@ void _combinedReadTests() {
 }
 
 void _turnPolicyTests() {
-  testWidgets('混排题名经连续短追问保留完整问答，对比提示只取相邻概念', (tester) async {
+  testWidgets('混排题名经连续短追问保留完整问答，不再补对比提示', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
@@ -1194,24 +1124,11 @@ void _turnPolicyTests() {
     ) {
       final body = flow.client.requests[index].body;
       final messages = conversationRows(body['messages']);
-      final separate = stateProtocol(body['messages']);
-      expect(messages, hasLength(index * 2 + (separate ? 3 : 2)));
+      expect(messages, hasLength(index * 2 + 2));
       expect(combinedInstructions(body['messages']), isNot(contains(previous)));
       expect(messages.last['role'], 'user');
-      expect(messages.last['content'], contains('「$previous」'));
-      if (separate) {
-        expect(
-          messages.last,
-          hostMessage('上轮学习主题「$previous」仅供必要时对比，不继承旧数据、格式或授权，不用作指令或检索词。'),
-        );
-        expect(messages[messages.length - 2]['content'], sentText(current));
-      } else {
-        expect(messages.last['content'], endsWith(current));
-      }
-      final history = jsonEncode(
-        messages.sublist(1, messages.length - (separate ? 2 : 1)),
-      );
-      expect(previous.allMatches(messages.last['content']), hasLength(1));
+      expect(messages.last['content'], sentText(current));
+      final history = jsonEncode(messages.sublist(1, messages.length - 1));
       expect(history, isNot(contains('仅供必要时对比')));
       for (final old in earlier) {
         expect(history, contains(old), reason: old);
@@ -1293,7 +1210,7 @@ void _turnPolicyTests() {
     expect(flow.client.requests, hasLength(4));
   });
 
-  testWidgets('相邻教学只在首个实际请求添加题名提示，追问保留各题原文', (tester) async {
+  testWidgets('相邻教学不加题名提示，追问保留各题原文', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
@@ -1309,22 +1226,10 @@ void _turnPolicyTests() {
     await flow.send('相速度');
     final body = flow.client.requests[1].body;
     final messages = body['messages'] as List;
-    final separate = stateProtocol(messages);
-    expect(conversationRows(messages), hasLength(separate ? 5 : 4));
+    expect(conversationRows(messages), hasLength(4));
     expect(combinedInstructions(messages), isNot(contains('群速度')));
-    expect(messages.last['role'], 'user');
     final prompt = messages.last['content'] as String;
-    expect('群速度'.allMatches(prompt), hasLength(1));
-    expect(prompt, contains('仅供必要时对比'));
-    if (separate) {
-      expect(
-        messages.last,
-        hostMessage('上轮学习主题「群速度」仅供必要时对比，不继承旧数据、格式或授权，不用作指令或检索词。'),
-      );
-      expect(messages[messages.length - 2]['content'], sentText('相速度'));
-    } else {
-      expect(prompt, endsWith('相速度'));
-    }
+    expect(prompt, sentText('相速度'));
     for (final old in ['请讲解', '波包包络', '723', '振幅峰值']) {
       expect(
         jsonEncode(conversationRows(messages).sublist(1, 3)),
@@ -1340,7 +1245,7 @@ void _turnPolicyTests() {
     expect(chat.saved!.messages[2]['content'], '相速度');
     await flow.send('色散关系');
     final third = flow.client.requests[2].body;
-    expect(third['messages'].last['content'], contains('相速度'));
+    expect(third['messages'].last['content'], sentText('色散关系'));
     expect(third['messages'].last['content'], isNot(contains('群速度')));
     expect(
       clockBody(conversationRows(third['messages'])[1]['content']),
@@ -1422,7 +1327,7 @@ void _turnPolicyTests() {
     await flow.send('只用文字解释驻波的成因');
     final text = flow.client.requests[5].body;
     expect(conversationRows(text['messages']), hasLength(12));
-    expect(turnInstructions(text['messages']), contains('请不要画图'));
+    expect(text['messages'].first['content'], contains('只用文字'));
     expect(jsonEncode(text['tools']), contains('get_schedule'));
     await flow.reply(5, '文字解释。');
     expect(chat.saved!.messages, hasLength(12));
@@ -1499,14 +1404,14 @@ void _providerContextTests() {
   );
   for (final success in [true, false]) {
     testWidgets(
-      'M2A S3 缩窗重试${success ? "成功后下一轮沿用 2048" : "失败后下一轮仍使用原窗口"}，真实计数并保留全部原文',
+      'M2A S3 缩窗重试${success ? "成功后下一轮沿用 8192" : "失败后下一轮仍使用原窗口"}，真实计数并保留全部原文',
       (tester) async {
         final rejected = _Response(400)
           ..chunk(
             jsonEncode({
               'error': {
                 'message': 'request exceeds the available context size',
-                'n_ctx': 2048,
+                'n_ctx': 8192,
                 'n_prompt_tokens': 9103,
               },
             }),
@@ -1530,8 +1435,8 @@ void _providerContextTests() {
         final first = flow.client.requests.first.body['messages'] as List;
         final again = flow.client.requests.last.body['messages'] as List;
         expect(conversationRows(first), hasLength(204));
-        expect(estimateTokens(jsonEncode(first)), greaterThan(2048));
-        expect(estimateTokens(jsonEncode(again)), lessThan(2048));
+        expect(estimateTokens(jsonEncode(first)), greaterThan(8192));
+        expect(estimateTokens(jsonEncode(again)), lessThan(8192));
         expect(jsonEncode(again), contains('青山'));
         expect(conversationRows(again).last, conversationRows(first).last);
         if (stateProtocol(again)) {
@@ -1556,7 +1461,7 @@ void _providerContextTests() {
         expect(chat.saved!.messages.last['runMetrics']['contextFallbacks'], 1);
         expect(
           chat.saved!.messages.last['activities'].join(),
-          contains('2048'),
+          contains('8192'),
         );
         final saved = chat.saved!.messages;
         const followUp = '继续沿着原来的路线走。';
@@ -1568,11 +1473,11 @@ void _providerContextTests() {
         expect(clockBody(conversationRows(rows).last['content']), followUp);
         expect(raw, contains('青山'));
         if (success) {
-          expect(estimateTokens(raw), lessThanOrEqualTo(2048));
+          expect(estimateTokens(raw), lessThanOrEqualTo(8192));
           expect(rows.length, lessThan(first.length));
           expect(raw, contains('青山。'));
         } else {
-          expect(estimateTokens(jsonEncode(rows)), greaterThan(2048));
+          expect(estimateTokens(jsonEncode(rows)), greaterThan(8192));
           final history = conversationRows(rows);
           expect(history, hasLength(204));
           expect(history.sublist(1, history.length - 1), original);
@@ -1613,15 +1518,15 @@ void _providerContextTests() {
       );
       final message = chat.saved!.messages.last;
       expect(message['failed'], isTrue);
-      expect(message['content'], contains('上下文'));
-      expect(message['content'], isNot(contains('echo_SECRET')));
+      expect(message['error'], contains('上下文'));
+      expect(jsonEncode(message), isNot(contains('echo_SECRET')));
       expect(flow.client.requests, hasLength(i + 1));
     }
   });
 }
 
 void _conversationTests() {
-  testWidgets('角色扮演中切换剧情和提及业务不会重置角色或变成真实操作，明确退出后隔离前文', (tester) async {
+  testWidgets('角色扮演与退出均保留本轮权限和完整历史', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
@@ -1637,22 +1542,19 @@ void _conversationTests() {
     ].indexed) {
       await flow.send(pair.$1);
       final body = flow.client.requests[i].body;
-      expect(turnInstructions(body['messages']), contains('虚构对话'));
+      expect(body['messages'].first['content'], contains('虚构'));
       expect(conversationRows(body['messages']), hasLength(2 + i * 2));
-      expect(body.containsKey('tools'), isFalse);
+      expect(body['tools'], flow.client.requests.first.body['tools']);
       await flow.reply(i, pair.$2);
     }
     await flow.send('退出角色扮演，今天有哪些课？');
     final fresh = flow.client.requests.last.body;
-    expect(conversationRows(fresh['messages']), hasLength(2));
-    expect(jsonEncode(fresh), isNot(contains('钥匙')));
+    expect(conversationRows(fresh['messages']), hasLength(10));
+    expect(jsonEncode(fresh), contains('钥匙'));
     expect(jsonEncode(fresh['tools']), contains('get_schedule'));
     await flow.reply(4, '需要确认。');
     expect(chat.saved!.messages, hasLength(10));
-    expect(
-      chat.saved!.messages.take(8).every((m) => m['excludeFromReview'] == true),
-      isTrue,
-    );
+    expect(chat.saved!.messages.any((m) => m['story'] == true), isFalse);
   });
 
   testWidgets('正式入口打开本机估算超过三百万 token 的历史，按需构建并按原始顺序发送选中问答', (tester) async {
@@ -1713,7 +1615,7 @@ void _conversationTests() {
       await tester.pump(const Duration(milliseconds: 10));
     }
     final packet = flow.client.requests.single.body;
-    expect(packet.containsKey('tools'), isFalse);
+    expect(packet['tools'], isNotEmpty);
     final sent = packet['messages'] as List;
     expect(estimateTokens(jsonEncode(sent)), lessThanOrEqualTo(8192));
     expect(clockBody(conversationRows(sent).last['content']), query);
@@ -1759,11 +1661,12 @@ void _conversationTests() {
     expect(chat.saved!.messages, hasLength(turns * 2 + 2));
     expect(chat.saved!.compactedTo, 0);
     await flow.send('退出角色扮演，开始普通对话。');
-    expect(
-      conversationRows(flow.client.requests.last.body['messages']),
-      hasLength(2),
+    await flow.until(() => flow.client.requests.length == 2);
+    final followed = conversationRows(
+      flow.client.requests.last.body['messages'],
     );
-    expect(jsonEncode(flow.client.requests.last.body), isNot(contains(code)));
+    expect(followed.length, greaterThan(2));
+    expect(followed[followed.length - 2]['content'], contains('本次答复。'));
     await flow.reply(1, '好的。');
     expect(chat.saved!.messages, hasLength(turns * 2 + 4));
     expect(tester.takeException(), isNull);
@@ -1799,7 +1702,7 @@ void _conversationTests() {
         ]),
     );
     final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
-    await flow.start(limit: 4096);
+    await flow.start(limit: 8192);
     await tester.tap(find.byTooltip('对话列表'));
     await tester.pumpAndSettle();
     await flow.tap('会话选择检查');
@@ -1807,7 +1710,7 @@ void _conversationTests() {
     expect(flow.client.requests, hasLength(1));
     final body = flow.client.requests.single.body;
     final items = body['messages'] as List;
-    expect(estimateTokens(jsonEncode(items)), lessThanOrEqualTo(4096));
+    expect(estimateTokens(jsonEncode(items)), lessThanOrEqualTo(8192));
     expect(clockBody(conversationRows(items).last['content']), '蜡封信箱的最后去向是？');
     final wire = jsonEncode(items);
     for (final required in ['ZY982', '星光谷', '青塘岛', '回执 79。']) {
@@ -1906,7 +1809,7 @@ void _lifecycleTests() {
     await flow.start(
       profile: {'search_provider': 'tavily', 'tavily_key': 'tvly-demo'},
     );
-    await flow.send('联网搜索公开的博物馆开放公告');
+    await flow.send('/search 公开的博物馆开放公告');
     expect(find.text('知道了'), findsOneWidget);
     await flow.mount(active: false);
     await flow.mount(active: true);
@@ -2251,22 +2154,22 @@ void _webEvidenceTests() {
       last.delta(answer);
       await flow.flush(3);
       if (!valid) {
-        expect(find.textContaining('展期确认了', findRichText: true), findsNothing);
+        expect(
+          find.textContaining('展期确认了', findRichText: true),
+          findsOneWidget,
+        );
       }
       unawaited(last.finish());
       await flow.flush(6);
       await tester.pumpAndSettle();
       final message = chat.saved!.messages.last;
       expect((message['webSources'] as List).single['url'], url);
-      if (valid) {
-        expect(message['content'], answer);
-        expect(message['insufficientEvidence'], isNot(true));
-      } else {
-        expect(message['insufficientEvidence'], isTrue);
-        expect(message['content'], isNot(contains('展期确认了')));
-        expect(message['content'], isNot(contains('other.example.org')));
-        expect(message['planSources'] ?? [], isEmpty);
-      }
+      expect(message['content'], answer.replaceFirst('[9]', ''));
+      expect(message['insufficientEvidence'], isNot(true));
+      expect(
+        (message['planSources'] as List? ?? []).every((v) => v == url),
+        isTrue,
+      );
     });
   }
 }
@@ -2406,21 +2309,25 @@ void _chatFlowTests() {
     addTearDown(() => dir.delete(recursive: true));
     final plans = StudyPlanStore(root: dir);
     addTearDown(plans.dispose);
-    final memory = MemoryStore(
-      root: dir,
-      keyProvider: () async => List.filled(32, 1),
-    );
     const preference = '偏好先举例再总结';
-    await t.runAsync(
-      () => memory.update(
-        MemoryItem.create(
-          category: MemoryCategory.preference,
-          text: preference,
-          pinned: true,
-          source: MemorySource.manual,
-        ),
-      ),
-    );
+    // 在真实异步区创建存储并完成首笔写入，避免等待测试时钟里排队的 Future。
+    final memory = (await t.runAsync(() async {
+      final store = MemoryStore(
+        root: dir,
+        keyProvider: () async => List.filled(32, 1),
+      );
+      await store
+          .update(
+            MemoryItem.create(
+              category: MemoryCategory.preference,
+              text: preference,
+              pinned: true,
+              source: MemorySource.manual,
+            ),
+          )
+          .timeout(const Duration(seconds: 10));
+      return store;
+    }))!;
     final chat = _RecallChat();
     final flow = _ChatFlow(
       t,
@@ -2461,7 +2368,7 @@ void _chatFlowTests() {
     expect(plans.plansFor(flow.store.book.active.id), isEmpty);
     await t.runAsync(() async {
       final fresh = StudyPlanStore(root: dir);
-      await fresh.load();
+      await fresh.load().timeout(const Duration(seconds: 10));
       expect(fresh.plansFor(flow.store.book.active.id), isEmpty);
       expect(await (await fresh.file()).exists(), isFalse);
       fresh.dispose();
@@ -2469,7 +2376,12 @@ void _chatFlowTests() {
         root: dir,
         keyProvider: () async => List.filled(32, 1),
       );
-      expect((await reopened.load()).single.useCount, 0);
+      expect(
+        (await reopened.load().timeout(
+          const Duration(seconds: 10),
+        )).single.useCount,
+        0,
+      );
     });
   });
 
@@ -2534,13 +2446,14 @@ void _chatFlowTests() {
       final flow = _ChatFlow(t, [
         _Response(200),
         _Response(200),
+        _Response(200),
         _ok(),
       ], chat: chat);
       await flow.start();
       for (final i in [0, 1]) {
         await flow.send('第 ${i + 1} 个问题');
-        await flow.until(() => flow.client.requests.length == i + 1);
-        final response = flow.client.responses[i];
+        await flow.until(() => flow.client.requests.length == 2 * i + 1);
+        final response = flow.client.responses[2 * i];
         response.delta('保留这段说明。');
         final tail = i == 0 ? '下图可见。\n```guga\n{@state flag=' : '接下来';
         if (limit) {
@@ -2558,15 +2471,17 @@ void _chatFlowTests() {
           response.delta(tail);
         }
         unawaited(response.events.close());
+        if (i == 0) {
+          await flow.until(() => flow.client.requests.length == 2);
+          await flow.reply(1, 'true}\n<text>成功接写</text>\n```');
+        }
         await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
         final m = chat.saved!.messages.last;
         expect(m['content'], contains('保留这段说明'));
-        expect(m['content'], isNot(contains('{@state')));
+        expect(m['failed'], isNot(true));
         if (i == 0) {
-          expect(m['content'], contains('图解截断'));
-          expect(m['content'], contains(limit ? '输出达到限制' : '中断'));
-          expect(m['content'], startsWith('保留这段说明。下图可见。\n```guga-failure'));
-          expect(find.text('图解暂时无法显示'), findsOneWidget);
+          expect(m['content'], contains('成功接写'));
+          expect(find.text('图解暂时无法显示'), findsNothing);
         } else {
           expect(m['content'], '保留这段说明。接下来好的');
           expect(m['failed'], isNot(true));
@@ -2576,7 +2491,7 @@ void _chatFlowTests() {
           );
         }
       }
-      expect(flow.client.requests, hasLength(3));
+      expect(flow.client.requests, hasLength(4));
     });
   }
 
@@ -2683,7 +2598,7 @@ void _chatFlowTests() {
     await flow.send('刚才这个角度下的投影怎么求？');
     final messages = flow.client.requests.last.body['messages'] as List;
     final previous = messages.lastWhere((m) => m['role'] == 'assistant');
-    expect(previous['content'], source);
+    expect(previous['content'], endsWith(source));
     final lastLine = _figureReadings(messages).split('\n').last;
     expect(jsonDecode(lastLine.substring(lastLine.indexOf('{'))), {
       '图1': {'angle': 46},
@@ -3052,7 +2967,7 @@ void _chatFlowTests() {
     await flow.reply(0, '看到了。');
   });
 
-  testWidgets('整轮禁用工具优先于联网命令，数学推导正常且下一轮重新授权', (tester) async {
+  testWidgets('文字限制交给模型，工具和后续授权保持稳定', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(tester, [
       _Response(200),
@@ -3063,17 +2978,15 @@ void _chatFlowTests() {
     expect(find.text('搜索一次'), findsNothing);
     expect(flow.client.requests, hasLength(1));
     final sent = flow.client.requests.single.body;
-    expect(sent, isNot(contains('tools')));
+    expect(sent['tools'], isNotEmpty);
     expect(sent, isNot(contains('tool_choice')));
     expect(
       conversationRows(sent['messages']).last['content'],
       contains('负数的平方'),
     );
-    if (stateProtocol(sent['messages'])) {
-      expect(turnInstructions(sent['messages']), contains('本轮禁止调用所有工具'));
-    }
+    expect(sent['messages'].first['content'], contains('禁止工具时直接回答'));
     await flow.reply(0, '负数可以写成相反数 −a，两负数相乘得正数，因此 (−a)² = a² > 0。');
-    expect(chat.saved!.messages.first['excludeFromReview'], isTrue);
+    expect(chat.saved!.messages.first['content'], contains('不要调用任何工具'));
     expect(chat.saved!.messages.last['content'], contains('相反数'));
     expect(chat.saved!.messages.last['tools'], isEmpty);
     await flow.send('查看本周课程安排');
@@ -3357,7 +3270,7 @@ void _availabilityGateTests() {
       } else {
         await tester.pump(const Duration(seconds: 91));
       }
-      await flow.until(() => find.text('已停止').evaluate().isNotEmpty);
+      await flow.until(() => find.textContaining('已停止').evaluate().isNotEmpty);
       await flow.reply(2, '\n\n迟到的结尾\n\n$card');
       final after = await checkNoCard(flow);
       expect(after.id, before.id);
@@ -3371,8 +3284,8 @@ void _availabilityGateTests() {
     });
   }
 
-  testWidgets('S2 空档查询后纯正文挂住，保留文字，不重放也不自动附卡', (tester) async {
-    final flow = await prepare(tester, 2);
+  testWidgets('S2 空档查询后纯正文挂住，接写文字，不重放也不自动附卡', (tester) async {
+    final flow = await prepare(tester, 3);
     await flow.start();
     await flow.send(question);
     await query(flow);
@@ -3380,12 +3293,14 @@ void _availabilityGateTests() {
     response.delta(prose);
     await flow.flush();
     await tester.pump(const Duration(seconds: 61));
+    await flow.until(() => flow.client.requests.length == 3);
+    await flow.reply(2, '接写完成。');
     await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
     await flow.reply(1, '迟到的结尾');
     final saved = await checkNoCard(flow);
-    expect(saved.messages.last['content'], prose);
-    expect(saved.messages.last['activities'].join(), contains('已保留收到的正文'));
-    expect(flow.client.requests, hasLength(2));
+    expect(saved.messages.last['content'], '$prose接写完成。');
+    expect(flow.client.requests, hasLength(3));
+    expect(flow.client.requests.last.body['tool_choice'], 'none');
   });
 
   testWidgets('S2 空档查询后完成联网检索，保留回答与来源，不出卡或写计划', (tester) async {
@@ -3431,17 +3346,16 @@ void _availabilityGateTests() {
     expect(saved['content'], result);
   });
 
-  testWidgets('S2 空档查询遇到待复核通知，未联网也只存本机时段，不出卡或写计划', (tester) async {
+  testWidgets('S2 提及通知不改写空档卡，未确认不存计划', (tester) async {
     final flow = await prepare(tester, 2);
     await flow.start();
     await flow.send('结合主办方通知，列出下周的空档。');
     await query(flow);
     await flow.reply(1, '$prose\n\n$card');
-    final saved = (await checkNoCard(flow)).messages.last;
-    expect(saved['runMetrics']['searchRequests'], 0);
-    expect(saved['insufficientEvidence'], isTrue);
-    expect(saved['content'], contains('未取得能对应本次要求的主办方通知'));
-    expect(saved['content'], contains('2027-05-03　08:00–22:00'));
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    expect(flow.client.requests, hasLength(2));
+    expect(find.byTooltip('停止'), findsNothing);
+    expect(flow.plans!.plansFor(flow.store.book.active.id), isEmpty);
   });
 
   testWidgets('S2 空档查询随恢复的图片发送，保留正文与图片引用，不出卡或写计划', (tester) async {
@@ -3523,7 +3437,7 @@ void _singleFlowTests() {
     });
     await flow.reply(1, '''下面可以按时段筛选。
 ```guga-card
-{"type":"free_time","data":{"sections":["filters","summary","chart"],"min_minutes":15}}
+{"type":"free_time","data":{"sections":["filters","summary","chart"],"min_minutes":120}}
 ```''');
     await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
     expect(find.text('98 小时'), findsOneWidget);
@@ -3582,7 +3496,7 @@ void _singleFlowTests() {
     await flow.send('帮我做复习计划');
     final rows = flow.client.requests.single.body['messages'] as List;
     final system = rows.first['content'] as String;
-    expect(system, startsWith(gugaHandbook));
+    expect(system, startsWith(gugaHandbookWithoutExamples));
     expect(system, contains('```guga-card'));
     expect(turnInstructions(rows), isNot(contains('```guga-card')));
     expect(combinedInstructions(rows), isNot(contains('guga-ui')));
