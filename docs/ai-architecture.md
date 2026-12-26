@@ -165,8 +165,8 @@
 正常流式首字沿用 `AgentReply.update`。完整回复到达后，`AgentReply.finalize` 在业务协议过滤与存档之间调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。正式聊天与评测都提供 [GugaRenderProbe](../lib/features/ai/generative_ui/lang/render_probe.dart)。不按题目或学科决定是否出图，不设最低字数，也没有逐轮模型评审。
 
 1. **L1 检查实际展开结果。** `_validate` 调用 [inspectGuga](../lib/features/ai/generative_ui/lang/inspection.dart)，严格解析、首次求值，再检查 `GugaResult.hasVisibleNodes`。纯声明、空循环、未命中的条件、空容器和只有定义的 SVG 都可能展开为空。解析失败时，完整前缀只用于提取需要保留的数据和控件。原图和修订候选都经过同一套检查。
-2. **L2 核对正文指向。** [FigureReferences](../lib/features/ai/generative_ui/lang/delivery_text.dart) 在普通正文里按原图序号、控件种类与名称、`@state` 名检查目标。图号限定同句内的后续操作，未指定图号时查交付图的集合。代码围栏、行内代码和纯文字限制不参加自然语言改写。仅识别“下图”“拖动滑块”和少量对应英文引导。缺少目标时就地标注，保留其他句子和有效图块。只有承诺而没有图源时在本机解释，不另发整段正文。自然语言引导的结论限于**在冻结样本内未观察到**，需要监督方以冻结样本复核。程序不能判定任意措辞、指代、讲解深度或学科正确性。
-3. **L3 一次修订。** 只有存在具体失败图块时，`_revise` 才按首帧失败优先、同级按原序打包。按剩余窗口、Token 与费用选择目标，每项预留至少 512 输出 Token，总上限 4096。只发送语法、目标诊断和源码，不重进 `runAgent`。响应仅允许按顺序返回图解围栏。逐项重跑 L1，核对可提取的字面数据、单位、标签、原有控件和写入目标，拒绝引入本机数据组件或业务协议。对明确归属的操作再核对一次，合格的候选只替换原位。截断的语法、动态公式与自然语言之间的语义等价性仍要人工判断。
+2. **L2 保留图块之外的正文。** [replyBlocks](../lib/features/ai/generative_ui/lang/reply_blocks.dart) 提供实际图块的位置，包括兼容的行内组件。图解检查逐字保留前后正文。文字提到的图号、控件或状态不触发修订、降级或失败计数，也不影响候选采纳。无法显示时只在原图位置提示。中断时由 [interruptedReply](../lib/features/ai/generative_ui/lang/delivery_text.dart) 隔离未完成的图解，普通代码和未确定语言的围栏仍保留。
+3. **L3 一次修订。** 只有存在具体失败图块时，`_revise` 才按首帧失败优先、同级按原序打包。按剩余窗口、Token 与费用选择目标，每项预留至少 512 输出 Token，总上限 4096。只发送语法、目标诊断和源码，不重进 `runAgent`。响应仅允许按顺序返回图解围栏。逐项重跑 L1，核对可提取的字面数据、单位、标签、原有控件和写入目标，拒绝引入本机数据组件或业务协议。合格的候选只替换原位。截断的语法、动态公式与自然语言之间的语义等价性仍要人工判断。
 
 ### 抽样和失败呈现
 

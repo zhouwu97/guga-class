@@ -627,7 +627,7 @@ $cache
 - 修复成功次数：${rows.where((r) => r['repairSucceeded'] == 'true').length} 轮（至少一张修复并复渲染成功）
 - 送修图数：${sum('attemptedFigures')} 张${unknownTargets > 0 ? '（另有 $unknownTargets 轮旧记录缺少送修图数）' : ''}
 - 修复成功图数：${sum('repairedFigures')} 张
-- 安全降级次数：${sum('safeDegraded')} 项（含无对应图解的引导）
+- 安全降级次数：${sum('safeDegraded')} 项
 - 仍然失败次数：${sum('deliveryFailed')} 项
 - 静态状态警告数：${sum('staticStateWarnings')} 条
 - 未知属性警告数：${sum('unknownWarnings')} 条

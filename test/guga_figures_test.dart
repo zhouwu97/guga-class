@@ -300,23 +300,36 @@ void main() {
       });
     }
 
-    testWidgets('保留前后正文，按原件核对控件，缺失操作不再追加失败卡', (t) async {
+    testWidgets('改图成功保留移除控件的说明，不凭说明发起修复或添加失败卡', (t) async {
+      const draft = '已修改原图：移除调节滑块\n$changed';
+      final (body, audit, run) = await check(t, draft);
+      expect(body, draft);
+      expect(audit.delivered.keys.single, changed);
+      expect(
+        (run.budget.repairRequests, run.degraded, run.failedDelivery),
+        (0, 0, 0),
+      );
+    });
+
+    testWidgets('改图失败保留原件与前后正文，不再追加失败卡', (t) async {
       const intro = '已修改原图。拖动“振幅”滑块。';
       final (body, audit, _) = await check(t, '$intro\n$bad\n点击按钮。');
-      expect(body, '$fullNote\n\n$intro\n$original\n（此操作不可用）。');
+      expect(body, '$fullNote\n\n$intro\n$original\n点击按钮。');
       expect(audit.degraded, 1);
     });
 
-    testWidgets('修复候选未保留正文所指操作，最终仍按原图核对', (t) async {
+    testWidgets('正文所指操作不撤销已通过原图结构核对的候选', (t) async {
       const intro = '拖动“振幅”滑块。';
       final (body, audit, run) = await check(
         t,
         '$intro\n$bad',
         repair: changed,
       );
-      expect(body, '$fullNote\n\n$intro\n$original');
-      expect(audit.accepted, isEmpty);
-      expect((run.repaired, run.degraded, run.failedDelivery), (0, 1, 0));
+      expect(body, '$intro\n$changed');
+      expect(audit.accepted.keys.single, 0);
+      expect(audit.delivered.keys.single, changed);
+      expect(run.budget.repairRequests, 1);
+      expect((run.repaired, run.degraded, run.failedDelivery), (1, 0, 0));
     });
 
     testWidgets('行内图与围栏图互换时保留原件源码和同行后文', (t) async {

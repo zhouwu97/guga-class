@@ -527,7 +527,7 @@ ${_fence(current)}''';
   return true;
 }
 
-/// L2 只处理明确缺失的指向。正文和普通代码不进入修订，不从文本猜测题型。
+/// 只检查实际图块。正文逐字保留，不用正文推断缺图或控件。
 Future<String> checkGugaReply(
   String body, {
   String? editSource,
@@ -588,6 +588,7 @@ Future<String> checkGugaReply(
     all = replyBlocks(body).toList();
   }
   final blocks = all.where((b) => b.language == 'guga').toList();
+  if (blocks.isEmpty) return body;
   final edit = blocks.length == 1 ? editSource : null;
   final mixed = edit != null && (editBusiness || all.any(figureBusinessBlock));
   if (rewrite != null) {
@@ -618,27 +619,6 @@ Future<String> checkGugaReply(
     rewrite: rewrite,
   );
   if (!active()) return body;
-  // 候选即使可以显示，也不能靠删掉明确承诺的操作计为成功。
-  if (!plain && replacements.isNotEmpty) {
-    final promised = FigureReferences({
-      for (final (i, r) in record.after.indexed)
-        if (!r.failed) i + 1: r,
-    });
-    var start = 0;
-    for (final b in all) {
-      promised.check(body.substring(start, b.start));
-      start = b.end;
-    }
-    promised.check(body.substring(start));
-    for (final number in promised.missingActions) {
-      if (number == null && blocks.length != 1) continue;
-      final i = (number ?? 1) - 1;
-      if (replacements.remove(i) != null) {
-        record.accepted.remove(i);
-        run.activity('图解 ${i + 1} · 修复失败，未保留正文指向的操作');
-      }
-    }
-  }
   for (final i in replacements.keys) {
     run.activity('图解 ${i + 1} · 修复成功');
   }
@@ -698,16 +678,12 @@ Future<String> checkGugaReply(
       kept = true;
     }
   }
-  final refs = FigureReferences({
-    for (final (i, r) in reports.indexed)
-      if (!r.failed) i + 1: r,
-  });
   final out = StringBuffer();
   var start = 0, index = 0, prose = false;
   var originalEnd = 0;
   void append(String text) {
     if (text.trim().isNotEmpty) prose = true;
-    out.write(plain ? text : refs.check(text));
+    out.write(text);
   }
 
   final failed = <int>[];
@@ -770,25 +746,17 @@ Future<String> checkGugaReply(
     }
   }
   append(body.substring(start));
-  if (blocks.isNotEmpty &&
-      refs.missing == 0 &&
-      record.before.every((r) => !r.failed)) {
+  if (record.before.every((r) => !r.failed)) {
     run.activity('图解无需修复');
-  }
-  if (refs.missing > 0) {
-    run.activity('已标注 ${refs.missing} 处没有对应图解或控件的引导');
-    if (failed.isEmpty && !kept) {
-      out.write('\n\n${failedFigure()}');
-      record.degraded++;
-    }
   }
   if (kept) {
     record.degraded++;
     run.activity(unchanged ? '图解 1 · 图没有变化，已保留原图' : ProcessStep.keptOriginal);
   }
+  final hasUsableFigure = reports.any((r) => !r.failed);
   for (final i in failed) {
     if (prose ||
-        refs.figures.isNotEmpty ||
+        hasUsableFigure ||
         reports[i].readings.isNotEmpty ||
         !reports[i].initialFailure) {
       record.degraded++;

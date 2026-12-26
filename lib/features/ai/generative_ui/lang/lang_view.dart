@@ -23,6 +23,7 @@ import '../svg_diagram.dart';
 import '../svg_view.dart';
 import '../state.dart';
 import '../teaching.dart';
+import 'delivery_text.dart' show failedFigureHint;
 import 'guga_lang.dart';
 import 'render_boundary.dart';
 
@@ -521,7 +522,7 @@ class _GugaLangViewState extends State<GugaLangView>
 
   Widget _failure(String message) {
     final details = ExpansionTile(
-      subtitle: const Text('请参考正文中的文字说明，也可以请助手改用文字分步说明。'),
+      subtitle: const Text(failedFigureHint),
       title: const Text(
         '图解暂时无法显示',
         maxLines: 1,

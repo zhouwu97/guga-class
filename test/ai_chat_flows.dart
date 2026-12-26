@@ -2225,7 +2225,7 @@ void _chatFlowTests() {
     for (final data in ['**45°**', '**20 m/s**', '9.81']) {
       expect(message['content'], contains(data));
     }
-    expect(message['content'], isNot(contains('Adjust the angle below')));
+    expect(message['content'], startsWith(sample.split('```guga').first));
     expect(find.text('图解暂时无法显示'), findsOneWidget);
     expect(find.textContaining('文字说明'), findsWidgets);
     expect(message['runMetrics'], containsPair('repairSucceeded', 0));
@@ -2432,7 +2432,10 @@ void _chatFlowTests() {
         expect(m['content'], isNot(contains('{@state')));
         expect(m['content'], contains(i == 0 ? '图解截断' : '正文截断'));
         expect(m['content'], contains(limit ? '输出达到限制' : '中断'));
-        if (i == 0) expect(find.text('图解暂时无法显示'), findsOneWidget);
+        if (i == 0) {
+          expect(m['content'], startsWith('保留这段说明。下图可见。\n```guga-failure'));
+          expect(find.text('图解暂时无法显示'), findsOneWidget);
+        }
       }
       expect(flow.client.requests, hasLength(2));
     });

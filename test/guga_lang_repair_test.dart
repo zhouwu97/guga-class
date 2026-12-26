@@ -13,13 +13,15 @@ import 'package:guga_schedule/features/ai/completion.dart'
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
-import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
+import 'package:guga_schedule/features/ai/session.dart'
+    show ChatSession, estimateTokens;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 class _Local extends HttpOverrides {}
@@ -31,7 +33,15 @@ const sample =
 const corrected =
     '```guga\n{@state x=1}<slider min={1} max={4} bind:value={x}/><metric value={2/x}/>\n```';
 
-typedef _Result = ({String body, String log, List<Map> requests, int count});
+typedef _Result = ({
+  String body,
+  String live,
+  String log,
+  List<Map> requests,
+  int count,
+  int degraded,
+  int failed,
+});
 
 Future<_Result> _finish(
   String body, {
@@ -86,6 +96,7 @@ Future<_Result> _finish(
   try {
     final completion = Completion()..text = body;
     reply.update(completion);
+    final live = run.state.body;
     expect(requests, isEmpty);
     final result = await reply.finalize(
       completion,
@@ -119,6 +130,9 @@ Future<_Result> _finish(
     expect(run.state.body, result);
     return (
       body: result,
+      live: live,
+      degraded: run.degraded,
+      failed: run.failedDelivery,
       log: run.view.activities.join('\n'),
       requests: requests,
       count: run.metrics['modelRequests']!,
@@ -132,6 +146,103 @@ Future<_Result> _finish(
 }
 
 void main() {
+  for (final (label, text) in [
+    ('实验报告编号', '图表分别编号并附标题，例如‘图 1’‘表 1’。'),
+    ('改图说明', '已修改原图：移除调节滑块'),
+    ('解释上轮图解', '拖动滑块时会同步更新。'),
+    ('独立网页', '```html\n<input type="range">\n```\n拖动滑块调整摆长。'),
+    ('其他软件', '在编辑器里点击按钮即可保存。'),
+    ('引用用户材料', '你提供的材料中，“图 2”展示了实验装置。'),
+  ]) {
+    test('$label的正文逐字保留，不生成失败卡、不送修或计为降级', () async {
+      final result = await _finish(text);
+      expect(result.live, text);
+      expect(result.body, text);
+      expect(result.requests, isEmpty);
+      expect((result.count, result.degraded, result.failed), (0, 0, 0));
+    });
+  }
+
+  testWidgets('流式、完成和从会话重开均展示同一句图解说明', (t) async {
+    const text = '下图是图 1，点击按钮后拖动滑块。';
+    final r = (await t.runAsync(() => _finish(text)))!;
+    final session = ChatSession('term')
+      ..messages.add({
+        'role': 'assistant',
+        'content': r.body,
+        'uiLanguage': 'v2',
+      });
+    final saved = ChatSession.read(
+      jsonDecode(jsonEncode(session.toJson())),
+    ).messages.single;
+    for (final (body, live) in [
+      (r.live, true),
+      (r.body, false),
+      (saved['content'] as String, false),
+    ]) {
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Answer(
+              body,
+              streaming: live,
+              uiLanguage: savedUiLanguage(saved['uiLanguage']),
+            ),
+          ),
+        ),
+      );
+      expect(body, text);
+      expect(find.text(text, findRichText: true), findsWidgets);
+      expect(find.text('图解暂时无法显示'), findsNothing);
+    }
+    expect(r.requests, isEmpty);
+  });
+
+  test('中断时只隔离已知图解，保留前文与其他代码围栏', () {
+    const prefix = '看图 1。\n$good\n拖动滑块，点击按钮。\n';
+    for (final tail in ['```', '```g', '```gu', '```gug', '```html\n<input>']) {
+      expect(interruptedReply('$prefix$tail'), (
+        text: '$prefix$tail',
+        figure: false,
+      ));
+    }
+    expect(interruptedReply('$prefix```guga\n<box>'), (
+      text: '$prefix${failedFigure()}',
+      figure: true,
+    ));
+  });
+
+  testWidgets('真实空图只送修一次，失败卡留在两段完整操作说明之间', (t) async {
+    const before = '图 1 如下图所示。';
+    const after = '拖动滑块，点击按钮。';
+    const empty = '```guga\n{@const n=1}\n```';
+    final r = (await t.runAsync(
+      () => _finish('$before\n$empty\n$after', response: empty),
+    ))!;
+    expect(r.requests, hasLength(1));
+    expect((r.count, r.degraded, r.failed), (1, 1, 0));
+    expect(r.body, '$before\n${failedFigure()}\n$after');
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Answer(r.body, uiLanguage: UiLanguage.v2)),
+      ),
+    );
+    final card = find.text('图解暂时无法显示');
+    expect(card, findsOneWidget);
+    expect(find.textContaining('操作暂时不可用'), findsOneWidget);
+    expect(
+      t.getCenter(card).dy,
+      greaterThan(t.getCenter(find.text(before, findRichText: true).first).dy),
+    );
+    expect(
+      t.getCenter(card).dy,
+      lessThan(t.getCenter(find.text(after, findRichText: true).first).dy),
+    );
+    final only = (await t.runAsync(() => _finish(empty, response: empty)))!;
+    expect((only.count, only.degraded, only.failed), (1, 0, 1));
+  });
+
   test('M1 S4 完整序列化信封逐字段拒绝越权，已授权记忆允许原接收方处理', () {
     const endpoint = (
       url: 'https://chat.example/v1',
@@ -285,19 +396,17 @@ void main() {
       expect(r.body, contains('图解暂时无法显示'));
     }
   });
-  test('M1 S1 S2 明确承诺的交互不能以静态候选记成功，控件按图号核对', () async {
+  test('M1 S1 S2 候选只与实际图源核对，多图前的操作描述原样保留', () async {
     final r = await _finish('下图可拖动“数量”滑块。结论保留。\n$bad', response: good);
-    expect(r.log, isNot(contains('修复成功')));
-    expect(r.log, contains('安全降级'));
-    expect(r.body, contains('结论保留。'));
+    expect(r.log, contains('修复成功'));
+    expect((r.count, r.degraded, r.failed), (1, 0, 0));
+    expect(r.body, '下图可拖动“数量”滑块。结论保留。\n$good');
     const fig =
         '```guga\n{@state n=1}<slider label="数量" bind:value={n}/><text>{n}</text>\n```';
-    final two = await _finish(
-      '图 1 拖动“数量”滑块。图 2 拖动“数量”滑块。图 2 调整 @state n。\n$fig\n$good',
-    );
-    expect(two.body, contains('图 1 拖动“数量”滑块。'));
-    expect(two.body, isNot(contains('图 2 拖动“数量”滑块')));
-    expect(two.body, isNot(contains('图 2 调整 @state n')));
+    const text = '图 1 拖动“数量”滑块。图 2 拖动“数量”滑块。图 2 调整 @state n。\n$fig\n$good';
+    final two = await _finish(text);
+    expect(two.body, text);
+    expect((two.degraded, two.failed), (0, 0));
     expect(two.requests, isEmpty);
   });
   test('M1 S2 两张独立坏图共用一份请求，修订无工具或其他副作用入口', () async {
@@ -343,33 +452,28 @@ void main() {
     ]) {
       final r = await _finish(sample, response: candidate);
       expect(r.log, isNot(contains('修复成功')));
-      expect(r.body, isNot(contains('Adjust the angle below')));
+      expect(r.body, startsWith(sample.split('```guga').first));
     }
     final r = await _finish(sample, response: valid);
     expect(r.body, contains(valid));
     expect(r.body, contains('Adjust the angle below'));
     expect(r.log, contains('修复成功'));
   });
-  test('M1 S1 只标注缺失的图号、控件和状态，跳过代码和有效引用', () async {
+  test('M1 S1 图号、控件、状态和代码原样保留，不凭文字标注或追加失败卡', () async {
     const fig =
         '```guga\n{@state k=1}<slider label="长度" bind:value={k}/><text>{k}</text>\n```';
     const ok = '见图 1。拖动“长度”滑块。调整 @state k。';
     const code = '```md\n见图 8。拖动“数量”滑块。\n```';
-    final r = await _finish(
+    for (final text in [
       '$ok\n见图 2。拖动“数量”滑块。调整 @state absent。结论不变。\n$fig\n$code',
-    );
-    expect(r.body, contains(ok));
-    expect(r.body, contains('结论不变。'));
-    expect(r.body, contains(fig));
-    expect(r.body, contains(code));
-    expect(r.body, isNot(contains('见图 2。')));
-    expect(r.body.split(code).first, isNot(contains('拖动“数量”滑块')));
-    expect(r.body, isNot(contains('调整 @state absent')));
-    expect(r.log, contains('引导'));
-    final missing = await _finish('下面的图中拖动滑块。结论仍是 42。');
-    expect(missing.body, isNot(contains('拖动滑块')));
-    expect(missing.body, contains('结论仍是 42'));
-    expect(missing.body, contains('图解暂时无法显示'));
+      '下面的图中拖动滑块。结论仍是 42。',
+    ]) {
+      final r = await _finish(text);
+      expect(r.body, text);
+      expect(r.log, isNot(contains('引导')));
+      expect((r.count, r.degraded, r.failed), (0, 0, 0));
+      expect(r.requests, isEmpty);
+    }
   });
   test('M1 S2 不采纳只删控件、改数据、改单位或注入业务协议的修订', () async {
     const source =
