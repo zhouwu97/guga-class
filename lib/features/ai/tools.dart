@@ -68,6 +68,7 @@ String agentPrompt(
       : const <String>{};
   bool allowed(ChangeKind kind) =>
       schedule &&
+      (!functions || acting) &&
       !webRequested &&
       skill.scope.changes.contains(kind) &&
       (changeKinds == null || changeKinds.contains(kind)) &&
