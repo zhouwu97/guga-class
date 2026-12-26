@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import '../security/memory_policy.dart';
+import 'memory_card.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
 import 'memory_portability.dart';
@@ -379,7 +380,7 @@ class _MemoryPageState extends State<MemoryPage>
                             autofocus: existing == null,
                             minLines: 2,
                             maxLines: 4,
-                            maxLength: 200,
+                            maxLength: 240,
                             style: TextStyle(fontSize: 15.5, color: ink),
                             decoration: InputDecoration(
                               isCollapsed: true,
@@ -390,6 +391,7 @@ class _MemoryPageState extends State<MemoryPage>
                             ),
                           ),
                         ),
+                        if (existing != null) MemoryQuotes(existing),
                         if (error != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 8, left: 4),
@@ -1024,6 +1026,7 @@ class _MemoryPageState extends State<MemoryPage>
     }
     if (item.pinned) parts.add('置顶');
     if (item.locked) parts.add('已锁定');
+    if (item.important) parts.add('重要');
     if (item.expires != null) {
       final days = DateTime.fromMillisecondsSinceEpoch(
         item.expires!,

@@ -323,6 +323,72 @@ void main() {
     expect(visible, contains('"courses"'));
   });
 
+  for (final dark in [false, true]) {
+    testWidgets('整理详情 窄屏大字显示独立正文、每段依据和管理入口 深色=$dark', (t) async {
+      t.view.physicalSize = const Size(320, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      const summary = '我做化学实验前习惯先列要点';
+      const q1 = '涉及酸碱滴定时，请先列要点。';
+      final q2 = '化学实验的准备细节，${'先检查用品。' * 21}';
+      final item = MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: summary,
+        important: true,
+        source: MemorySource.periodic,
+        evidence: MemoryEvidence(
+          messageId: 'm6',
+          quote: q1,
+          timestamp: 1798200100000,
+          additional: [
+            MemoryEvidence(
+              messageId: 'm2',
+              quote: q2,
+              timestamp: 1798200000000,
+            ),
+          ],
+        ),
+      );
+      final store = _InMemoryMemories()..items.add(item);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: MemoryPage(
+            store: store,
+            autoMemory: true,
+            onAutoMemoryChanged: (_) {},
+            referenceChats: true,
+            onReferenceChatsChanged: (_) {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(ValueKey('memory-row-${item.id}')));
+      await t.pumpAndSettle();
+      expect(find.text(summary), findsWidgets);
+      expect(find.text('原话依据'), findsOneWidget);
+      expect(find.text(q1), findsOneWidget);
+      expect(find.text(q2), findsOneWidget);
+      await t.ensureVisible(find.text(q2));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('memory-options')));
+      await t.pumpAndSettle();
+      expect(find.text('周期对话整理'), findsNothing);
+      expect(find.text('自动记忆'), findsOneWidget);
+      expect(find.text('参考聊天记录'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
   testWidgets('记忆新增只需正文，展开后收起仍可保存，关闭编辑不留悬挂焦点', (tester) async {
     final store = _InMemoryMemories();
     await tester.pumpWidget(

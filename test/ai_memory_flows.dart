@@ -1453,6 +1453,10 @@ void _memoryFlows() {
       contains(spoken),
     );
     await f.ask(2, '我也喜欢手写草稿');
+    final messages = f.client.requests[1].body['messages'] as List;
+    debugPrint(
+      '整理样本 input=${estimateTokens(jsonEncode(messages))} output=${estimateTokens(jsonEncode([operation]))} empty=${estimateTokens('[]')}',
+    );
     reviewed(f, 1, jsonEncode([operation]));
     await f.flush(10);
     expect(await f.records(), isEmpty);
@@ -1461,6 +1465,12 @@ void _memoryFlows() {
     await f.until(
       () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
     );
+    await t.tap(find.textContaining('已记住 · $summary'));
+    await f.flush(5);
+    expect(find.text('原话依据'), findsOneWidget);
+    expect(find.text('回复时把线型也标出来'), findsOneWidget);
+    expect(find.text(summary), findsOneWidget);
+    await f.tap('关闭');
     expect((await f.records()).single.text, summary);
     await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 4);

@@ -84,7 +84,7 @@ enum MemorySource {
   manual('手动', 4),
   explicit('明确记住', 4),
   auto('自动', 2),
-  periodic('周期归纳', 2),
+  periodic('后台整理', 2),
   imported('导入', 3);
 
   const MemorySource(this.label, this.priority);
