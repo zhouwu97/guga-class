@@ -490,7 +490,10 @@ class AgentRuntime {
       _checkActive();
       var query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
       validate(answer, answer.calls.isNotEmpty || query != null);
-      if (answer.calls.isEmpty && query == null && !returned) {
+      if (answer.calls.isEmpty &&
+          query == null &&
+          !returned &&
+          !answer.interrupted) {
         // 至少还能再提交一次并收尾才退回，否则由应用注明没有写入。
         final note =
             round + 1 < (stepLimit?.call() ?? maxSteps) &&

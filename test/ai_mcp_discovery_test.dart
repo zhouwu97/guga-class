@@ -200,13 +200,13 @@ void main() {
     final current =
         '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
     final hashes = [
-      for (final bytes in f.model.bytes)
+      for (final (i, bytes) in f.model.bytes.indexed)
         base64Encode(
           const DartSha256()
               .hashSync(
                 utf8.encode(
                   beforeLayers(
-                    utf8.decode(bytes),
+                    beforeOutput(utf8.decode(bytes), i == 0 ? null : 5120),
                   ).replaceFirst(current, '今天是 2026-12-20，周日。'),
                 ),
               )

@@ -386,7 +386,18 @@ void _contextRequestTests() {
         }
         final wire = utf8.encode(
           beforeCursor(
-                beforeClock(beforeLayers(_frozenWire(raw, 3, i == 4 ? 6 : 4))),
+                beforeClock(
+                  beforeLayers(
+                    _frozenWire(
+                      beforeOutput(
+                        raw,
+                        const [null, 5120, 6144, 6144, 4096][i],
+                      ),
+                      3,
+                      i == 4 ? 6 : 4,
+                    ),
+                  ),
+                ),
               )
               .replaceFirst(RegExp(r'今天是 [0-9-]+，周.。'), '今天是 2026-12-22，周二。')
               .replaceAll(id, '0123456789abcdef'),
@@ -2388,7 +2399,11 @@ void _chatFlowTests() {
   for (final limit in [false, true]) {
     testWidgets('M1 S5 ${limit ? "输出上限" : "流中断"} 区分正文截断和图解截断', (t) async {
       final chat = _Chat();
-      final flow = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
+      final flow = _ChatFlow(t, [
+        _Response(200),
+        _Response(200),
+        _ok(),
+      ], chat: chat);
       await flow.start();
       for (final i in [0, 1]) {
         await flow.send('第 ${i + 1} 个问题');
@@ -2415,11 +2430,20 @@ void _chatFlowTests() {
         final m = chat.saved!.messages.last;
         expect(m['content'], contains('保留这段说明'));
         expect(m['content'], isNot(contains('{@state')));
-        expect(m['content'], contains(i == 0 ? '图解截断' : '正文截断'));
-        expect(m['content'], contains(limit ? '输出达到限制' : '中断'));
-        if (i == 0) expect(find.text('图解暂时无法显示'), findsOneWidget);
+        if (i == 0) {
+          expect(m['content'], contains('图解截断'));
+          expect(m['content'], contains(limit ? '输出达到限制' : '中断'));
+          expect(find.text('图解暂时无法显示'), findsOneWidget);
+        } else {
+          expect(m['content'], '保留这段说明。接下来好的');
+          expect(m['failed'], isNot(true));
+          expect(
+            chat.saved!.messages.reversed.elementAt(1)['failed'],
+            isNot(true),
+          );
+        }
       }
-      expect(flow.client.requests, hasLength(2));
+      expect(flow.client.requests, hasLength(3));
     });
   }
 

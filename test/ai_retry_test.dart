@@ -10,6 +10,8 @@ import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/tools.dart' show agentPrompt;
@@ -431,7 +433,7 @@ void main() {
     expect(server.bytes, hasLength(5));
   });
 
-  test('首字节前断开可重试，输出正文后断连不重试', () async {
+  test('首字节前断开可重试，输出正文后断连只续写、分片回显不重复', () async {
     server.replies.add((res) async {
       final socket = await res.detachSocket(writeHeaders: false);
       socket.destroy();
@@ -453,9 +455,25 @@ void main() {
       await socket.flush();
       await socket.close();
     });
-    await expectLater(send(), throwsA(isA<IOException>()));
-    expect(visible, ['一半']);
-    expect(server.bytes, hasLength(3));
+    server.replies.add((res) {
+      res.write(
+        'data: {"choices":[{"delta":{"content":"一"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"半已写完"}}]}\n\n'
+        'data: [DONE]\n\n',
+      );
+    });
+    expect((await send()).text, '一半已写完');
+    expect(visible.first, '一半');
+    expect(visible.last, '一半已写完');
+    expect(visible, everyElement(isIn(['一半', '一半已写完'])));
+    expect(server.bytes, hasLength(4));
+    final rows = server.bodies.last['messages'] as List;
+    expect(rows[rows.length - 2], containsPair('role', 'assistant'));
+    expect(rows[rows.length - 2], containsPair('content', '一半'));
+    if (server.bodies.last.containsKey('tools')) {
+      expect(server.bodies.last['tool_choice'], 'none');
+    }
+    expect(tools, isEmpty);
   });
 
   test('正文后 SSE 报繁忙不重试', () async {
@@ -465,7 +483,9 @@ void main() {
         'data: {"error":{"message":"overloaded"}}\n\n',
       ),
     );
-    await expectLater(send(), throwsA(isA<AiEndpointException>()));
+    final kept = await send();
+    expect(kept.text, '开头');
+    expect(kept.finished, isFalse);
     expect(visible, ['开头']);
     expect(server.bytes, hasLength(1));
   });
@@ -618,11 +638,165 @@ void main() {
     });
   }
 
+  void cut(String text, {int output = 4096}) {
+    server.replies.add((res) {
+      res.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': text},
+              'finish_reason': 'length',
+            },
+          ],
+          'usage': {'prompt_tokens': 5000, 'completion_tokens': output},
+        }),
+      );
+    });
+  }
+
+  test('普通问答不沿用辅助请求已接受的输出上限，重载记录也不限制', () async {
+    final e = server.endpoint;
+    final profile = run.modelFor(e);
+    server.reply('完成');
+    expect(
+      await repairUiCompletion(
+        client,
+        e,
+        '修正纸船',
+        () => true,
+        privacy: RepairPrivacy(
+          endpoint: e,
+          adapter: profile,
+          prompt: '修正纸船',
+          workspace: 'w',
+          session: 's',
+          current: () => MemoryPolicy(
+            providerUrl: e.url,
+            activeWorkspaceId: 'w',
+            activeSessionId: 's',
+          ),
+        ),
+      ),
+      '完成',
+    );
+    expect(server.bodies.single['max_tokens'], 4096);
+    expect(profile.snapshot['max_tokens'], isTrue);
+    run = start()
+      ..adapter = ModelAdapter(
+        e,
+        saved: jsonDecode(jsonEncode(profile.snapshot)),
+      );
+    final content = '段落。' * 1700;
+    server.reply(content);
+    expect((await send(text: '写一篇四千到五千字的文章')).text, content);
+    expect(server.bodies.last, isNot(contains('max_tokens')));
+    server.tool('calculate', calculation);
+    server.reply('算完了');
+    run = start()..adapter = ModelAdapter(e, saved: profile.snapshot);
+    expect((await send()).text, '算完了');
+    expect(server.bodies.skip(2), everyElement(isNot(contains('max_tokens'))));
+  });
+
+  test('接口默认值截断后续写、重开也提高上限，用户硬限用尽只保留已收正文', () async {
+    cut('文章开头');
+    server.reply('，这就是后续。');
+    expect((await send()).text, '文章开头，这就是后续。');
+    expect(server.bodies.first, isNot(contains('max_tokens')));
+    expect(server.bodies.last['max_tokens'], inInclusiveRange(8193, 32000));
+    final saved = run.modelFor(server.endpoint).snapshot;
+    run = start()..adapter = ModelAdapter(server.endpoint, saved: saved);
+    server.reply('新的正文');
+    expect((await send()).text, '新的正文');
+    expect(server.bodies.last['max_tokens'], inInclusiveRange(8193, 32000));
+    run = start(AgentBudget(policy: const TaskLimits(output: 300)))
+      ..adapter = ModelAdapter(server.endpoint, saved: saved);
+    cut('只收到这一段', output: 300);
+    final kept = await send();
+    expect(kept.finishReason, 'length');
+    expect(kept.text, '只收到这一段');
+    expect(server.bodies.last['max_tokens'], 300);
+    expect(server.bodies, hasLength(4));
+    expect(run.budget.reportSupplemented, isFalse);
+  });
+
+  test('断点续写仍受总输出限制，不能借中断放宽输出', () async {
+    run = start(AgentBudget(policy: const TaskLimits(output: 800)));
+    cut('前半段', output: 600);
+    server.reply('后半段');
+    expect((await send()).text, '前半段后半段');
+    expect(server.bodies.map((r) => r['max_tokens']), [800, 200]);
+  });
+
+  test('弹过确认后只保留正文，不重放也不续写', () async {
+    run.requestApproval('memory');
+    run.resolveApproval('memory', false);
+    disconnectAfter({'content': '已有正文'});
+    server.reply('不应送达');
+    expect((await send()).text, '已有正文');
+    expect(server.bytes, hasLength(1));
+    expect(tools, isEmpty);
+  });
+
+  test('续写仍然截断也保留已收正文，整轮只补一次', () async {
+    cut('第一段');
+    cut('第二段');
+    server.reply('不会再收');
+    final draft = await send();
+    expect(draft.text, '第一段第二段');
+    expect(draft.finishReason, 'length');
+    expect(server.bodies, hasLength(2));
+  });
+
+  test('普通回答的原生调用参数截断，即使已有正文也不执行、不重试、不续写', () async {
+    server.replies.add((res) {
+      res.write(event({'content': '已经写好的开头'}));
+      res.write(
+        event({
+          'tool_calls': [
+            {
+              'index': 0,
+              'id': 'incomplete',
+              'function': {'name': 'calculate', 'arguments': '{"expr":'},
+            },
+          ],
+        }),
+      );
+      res.write('data: {"choices":[{"finish_reason":"length"}]}\n\n');
+    });
+    server.reply('不会送到');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '截断',
+          contains('输出达到限制'),
+        ),
+      ),
+    );
+    expect(visible.last, '已经写好的开头');
+    expect(server.bodies, hasLength(1));
+    expect(tools, isEmpty);
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
+  test('断点续写中止于工具调用，保留正文、绝不执行', () async {
+    disconnectAfter({'content': '已有正文'});
+    server.tool('calculate', calculation);
+    server.reply('不应送达');
+    expect((await send()).text, '已有正文');
+    expect(server.bytes, hasLength(2));
+    expect(tools, isEmpty);
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
   test('第二轮流出正文后断连不重试', () async {
     server.tool('calculate', calculation);
     disconnectAfter({'content': '结果是'});
     server.reply('不应送达');
-    await expectLater(send(), throwsA(isA<IOException>()));
+    final result = await send();
+    expect(result.text, '结果是');
+    expect(result.finished, isFalse);
     expect(visible, ['结果是']);
     expect(tools, hasLength(1));
     expect(server.bytes, hasLength(2));

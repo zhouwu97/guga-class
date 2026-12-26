@@ -322,7 +322,7 @@ void _reportTests() {
     expect(run.state.activities, contains('报告未补充，保留首稿'));
   });
 
-  test('M3a length 仍受整轮硬上限限制，非报告截断仍报错', () async {
+  test('M3a length 仍受整轮硬上限限制，非报告截断也能续写', () async {
     final run = AgentRun(
       'cap',
       budget: AgentBudget(policy: const TaskLimits(output: 300)),
@@ -334,18 +334,14 @@ void _reportTests() {
     expect(run.budget.reportSupplemented, isFalse);
     final other = AgentRun('short')..start();
     addTearDown(other.finish);
-    final short = _Client([measured('截断', 6000, 300, reason: 'length')]);
-    await expectLater(
-      _reportRun(short, other, question: '你好'),
-      throwsA(
-        isA<AiEndpointException>().having(
-          (e) => e.message,
-          '截断',
-          contains('输出达到限制'),
-        ),
-      ),
-    );
-    expect(short.requests, hasLength(1));
+    final short = _Client([
+      measured('截断', 6000, 300, reason: 'length'),
+      _reportResponse('后续'),
+    ]);
+    expect((await _reportRun(short, other, question: '你好')).text, '截断后续');
+    expect(short.requests, hasLength(2));
+    expect(short.requests.first.body, isNot(contains('max_tokens')));
+    expect(short.requests.last.body['max_tokens'], greaterThan(8192));
   });
 
   for (final cancel in [true, false]) {
@@ -869,7 +865,8 @@ $_studyReportTail''';
       if (q.contains(_reportQuestion)) {
         expect(layer, contains('报告写法'), reason: '正式请求的 L3 应附带报告写法');
         expect(layer, contains(ReportWriting.prompt));
-        expect(client.requests.single.body['max_tokens'], 8192);
+        expect(client.requests.single.body, isNot(contains('max_tokens')));
+        expect(run.metrics['outputAllocation'], 8192);
       } else {
         expect(layer, isNot(contains('报告写法')), reason: q);
       }
@@ -1072,8 +1069,14 @@ void _reportChatTests() {
     await flow.reply(1, first);
     expect(flow.client.requests, hasLength(3), reason: '用户明确要求的核验清单尚未交付');
     final request = flow.client.requests.last.body;
-    expect(request, isNot(contains('tools')));
     final messages = request['messages'] as List;
+    if (stateProtocol(messages)) {
+      expect(request['tool_choice'], 'none');
+      expect(request['tools'], isNotEmpty);
+      expect(request['tools'], flow.client.requests.first.body['tools']);
+    } else {
+      expect(request, isNot(contains('tools')));
+    }
     expect(messages[messages.length - 2], {
       'role': 'assistant',
       'content': first,

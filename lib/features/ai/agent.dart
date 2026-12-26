@@ -28,6 +28,7 @@ import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
+import 'generative_ui/lang/delivery_text.dart' show interruptedReply;
 import 'mcp/discovery.dart';
 import 'mcp/mcp.dart' show declinesMcp;
 import 'memory/memory_service.dart';
@@ -730,7 +731,7 @@ Future<Completion> runAgent(
   }
 
   var answerOnly = false;
-  var canSupplement = plan.report && !limits.reportSupplemented;
+  var canSupplement = !limits.reportSupplemented;
   // 补写段单独核对，避免一个无效引用让已核验的首稿也被暂缓展示。
   bool validReferences(String text) =>
       web == null ||
@@ -1136,11 +1137,17 @@ Future<Completion> runAgent(
           ),
         );
       }
-      final requested = (maxTokens ?? plan.output).clamp(1, capacity - size);
-      final sendMax = adapter.sendOutputLimit(
-        capped: limits.policy.capped,
-        requested: maxTokens != null || plan.output > 4096,
-      );
+      // 预算预留不等于发包上限。用户硬限不允许降级，普通问答优先用服务端默认值。
+      final room = capacity - size;
+      final capped = limits.policy.capped;
+      final raised = !capped && maxTokens == null
+          ? adapter.raisedOutput(room)
+          : null;
+      final requested = (maxTokens ?? raised ?? plan.output).clamp(1, room);
+      final sendMax =
+          capped ||
+          raised != null ||
+          maxTokens != null && adapter.offers('max_tokens');
       final available = limits.allocation(size, requested);
       adapter.metrics['outputAllocation'] = available;
       var outgoing = context.outgoing;
@@ -1422,7 +1429,7 @@ Future<Completion> runAgent(
                 // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
-              if (canSupplement && !forceWeb) partial = value;
+              if (!forceWeb) partial = value;
             },
             progress: exchange.progress,
             active: active,
@@ -1435,8 +1442,8 @@ Future<Completion> runAgent(
           _meter(limits, result);
           return result;
         } on Exception catch (error) {
-          // readCompletion 在回调交付末片后抛出 length。仅报告首稿可以恢复
-          // 已收到的正文，绝不能把截断的工具参数送进工具循环。
+          // 末片也可能带正文。仅接受没有操作、记忆或工具协议的断点。
+          // 调用参数截断时让原错误上抛，绝不进入工具循环。
           final draft = partial;
           if (draft == null || !active() || draft.calls.isNotEmpty) rethrow;
           final limited =
@@ -1446,10 +1453,29 @@ Future<Completion> runAgent(
               (error is IncompleteCompletion ||
                   error is SocketException ||
                   error is HttpException);
-          if (!limited && !disconnected) rethrow;
-          _meter(limits, draft);
-          if (supplement ||
+          // 明确的服务端错误不触发续写，仍交付错误帧之前的安全正文。
+          final busy =
+              !draft.finished &&
+              draft.text.isNotEmpty &&
+              error is AiEndpointException &&
+              error.busy;
+          if (!limited && !disconnected && !busy) rethrow;
+          if (busy) canSupplement = false;
+          if (limited && !sendMax) {
+            adapter.defaultTruncated(
+              draft.chatOutputTokens ??
+                  estimateTokens(draft.text + draft.reasoning),
+            );
+          }
+          if (canSupplement) {
+            _meter(limits, draft);
+          } else if (draft.reportedUsage case final usage?) {
+            // 降级或失败后的请求仍保留整份预留，不凭异常末片释放额度。
+            limits.reserveReported(usage);
+          }
+          if (supplement && plan.report ||
               draft.text.trim().isEmpty ||
+              !plan.report && interruptedReply(draft.text.trim()).figure ||
               _reportProtocol.hasMatch(draft.text) ||
               beforeToolProtocol(draft.text) != draft.text ||
               queryFromText(draft.text) != null ||
@@ -1615,7 +1641,15 @@ Future<Completion> runAgent(
   }
 
   // 工具循环已结束。只核对本轮交付，仍在原历史、权限与预算内补一次。
-  Future<Completion> finishReport(List<Data> history, Completion first) async {
+  Future<Completion> finishAnswer(List<Data> history, Completion first) async {
+    if (!plan.report && !first.interrupted) return first;
+    // 只续写纯正文。已执行动作、弹过确认、发生工具往返时不能重放。
+    if (first.interrupted &&
+        (limits.hasToolAttempts ||
+            run?.approvalRequested == true ||
+            history.length != messages.length)) {
+      return first;
+    }
     if (!canSupplement ||
         !active() ||
         !const {null, 'stop', 'length'}.contains(first.finishReason) ||
@@ -1638,18 +1672,22 @@ Future<Completion> runAgent(
           prose(row['content']),
       last,
     ].join('\n\n');
-    final gap = ReportWriting.supplement(
-      written,
-      question: question,
-      truncated: first.finishReason == 'length',
-      interrupted: !first.finished,
-    );
-    if (gap == null) {
-      if (!first.finished) throw const IncompleteCompletion();
-      return first;
-    }
+    final gap = plan.report
+        ? ReportWriting.supplement(
+            written,
+            question: question,
+            truncated: first.interrupted,
+            interrupted: !first.finished,
+          )
+        : (
+            prompt: '从上一条回答的断点接着写，只输出新增正文，不要重复已有文字，不调用工具，不输出操作或记忆指令。',
+            continuous: true,
+            openFence: false,
+          );
+    if (gap == null) return first;
     String append(String extra) {
       // 部分接口会把作为上下文发送的首稿原样带回。
+      if (last.startsWith(extra)) return first.text;
       if (extra.startsWith(last)) extra = extra.substring(last.length);
       if (extra.trim().isEmpty) return first.text;
       if (gap.openFence &&
@@ -1677,7 +1715,9 @@ Future<Completion> runAgent(
         plan.steps,
         appendReport: append,
       );
-      if ((extra.finishReason != null && extra.finishReason != 'stop') ||
+      if ((extra.finishReason != null &&
+              extra.finishReason != 'stop' &&
+              (plan.report || extra.finishReason != 'length')) ||
           !validReferences(extra.text)) {
         throw const AiEndpointException('补充未完整交付或引用无效');
       }
@@ -1691,13 +1731,15 @@ Future<Completion> runAgent(
       extra.text = append(
         withoutMemoryPayload(stripGugaUiDecisionMarker(extra.text)),
       );
+      if (extra.text == first.text) return first;
       if (_reportProtocol.hasMatch(extra.text) ||
+          withoutMemoryPayload(extra.text) != extra.text ||
           changePayload(extra.text) != null ||
           queryFromText(extra.text) != null ||
           beforeToolProtocol(extra.text, streaming: false) != extra.text) {
         throw const AiEndpointException('补充包含未授权操作');
       }
-      run?.activity('报告补充 1 次');
+      run?.activity(plan.report ? '报告补充 1 次' : '从断点续写 1 次');
       return extra;
     } on Exception {
       // 取消、超时和授权变化仍由主流程处理。预算不足或补充接口失败不丢首稿。
@@ -1707,7 +1749,7 @@ Future<Completion> runAgent(
           sourceCurrent?.call() == false) {
         rethrow;
       }
-      run?.activity('报告未补充，保留首稿');
+      run?.activity(plan.report ? '报告未补充，保留首稿' : '续写未完成，保留已有正文');
     }
     return first;
   }
@@ -1764,7 +1806,7 @@ Future<Completion> runAgent(
     run: run,
   );
   final answer = await limits.withinDeadline(
-    () => runtime.execute(messages, finish: plan.report ? finishReport : null),
+    () => runtime.execute(messages, finish: finishAnswer),
   );
   // 合并工具前的正文后，末段开头就不再是整条回答的开头了。
   answer.text = stripHostMarker(answer.text);

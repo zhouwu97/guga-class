@@ -8096,7 +8096,13 @@ void main() {
           );
         }
         expect(
-          utf8.encode(beforeClock(beforeLayers(utf8.decode(bytes)))),
+          utf8.encode(
+            beforeClock(
+              beforeLayers(
+                beforeOutput(utf8.decode(bytes), i == 5 ? 5120 : null),
+              ),
+            ),
+          ),
           orderedEquals(utf8.encode(expected)),
           reason: '第 ${i + 1} 包',
         );
@@ -11025,7 +11031,9 @@ void main() {
           for (final (i, bytes) in f.model.bytes.indexed) {
             var text = beforeCursor(
               beforeClock(
-                beforeLayers(utf8.decode(bytes)),
+                beforeLayers(
+                  beforeOutput(utf8.decode(bytes), i == 0 ? null : 5120),
+                ),
               ).replaceFirst(today, '今天是 2026-12-20，周日。'),
             );
             expect(
@@ -13686,13 +13694,14 @@ void main() {
       final current =
           '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
       final hashes = [
-        for (final bytes in f.model.bytes)
+        for (final (i, bytes) in f.model.bytes.indexed)
           base64Encode(
             const DartSha256()
                 .hashSync(
                   utf8.encode(
-                    _previousPacket(
-                      bytes,
+                    beforeOutput(
+                      _previousPacket(bytes),
+                      i == 0 ? null : 5120,
                     ).replaceFirst(current, '今天是 2026-12-20，周日。'),
                   ),
                 )
@@ -13754,7 +13763,10 @@ void main() {
       expect(f.turn.run.budget.repairRequests, 1);
       // 只还原新增的固定前后缀，保留旧包的逐字节核对。
       String previous(int i, List<int> bytes) {
-        final raw = _previousPacket(bytes);
+        final packet = _previousPacket(bytes);
+        final raw = i == 8
+            ? packet
+            : beforeOutput(packet, const {2: 5120, 5: 8192, 6: 8192}[i]);
         if (i != 2 && i != 6) return raw;
         final row = (jsonDecode(raw)['messages'] as List).last;
         expect(row['role'], 'user');

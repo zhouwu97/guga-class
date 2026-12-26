@@ -8,6 +8,23 @@ import 'package:guga_schedule/features/ai/session.dart';
 
 import 'ai_clock.dart' show clockHint;
 
+/// 冻结样本沿用旧哈希。先核对普通请求已撤去隐式输出上限，
+/// 再按原位置还原这一个字段，其余字节不动。
+String beforeOutput(String raw, int? oldLimit) {
+  if ((jsonDecode(raw) as Map).containsKey('max_tokens')) {
+    throw StateError('无硬上限的请求不应带 max_tokens');
+  }
+  if (oldLimit == null) return raw;
+  const following = '],"stream_options":';
+  if (following.allMatches(raw).length != 1) {
+    throw StateError('输出字段位置不唯一');
+  }
+  return raw.replaceFirst(
+    following,
+    '],"max_tokens":$oldLimit,"stream_options":',
+  );
+}
+
 bool isStateUpdate(Object? row) =>
     row is Map &&
     row['role'] == 'user' &&

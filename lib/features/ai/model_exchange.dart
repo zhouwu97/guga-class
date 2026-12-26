@@ -10,7 +10,8 @@ class ModelExchange {
   ModelExchange(this.client, this.budget);
   static const connectLimit = Duration(seconds: 15);
   static const firstLimit = Duration(seconds: 150);
-  static const idleLimit = Duration(seconds: 45);
+  // 空闲时限不延长整轮截止时间，仍以两者先到者为准。
+  static const idleLimit = Duration(minutes: 5);
 
   final HttpClient client;
   final AgentBudget budget;

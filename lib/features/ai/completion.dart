@@ -253,6 +253,7 @@ class Completion {
       text.length + _toolLength + reasoning.length + summary.length;
   bool finished = false, streamed = false;
   String? finishReason;
+  bool get interrupted => finishReason == 'length' || streamed && !finished;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
     final model = event['model'];

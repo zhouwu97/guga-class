@@ -698,6 +698,11 @@ class TurnAnswer {
       );
     }
     _checkEvidence(answer, previous);
+    if (answer.interrupted) {
+      final reason = answer.finishReason == 'length' ? '输出达到限制' : '回复中断';
+      turn.run.activity('$reason，已保留收到的正文');
+      notice('$reason，已保留收到的正文，可继续提问让它接着写');
+    }
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
     if (turn.run.checkpoint != null) {
       await turn.run.beforeDispatch(unsafe: true);

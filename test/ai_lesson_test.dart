@@ -356,7 +356,10 @@ void main() {
       );
       // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
       String baseline(_Request req) {
-        final raw = utf8.decode(req.wire);
+        final raw = beforeOutput(
+          utf8.decode(req.wire),
+          const [null, 5120, 4096][f.client.requests.indexOf(req)],
+        );
         final legacy = _frozenWire(raw, 1, identical(req, follow) ? 4 : 2);
         final messages = jsonDecode(legacy)['messages'] as List;
         if (stateProtocol(req.body['messages'])) {

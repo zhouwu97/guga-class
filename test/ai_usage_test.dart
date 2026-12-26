@@ -87,27 +87,20 @@ void main() {
     );
     addTearDown(() => client.close(force: true));
     final budget = AgentBudget();
-    await expectLater(
-      runAgent(
-        client,
-        model.endpoint,
-        LocalTerm.create('测试'),
-        [
-          {'role': 'user', 'content': '你好'},
-        ],
-        budget: 32000,
-        budgetOverride: budget,
-        update: (_) {},
-        onTool: (_) {},
-      ),
-      throwsA(
-        isA<AiEndpointException>().having(
-          (e) => e.message,
-          '原因',
-          contains('输出达到限制'),
-        ),
-      ),
+    final result = await runAgent(
+      client,
+      model.endpoint,
+      LocalTerm.create('测试'),
+      [
+        {'role': 'user', 'content': '你好'},
+      ],
+      budget: 32000,
+      budgetOverride: budget,
+      update: (_) {},
+      onTool: (_) {},
     );
+    expect(result.text, 'part');
+    expect(result.finishReason, 'length');
     expect(model.bytes, hasLength(2));
     expect(budget.usageCounts['reportedRequests'], 2);
     expect(budget.usageCounts['reportedInputTokens'], 23);

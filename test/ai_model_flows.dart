@@ -538,7 +538,13 @@ void _modelTests() {
       final run = AgentRun(
         'halt',
         budget: AgentBudget(
-          deadline: Duration(seconds: stage == '任务' ? 17 : 180),
+          deadline: Duration(
+            seconds: stage == '任务'
+                ? 17
+                : stage == '流式空闲'
+                ? 360
+                : 180,
+          ),
         ),
       )..start();
       addTearDown(run.finish);
@@ -569,7 +575,7 @@ void _modelTests() {
         '连接' => 15,
         '首字' => 150,
         '任务' => 17,
-        _ => 45,
+        _ => 300,
       };
       await t.pump(Duration(seconds: seconds - 1));
       expect(error, isNull);
@@ -1145,7 +1151,7 @@ void _modelTests() {
   });
 
   if (!aiBuiltinEnabled) return;
-  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时', (t) async {
+  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面在空闲上限前先到整轮截止', (t) async {
     final response = _Response(200);
     final flow = _ChatFlow(t, [response], chat: _Chat());
     await flow.start();
@@ -1162,10 +1168,13 @@ void _modelTests() {
     emit(response, {'reasoning': '', 'role': 'assistant'});
     await flow.flush();
     expect(find.text('重新发送'), findsNothing);
-    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(seconds: 90));
     await flow.flush();
-    expect(find.textContaining('流式空闲超时'), findsOneWidget);
-    expect(find.textContaining('输出中途停滞'), findsOneWidget);
+    expect(find.text('重新发送'), findsNothing);
+    await t.pump(const Duration(seconds: 51));
+    await flow.flush();
+    expect(find.textContaining('任务超时'), findsOneWidget);
+    expect(find.textContaining('已停止后续请求'), findsOneWidget);
     expect(find.textContaining('首字超时'), findsNothing);
     await flow.reply(0, '迟到正文');
     expect(find.textContaining('迟到正文', findRichText: true), findsNothing);
@@ -1183,10 +1192,10 @@ void _modelTests() {
         flow.client.responses.first.delta('收到前半句');
         await flow.flush();
       }
-      await t.pump(Duration(seconds: idle ? 46 : 151));
+      await t.pump(Duration(seconds: idle ? 181 : 151));
       await flow.flush();
-      expect(find.textContaining(idle ? '流式空闲超时' : '首字超时'), findsOneWidget);
-      expect(find.textContaining(idle ? '输出中途停滞' : '未收到任何输出'), findsOneWidget);
+      expect(find.textContaining(idle ? '任务超时' : '首字超时'), findsOneWidget);
+      expect(find.textContaining(idle ? '已停止后续请求' : '未收到任何输出'), findsOneWidget);
       expect(find.text('重新发送'), findsOneWidget);
       if (idle) {
         expect(find.textContaining('收到前半句', findRichText: true), findsWidgets);
@@ -1205,6 +1214,33 @@ void _modelTests() {
       );
     });
   }
+  testWidgets('普通回答输出预算耗尽后正文入档，用户可在下一轮接着写', (t) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [_Response(200), _ok()], chat: chat);
+    await flow.start(outputCap: 1024);
+    await flow.send('解释什么是向量');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    final first = flow.client.responses.first..delta('一个向量既有');
+    first.chunk(
+      'data: {"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":3000,"completion_tokens":1024}}\n\n',
+    );
+    unawaited(first.events.close());
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    expect(flow.client.requests.single.body['max_tokens'], 1024);
+    expect(chat.saved!.messages.last['content'], '一个向量既有');
+    expect(chat.saved!.messages.any((m) => m['failed'] == true), isFalse);
+    expect(chat.saved!.messages.last['activities'].join(), contains('输出达到限制'));
+    await flow.send('请接着写');
+    await flow.until(() => chat.saved?.messages.length == 4);
+    expect(flow.client.requests, hasLength(2));
+    final rows = flow.client.requests.last.body['messages'] as List;
+    expect(
+      rows.where((m) => m['role'] == 'assistant').single['content'],
+      '一个向量既有',
+    );
+    expect(flow.client.requests.last.body['max_tokens'], 1024);
+  });
+
   testWidgets('M2A S2 S7 工具失败与成功分别观测，下一轮仍获全量能力', (t) async {
     final chat = _Chat();
     final flow = _ChatFlow(t, [
