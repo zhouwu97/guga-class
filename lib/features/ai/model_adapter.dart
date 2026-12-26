@@ -49,6 +49,7 @@ class ModelAdapter {
     'reasoning_effort',
     'thinking',
     'stream_options',
+    'tool_choice',
     'max_tokens',
   ];
   static const _numbers = [

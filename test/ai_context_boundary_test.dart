@@ -1113,6 +1113,199 @@ void main() {
         expect(restored, isNot(contains('06:11')));
       });
 
+      for (final web in [false, true]) {
+        test('补4 拦截越权读写并正常收尾 web=$web', () async {
+          configure(ordinary: true);
+          f.savedProfiles = _LocalSearch(f.savedProfiles!.endpoint);
+          f.authorizeHistory();
+          var confirmations = 0;
+          final actions = AgentActions(
+            read: () => f.term,
+            confirmChanges: (items) async {
+              confirmations++;
+              throw StateError('不得弹窗');
+            },
+          );
+          respond('起点。');
+          await f.send(question: '讲讲编织。', appendState: true, actions: actions);
+          if (web) f.model.tool('web_search', {'query': '竹编 工艺'});
+          f.model.replies.add((r) {
+            r.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': '',
+                      'tool_calls': [
+                        for (final name in ['get_schedule', 'change_schedule'])
+                          {
+                            'id': 'call-$name',
+                            'type': 'function',
+                            'function': {
+                              'name': name,
+                              'arguments': jsonEncode(
+                                name == 'get_schedule'
+                                    ? {}
+                                    : {
+                                        'exams': [
+                                          {
+                                            'op': 'add',
+                                            'name': '小测',
+                                            'date': '2027-01-05',
+                                            'start': '08:30',
+                                            'end': '09:20',
+                                          },
+                                        ],
+                                      },
+                              ),
+                            },
+                          },
+                      ],
+                    },
+                  },
+                ],
+              }),
+            );
+          });
+          f.model.reply(web ? '本轮未查询或写入。[1]' : '本轮未查询或写入。');
+          await f.send(
+            question: web ? '最近关于竹编工艺的新闻' : '不要用任何工具，直接说结论',
+            appendState: true,
+            actions: actions,
+          );
+          expect(confirmations, 0);
+          expect(f.model.bytes, hasLength(web ? 4 : 3));
+          final first = f.model.bodies.first;
+          final last = f.model.bodies.last;
+          for (final b in f.model.bodies.skip(web ? 2 : 1)) {
+            expect(b['tools'], first['tools']);
+            if (!web) expect(b['tool_choice'], 'none');
+            expect(jsonEncode(b['messages']), contains('禁止'));
+          }
+          final denied = (last['messages'] as List).where(
+            (r) =>
+                r['role'] == 'tool' &&
+                [
+                  'call-get_schedule',
+                  'call-change_schedule',
+                ].contains(r['tool_call_id']),
+          );
+          expect(denied, hasLength(2));
+          for (final r in denied) {
+            expect(jsonDecode(r['content']), {'error': '当前步骤禁止此操作，未执行，请直接回答。'});
+          }
+          expect(
+            f.turn.run.state.toolNames.where((n) => n != 'web_search'),
+            isEmpty,
+          );
+          expect(
+            f.turn.run.budget.counts['toolAttempts'] ?? 0,
+            lessThanOrEqualTo(web ? 1 : 0),
+          );
+          expect(f.dispatch.message!['content'], contains('未查询或写入'));
+        });
+      }
+
+      test('补4 不支持 tool_choice 则撤下清单重试', () async {
+        configure(ordinary: true);
+        respond('好。');
+        await f.send(question: '简单说明', appendState: true);
+        f.model.replies.add((r) {
+          r.statusCode = 400;
+          r.write('tool_choice unsupported');
+        });
+        respond('直接回答。');
+        await f.send(question: '不要用任何工具，直接回答', appendState: true);
+        expect(f.model.bodies[1]['tool_choice'], 'none');
+        expect(f.model.bodies[1]['tools'], f.model.bodies.first['tools']);
+        expect(f.model.bodies.last.containsKey('tools'), false);
+        expect(f.model.bodies.last.containsKey('tool_choice'), false);
+      });
+
+      for (final append in [false, true]) {
+        test('ACC12 $append', () async {
+          configure(ordinary: true);
+          f.savedProfiles = _LocalSearch(f.savedProfiles!.endpoint);
+          f.authorizeHistory();
+          Data? last;
+          var seen = 0, lost = 0, all = 0;
+          final base = DateTime.now();
+          var n = 0;
+          Future<void> go(
+            String q, {
+            bool web = true,
+            Map<String, Object?>? call,
+            int days = 0,
+          }) async {
+            if (call != null) respond('', call: call);
+            respond('好，这是第${n + 1}个回答。${'松' * 120}');
+            await f.send(
+              question: q,
+              web: web,
+              appendState: append,
+              at: base.add(Duration(days: days, minutes: n * 3)),
+            );
+            n++;
+            for (final (k0, b) in f.model.bodies.skip(seen).indexed) {
+              final c = b['messages'] as List;
+              if (last != null) {
+                final a = last!['messages'] as List;
+                var k = 0;
+                while (k < a.length &&
+                    k < c.length &&
+                    jsonEncode(a[k]) == jsonEncode(c[k])) {
+                  k++;
+                }
+                final tools =
+                    jsonEncode(last!['tools']) == jsonEncode(b['tools']);
+                if (append) expect(tools, isTrue, reason: q);
+                final kept = tools
+                    ? estimateTokens(jsonEncode(c.take(k).toList()))
+                    : 0;
+                final total = estimateTokens(jsonEncode([c, b['tools']]));
+                all += total;
+                lost +=
+                    total -
+                    (tools ? kept + estimateTokens(jsonEncode(b['tools'])) : 0);
+                stdout.writeln(
+                  'ACC12 $append ${k0 == 0 ? q : "  同轮续包"} 工具表同=$tools 上包留住$k/${a.length} 总=$total',
+                );
+              }
+              last = b;
+            }
+            seen = f.model.bodies.length;
+          }
+
+          await go('帮我讲讲傅里叶变换的直觉');
+          await go('那它和拉普拉斯变换有什么区别');
+          await go(
+            '明天有什么课',
+            call: {
+              'get_schedule': {
+                'from': calendarDate(base),
+                'to': calendarDate(base.add(const Duration(days: 1))),
+              },
+            },
+          );
+          await go('画一张方波分解的图');
+          await go('把刚才那张图改成三次谐波');
+          await go(
+            '最近有什么关于竹编工艺的新闻',
+            call: {
+              'web_search': {'query': '竹编 工艺'},
+            },
+          );
+          await go('接着讲第一个');
+          await go('不要用任何工具，直接说结论');
+          await go('那我继续问，离散的情况呢');
+          await go('帮我安排三天复习计划');
+          await go('第二天太满了，松一点');
+          await go('我们继续讲采样定理', days: 1);
+          await go('举个例子', days: 1);
+          stdout.writeln('ACC12 $append 合计输入=$all 其中不能沿用=$lost');
+        }, timeout: const Timeout(Duration(seconds: 100)));
+      }
+
       test('CTX2b 五轮逐字回传最终原文并保持请求前缀', () async {
         configure();
         final prior = <String>[];
@@ -10344,7 +10537,12 @@ void main() {
       await f.send(question: 'RC 低通的截止频率怎么算？');
       expect(f.model.bodies, hasLength(3));
       expect(f.model.bodies[1]['tools'], isNotEmpty);
-      expect(f.model.bodies.last['tools'], isNull);
+      if (stateProtocol(f.model.bodies.last['messages'])) {
+        expect(f.model.bodies.last['tool_choice'], 'none');
+        expect(f.model.bodies.last['tools'], f.model.bodies[1]['tools']);
+      } else {
+        expect(f.model.bodies.last['tools'], isNull);
+      }
       expect(jsonEncode(f.model.bodies.last), contains('现在只交付最终回答'));
       expect(f.dispatch.message!['content'], contains('1/(2πRC)'));
       // 收尾轮仍要调用工具才算失败，不会无限重试。
@@ -14260,7 +14458,12 @@ void main() {
       expect(packets[3], isNot(contains('stream_options')));
       expect(packets[2]['messages'], packets[3]['messages']);
       for (final packet in packets.skip(2)) {
-        expect(packet, isNot(contains('tools')));
+        if (stateProtocol(packet['messages'])) {
+          expect(packet['tool_choice'], 'none');
+          expect(packet['tools'], packets.first['tools']);
+        } else {
+          expect(packet, isNot(contains('tools')));
+        }
         final rows = packet['messages'] as List;
         expect(conversationRows(rows).map((m) => m['role']), [
           'system',
@@ -14363,7 +14566,12 @@ void main() {
       );
       expect(shown.join(), isNot(contains(_host.substring(0, 5))));
       final packet = f.model.bodies.last;
-      expect(packet, isNot(contains('tools')));
+      if (stateProtocol(packet['messages'])) {
+        expect(packet['tool_choice'], 'none');
+        expect(packet['tools'], f.model.bodies.first['tools']);
+      } else {
+        expect(packet, isNot(contains('tools')));
+      }
       final rows = packet['messages'] as List;
       expect(rows[rows.length - 2], {'role': 'assistant', 'content': draft});
       expect(rows.last['role'], 'user');

@@ -357,6 +357,27 @@ Future<Completion> runAgent(
     diagnostics?.skillFallbackReason = 'no_tools';
   }
   var webRequested = false;
+  final stable = updates != null && !story && !hasAttachments && !imported;
+  final previousSheet = stable && noTools ? updates.sheet : null;
+  bool builtin(String name) => switch (AgentTool.sourceFor(name)) {
+    ToolSource.remote ||
+    ToolSource.attachment ||
+    ToolSource.discovery ||
+    ToolSource.oneShot ||
+    ToolSource.reference => false,
+    _ => true,
+  };
+  bool prohibited(String name) =>
+      stable &&
+      (noTools ||
+          webRequested &&
+              switch (AgentTool.sourceFor(name)) {
+                ToolSource.workspace ||
+                ToolSource.memory ||
+                ToolSource.oneShot ||
+                ToolSource.action => true,
+                _ => false,
+              });
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
   bool canLookUp() =>
@@ -622,10 +643,11 @@ Future<Completion> runAgent(
       discovery != null;
   limits.reserveAnswer = reserve;
 
-  // 工具声明和执行器的 offered 集合来自同一份筛选结果。恢复时既有次数仍占额度。
+  // offered 只收当前可执行项。保留的声明不能让执行器越过授权。
   bool canOffer(String name, bool forceWeb) {
     final tool = byName[name];
     if (tool == null ||
+        prohibited(name) ||
         blocked(name) != null ||
         tool.remoteInfo?.current() == false ||
         limits.remainingTools <= 0 ||
@@ -657,6 +679,9 @@ Future<Completion> runAgent(
     ceiling: access.maxSteps,
     story: story,
   );
+  // 用户禁用工具时，若接口无视约束，最多给一次带错误结果的纯正文收尾机会。
+  if (stable && noTools) plan.steps = 2;
+  List<Data>? declared;
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
@@ -755,6 +780,27 @@ Future<Completion> runAgent(
                   : schema,
       ];
       final next = {for (final s in schemas) s['function']['name'] as String};
+      final none = stable && (noTools || finalRound);
+      if (none && adapter.offers('tool_choice') && (functions || noTools)) {
+        for (final s in previousSheet?.tools ?? declared ?? availableSchemas) {
+          if (builtin(s['function']['name'])) schemas.add(s);
+        }
+      } else if (stable &&
+          functions &&
+          !finalRound &&
+          !remoteRequested &&
+          !imported) {
+        // 动态目录和外部声明始终重算。只稳定不含会话资料的内置定义。
+        if (declared != null && webRequested) {
+          final dynamicSchemas = schemas
+              .where((s) => !builtin(s['function']['name']))
+              .toList();
+          schemas
+            ..clear()
+            ..addAll(declared!)
+            ..addAll(dynamicSchemas);
+        }
+      }
       final skills = next.contains(PromptSkills.name)
           ? references!.schema
           : null;
@@ -867,6 +913,8 @@ Future<Completion> runAgent(
             ].join('\n')
             ..task = [...task, if (story) ...base, ...role].join('\n')
             ..temporary = [
+              if (webRequested) '联网后禁止读写个人资料、申请授权、查询课表和计划。只使用公开资料和本机计算。',
+              if (noTools) '本轮禁止调用所有工具，不得输出操作指令或记忆提议，只回答问题。',
               if (updates.evidence.isNotEmpty) updates.evidence,
               ...fileAdvice,
               ...figures,
@@ -875,9 +923,27 @@ Future<Completion> runAgent(
         if (request is TimedUserMessage) {
           context.protocols.add('用户消息开头的首个〔日期 星期 时间〕由应用添加，末条的时间为当前学校时间，不要复述。');
         }
+        if (previousSheet != null && schemas.isNotEmpty) {
+          context.protocols
+            ..clear()
+            ..addAll(previousSheet.rules);
+        }
         return instructions.join('\n');
       }
 
+      // 只改变相邻提问的临时说明。包含自动提议指引时必须先撤掉该协议。
+      final retainRules =
+          stable &&
+          webRequested &&
+          !remoteRequested &&
+          !automaticCandidates &&
+          !first;
+      if (retainRules && changed) {
+        updates.temporary = [
+          if (updates.temporary.isNotEmpty) updates.temporary,
+          '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。联网后禁止读写个人资料、申请授权、查询课表和计划。只使用公开资料和本机计算。',
+        ].join('\n');
+      }
       context.assemble(
         history,
         canSearch: offered.contains(ContextSearch.search),
@@ -887,7 +953,9 @@ Future<Completion> runAgent(
                 lastFunctions != functions ||
                 references?.pending == true && loaded.isNotEmpty ||
                 figureEdit?.call() != null
-            ? layer()
+            ? (retainRules && lastFunctions == functions
+                  ? updates.temporary
+                  : layer())
             : null,
         directory: directory,
         control: !supplement && finalRound && registry.isNotEmpty
@@ -1090,6 +1158,7 @@ Future<Completion> runAgent(
         if (adapter.offers('stream_options'))
           'stream_options': {'include_usage': true},
         if (schemas.isNotEmpty) 'tools': schemas,
+        if (none && schemas.isNotEmpty) 'tool_choice': 'none',
         if (forceWeb)
           'tool_choice': {
             'type': 'function',
@@ -1273,6 +1342,12 @@ Future<Completion> runAgent(
               diagnostics?.replan(ReplanReason.parameterFallback);
               return null;
             }
+            if (fields['tool_choice'] == 'none' &&
+                detail.contains('tool_choice')) {
+              adapter.fallback('tool_choice', '撤下工具清单后重试');
+              diagnostics?.replan(ReplanReason.parameterFallback);
+              return null;
+            }
             if (sendMax && detail.contains('max_tokens')) {
               if (limits.policy.capped) {
                 throw const AiEndpointException(
@@ -1404,7 +1479,15 @@ Future<Completion> runAgent(
       if (result != null) {
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
-        if (round == 0 && !supplement) updates?.accepted();
+        if (round == 0 && !supplement) {
+          updates?.accepted();
+          if (stable && !noTools) {
+            declared = schemas
+                .where((s) => builtin(s['function']['name']))
+                .toList();
+            updates.rememberTools(declared!, context.protocols);
+          }
+        }
         if (context.replayedToolCalls > 0 ||
             hasReadContext() ||
             edit?.sent == true ||
@@ -1439,11 +1522,12 @@ Future<Completion> runAgent(
     if (web?.mustSearch == true && !requested.contains('web_search')) {
       throw const AiEndpointException('模型没有执行强制联网搜索，本次未采用它的回答');
     }
-    if (!functions && requested.isNotEmpty) {
+    if (!functions && requested.isNotEmpty && !(stable && noTools)) {
       throw const AiEndpointException('模型请求了未启用的工具');
     }
     bool unlisted(String name) => unopened(name) != null;
     if (!local &&
+        !(stable && noTools) &&
         hasActions &&
         (requested.isEmpty && !names.every(unlisted) ||
             requested.any(
@@ -1657,6 +1741,7 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
+    prohibited: prohibited,
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
       if (context.replayedToolCalls > 0 ||

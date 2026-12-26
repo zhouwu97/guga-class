@@ -46,6 +46,7 @@ class TurnAnswer {
   TurnAnswer({
     this.beforeHistoryFit,
     this.onFirstWrite,
+    this.toolScope = '',
     this.appendState = false,
     this.compactedWindow,
     required this.approveContext,
@@ -81,6 +82,7 @@ class TurnAnswer {
   final BeforeHistoryFit? beforeHistoryFit;
   final void Function(SummaryPrefix)? onFirstWrite;
   final bool appendState;
+  final String toolScope;
   StateProjection? updates;
   final int? compactedWindow;
   final ChatTurn turn;
@@ -276,6 +278,7 @@ class TurnAnswer {
       updates = StateProjection(
         session: _session,
         route: ModelAdapter.identity(endpoint),
+        toolScope: toolScope,
         scope: StateUpdate.digest([
           decision.story,
           decision.scene.from,

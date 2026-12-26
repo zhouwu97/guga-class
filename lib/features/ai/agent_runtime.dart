@@ -219,6 +219,7 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.prohibited,
     this.unopened,
     this.beforeTool,
     this.stepLimit,
@@ -243,7 +244,7 @@ class AgentRuntime {
   )
   model;
   final void Function(Completion answer, bool hasActions) validate;
-  final bool Function(String name)? offered;
+  final bool Function(String name)? offered, prohibited;
   final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
@@ -425,7 +426,7 @@ class AgentRuntime {
       lc.AgentAction reject(String error) {
         replayable = false;
         refusedNames.add(name);
-        onRefused?.call(name, error);
+        if (prohibited?.call(name) != true) onRefused?.call(name, error);
         toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
@@ -435,6 +436,7 @@ class AgentRuntime {
         );
       }
 
+      if (prohibited?.call(name) == true) return reject('当前步骤禁止此操作，未执行，请直接回答。');
       final tool = _registry[name];
       if (tool == null ||
           fallback && tool.source == ToolSource.remote ||
@@ -540,6 +542,7 @@ class AgentRuntime {
       }
       var searches = 0;
       lc.AgentAction dispatch(String id, String name, Object? raw) {
+        if (prohibited?.call(name) == true) return action(id, name, raw);
         final target = unopened?.call(name);
         if (target != null) unopenedRound = true;
         final tool = _registry[target == null ? name : 'discover_tools'];
