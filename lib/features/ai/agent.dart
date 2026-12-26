@@ -1014,10 +1014,15 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
-      // 仅作前缀复用的声明不能挤掉交付空间。
+      // 首包尚未选窗，长历史本身超窗不代表清单放不下。收尾不能挤掉已有结果。
       if (none &&
           schemas.isNotEmpty &&
-          (size > contextLimit || !limits.canAfford(size, 1))) {
+          (!limits.canAfford(size, 1) ||
+              size > contextLimit &&
+                  (!first ||
+                      previousSheet == null ||
+                      context.historyRoom(schemas, capacity) <
+                          (contextLimit ~/ 3).clamp(512, 2048)))) {
         schemas.clear();
         size = context.size(schemas, contextLimit);
       }
