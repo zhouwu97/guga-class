@@ -55,6 +55,12 @@ extension _Curves on _Runtime {
     var visible = false;
     for (final item in _list(raw, at, 6, 1)) {
       final spec = item is Map ? item : {'fn': item};
+      if (spec.containsKey('scatter')) {
+        final series = _scatter(spec, x, y, at);
+        if ((series['scatter'] as List).isNotEmpty) visible = true;
+        curves.add(series);
+        continue;
+      }
       if (spec.keys.any(
             (k) => !const {'fn', 'points', 'fill', 'color'}.contains(k),
           ) ||
@@ -112,6 +118,68 @@ extension _Curves on _Runtime {
     }
     if (!visible) fail(at, '曲线在绘图区内无可见线段');
     p['curves'] = data(curves, at);
+  }
+
+  Map<String, Object?> _scatter(Map spec, _XY x, _XY y, int at) {
+    if (spec.keys.any(
+          (k) => !const {'scatter', 'label', 'color', 'trend'}.contains(k),
+        ) ||
+        spec.containsKey('trend') && spec['trend'] is! bool) {
+      fail(at, '散点组仅支持 scatter、label、color 和布尔 trend');
+    }
+    if (spec.containsKey('label')) _label(spec['label'], at);
+    if (spec.containsKey('color')) _tone(spec['color'], at);
+    final points = _list(spec['scatter'], at, 4096, 1);
+    final visible = <List<double>>[];
+    final fit = spec['trend'] == true ? _Regression() : null;
+    for (final pair in points) {
+      tick(at, 4);
+      _list(pair, at, 2, 2);
+      final u = _coordinate(pair[0], at), v = _coordinate(pair[1], at);
+      fit?.add(u, v);
+      if (u >= x.$1 && u <= x.$2 && v >= y.$1 && v <= y.$2) visible.add([u, v]);
+    }
+    final path = _ClippedPath(x, y);
+    if (visible.isNotEmpty) fit?.draw(path);
+    return {
+      'scatter': visible,
+      'paths': path.paths,
+      if (spec['color'] != null) 'color': spec['color'],
+      if (spec['label'] != null) 'label': spec['label'],
+    };
+  }
+}
+
+// 在线中心化最小二乘，先纳入全组，再对观测区间内的拟合线裁剪。
+// 以第一个点为原点，减小大坐标、小跨度数据的舍入误差。
+class _Regression {
+  int count = 0;
+  double x0 = 0, y0 = 0, meanX = 0, meanY = 0, xx = 0, xy = 0;
+  double low = 0, high = 0;
+
+  void add(double x, double y) {
+    if (count++ == 0) {
+      x0 = x;
+      y0 = y;
+      return;
+    }
+    x -= x0;
+    y -= y0;
+    low = math.min(low, x);
+    high = math.max(high, x);
+    final dx = x - meanX;
+    meanX += dx / count;
+    meanY += (y - meanY) / count;
+    xx += dx * (x - meanX);
+    xy += dx * (y - meanY);
+  }
+
+  void draw(_ClippedPath path) {
+    if (xx <= 0) return;
+    final slope = xy / xx;
+    if (!slope.isFinite) return;
+    _XY end(double x) => (x0 + x, y0 + meanY + slope * (x - meanX));
+    path.line(end(low), end(high));
   }
 }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -28,6 +29,7 @@ import 'render_boundary.dart';
 part 'lang_svg.dart';
 part 'figure_view.dart';
 part 'figure_plot.dart';
+part 'scatter_view.dart';
 part 'figure_plane.dart';
 part 'figure_structure.dart';
 part 'lang_motion.dart';

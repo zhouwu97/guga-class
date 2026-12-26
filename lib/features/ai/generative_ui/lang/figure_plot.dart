@@ -129,6 +129,21 @@ extension _PlotDrawing on GugaFigurePainter {
     for (final (i, curve) in (p['curves'] as List).indexed) {
       final explicit = _color(context, curve['color'], foreground: true);
       final color = explicit == null || explicit.a == 0 ? _series(i) : explicit;
+      if (curve['scatter'] case final List data when data.isNotEmpty) {
+        final centers = [for (final pair in data) point(pair)];
+        scatter.add((
+          centers: centers,
+          data: data,
+          color: color,
+          label: curve['label']?.toString() ?? '第 ${i + 1} 组',
+        ));
+        // 标注避让只检查覆盖的网格，避免每个候选位置扫描整组散点。
+        if (hasLabels) {
+          for (final p in centers) {
+            _occupied.add(((p.dx / 12).floor(), (p.dy / 12).floor()));
+          }
+        }
+      }
       for (final path in curve['paths'] as List) {
         final coords = [for (final pair in path as List) point(pair)];
         if (curve['fill'] == true) {
@@ -151,7 +166,11 @@ extension _PlotDrawing on GugaFigurePainter {
     }
     for (final m in marks) {
       final tone = toneOf(m);
-      _dot(point(m), tone == null ? 4 : 4.5, tone == null ? _series(1) : _tone(tone));
+      _dot(
+        point(m),
+        tone == null ? 4 : 4.5,
+        tone == null ? _series(1) : _tone(tone),
+      );
     }
     if (!hasLabels) return;
     final firstMark = labels.length;

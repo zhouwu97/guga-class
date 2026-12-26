@@ -33,7 +33,13 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
         child: Semantics(
           image: true,
           label: d.labels.map((l) => l.text).join('，'),
-          child: CustomPaint(size: Size(width, height), painter: d),
+          child: d.scatter.isEmpty
+              ? CustomPaint(size: Size(width, height), painter: d)
+              : _ScatterView(
+                  painter: d,
+                  size: Size(width, height),
+                  key: ObjectKey(node),
+                ),
         ),
       );
     } on FormatException catch (e) {
@@ -62,6 +68,8 @@ class GugaFigurePainter extends CustomPainter {
   final labels = <({String text, Rect bounds})>[];
   final strokes = <_Stroke>[];
   final circles = <_Dot>[];
+  final scatter = <_ScatterGroup>[];
+  final _occupied = <(int, int)>{};
   final panels = <_Panel>[];
   // 按 labels 下标记录文字颜色，未记录的用正文色。颜色不改变字形度量。
   final labelTones = <int, String>{};
@@ -155,6 +163,22 @@ class GugaFigurePainter extends CustomPainter {
     if (!_inside(r) || labels.any((l) => l.bounds.inflate(1).overlaps(r))) {
       return false;
     }
+    if (_occupied.isNotEmpty) {
+      final bounds = r.inflate(4);
+      for (
+        var i = (bounds.left / 12).floor();
+        i <= (bounds.right / 12).floor();
+        i++
+      ) {
+        for (
+          var j = (bounds.top / 12).floor();
+          j <= (bounds.bottom / 12).floor();
+          j++
+        ) {
+          if (_occupied.contains((i, j))) return false;
+        }
+      }
+    }
     for (final c in circles) {
       final dx = (r.center.dx - c.center.dx).abs(),
           dy = (r.center.dy - c.center.dy).abs();
@@ -219,6 +243,9 @@ class GugaFigurePainter extends CustomPainter {
         throw const FormatException('节点重叠');
       }
     }
+    for (final group in scatter) {
+      if (!group.centers.every(plotArea!.inflate(.001).contains)) throw error;
+    }
     for (final c in circles) {
       if (!_inside(Rect.fromCircle(center: c.center, radius: c.radius + 1))) {
         throw error;
@@ -256,6 +283,16 @@ class GugaFigurePainter extends CustomPainter {
           ..strokeWidth = s.width,
       );
       if (s.clipped) canvas.restore();
+    }
+    for (final group in scatter) {
+      canvas.drawPoints(
+        PointMode.points,
+        group.centers,
+        pen
+          ..color = group.color.withValues(alpha: .82)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = group.centers.length > 400 ? 4 : 7,
+      );
     }
     for (final c in circles) {
       canvas.drawCircle(
