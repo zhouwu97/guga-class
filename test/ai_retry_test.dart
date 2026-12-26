@@ -925,10 +925,30 @@ void main() {
     expect(server.bytes, hasLength(2));
   });
 
+  for (final after in [3, 5]) {
+    test('补2 剩余时间比服务端要求的 $after 秒还短，不等到超时也不重做工具', () async {
+      run = start(AgentBudget(deadline: const Duration(seconds: 2)));
+      if (after == 5) server.tool('calculate', calculation);
+      error(503, after: after.toString());
+      await expectLater(
+        send(),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '提示',
+            contains('约 $after 秒'),
+          ),
+        ),
+      );
+      expect(tools, hasLength(after == 5 ? 1 : 0));
+      expect(server.bytes, hasLength(after == 5 ? 2 : 1));
+    });
+  }
+
   test('第二轮退避中到达任务截止点不再发送', () async {
     run = start(AgentBudget(deadline: const Duration(seconds: 1)));
     server.tool('calculate', calculation);
-    error(503, after: '5');
+    error(503, after: null);
     await expectLater(
       send(),
       throwsA(
@@ -1124,7 +1144,7 @@ void main() {
 
   test('退避中到达任务截止点不再发送', () async {
     run = start(AgentBudget(deadline: const Duration(milliseconds: 500)));
-    error(503, after: '3');
+    error(503, after: null);
     await expectLater(
       send(),
       throwsA(
