@@ -8749,8 +8749,26 @@ void main() {
         expect(f.session.messages, hasLength(stop ? 0 : 2));
         f.model.reply('好');
         await f.send(question: '继续');
-        for (final text in ['雪线多高', '未完成的雪线记录', '山顶积雪', '树木样册']) {
-          expect(utf8.decode(f.model.bytes.last), isNot(contains(text)));
+        final lastBytes = utf8.decode(f.model.bytes.last);
+        if (stop) {
+          expect(lastBytes, isNot(contains('雪线多高')));
+        } else {
+          final rows = conversationRows(
+            f.model.bodies.last['messages'] as List,
+          );
+          expect(rows.map((m) => m['role']), [
+            'system',
+            'user',
+            'assistant',
+            'user',
+          ]);
+          expect(clockBody(rows[1]['content']), '雪线多高');
+          expect(rows[2]['content'], '〔应用说明：这一轮中断，内容未写完〕');
+          expect(clockBody(rows[3]['content']), '继续');
+        }
+        // 未核实的联网片段、检索词和来源标题在任何情况下都不得进入下一轮。
+        for (final text in ['未完成的雪线记录', '山顶积雪', '树木样册']) {
+          expect(lastBytes, isNot(contains(text)));
         }
       });
     }

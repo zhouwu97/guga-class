@@ -44,13 +44,14 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
-import 'package:guga_schedule/features/ai/glass.dart' show AiPressable;
+import 'package:guga_schedule/features/ai/glass.dart' show AiGlass, AiPressable;
 import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
-import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
+import 'package:guga_schedule/features/ai/user_message.dart'
+    show SentImages, UserMessage;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_portability.dart';
@@ -358,6 +359,18 @@ String _reading(WidgetTester t) => t
     .map((r) => r.text.toPlainText())
     .join()
     .replaceAll(' ', '');
+
+void _expectStoppedQuestion(_Chat chat, String text) {
+  final rows = chat.saved!.messages;
+  expect(rows, hasLength(2));
+  expect(rows.first['role'], 'user');
+  expect(rows.first['content'], text);
+  expect(rows.first['failed'], isTrue);
+  expect(rows.last['role'], 'assistant');
+  expect(rows.last['content'], '');
+  expect(rows.last['stopped'], isTrue);
+  expect(rows.last['interrupted'], isTrue);
+}
 
 void main() {
   _modelTests();
@@ -2152,7 +2165,7 @@ void _lessonFlows() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('正式入口停止时丢弃迟到的工具指令，后续对话不能把中止轮次保存下来', (tester) async {
+  testWidgets('正式入口停止时丢弃迟到的工具指令，后续仅带原问和停止说明', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 900));
     _seed();
@@ -2171,19 +2184,27 @@ void _lessonFlows() {
       await tester.pump(const Duration(milliseconds: 450));
     }
 
-    await send('本轮应丢弃');
+    await send('中止的原问');
     await tester.tap(find.byTooltip('停止'));
     lateReply.chunk(
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w","function":{"name":"web_search","arguments":"{}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"late-search","function":{"name":"web_search","arguments":"{\\"query\\":\\"迟到检索暗号\\"}"}}]}}]}\n\n',
     );
     unawaited(lateReply.finish());
     await tester.pumpAndSettle();
     expect(client.requests, hasLength(1));
-    expect(chat.saved, isNull);
+    _expectStoppedQuestion(chat, '中止的原问');
     expect(find.text('确认检索词'), findsNothing);
     await send('第二轮');
     expect(client.requests, hasLength(2));
-    expect(jsonEncode(client.requests.last.body), isNot(contains('本轮应丢弃')));
+    final body = client.requests.last.body;
+    final rows = conversationRows(body['messages']);
+    expect(rows.map((m) => m['role']), ['system', 'user', 'assistant', 'user']);
+    expect(clockBody(rows[1]['content']), '中止的原问');
+    expect(rows[2]['content'], '〔应用说明：这一轮被用户中途停止，内容未写完〕');
+    expect(clockBody(rows.last['content']), '第二轮');
+    for (final value in ['late-search', '迟到检索暗号', '"tool_calls"']) {
+      expect(jsonEncode(body['messages']), isNot(contains(value)));
+    }
     next.delta('收到');
     unawaited(next.finish());
     for (var i = 0; i < 3; i++) {
@@ -2191,8 +2212,10 @@ void _lessonFlows() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     }
     await tester.pumpAndSettle();
-    expect(chat.saved!.messages, hasLength(2));
-    expect(chat.saved!.messages.first['content'], '第二轮');
+    expect(chat.saved!.messages, hasLength(4));
+    expect(chat.saved!.messages[2]['content'], '第二轮');
+    expect(chat.saved!.messages.last['content'], '收到');
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到检索暗号')));
   });
 
   testWidgets('自动搜索、接收方告知、密钥隔离、查空档、推理折叠、预览与确认保存计划', (tester) async {
@@ -2626,15 +2649,24 @@ void _lessonFlows() {
     await tester.pump(const Duration(milliseconds: 450));
     expect(find.byTooltip('停止'), findsOneWidget);
 
-    // 1. 点击停止：提问文字保留在页面上，不退回空白欢迎页，且不落盘。
+    // 1. 点击停止：保存中断问答，标题和用户气泡各显示一次。
     await tester.tap(find.byTooltip('停止'));
     unawaited(first.finish());
     await tester.pumpAndSettle();
     expect(find.text('今天想学点什么?'), findsNothing);
-    expect(find.text('动态规划'), findsOneWidget);
+    final question = find.text('动态规划');
+    expect(question, findsNWidgets(2));
+    expect(
+      find.descendant(of: find.byType(UserMessage), matching: question),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byType(AiGlass), matching: question),
+      findsOneWidget,
+    );
     expect(find.text('已停止'), findsOneWidget);
     expect(find.text('重新发送'), findsOneWidget);
-    expect(chat.saved, isNull);
+    _expectStoppedQuestion(chat, '动态规划');
 
     // 2. 复制停止的提问。
     await tester.tap(find.byTooltip('复制消息'));

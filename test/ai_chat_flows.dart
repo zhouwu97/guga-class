@@ -3284,9 +3284,17 @@ void _availabilityGateTests() {
       final after = await checkNoCard(flow);
       expect(after.id, before.id);
       expect(after.term, original);
-      expect(after.messages, before.messages);
+      expect(after.messages.take(before.messages.length), before.messages);
+      final interrupted = after.messages.skip(before.messages.length).toList();
+      expect(interrupted.map((row) => row['role']), ['user', 'assistant']);
+      expect(interrupted.map((row) => row['content']), [question, prose]);
+      expect(interrupted.every((row) => row['failed'] == true), isTrue);
+      expect(interrupted.last['interrupted'], isTrue);
+      expect(interrupted.last['stopped'] == true, switchWorkspace);
+      if (!switchWorkspace) expect(interrupted.last['error'], contains('超时'));
+      expect(jsonEncode(after.messages), isNot(contains('迟到的结尾')));
       expect(flow.client.requests, hasLength(3));
-      // 停止片段不落盘，检查实际交给 Answer 的正文，不能依赖卡片组件隐藏协议。
+      // 落盘与页面都只保留可见正文，不能依赖卡片组件隐藏协议。
       final partial = tester.widget<Answer>(find.byType(Answer).last);
       expect(partial.text, isNot(contains('free_time')));
       expect(partial.text, prose);

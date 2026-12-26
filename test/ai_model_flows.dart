@@ -1513,7 +1513,26 @@ void _timedPageTests() {
         () => chat.saved?.messages.lastOrNull?['content'] == '好的',
       );
       expect(flow.client.requests, hasLength(idle ? 3 : 2));
-      expect(chat.saved!.messages, hasLength(idle ? 4 : 2));
+      final saved = chat.saved!.messages;
+      expect(saved, hasLength(4));
+      if (!idle) {
+        expect(saved.first['content'], '第一轮问题');
+        expect(saved[1]['content'], isEmpty);
+        expect(saved[1]['interrupted'], isTrue);
+        expect(saved[1]['error'], contains('首字超时'));
+        final history = conversationRows(
+          flow.client.requests.last.body['messages'],
+        );
+        expect(history.map((m) => m['role']), [
+          'system',
+          'user',
+          'assistant',
+          'user',
+        ]);
+        expect(clockBody(history[1]['content']), '第一轮问题');
+        expect(history[2]['content'], '〔应用说明：这一轮中断，内容未写完〕');
+        expect(clockBody(history.last['content']), '下一轮问题');
+      }
       expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到回答')));
       expect(
         jsonEncode(flow.client.requests.last.body),
@@ -1611,7 +1630,7 @@ void _timedPageTests() {
       final rows = flow.client.requests.last.body['messages'] as List;
       expect(
         rows.where((m) => m['role'] == 'assistant').single['content'],
-        '已经写好的部分',
+        '已经写好的部分\n〔应用说明：这一轮中断，内容未写完〕',
       );
       expect(jsonEncode(rows), isNot(contains('迟到正文')));
       expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到正文')));
@@ -1640,7 +1659,7 @@ void _timedPageTests() {
     final rows = flow.client.requests.last.body['messages'] as List;
     expect(
       rows.where((m) => m['role'] == 'assistant').single['content'],
-      '一个向量既有',
+      '一个向量既有\n〔应用说明：这一轮中断，内容未写完〕',
     );
     expect(flow.client.requests.last.body['max_tokens'], 1024);
   });

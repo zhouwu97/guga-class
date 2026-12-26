@@ -747,7 +747,8 @@ class ChatDispatch {
       failed['applicationNote'] = note;
     }
     failed.addAll(turn.sources.fields(kept.text));
-    if (partial.isNotEmpty ||
+    // 授权或接口拒绝时，先前展示的工具前言、被拒提案都不能作为中断正文回放。
+    if (partial.isNotEmpty && error is! AiEndpointException ||
         error is TimeoutException ||
         error is SocketException ||
         error is HttpException ||
