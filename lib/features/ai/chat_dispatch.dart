@@ -61,7 +61,9 @@ class ChatDispatch {
   });
 
   /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
-  static const appendByDefault = bool.fromEnvironment('GUGA_APPEND_STATE');
+  static const appendByDefault =
+      aiBuiltinEnabled &&
+      bool.fromEnvironment('GUGA_APPEND_STATE', defaultValue: true);
   final bool appendState;
   final bool companion;
   final SummaryPrecompute? precompute;
