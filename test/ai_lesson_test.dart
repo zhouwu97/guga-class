@@ -28,13 +28,12 @@ import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/research.dart'
     show SearchPrivacy, researchPrompt;
-import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
     show FreeTimeCard;
 import 'package:guga_schedule/features/ai/completion.dart'
-    show IncompleteCompletion, testAiConnection;
+    show testAiConnection;
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart'
     show HistoryFigure;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';

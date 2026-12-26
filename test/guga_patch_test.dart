@@ -10,7 +10,6 @@ import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
-import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 
@@ -294,10 +293,6 @@ void main() {
       ['aaa', 'bbb'],
     ]);
     final protocol = ReplyProtocol('修改图1');
-    expect(
-      ReportWriting.supplement(body.substring(0, body.length - 4)),
-      isNull,
-    );
     for (final v in [body, body.substring(0, body.length - 4)]) {
       expect(protocol.present('前\n$v', streaming: true), '前');
     }

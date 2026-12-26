@@ -202,6 +202,43 @@ void main() {
     expect(result.text, '已交付');
   });
 
+  test('收尾余额只够正文时省略工具，正文也付不起时停止', () async {
+    for (final enough in [true, false]) {
+      final tool = AgentTool(
+        toolSchema('mcp_local_1', '目录${'d' * 21000}', {}),
+        '资料',
+        (_) => fail('不能执行'),
+        remoteReadOnly: true,
+      );
+      final budget = AgentBudget(
+        requestLimit: 1,
+        policy: TaskLimits(
+          cost: enough ? 0.011 : 0.001,
+          inputPrice: 1,
+          outputPrice: 1,
+        ),
+      );
+      if (enough) {
+        model.reply('交付结果');
+        final done = await ask('收尾', tools: [tool], budget: budget);
+        expect(done.text, '交付结果');
+        expect(names(0), isEmpty);
+      } else {
+        await expectLater(
+          ask('收尾', tools: [tool], budget: budget),
+          throwsA(
+            isA<AiEndpointException>().having(
+              (e) => e.message,
+              '提示',
+              contains('费用预算不足'),
+            ),
+          ),
+        );
+      }
+      expect(model.bytes, hasLength(1));
+    }
+  });
+
   test('恢复时保留已经用完额度的声明', () async {
     final budget = AgentBudget();
     for (var i = 0; i < 12; i++) {

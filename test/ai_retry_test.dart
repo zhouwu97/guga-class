@@ -733,7 +733,7 @@ void main() {
     expect(kept.text, '只收到这一段');
     expect(server.bodies.last['max_tokens'], 300);
     expect(server.bodies, hasLength(4));
-    expect(run.budget.reportSupplemented, isFalse);
+    expect(run.budget.counts['truncatedContinuations'], isNull);
   });
 
   test('断点续写仍受总输出限制，不能借中断放宽输出', () async {
@@ -1087,18 +1087,18 @@ void main() {
       utf8.encode(beforeLayers(utf8.decode(bytes))),
       orderedEquals(utf8.encode(expected)),
     );
-    expect(run.budget.reportSupplemented, isFalse);
+    expect(run.budget.counts['truncatedContinuations'], isNull);
   });
 
-  test('工具后的报告补写繁忙只保留首稿', () async {
+  test('工具后正常结束不追写报告', () async {
     server.tool('calculate', calculation);
     server.reply('## 一、核算结果\n总计十四。');
     error(503);
     server.reply('不应送达');
     expect((await send(text: '请写一份核算报告，附核验清单')).text, '## 一、核算结果\n总计十四。');
-    expect(run.budget.counts['reportSupplements'], 1);
+    expect(run.budget.counts['truncatedContinuations'], isNull);
     expect(tools, hasLength(1));
-    expect(server.bytes, hasLength(3));
+    expect(server.bytes, hasLength(2));
     expect(run.diagnostics!.snapshot, isNot(contains('transientRetries')));
   });
 

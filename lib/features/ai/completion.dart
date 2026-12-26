@@ -343,8 +343,15 @@ class Completion {
       }
       finished = true;
     }
+    if (m is Map &&
+        choice['message'] != null &&
+        m['content'] is String &&
+        finishReason == null) {
+      finishReason = 'stop';
+    }
     if (m == null) return;
     if (m is! Map) throw const FormatException('无效的内容');
+    if (m['refusal'] != null) finishReason = 'refusal';
     text += switch (m['content']) {
       final String value => value,
       final List parts =>
@@ -412,6 +419,7 @@ Future<Completion> readCompletion(
   bool Function()? active,
   bool observeUsage = observeTokenUsage,
   bool responses = false,
+  bool allowEmpty = false,
   void Function(List<Data>, Completion)? onOutput,
   void Function(TokenUsage?)? onReport,
 }) async {
@@ -426,6 +434,7 @@ Future<Completion> readCompletion(
       progress,
       active,
       stream,
+      allowEmpty,
     );
     if (stream != null &&
         !answer.interrupted &&
@@ -447,6 +456,7 @@ Future<Completion> _readCompletion(
   void Function()? progress,
   bool Function()? active,
   _ResponsesStream? stream,
+  bool allowEmpty,
 ) async {
   void receive(String raw) {
     if (!raw.trimLeft().startsWith('{') && modelBusy(raw)) {
@@ -501,7 +511,9 @@ Future<Completion> _readCompletion(
     receive(plain.toString());
   }
   if (!result.finished ||
-      (result.text.trim().isEmpty && result.calls.isEmpty)) {
+      (result.text.trim().isEmpty &&
+          result.calls.isEmpty &&
+          !(allowEmpty && result.finishReason == 'stop'))) {
     throw const IncompleteCompletion();
   }
   if (beforeToolProtocol(result.text, streaming: false) != result.text) {

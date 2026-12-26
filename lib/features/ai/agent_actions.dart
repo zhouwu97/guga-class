@@ -43,17 +43,6 @@ class ActionReceipts {
   }
 
   /// 次数用完仍须出具未写入回执，但不能再要求模型重交。
-  String? unfinished(bool Function(String) canRetry) {
-    final pending = _unwritten.keys.where(canRetry);
-    if (pending.isEmpty) return null;
-    return [
-      for (final key in pending) '应用核对：刚才的 $key 没有写入。原因：${_unwritten[key]}',
-      '已有资料足够就现在改正后重新提交；缺信息或做不了，就告诉用户没有改成和原因。'
-          '上一段回答没有采用。',
-    ].join('\n');
-  }
-
-  /// 到最后仍没写入时由应用注明，不依赖模型如实转述。
   String? get disclosure => settled
       ? null
       : [
