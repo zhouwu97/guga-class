@@ -49,6 +49,12 @@ enum MemoryCategory {
   final String defaultPath;
   final int? defaultTtlDays;
 
+  bool get writableByModel => this != task && this != event;
+
+  MemoryScope get defaultScope => defaultType == MemoryType.user
+      ? MemoryScope.global
+      : MemoryScope.workspace;
+
   bool get hasDefaultExpiry => defaultTtlDays != null;
 
   static MemoryCategory? byName(String? raw) {

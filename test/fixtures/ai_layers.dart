@@ -177,11 +177,19 @@ String beforeLayers(String raw) {
         '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON',
       )
       .replaceFirst(
+        '"category":{"type":"string","enum":["profile","preference","routine","goal","topic","project"]}',
+        '"category":{"type":"string","enum":["profile","preference","routine","goal","task","topic","event","project"]}',
+      )
+      .replaceFirst(
+        '"days":{"type":"integer"},"expires":{"type":"string"},"reason":',
+        '"days":{"type":"integer"},"reason":',
+      )
+      .replaceFirst(
         '"text":{"type":"string"},"evidence":{"type":"string"},"subject":',
         '"text":{"type":"string"},"subject":',
       )
       .replaceFirst(
-        'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。',
+        'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。个人信息、偏好、作息、目标默认 global，主题和项目默认 workspace。仅限本学期或本对话时指定 workspace 或 session。带日期的目标归 goal，用 days 或最后有效日 expires（YYYY-MM-DD）。',
         '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。',
       )
       .replaceFirst('总览不足或需要原话时先搜再读，', '')
