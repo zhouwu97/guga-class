@@ -1156,7 +1156,8 @@ Future<Completion> runAgent(
       };
       var payload = serializeStreamingRequest(e, fields);
       if (first) context.freeze(payload);
-      var bytes = utf8.encode(wire.encode(payload));
+      var wireJson = wire.encode(payload);
+      var bytes = utf8.encode(wireJson);
       void authorize() {
         authorizeSources();
         if (editing && !edit!.current()) {
@@ -1208,7 +1209,8 @@ Future<Completion> runAgent(
           fields['messages'] = outgoing = context.outgoing;
           payload = serializeStreamingRequest(e, fields);
           if (first) context.freeze(payload);
-          bytes = utf8.encode(wire.encode(payload));
+          wireJson = wire.encode(payload);
+          bytes = utf8.encode(wireJson);
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
@@ -1235,11 +1237,18 @@ Future<Completion> runAgent(
         }
         sent?.call();
         if (diagnostics != null) {
+          final wireBody = jsonDecode(wireJson) as Data;
+          final wireMessages =
+              ((wireBody['input'] ?? wireBody['messages']) as List)
+                  .cast<Data>();
+          final wireTools = ((wireBody['tools'] as List?) ?? const [])
+              .cast<Data>();
           diagnostics.prefix(
             provider: adapter.id,
             host: chatCompletionsUri(e.url).host,
-            messages: outgoing,
-            tools: schemas,
+            protocol: wire.responses ? 'responses' : 'chat',
+            messages: wireMessages,
+            tools: wireTools,
             trailing: context.wireTrailing,
             hasReading: updates == null && context.reading?.sent == true,
             replayed: context.replayedToolCalls,

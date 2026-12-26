@@ -51,9 +51,32 @@ void main() {
   test('仅对比同一会话每轮首包，区分历史追加、动态说明和失效原因', () {
     expect(send().prefixChange, 'cold');
     expect(send(key: Object()).prefixChange, 'cold');
-    final more = send(history: ['private-row', 'private-answer']);
+    final shifted = send(history: ['private-row', 'private-answer']);
+    expect(shifted.priorMessagesKept, isFalse);
+    expect(shifted.prefixChange, 'rewritten');
+    expect(shifted.sharedHistoryRows, 1);
+    final more = DecisionDiagnostics()..bind(session, 0, 0);
+    more.prefix(
+      provider: 'private-provider',
+      host: 'local.test',
+      messages: [
+        {'role': 'system', 'content': 'private-system'},
+        {'role': 'user', 'content': 'private-row'},
+        {'role': 'user', 'content': 'private-answer'},
+        {'role': 'user', 'content': 'private-data'},
+        {'role': 'user', 'content': 'private-question'},
+        {'role': 'assistant', 'content': 'next-answer'},
+        {'role': 'user', 'content': 'next-question'},
+      ],
+      tools: [
+        {'name': 'private-tool'},
+      ],
+      trailing: 1,
+      replayed: 2,
+    );
+    expect(more.priorMessagesKept, isTrue);
     expect(more.prefixChange, 'append');
-    expect(more.sharedHistoryRows, 1);
+    expect(more.sharedHistoryRows, 2);
     expect(send().prefixChange, 'history');
     expect(send(layer: '另一天').prefixChange, 'dynamic');
     final changed = send(reading: 'private-reading');
@@ -68,6 +91,72 @@ void main() {
     expect(send(boundary: 2).prefixChange, 'compaction');
     expect(send(start: 2).prefixChange, 'reset');
     expect(send(provider: 'changed').prefixChange, 'provider');
+  });
+
+  test('旧消息未原样保住且动态层未变时归为 rewritten，Responses 按实际请求对比', () {
+    final key = Object();
+    final first = DecisionDiagnostics()..bind(key, 0, 0);
+    first.prefix(
+      provider: 'p',
+      host: 'local.test',
+      protocol: 'responses',
+      messages: [
+        {'type': 'message', 'role': 'developer', 'content': 'sys'},
+        {'type': 'message', 'role': 'user', 'content': 'q1'},
+        {'type': 'message', 'role': 'user', 'content': 'layer'},
+        {'type': 'message', 'role': 'user', 'content': 'q2'},
+      ],
+      tools: [
+        {'type': 'function', 'strict': false, 'name': 't'},
+      ],
+      trailing: 2,
+      replayed: 0,
+    );
+    expect(first.prefixChange, 'cold');
+
+    // 动态层未变、逻辑历史前缀一致，但尾部未原样保留上一轮消息：不应误报为 append。
+    final rewritten = DecisionDiagnostics()..bind(key, 0, 0);
+    rewritten.prefix(
+      provider: 'p',
+      host: 'local.test',
+      protocol: 'responses',
+      messages: [
+        {'type': 'message', 'role': 'developer', 'content': 'sys'},
+        {'type': 'message', 'role': 'user', 'content': 'q1'},
+        {'type': 'message', 'role': 'user', 'content': 'layer'},
+        {'type': 'message', 'role': 'user', 'content': 'q3'},
+      ],
+      tools: [
+        {'type': 'function', 'strict': false, 'name': 't'},
+      ],
+      trailing: 2,
+      replayed: 0,
+    );
+    expect(rewritten.priorMessagesKept, isFalse);
+    expect(rewritten.prefixChange, 'rewritten');
+
+    // 同样的 provider 下切换协议或转换后工具定义变化，也必须单独归因。
+    final switched = DecisionDiagnostics()..bind(key, 0, 0);
+    switched.prefix(
+      provider: 'p',
+      host: 'local.test',
+      protocol: 'chat',
+      messages: [
+        {'role': 'system', 'content': 'sys'},
+        {'role': 'user', 'content': 'q1'},
+        {'role': 'user', 'content': 'layer'},
+        {'role': 'user', 'content': 'q3'},
+      ],
+      tools: [
+        {
+          'type': 'function',
+          'function': {'name': 't'},
+        },
+      ],
+      trailing: 2,
+      replayed: 0,
+    );
+    expect(switched.prefixChange, 'provider');
   });
 
   test('仅按实际聊天端点标记可用策略，中转不由模型名推断命中', () {

@@ -39,10 +39,11 @@ class DecisionDiagnostics {
     _boundary = boundary;
   }
 
-  /// 每轮仅比较第一个真正写出的主请求。后续兼容重试仍由 replans 单独记录。
+  /// 每轮仅比较第一个真正写出的主请求（按协议转换后的实际请求体）。后续兼容重试仍由 replans 单独记录。
   void prefix({
     required String provider,
     required String host,
+    String protocol = 'chat',
     required List<Map<String, dynamic>> messages,
     required List<Map<String, dynamic>> tools,
     required int trailing,
@@ -51,7 +52,7 @@ class DecisionDiagnostics {
   }) {
     final key = _session;
     if (prefixChange != null || key == null) return;
-    // 只描述当前聊天协议。中转服务即使沿用上游模型名，也不能据此推断缓存能力。
+    // 只描述当前请求协议。中转服务即使沿用上游模型名，也不能据此推断缓存能力。
     cachePolicy = switch (host) {
       'api.deepseek.com' => 'implicit',
       _ when ModelAdapter.officialHost(host) => 'implicit',
@@ -59,19 +60,19 @@ class DecisionDiagnostics {
       _ => 'unverified',
     };
     replayedToolCalls = replayed;
-    final layer = messages.length - trailing;
-    final end = layer - (hasReading ? 1 : 0);
+    final layer = (messages.length - trailing).clamp(0, messages.length);
+    final end = (layer - (hasReading ? 1 : 0)).clamp(0, messages.length);
     final next = _Prefix(
-      provider.hashCode,
+      Object.hash(provider, protocol),
       _start,
       _boundary,
-      jsonEncode(messages.first).hashCode,
+      messages.isEmpty ? 0 : jsonEncode(messages.first).hashCode,
       jsonEncode(tools).hashCode,
       [for (var i = 1; i < end; i++) jsonEncode(messages[i]).hashCode],
       [for (final row in messages) jsonEncode(row).hashCode],
       Object.hash(
-        hasReading ? messages[end]['content'] : null,
-        messages[layer]['content'],
+        hasReading && end < messages.length ? messages[end]['content'] : null,
+        layer < messages.length ? messages[layer]['content'] : null,
       ),
     );
     final previous = _prefixes[key];
@@ -104,7 +105,7 @@ class DecisionDiagnostics {
       _ when same < previous.rows.length => 'history',
       _ when priorMessagesKept == true => 'append',
       _ when previous.dynamicLayer != next.dynamicLayer => 'dynamic',
-      _ => 'append',
+      _ => 'rewritten',
     };
   }
 
