@@ -48,6 +48,7 @@ class AnswerSources {
   final _dependencies = <String>{};
   final replayRevisions = Map<Data, Map<String, int>>.identity();
   final _replayed = <String, int>{};
+  final _sentReplay = <String, int>{};
   bool Function(String, int)? replayAllowed;
   bool get replayCurrent => _replayed.entries.every(
     (e) => replayAllowed?.call(e.key, e.value) == true,
@@ -55,7 +56,10 @@ class AnswerSources {
   int? _oldestLegacy;
   bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
       (_oldestLegacy == null || _oldestLegacy! > reviewAfter) &&
-      _dependencies.every(accessible);
+      _dependencies.every(accessible) &&
+      _sentReplay.entries.every(
+        (e) => replayAllowed?.call(e.key, e.value) == true,
+      );
   Iterable<MemoryItem> available = const [];
   MemoryRecallResult? recalled;
 
@@ -194,6 +198,7 @@ class AnswerSources {
   void Function() prepare(
     List<Data> prompt, {
     required bool injected,
+    Iterable<MemoryItem> stateMemories = const [],
     bool replay = false,
     List<Data> earlier = const [],
   }) {
@@ -242,6 +247,7 @@ class AnswerSources {
         _oldestLegacy = stamp;
       }
     }
+    _dependencies.addAll(stateMemories.map((m) => m.id));
     final recall = injected ? recalled : null;
     if (recall != null) _dependencies.addAll(recall.all.map((m) => m.id));
     final results = {
@@ -279,10 +285,18 @@ class AnswerSources {
       history.clear();
       if (replayRevisions.isNotEmpty) {
         _exposed.addAll(_replayed);
+        // 已写出的思考仍会出现在兼容重试和本轮后续请求里，直到本轮结束都要核版本。
+        _sentReplay.addAll(_replayed);
         _replayed.clear();
         replayRevisions.clear();
       }
       withheld.clear();
+      for (final item in stateMemories) {
+        // 本轮已经读到的更新提议版本优先于原先的状态。
+        if ((_exposed[item.id] ?? 0) < item.revision) {
+          _exposed[item.id] = item.revision;
+        }
+      }
       if (recall != null) {
         for (final item in recall.userMemories) {
           _exposed[item.id] = item.revision;

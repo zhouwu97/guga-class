@@ -343,7 +343,11 @@ class AgentRun {
     _emit(ag.CustomEvent(name: 'guga.tasks', value: tasks));
   }
 
+  bool _approvalRequested = false;
+  bool get approvalRequested => _approvalRequested;
+
   void requestApproval(String operation) {
+    _approvalRequested = true;
     _emit(ag.CustomEvent(name: 'guga.approval_required', value: operation));
   }
 

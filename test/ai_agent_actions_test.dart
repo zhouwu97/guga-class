@@ -53,10 +53,11 @@ class _Host {
   final plans = <StudyPlan>[];
   Future<void> Function()? wait;
 
+  bool failListing = false;
   final saved = <StudyPlan>[];
   late final actions = AgentActions(
     read: () => term,
-    plans: () => saved,
+    plans: () => failListing ? throw StateError('计划库细节') : saved,
     confirmChanges: (items) async {
       asked.add(items);
       await wait?.call();
@@ -447,8 +448,9 @@ void main() {
     host.saved.add(done);
     final list = jsonDecode(host.actions.listPlans())['plans'] as List;
     expect(list.single['id'], done.id);
-    expect(list.single, isNot(contains('tasks')));
+    expect(list.single['remaining'], 0);
     final detail = jsonDecode(host.actions.listPlans({'plan_id': done.id}));
+    expect(list.single, detail);
     expect(detail['tasks'].map((t) => t['done']), [true, false]);
 
     final result = await host.plan({
@@ -587,6 +589,44 @@ void main() {
         t['function']['name'] as String,
     ];
 
+    for (final n in [40, 41]) {
+      test('补1 全部计划合计$n项时列表按总量选择是否直接带任务', () async {
+        final plans = [
+          for (final size in [19, n - 19])
+            StudyPlan.create(
+              workspaceId: 't',
+              title: '复习$size',
+              startDate: '2026-03-01',
+              endDate: '2026-03-09',
+              tasks: [
+                for (var j = 0; j < size; j++)
+                  StudyTask.create(subject: '数学', title: '题$j'),
+              ],
+            ),
+        ];
+        final (_, run, host, m) = await play((m) {
+          m
+            ..tool('get_study_plans', {})
+            ..reply('两份计划。');
+        }, prepare: (h) => h.saved.addAll(plans));
+        expect(m.bodies, hasLength(2));
+        final result = jsonDecode(m.bodies.last['messages'].last['content']);
+        expect(result['total'], 2);
+        expect(run.state.processSteps.single.count, '2 份');
+        for (final (i, p) in plans.indexed) {
+          final row = result['plans'][i];
+          expect(row['task_count'], p.tasks.length);
+          if (n == 40) {
+            expect(row, jsonDecode(host.actions.listPlans({'plan_id': p.id})));
+            expect(row['remaining'], 0);
+          } else {
+            expect(row, isNot(contains('tasks')));
+            expect(row, isNot(contains('remaining')));
+          }
+        }
+      }, skip: !aiBuiltinEnabled);
+    }
+
     test('列出全部计划后用第六份编号取详情，标明未列任务', () async {
       final plans = [
         for (var i = 1; i <= 6; i++)
@@ -630,6 +670,67 @@ void main() {
       expect(tail['tasks'], hasLength(3));
       expect(tail['remaining'], 0);
       expect(run.state.processSteps.map((s) => s.count), ['6 份', '40 项']);
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 调课已确认，后续查询异常保留回执且不再写入', () async {
+      final (answer, run, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('get_study_plans', {})
+          ..reply('调课已完成，计划未能查询。');
+      }, prepare: (host) => host.failListing = true);
+      final results = [
+        for (final row in model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool') jsonDecode(row['content']),
+      ];
+      expect(results, hasLength(2));
+      expect(results.first['status'], 'applied');
+      expect(results.last['error'], isNotEmpty);
+      expect(jsonEncode(model.bodies.last), isNot(contains('计划库细节')));
+      expect(host.asked, hasLength(1));
+      expect(run.budget.attempts('change_schedule'), 1);
+      expect(model.bodies, hasLength(3));
+      expect(answer.text, '调课已完成，计划未能查询。');
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 已确认但回执异常时不允许换参数再次提交', () async {
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', {..._move, 'exams': []})
+          ..reply('调课结果无法确认，请核对。');
+      }, wait: () => throw StateError('内部回执异常'));
+      expect(host.asked, hasLength(1));
+      expect(model.bodies, hasLength(3));
+      for (final row in (model.bodies.last['messages'] as List).where(
+        (m) => m['role'] == 'tool',
+      )) {
+        expect(jsonDecode(row['content'])['error'], contains('核对'));
+      }
+      expect(jsonEncode(model.bodies.last), isNot(contains('内部回执异常')));
+      expect(answer.text, contains('无法确认'));
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 读取异常同时取消，不回传结果也不重复执行', () async {
+      final budget = AgentBudget();
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('change_schedule', _move)
+              ..reply('不应接受');
+          },
+          budget: budget,
+          wait: () {
+            budget.cancel(reason: '用户取消');
+            throw StateError('已取消');
+          },
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(1));
     }, skip: !aiBuiltinEnabled);
 
     test('同名同参同结果第二次才提醒，仍执行，换页和数据变化不提醒', () async {
@@ -992,6 +1093,35 @@ void main() {
       }
     }, skip: !aiBuiltinEnabled);
 
+    test('G5 最后一包即使收到清单中的写入请求也不弹确认或执行', () async {
+      final budget = AgentBudget();
+      for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+        budget.model();
+      }
+      late _Host host;
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('get_exams', {})
+              ..tool('change_schedule', _move);
+          },
+          budget: budget,
+          prepare: (h) => host = h,
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(2));
+      expect(offered(model, 0), contains('change_schedule'));
+      expect(model.bodies.last['tools'], model.bodies.first['tools']);
+      expect(model.bodies.last['tool_choice'], 'none');
+      expect(host.asked, isEmpty);
+      expect(budget.attempts('change_schedule'), 0);
+      expect(budget.remainingModels, 0);
+    }, skip: !aiBuiltinEnabled);
+
     for (final valid in [true, false]) {
       test('A5 ${valid ? "有效" : "无效"}清单沿用普通步数和收尾限制', () async {
         final (_, run, host, model) = await play((m) {
@@ -1022,7 +1152,11 @@ void main() {
         expect(host.plans, isEmpty);
         expect(model.bodies, hasLength(valid ? AiSkill.free.maxSteps : 3));
         expect(run.metrics['stepLimit'], AiSkill.free.maxSteps);
-        expect(offered(model, model.bodies.length - 1), isEmpty);
+        expect(model.bodies.last['tool_choice'], 'none');
+        expect(
+          model.bodies.last['tools'],
+          model.bodies[model.bodies.length - 2]['tools'],
+        );
       });
     }
 

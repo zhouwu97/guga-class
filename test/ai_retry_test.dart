@@ -10,6 +10,8 @@ import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/tools.dart' show agentPrompt;
@@ -334,8 +336,25 @@ void main() {
     }
   });
 
-  test('Retry-After 30 秒只发一包，保留状态、计量和等待提示', () async {
-    error(503, after: '30');
+  test('补2 等完没有一次连接时间则提示并结束', () async {
+    run = start(AgentBudget(deadline: const Duration(seconds: 20)));
+    error(503, after: '10');
+    server.reply('不应送达');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '重试提示',
+          contains('约 10 秒'),
+        ),
+      ),
+    );
+    expect(server.bytes, hasLength(1));
+  });
+
+  test('Retry-After 31 秒只发一包，保留状态、计量和等待提示', () async {
+    error(503, after: '31');
     server.reply('不应送达');
     await expectLater(
       send(),
@@ -343,7 +362,7 @@ void main() {
         isA<AiEndpointException>()
             .having((e) => e.statusCode, '状态', 503)
             .having((e) => e.busy, '繁忙', isTrue)
-            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 30 秒后重试'),
+            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 31 秒后重试'),
       ),
     );
     expect(server.bytes, hasLength(1));
@@ -370,7 +389,7 @@ void main() {
     expect(run.budget.counts['modelRequests'], 1);
   });
 
-  test('Retry-After 在最后一次失败才超过 5 秒，也提示等待时间', () async {
+  test('Retry-After 重试次数耗尽时也提示剩余等待时间', () async {
     error(502);
     error(502);
     error(503, after: '6');
@@ -431,7 +450,7 @@ void main() {
     expect(server.bytes, hasLength(5));
   });
 
-  test('首字节前断开可重试，输出正文后断连不重试', () async {
+  test('首字节前断开可重试，输出正文后断连只续写、分片回显不重复', () async {
     server.replies.add((res) async {
       final socket = await res.detachSocket(writeHeaders: false);
       socket.destroy();
@@ -453,9 +472,25 @@ void main() {
       await socket.flush();
       await socket.close();
     });
-    await expectLater(send(), throwsA(isA<IOException>()));
-    expect(visible, ['一半']);
-    expect(server.bytes, hasLength(3));
+    server.replies.add((res) {
+      res.write(
+        'data: {"choices":[{"delta":{"content":"一"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"半已写完"}}]}\n\n'
+        'data: [DONE]\n\n',
+      );
+    });
+    expect((await send()).text, '一半已写完');
+    expect(visible.first, '一半');
+    expect(visible.last, '一半已写完');
+    expect(visible, everyElement(isIn(['一半', '一半已写完'])));
+    expect(server.bytes, hasLength(4));
+    final rows = server.bodies.last['messages'] as List;
+    expect(rows[rows.length - 2], containsPair('role', 'assistant'));
+    expect(rows[rows.length - 2], containsPair('content', '一半'));
+    if (server.bodies.last.containsKey('tools')) {
+      expect(server.bodies.last['tool_choice'], 'none');
+    }
+    expect(tools, isEmpty);
   });
 
   test('正文后 SSE 报繁忙不重试', () async {
@@ -465,7 +500,9 @@ void main() {
         'data: {"error":{"message":"overloaded"}}\n\n',
       ),
     );
-    await expectLater(send(), throwsA(isA<AiEndpointException>()));
+    final kept = await send();
+    expect(kept.text, '开头');
+    expect(kept.finished, isFalse);
     expect(visible, ['开头']);
     expect(server.bytes, hasLength(1));
   });
@@ -618,11 +655,191 @@ void main() {
     });
   }
 
+  void cut(String text, {int output = 4096}) {
+    server.replies.add((res) {
+      res.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': text},
+              'finish_reason': 'length',
+            },
+          ],
+          'usage': {'prompt_tokens': 5000, 'completion_tokens': output},
+        }),
+      );
+    });
+  }
+
+  test('普通问答不沿用辅助请求已接受的输出上限，重载记录也不限制', () async {
+    final e = server.endpoint;
+    final profile = run.modelFor(e);
+    server.reply('完成');
+    expect(
+      await repairUiCompletion(
+        client,
+        e,
+        '修正纸船',
+        () => true,
+        privacy: RepairPrivacy(
+          endpoint: e,
+          adapter: profile,
+          prompt: '修正纸船',
+          workspace: 'w',
+          session: 's',
+          current: () => MemoryPolicy(
+            providerUrl: e.url,
+            activeWorkspaceId: 'w',
+            activeSessionId: 's',
+          ),
+        ),
+      ),
+      '完成',
+    );
+    expect(server.bodies.single['max_tokens'], 4096);
+    expect(profile.snapshot['max_tokens'], isTrue);
+    run = start()
+      ..adapter = ModelAdapter(
+        e,
+        saved: jsonDecode(jsonEncode(profile.snapshot)),
+      );
+    final content = '段落。' * 1700;
+    server.reply(content);
+    expect((await send(text: '写一篇四千到五千字的文章')).text, content);
+    expect(server.bodies.last, isNot(contains('max_tokens')));
+    server.tool('calculate', calculation);
+    server.reply('算完了');
+    run = start()..adapter = ModelAdapter(e, saved: profile.snapshot);
+    expect((await send()).text, '算完了');
+    expect(server.bodies.skip(2), everyElement(isNot(contains('max_tokens'))));
+  });
+
+  test('接口默认值截断后续写、重开也提高上限，用户硬限用尽只保留已收正文', () async {
+    cut('文章开头');
+    server.reply('，这就是后续。');
+    expect((await send()).text, '文章开头，这就是后续。');
+    expect(server.bodies.first, isNot(contains('max_tokens')));
+    expect(server.bodies.last['max_tokens'], inInclusiveRange(8193, 32000));
+    final saved = run.modelFor(server.endpoint).snapshot;
+    run = start()..adapter = ModelAdapter(server.endpoint, saved: saved);
+    server.reply('新的正文');
+    expect((await send()).text, '新的正文');
+    expect(server.bodies.last['max_tokens'], inInclusiveRange(8193, 32000));
+    run = start(AgentBudget(policy: const TaskLimits(output: 300)))
+      ..adapter = ModelAdapter(server.endpoint, saved: saved);
+    cut('只收到这一段', output: 300);
+    final kept = await send();
+    expect(kept.finishReason, 'length');
+    expect(kept.text, '只收到这一段');
+    expect(server.bodies.last['max_tokens'], 300);
+    expect(server.bodies, hasLength(4));
+    expect(run.budget.reportSupplemented, isFalse);
+  });
+
+  test('断点续写仍受总输出限制，不能借中断放宽输出', () async {
+    run = start(AgentBudget(policy: const TaskLimits(output: 800)));
+    cut('前半段', output: 600);
+    server.reply('后半段');
+    expect((await send()).text, '前半段后半段');
+    expect(server.bodies.map((r) => r['max_tokens']), [800, 200]);
+  });
+
+  test('六秒总时限内正文挂住且不断开，留出时间补齐一次', () async {
+    run = start(AgentBudget(deadline: const Duration(seconds: 6)));
+    Socket? hung;
+    addTearDown(() => hung?.destroy());
+    server.replies.add((res) async {
+      final socket = await res.detachSocket(writeHeaders: false);
+      hung = socket;
+      socket.add(
+        utf8.encode(
+          'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+          'Content-Length: 500\r\n\r\n'
+          'data: {"choices":[{"delta":{"content":"上半段"}}]}\n\n',
+        ),
+      );
+      await socket.flush();
+    });
+    server.reply('下半段');
+    final result = await send().timeout(const Duration(seconds: 8));
+    expect(result.text, '上半段下半段');
+    expect(server.bytes, hasLength(2));
+    final rows = server.bodies.last['messages'] as List;
+    expect(rows[rows.length - 2]['role'], 'assistant');
+    expect(rows[rows.length - 2]['content'], '上半段');
+    expect(tools, isEmpty);
+  });
+
+  test('弹过确认后只保留正文，不重放也不续写', () async {
+    run.requestApproval('memory');
+    run.resolveApproval('memory', false);
+    disconnectAfter({'content': '已有正文'});
+    server.reply('不应送达');
+    expect((await send()).text, '已有正文');
+    expect(server.bytes, hasLength(1));
+    expect(tools, isEmpty);
+  });
+
+  test('续写仍然截断也保留已收正文，整轮只补一次', () async {
+    cut('第一段');
+    cut('第二段');
+    server.reply('不会再收');
+    final draft = await send();
+    expect(draft.text, '第一段第二段');
+    expect(draft.finishReason, 'length');
+    expect(server.bodies, hasLength(2));
+  });
+
+  test('普通回答的原生调用参数截断，即使已有正文也不执行、不重试、不续写', () async {
+    server.replies.add((res) {
+      res.write(event({'content': '已经写好的开头'}));
+      res.write(
+        event({
+          'tool_calls': [
+            {
+              'index': 0,
+              'id': 'incomplete',
+              'function': {'name': 'calculate', 'arguments': '{"expr":'},
+            },
+          ],
+        }),
+      );
+      res.write('data: {"choices":[{"finish_reason":"length"}]}\n\n');
+    });
+    server.reply('不会送到');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '截断',
+          contains('输出达到限制'),
+        ),
+      ),
+    );
+    expect(visible.last, '已经写好的开头');
+    expect(server.bodies, hasLength(1));
+    expect(tools, isEmpty);
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
+  test('断点续写中止于工具调用，保留正文、绝不执行', () async {
+    disconnectAfter({'content': '已有正文'});
+    server.tool('calculate', calculation);
+    server.reply('不应送达');
+    expect((await send()).text, '已有正文');
+    expect(server.bytes, hasLength(2));
+    expect(tools, isEmpty);
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
   test('第二轮流出正文后断连不重试', () async {
     server.tool('calculate', calculation);
     disconnectAfter({'content': '结果是'});
     server.reply('不应送达');
-    await expectLater(send(), throwsA(isA<IOException>()));
+    final result = await send();
+    expect(result.text, '结果是');
+    expect(result.finished, isFalse);
     expect(visible, ['结果是']);
     expect(tools, hasLength(1));
     expect(server.bytes, hasLength(2));
@@ -734,10 +951,30 @@ void main() {
     expect(server.bytes, hasLength(2));
   });
 
+  for (final after in [3, 5]) {
+    test('补2 剩余时间比服务端要求的 $after 秒还短，不等到超时也不重做工具', () async {
+      run = start(AgentBudget(deadline: const Duration(seconds: 2)));
+      if (after == 5) server.tool('calculate', calculation);
+      error(503, after: after.toString());
+      await expectLater(
+        send(),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '提示',
+            contains('约 $after 秒'),
+          ),
+        ),
+      );
+      expect(tools, hasLength(after == 5 ? 1 : 0));
+      expect(server.bytes, hasLength(after == 5 ? 2 : 1));
+    });
+  }
+
   test('第二轮退避中到达任务截止点不再发送', () async {
     run = start(AgentBudget(deadline: const Duration(seconds: 1)));
     server.tool('calculate', calculation);
-    error(503, after: '5');
+    error(503, after: null);
     await expectLater(
       send(),
       throwsA(
@@ -933,7 +1170,7 @@ void main() {
 
   test('退避中到达任务截止点不再发送', () async {
     run = start(AgentBudget(deadline: const Duration(milliseconds: 500)));
-    error(503, after: '3');
+    error(503, after: null);
     await expectLater(
       send(),
       throwsA(

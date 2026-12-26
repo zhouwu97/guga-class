@@ -8,6 +8,53 @@ import 'package:guga_schedule/features/ai/session.dart';
 
 import 'ai_clock.dart' show clockHint;
 
+/// 冻结样本沿用旧哈希。先核对普通请求已撤去隐式输出上限，
+/// 再按原位置还原这一个字段，其余字节不动。
+String beforeOutput(String raw, int? oldLimit) {
+  if ((jsonDecode(raw) as Map).containsKey('max_tokens')) {
+    throw StateError('无硬上限的请求不应带 max_tokens');
+  }
+  if (oldLimit == null) return raw;
+  const following = '],"stream_options":';
+  if (following.allMatches(raw).length != 1) {
+    throw StateError('输出字段位置不唯一');
+  }
+  return raw.replaceFirst(
+    following,
+    '],"max_tokens":$oldLimit,"stream_options":',
+  );
+}
+
+bool isStateUpdate(Object? row) =>
+    row is Map &&
+    row['role'] == 'user' &&
+    row['content'] is String &&
+    (row['content'] as String).startsWith('$hostMarker\n状态更新（同类以最后一次为准）\n');
+
+bool stateProtocol(List rows) => rows.any(isStateUpdate);
+
+List<Data> _applicationRows(List rows) {
+  final layers = rows.where(_isLayer);
+  if (layers.length > 1 ||
+      rows.first['role'] != 'system' ||
+      rows.first.length != 2 ||
+      !HandbookLevel.values.any(
+        (level) => [false, true].any(
+          (hybrid) => (rows.first['content'] as String).startsWith(
+            level.compose(AgentContext.standing, hybrid: hybrid),
+          ),
+        ),
+      )) {
+    throw StateError('应用说明或系统协议结构不符');
+  }
+  final app = rows
+      .cast<Data>()
+      .where((row) => isStateUpdate(row) || _isLayer(row))
+      .toList();
+  if (app.any((r) => r.length != 2)) throw StateError('应用消息混入其他字段');
+  return app;
+}
+
 const _prefix = '$hostMarker\n本轮说明\n';
 
 bool _isLayer(Object? row) =>
@@ -36,11 +83,20 @@ int _layerIndex(List rows) {
   return index;
 }
 
-String turnInstructions(List rows) =>
-    (rows[_layerIndex(rows)]['content'] as String).substring(_prefix.length);
+String temporaryInstructions(List rows) =>
+    (rows.singleWhere(_isLayer)['content'] as String).substring(_prefix.length);
+String turnInstructions(List rows) => stateProtocol(rows)
+    ? _applicationRows(rows).map((r) => r['content']).join('\n')
+    : (rows[_layerIndex(rows)]['content'] as String).substring(_prefix.length);
 
-List<Data> conversationRows(List rows) =>
-    List<Data>.of(rows.cast<Data>())..removeAt(_layerIndex(rows));
+List<Data> conversationRows(List rows) {
+  final result = List<Data>.of(rows.cast<Data>());
+  if (stateProtocol(rows)) {
+    final app = _applicationRows(rows);
+    return result..removeWhere(app.contains);
+  }
+  return result..removeAt(_layerIndex(rows));
+}
 
 String combinedInstructions(List rows) {
   final instructions = turnInstructions(rows);

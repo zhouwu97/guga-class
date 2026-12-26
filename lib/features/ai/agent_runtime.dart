@@ -219,6 +219,7 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.prohibited,
     this.unopened,
     this.beforeTool,
     this.stepLimit,
@@ -244,6 +245,7 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final String? Function(String name)? prohibited;
   final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
@@ -281,6 +283,8 @@ class AgentRuntime {
     final limits = run?.budget ?? budget ?? AgentBudget();
     final observations = <String, String>{};
     final mutations = <String>{};
+    // 写入异常时不能推断是否已生效，换参数也不得再次提交。
+    final uncertain = <String>{};
     final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
@@ -326,6 +330,10 @@ class AgentRuntime {
             final request = unsafe
                 ? jsonEncode([tool.name, canonical(args)])
                 : null;
+            if (uncertain.contains(tool.name)) {
+              run?.toolError('duplicate');
+              return toolError('上次操作结果不明，请用户核对，不能自动重复');
+            }
             if (request != null && !mutations.add(request)) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
@@ -338,10 +346,40 @@ class AgentRuntime {
             }
             _checkActive();
             beforeTool?.call();
-            // 超时中止整轮，不能让未完成的副作用与下一轮并发。
-            final value = await limits
-                .wait(Future.sync(() => tool.execute(args)))
-                .timeout(tool.timeout);
+            // 只隔离工具本身的异常。权限、来源、任务截止与检查点失败仍立即停止。
+            final String value;
+            try {
+              value = await limits
+                  .wait(Future.sync(() => tool.execute(args)))
+                  .timeout(
+                    tool.timeout,
+                    onTimeout: () {
+                      // 有副作用或正在等授权的操作可能仍在执行，不再调度下一步。
+                      if (tool.needsApproval) {
+                        limits.cancel(reason: '工具等待超时，已停止');
+                      }
+                      throw TimeoutException('工具等待超时');
+                    },
+                  );
+            } on AiEndpointException {
+              rethrow;
+            } catch (error) {
+              limits.check();
+              _checkActive();
+              beforeTool?.call();
+              final timeout = error is TimeoutException;
+              if (unsafe) uncertain.add(tool.name);
+              run?.toolError(timeout ? 'timeout' : 'failed');
+              run?.activity('$action未完成');
+              // 外发的只有固定说明，异常消息可能含有本机记录或地址。
+              return toolError(
+                unsafe
+                    ? '操作结果不明，请用户核对，不能自动重复'
+                    : timeout
+                    ? '查询超时，请用其他结果回答'
+                    : '工具执行失败，请用其他结果回答',
+              );
+            }
             _checkActive();
             final data = jsonDecode(value);
             if (data is Map && data['requires_confirmation'] == true) {
@@ -435,6 +473,7 @@ class AgentRuntime {
         );
       }
 
+      if (prohibited?.call(name) case final reason?) return reject(reason);
       final tool = _registry[name];
       if (tool == null ||
           fallback && tool.source == ToolSource.remote ||
@@ -488,10 +527,13 @@ class AgentRuntime {
       _checkActive();
       var query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
       validate(answer, answer.calls.isNotEmpty || query != null);
-      if (answer.calls.isEmpty && query == null && !returned) {
-        // 至少还能再提交一次并收尾才退回，否则由应用注明没有写入。
+      if (answer.calls.isEmpty &&
+          query == null &&
+          !returned &&
+          !answer.interrupted) {
+        // 有余量时退回一次。只剩最后一步就仅纠正正文，应用仍注明没有写入。
         final note =
-            round + 1 < (stepLimit?.call() ?? maxSteps) &&
+            round < (stepLimit?.call() ?? maxSteps) &&
                 limits.remainingModels > 2
             ? unfinished?.call()
             : null;
@@ -540,6 +582,7 @@ class AgentRuntime {
       }
       var searches = 0;
       lc.AgentAction dispatch(String id, String name, Object? raw) {
+        if (prohibited?.call(name) != null) return action(id, name, raw);
         final target = unopened?.call(name);
         if (target != null) unopenedRound = true;
         final tool = _registry[target == null ? name : 'discover_tools'];

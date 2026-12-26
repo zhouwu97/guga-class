@@ -34,9 +34,15 @@ final class ReasoningReplay {
     return true;
   }
 
-  static bool _shape(Map value) =>
-      value.length == 2 ||
-      value.length == 3 && _ToolReplay.validEnvelope(value['trace']);
+  static bool _shape(Map value) {
+    final calendar = value['calendar'];
+    if (value.containsKey('calendar') &&
+        (calendar is! String || calendar.length != 44)) {
+      return false;
+    }
+    final size = value.length - (calendar == null ? 0 : 1);
+    return size == 2 || size == 3 && _ToolReplay.validEnvelope(value['trace']);
+  }
 
   static bool _clear(Data row, List<String> flags) =>
       flags.every((key) => !row.containsKey(key) || row[key] == false);
@@ -120,6 +126,8 @@ final class ReasoningReplay {
     AnswerSources sources, {
     required Set<String> credentials,
     required SearchPrivacy protected,
+    String? calendarSource,
+    bool receivedCalendar = false,
     List<Data> tools = const [],
     String? finalText,
     LocalTerm? term,
@@ -129,6 +137,7 @@ final class ReasoningReplay {
     if (adapter == null ||
         adapter.reasoningHistory != ReasoningHistory.fill ||
         sources.replayedWorkspace ||
+        receivedCalendar && calendarSource == null ||
         !_valid(text) ||
         !_allowed(question, answer) ||
         !RepairPrivacy.permitsFigure(
@@ -147,6 +156,7 @@ final class ReasoningReplay {
     final replay = answer['replay'] = <String, dynamic>{
       'model': adapter.id,
       'text': text,
+      if (calendarSource != null) 'calendar': calendarSource,
     };
     if (tools.isEmpty ||
         term == null ||
@@ -192,9 +202,11 @@ final class ReasoningReplay {
 
   // 挂在单轮出站副本上。普通历史、回查、手动压缩和按行选窗看不到原生工具轮。
   static final _traces = Expando<_ToolReplay>();
+  static final _calendar = Expando<bool>();
 
   static void rebind(Data original, Data copy) {
     if (_traces[original] case final trace?) _traces[copy] = trace;
+    if (_calendar[original] == true) _calendar[copy] = true;
   }
 
   static List<Data>? expand(Data row, Set<String> offered) =>
@@ -203,11 +215,12 @@ final class ReasoningReplay {
   static bool stale(Iterable<Data> rows) =>
       rows.any((row) => _traces[row]?.stale == true);
 
-  static Iterable<String> workspaceTools(Data row) {
+  static Iterable<String> workspaceTools(Data row) sync* {
+    if (_calendar[row] == true) yield 'get_schedule';
     final trace = _traces[row];
-    return trace != null && trace.expandedWorkspace
-        ? trace.names.where(toolNames.containsKey)
-        : const [];
+    if (trace != null && trace.expandedWorkspace) {
+      yield* trace.names.where(toolNames.containsKey);
+    }
   }
 
   static bool hasWorkspace(Iterable<Data> rows) =>
@@ -228,6 +241,7 @@ final class ReasoningReplay {
     required bool Function(Set<String>) authorized,
   }) {
     final workspace = _ReplayWorkspace(now);
+    final calendar = messages.any((row) => _calendar[row] == true);
     final traces = [
       for (final row in messages)
         if (_traces[row] case final trace?)
@@ -237,7 +251,8 @@ final class ReasoningReplay {
     ];
     return () {
       workspace.invalidate();
-      return traces.every((t) => t.current());
+      return (!calendar || authorized(const {'get_schedule'})) &&
+          traces.every((t) => t.current());
     };
   }
 
@@ -341,6 +356,7 @@ final class ReasoningReplay {
         continue;
       }
       row['reasoning_content'] = text;
+      if (answer['replay']['calendar'] != null) _calendar[row] = true;
       if (refs.isNotEmpty) sources.replayRevisions[row] = refs;
     }
   }

@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart' show DartSha256;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -18,6 +19,8 @@ import 'tools.dart' show toolNames;
 import 'web_history.dart';
 
 export 'tool_history.dart' show contextRequestLabel;
+
+part 'state_update.dart';
 
 typedef Data = Map<String, dynamic>;
 
@@ -445,6 +448,9 @@ class ChatSession {
         }
         _summaryPairs = List.unmodifiable(valid);
       }
+      if (hasRanges && !_cleanedSourcesOnRead) {
+        stateUpdates = StateUpdate.read(this, data['stateUpdates']);
+      }
       // C1 重写会移除双边界。每次读取都按当前文件判定，不能沿用上次的来源。
       _legacyTaskNeedsMatch = !hasRanges && legacy > 0;
       if (pendingTask != null && !canResumeTask) {
@@ -460,6 +466,7 @@ class ChatSession {
   }
 
   final String id, term;
+  List<StateUpdate> stateUpdates = const [];
   String title = '', summary = '';
   Data summarySources = const {};
   List<int> _summaryPairs = const [];
@@ -532,7 +539,7 @@ class ChatSession {
   /// [inPlace] 为真时保留会话编号、标题与置顶，保存后替换这条消息及后续对话。
   ChatSession forkBefore(int index, {bool inPlace = false}) {
     RangeError.checkValueInInterval(index, 0, messages.length, 'index');
-    return (inPlace ? ChatSession._replacing(this) : ChatSession(term))
+    final target = (inPlace ? ChatSession._replacing(this) : ChatSession(term))
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < compactedTo ? '' : summary
       ..summarySources = index < compactedTo ? const {} : summarySources
@@ -543,6 +550,17 @@ class ChatSession {
       .._compactedTo = min(index, compactedTo)
       ..provider = index < compactedTo ? null : provider
       ..reviewedMessages = index;
+    if (inPlace && stateUpdates.isNotEmpty) {
+      // 只保留切点之前的完整问答，沿用读档的顺序、原问绑定与整批核对。
+      final retained = stateUpdates.where((u) => u.index + 1 < index).toList();
+      if (retained.isNotEmpty) {
+        target.stateUpdates = StateUpdate.read(
+          target,
+          StateUpdate.encode(retained),
+        );
+      }
+    }
+    return target;
   }
 
   static bool inConversation(Data m) =>
@@ -1031,6 +1049,7 @@ class ChatSession {
         end > messages.length) {
       throw const FormatException('没有可压缩的消息');
     }
+    stateUpdates = const [];
     summary = value.trim();
     summarySources = sources;
     _summaryPairs = List.unmodifiable(pairs);
@@ -1046,6 +1065,7 @@ class ChatSession {
     ..provider = provider;
 
   void discardSummary() {
+    stateUpdates = const [];
     summary = '';
     summarySources = const {};
     _summaryPairs = const [];
@@ -1130,6 +1150,8 @@ class ChatSession {
     'compactedTo': compactedTo,
     // C1 的一个下标同时约束默认上下文和所有原文读取，取更严格的值。
     'boundary': compactedTo,
+    if (stateUpdates.isNotEmpty && stateUpdates.every((u) => u.matches(this)))
+      'stateUpdates': StateUpdate.encode(stateUpdates),
     'messages': messages.map(_persistentMessage).toList(),
     'updated': updated,
     'provider': provider,
@@ -1144,6 +1166,7 @@ class ChatCheckpoint {
   ChatCheckpoint(ChatSession s)
     : _source = s,
       _messages = [...s.messages],
+      _updates = s.stateUpdates,
       title = s.title,
       summary = s.summary,
       _summarySources = s.summarySources,
@@ -1158,6 +1181,7 @@ class ChatCheckpoint {
 
   final ChatSession _source;
   final List<Data> _messages;
+  final List<StateUpdate> _updates;
   int get length => _messages.length;
   String title;
   final String summary;
@@ -1187,6 +1211,7 @@ class ChatCheckpoint {
       ..title = title
       ..provider = provider
       ..summary = summary
+      ..stateUpdates = _updates
       ..summarySources = _summarySources
       .._summaryTools = _summaryTools
       .._summaryPairs = _summaryPairs
@@ -1480,6 +1505,8 @@ class ChatStorage {
       session = opened;
     } else {
       if (decoded.containsKey('enc')) return null;
+      // 旧明文档不具备应用更新的来源保证。
+      decoded.remove('stateUpdates');
       session = ChatSession.read(decoded);
     }
     if (session._invalidBounds) _invalidBoundaryReads++;

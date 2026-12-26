@@ -1,5 +1,11 @@
 part of 'ai_lesson_test.dart';
 
+class _NearDeadline extends AgentBudget {
+  Duration left = const Duration(minutes: 3);
+  @override
+  Duration get remaining => left;
+}
+
 class _DelayedConnection extends _Client {
   _DelayedConnection() : super([_Response(200)]);
   @override
@@ -20,7 +26,7 @@ class _HeaderClient extends _Client {
   _HeaderClient(super.responses);
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
-    final request = _DelayedHeaders(responses.single);
+    final request = _DelayedHeaders(responses[requests.length]);
     requests.add(request);
     return request;
   }
@@ -44,6 +50,8 @@ Future<Completion> _sendModel(
   String question = '你好',
   int? maxTokens,
   String memory = '',
+  bool Function()? sourceCurrent,
+  bool Function()? memoryCurrent,
   void Function(Completion)? update,
 }) => runAgent(
   client,
@@ -56,6 +64,8 @@ Future<Completion> _sendModel(
   ],
   budget: 32000,
   memorySection: memory,
+  sourceCurrent: sourceCurrent,
+  memoryCurrent: memoryCurrent,
   run: run,
   maxTokens: maxTokens,
   update: update ?? (_) {},
@@ -252,7 +262,40 @@ void _modelTests() {
     }
   }
 
-  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒停止', (tester) async {
+  testWidgets('补2 等待服务商倒计时，30 秒到点续发，停止立即取消', (t) async {
+    for (final stop in [true, false]) {
+      final failure = _gatewayFailures(503, 'busy', count: 1).single;
+      failure.headers.set(HttpHeaders.retryAfterHeader, '30');
+      final success = _Response(200)..delta('完成');
+      unawaited(success.finish());
+      final client = _Client([failure, success]);
+      final run = AgentRun('server-wait')..start();
+      addTearDown(run.finish);
+      final check = expectLater(
+        _sendModel(client, run),
+        stop
+            ? throwsA(isA<AiEndpointException>())
+            : completion(isA<Completion>().having((c) => c.text, '答复', '完成')),
+      );
+      await flushModel(t);
+      expect(run.state.stage, contains('30 秒'));
+      await t.pump(const Duration(seconds: 12));
+      expect(run.state.stage, contains('18 秒'));
+      if (stop) {
+        run.budget.cancel();
+        await flushModel(t);
+        await check;
+      }
+      await t.pump(const Duration(milliseconds: 17999));
+      expect(client.requests, hasLength(1));
+      await t.pump(const Duration(milliseconds: 1));
+      await flushModel(t);
+      if (!stop) await check;
+      expect(client.requests, hasLength(stop ? 1 : 2));
+    }
+  });
+
+  testWidgets('传输重试默认等一秒和三秒，服务端指定五秒和六秒时分别等足', (tester) async {
     const delay = HttpHeaders.retryAfterHeader;
     for (final custom in [false, true]) {
       final failures = _gatewayFailures(502, 'Bad Gateway', count: 2);
@@ -270,18 +313,10 @@ void _modelTests() {
       addTearDown(run.finish);
       final result = expectLater(
         _sendModel(client, run, question: '简述潮汐'),
-        custom
-            ? throwsA(
-                isA<AiEndpointException>().having(
-                  (e) => e.message,
-                  '等待',
-                  contains('6 秒'),
-                ),
-              )
-            : completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
+        completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
       );
       await flushModel(tester);
-      for (final (i, seconds) in (custom ? [5] : [1, 3]).indexed) {
+      for (final (i, seconds) in (custom ? [5, 6] : [1, 3]).indexed) {
         await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
         expect(client.requests, hasLength(i + 1));
         await tester.pump(const Duration(milliseconds: 1));
@@ -290,13 +325,266 @@ void _modelTests() {
       await flushModel(tester);
       await result;
       await tester.pump(const Duration(seconds: 6));
-      expect(client.requests, hasLength(custom ? 2 : 3));
+      expect(client.requests, hasLength(3));
     }
   });
 
   void emit(_Response response, Data delta) {
     response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
   }
+
+  testWidgets('首字前连接挂住仍等满 150 秒，迟到首字不得入稿', (t) async {
+    final run = AgentRun('silent')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    Object? error;
+    final result = _sendModel(client, run).then<void>(
+      (_) => fail('未收到正文'),
+      onError: (Object e) {
+        error = e;
+      },
+    );
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 149));
+    expect(error, isNull);
+    expect(run.budget.active, isTrue);
+    await t.pump(const Duration(seconds: 1));
+    await flushModel(t);
+    expect(error.toString(), contains('首字超时'));
+    expect(run.budget.active, isFalse);
+    response.delta('迟到首字');
+    unawaited(response.finish());
+    await flushModel(t);
+    await result;
+    expect(client.requests, hasLength(1));
+  });
+
+  testWidgets('正文挂住满 60 秒只补一次，回显和迟到字节都不重复显示', (t) async {
+    final run = AgentRun('idle')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final next = _Response(200)..delta('已有正文补完');
+    unawaited(next.finish());
+    final client = _Client([response, next]);
+    final visible = <String>[];
+    final result = _sendModel(
+      client,
+      run,
+      update: (value) {
+        if (value.text.isNotEmpty) visible.add(value.text);
+      },
+    );
+    await flushModel(t);
+    response.delta('已有正文');
+    await flushModel(t);
+    await t.pump(const Duration(milliseconds: 59999));
+    expect(client.requests, hasLength(1));
+    expect(visible.last, '已有正文');
+    await t.pump(const Duration(milliseconds: 1));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    expect(response.events.hasListener, isFalse);
+    final rows = client.requests.last.body['messages'] as List;
+    expect(rows[rows.length - 2]['role'], 'assistant');
+    expect(rows[rows.length - 2]['content'], '已有正文');
+    expect((await result).text, '已有正文补完');
+    response.delta('迟到的尾句');
+    unawaited(response.finish());
+    await flushModel(t);
+    expect(visible.last, '已有正文补完');
+    expect(visible, everyElement(isIn(['已有正文', '已有正文补完'])));
+    expect(client.requests, hasLength(2));
+  });
+
+  testWidgets('长文末段更新剩余时间，补写也挂住时保留两段且不再补写', (t) async {
+    final budget = _NearDeadline();
+    final run = AgentRun('late-body', budget: budget)..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final next = _Response(200);
+    final client = _Client([response, next]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('上段');
+    await flushModel(t);
+    budget.left = const Duration(seconds: 8);
+    response.delta('中段');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 4));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    budget.left = const Duration(seconds: 4);
+    next.delta('下段');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 3));
+    await flushModel(t);
+    expect(next.events.hasListener, isFalse);
+    final answer = await result;
+    expect(answer.text, '上段中段下段');
+    expect(answer.interrupted, isTrue);
+    expect(client.requests, hasLength(2));
+    expect(run.budget.counts['reportSupplements'], 1);
+  });
+
+  testWidgets('续写在等响应头时到期只能交付首稿，取消仍生效', (t) async {
+    final run = AgentRun('late-headers')..start();
+    addTearDown(run.finish);
+    final response = _Response(200)..delta('首稿');
+    unawaited(response.events.close());
+    final client = _HeaderClient([response, _Response(200)]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 126));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    await t.pump(const Duration(seconds: 55));
+    await flushModel(t);
+    expect((await result).text, '首稿');
+    expect(run.budget.active, isFalse);
+    expect(run.budget.canDeliver, isTrue);
+    expect(() => run.budget.model(), throwsA(isA<AiEndpointException>()));
+    expect(
+      () => run.budget.tool('calculate', 1),
+      throwsA(isA<AiEndpointException>()),
+    );
+    run.budget.cancel();
+    expect(run.budget.canDeliver, isFalse);
+    await t.pump(const Duration(seconds: 130));
+    expect(client.responses.last.events.hasListener, isFalse);
+    expect(client.requests, hasLength(2));
+  });
+
+  for (final reason in ['取消', '撤权', '来源失效']) {
+    testWidgets('正文停滞前$reason，禁止续写或交付', (t) async {
+      final run = AgentRun('stale-partial')..start();
+      addTearDown(run.finish);
+      final response = _Response(200);
+      final client = _Client([response, _ok()]);
+      var valid = true;
+      final result = expectLater(
+        _sendModel(
+          client,
+          run,
+          memoryCurrent: () => valid || reason != '撤权',
+          sourceCurrent: () => valid || reason != '来源失效',
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      await flushModel(t);
+      response.delta('仅供本轮');
+      await flushModel(t);
+      valid = false;
+      if (reason == '取消') run.budget.cancel();
+      await t.pump(const Duration(seconds: 61));
+      await flushModel(t);
+      expect(client.requests, hasLength(1));
+      unawaited(response.finish());
+      await result;
+    });
+  }
+
+  testWidgets('已收到正文结束标记但连接一直不关闭，不重放正文', (t) async {
+    final run = AgentRun('stop-without-done')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    final answer = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('完整段落');
+    response.chunk('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect((await answer).text, '完整段落');
+    expect(client.requests, hasLength(1));
+    expect(response.events.hasListener, isFalse);
+  });
+
+  testWidgets('正文暂停时半行心跳、注释和推理字节都能维持连接', (t) async {
+    final run = AgentRun('heartbeat')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('开头');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 40));
+    response.chunk(': ping');
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    response.chunk('\n\n: 仍在处理\n\n');
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    emit(response, {'reasoning_content': '核对'});
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    expect(response.events.hasListener, isTrue);
+    response.delta('结尾');
+    unawaited(response.finish());
+    await flushModel(t);
+    expect((await result).text, '开头结尾');
+    expect(client.requests, hasLength(1));
+  });
+
+  testWidgets('正文后原生工具参数只收一半就挂住，不执行也不续写', (t) async {
+    final run = AgentRun('partial-tool')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    Object? error;
+    final result = _sendModel(client, run).then<void>(
+      (_) => fail('不能交付半截工具调用'),
+      onError: (Object e) {
+        error = e;
+      },
+    );
+    await flushModel(t);
+    response.delta('先算一下');
+    emit(response, {
+      'tool_calls': [
+        {
+          'index': 0,
+          'id': 'unfinished',
+          'function': {'name': 'calculate', 'arguments': '{"expr":'},
+        },
+      ],
+    });
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect(error, isNotNull);
+    expect(client.requests, hasLength(1));
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(response.events.hasListener, isFalse);
+    unawaited(response.finish());
+    await flushModel(t);
+    await result;
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
+  testWidgets('弹过确认后正文挂住，保留已写部分且不自动重发', (t) async {
+    final run = AgentRun('approved-idle')..start();
+    addTearDown(run.finish);
+    run.requestApproval('memory');
+    run.resolveApproval('memory', false);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('已有正文');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect(response.events.hasListener, isFalse);
+    final answer = await result;
+    expect(answer.text, '已有正文');
+    expect(answer.interrupted, isTrue);
+    expect(client.requests, hasLength(1));
+    unawaited(response.finish());
+    await flushModel(t);
+  });
 
   for (final (name, field, start, seconds) in [
     ('连续推理 160 秒后交付正文', 'reasoning_content', '', 160),
@@ -538,7 +826,13 @@ void _modelTests() {
       final run = AgentRun(
         'halt',
         budget: AgentBudget(
-          deadline: Duration(seconds: stage == '任务' ? 17 : 180),
+          deadline: Duration(
+            seconds: stage == '任务'
+                ? 17
+                : stage == '流式空闲'
+                ? 360
+                : 180,
+          ),
         ),
       )..start();
       addTearDown(run.finish);
@@ -563,13 +857,14 @@ void _modelTests() {
           );
       await flushModel(t);
       if (stage != '连接') expect(client.requests, hasLength(1));
-      if (stage == '流式空闲') response.delta('开头');
+      // 仅有推理时没有可续写的正文，仍按原空闲上限停止。
+      if (stage == '流式空闲') emit(response, {'reasoning_content': '等待'});
       await t.pump();
       final seconds = switch (stage) {
         '连接' => 15,
         '首字' => 150,
         '任务' => 17,
-        _ => 45,
+        _ => 300,
       };
       await t.pump(Duration(seconds: seconds - 1));
       expect(error, isNull);
@@ -1145,7 +1440,7 @@ void _modelTests() {
   });
 
   if (!aiBuiltinEnabled) return;
-  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时', (t) async {
+  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面在空闲上限前先到整轮截止', (t) async {
     final response = _Response(200);
     final flow = _ChatFlow(t, [response], chat: _Chat());
     await flow.start();
@@ -1162,20 +1457,27 @@ void _modelTests() {
     emit(response, {'reasoning': '', 'role': 'assistant'});
     await flow.flush();
     expect(find.text('重新发送'), findsNothing);
-    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(seconds: 90));
     await flow.flush();
-    expect(find.textContaining('流式空闲超时'), findsOneWidget);
-    expect(find.textContaining('输出中途停滞'), findsOneWidget);
+    expect(find.text('重新发送'), findsNothing);
+    await t.pump(const Duration(seconds: 51));
+    await flow.flush();
+    expect(find.textContaining('任务超时'), findsOneWidget);
+    expect(find.textContaining('已停止后续请求'), findsOneWidget);
     expect(find.textContaining('首字超时'), findsNothing);
     await flow.reply(0, '迟到正文');
     expect(find.textContaining('迟到正文', findRichText: true), findsNothing);
   });
   for (final idle in [false, true]) {
-    testWidgets('M2A S1 正式停止快照保留${idle ? "中途断流" : "首字前卡死"}原因，迟到回复不能进入下一轮', (
+    testWidgets('M2A S1 ${idle ? "正文断流自动续写" : "首字前卡死保留原因"}，迟到回复不能进入下一轮', (
       t,
     ) async {
       final chat = _Chat();
-      final flow = _ChatFlow(t, [_Response(200), _ok()], chat: chat);
+      final flow = _ChatFlow(t, [
+        _Response(200),
+        if (idle) _ok(),
+        _ok(),
+      ], chat: chat);
       await flow.start();
       await flow.send('第一轮问题');
       await flow.until(() => flow.client.requests.isNotEmpty);
@@ -1183,21 +1485,26 @@ void _modelTests() {
         flow.client.responses.first.delta('收到前半句');
         await flow.flush();
       }
-      await t.pump(Duration(seconds: idle ? 46 : 151));
+      await t.pump(Duration(seconds: idle ? 61 : 151));
       await flow.flush();
-      expect(find.textContaining(idle ? '流式空闲超时' : '首字超时'), findsOneWidget);
-      expect(find.textContaining(idle ? '输出中途停滞' : '未收到任何输出'), findsOneWidget);
-      expect(find.text('重新发送'), findsOneWidget);
       if (idle) {
+        await flow.until(() => chat.saved?.messages.length == 2);
         expect(find.textContaining('收到前半句', findRichText: true), findsWidgets);
+        expect(chat.saved!.messages.last['content'], '收到前半句好的');
+        expect(find.text('重新发送'), findsNothing);
+        expect(flow.client.requests, hasLength(2));
+      } else {
+        expect(find.textContaining('首字超时'), findsOneWidget);
+        expect(find.textContaining('未收到任何输出'), findsOneWidget);
+        expect(find.text('重新发送'), findsOneWidget);
       }
       await flow.reply(0, '迟到回答');
       await flow.send('下一轮问题');
       await flow.until(
         () => chat.saved?.messages.lastOrNull?['content'] == '好的',
       );
-      expect(flow.client.requests, hasLength(2));
-      expect(chat.saved!.messages, hasLength(2));
+      expect(flow.client.requests, hasLength(idle ? 3 : 2));
+      expect(chat.saved!.messages, hasLength(idle ? 4 : 2));
       expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到回答')));
       expect(
         jsonEncode(flow.client.requests.last.body),
@@ -1205,6 +1512,87 @@ void _modelTests() {
       );
     });
   }
+  for (final resume in [false, true]) {
+    testWidgets('总时限到时保留正文并可接着写，${resume ? "续写未出首字" : "原连接持续有心跳"}', (t) async {
+      final chat = _Chat();
+      final response = _Response(200);
+      final flow = _ChatFlow(t, [
+        response,
+        if (resume) _Response(200),
+        _ok(),
+      ], chat: chat);
+      await flow.start();
+      await flow.send('解释惯性');
+      await flow.until(() => flow.client.requests.isNotEmpty);
+      response.delta('已经写好的部分');
+      await flow.flush();
+      if (resume) {
+        await t.pump(const Duration(seconds: 61));
+        await flow.flush();
+        expect(flow.client.requests, hasLength(2));
+        await t.pump(const Duration(seconds: 120));
+      } else {
+        for (var i = 0; i < 17; i++) {
+          await t.pump(const Duration(seconds: 10));
+          response.chunk(': ping\n\n');
+          await t.pump();
+        }
+        expect(find.byTooltip('停止'), findsOneWidget);
+        await t.pump(const Duration(seconds: 11));
+      }
+      await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      final count = resume ? 2 : 1;
+      expect(flow.client.requests, hasLength(count));
+      expect(chat.saved!.messages.last['content'], '已经写好的部分');
+      expect(chat.saved!.messages.any((m) => m['failed'] == true), isFalse);
+      expect(
+        chat.saved!.messages.last['activities'].join(),
+        contains('已保留收到的正文'),
+      );
+      expect(find.text('重新发送'), findsNothing);
+      for (var i = 0; i < count; i++) {
+        await flow.reply(i, '迟到正文');
+      }
+      await flow.send('请接着写');
+      await flow.until(() => chat.saved?.messages.length == 4);
+      expect(flow.client.requests, hasLength(count + 1));
+      final rows = flow.client.requests.last.body['messages'] as List;
+      expect(
+        rows.where((m) => m['role'] == 'assistant').single['content'],
+        '已经写好的部分',
+      );
+      expect(jsonEncode(rows), isNot(contains('迟到正文')));
+      expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到正文')));
+    });
+  }
+
+  testWidgets('普通回答输出预算耗尽后正文入档，用户可在下一轮接着写', (t) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [_Response(200), _ok()], chat: chat);
+    await flow.start(outputCap: 1024);
+    await flow.send('解释什么是向量');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    final first = flow.client.responses.first..delta('一个向量既有');
+    first.chunk(
+      'data: {"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":3000,"completion_tokens":1024}}\n\n',
+    );
+    unawaited(first.events.close());
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    expect(flow.client.requests.single.body['max_tokens'], 1024);
+    expect(chat.saved!.messages.last['content'], '一个向量既有');
+    expect(chat.saved!.messages.any((m) => m['failed'] == true), isFalse);
+    expect(chat.saved!.messages.last['activities'].join(), contains('输出达到限制'));
+    await flow.send('请接着写');
+    await flow.until(() => chat.saved?.messages.length == 4);
+    expect(flow.client.requests, hasLength(2));
+    final rows = flow.client.requests.last.body['messages'] as List;
+    expect(
+      rows.where((m) => m['role'] == 'assistant').single['content'],
+      '一个向量既有',
+    );
+    expect(flow.client.requests.last.body['max_tokens'], 1024);
+  });
+
   testWidgets('M2A S2 S7 工具失败与成功分别观测，下一轮仍获全量能力', (t) async {
     final chat = _Chat();
     final flow = _ChatFlow(t, [

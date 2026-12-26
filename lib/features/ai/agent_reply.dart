@@ -267,7 +267,11 @@ class AgentReply {
     final clean = edit != null && !protocol.plain
         ? stripEditBusiness(stripped)
         : stripped;
-    final body = protocol.present(clean, streaming: false);
+    final body = protocol.present(
+      clean,
+      // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
+      streaming: answer.interrupted,
+    );
     _checkCurrent();
     // 合并前不向视图、停止快照和事件流暴露补丁。
     if (replyBlocks(body).any((b) => b.isPatch)) {

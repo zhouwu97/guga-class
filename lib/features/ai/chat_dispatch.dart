@@ -30,6 +30,7 @@ import 'memory/memory_store.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
+import 'state_projection.dart';
 import 'skills.dart';
 import 'turn_answer.dart';
 import 'turn_decision.dart';
@@ -58,9 +59,12 @@ class ChatDispatch {
     this.openMcpWire,
     this.companion = false,
     this.precompute,
+    this.appendState = appendByDefault,
   });
 
   /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
+  static const appendByDefault = bool.fromEnvironment('GUGA_APPEND_STATE');
+  final bool appendState;
   final bool companion;
   final SummaryPrecompute? precompute;
   _SummarySeed? _seed;
@@ -307,6 +311,12 @@ class ChatDispatch {
       }
       for (final row in rows) {
         if (access(row) != SourceAccess.available) return false;
+        // 摘要直接见过的记忆和原生回放版本须实时核对，普通回答仍按编号。
+        if (sourceRevisions(row['replayMemories']).entries.any(
+          (e) => !service.store.accessible(e.key, live, revision: e.value),
+        )) {
+          return false;
+        }
         if ((row['exposedMemories'] ?? row['memoryRevisions'])
             case final Map refs when refs.isNotEmpty) {
           if (live.storeReadOnlyProtected ||
@@ -509,8 +519,8 @@ class ChatDispatch {
       )) {
         attempted = true;
         if (await compress(prefix)) compactedWindow = prefix.window;
-      } else if (precompute != null && !policy.incognito) {
-        _seed = _SummarySeed(prefix, autoCompactThreshold, turn);
+      } else if (!appendState && precompute != null && !policy.incognito) {
+        _seed = _SummarySeed(prefix, autoCompactThreshold);
       }
       if (!sent) sentQuestion();
       return compressed;
@@ -555,6 +565,9 @@ class ChatDispatch {
             service.store.accessible(id, live, revision: revision);
       };
       final prepared = TurnHistory.prepare(
+        allowCalendarReplay:
+            decision.recallsSession &&
+            decision.allowsQuery('get_schedule', policy.capabilities),
         adapter: run.adapter,
         replayWindow: settings.effectiveWindow,
         allowReplayMemory:
@@ -617,7 +630,40 @@ class ChatDispatch {
       ];
       _check();
       final completion = answer = TurnAnswer(
+        appendState: appendState,
+        toolScope: appendState
+            ? StateUpdate.digest([
+                run.adapter?.id,
+                term.id,
+                policy.incognito,
+                policy.capabilities.serializeDisabled(),
+                policy.memoryEnabled,
+                policy.referenceChats,
+                policy.autoMemory,
+                policy.consents?.decisionFor(endpoint.url).name,
+                policy.storeReadOnlyProtected,
+                settings.webMode.name,
+                settings.useTavily,
+                allowTavily,
+                actions != null,
+                actions?.confirmPlan != null,
+                actions?.plans != null,
+                input.contextual,
+                decision.explicitSkill?.name,
+              ])
+            : '',
         beforeHistoryFit: beforeHistoryFit,
+        onFirstWrite:
+            appendState &&
+                beforeHistoryFit != null &&
+                precompute != null &&
+                !policy.incognito
+            ? (prefix) {
+                if (!attempted) {
+                  _seed = _SummarySeed(prefix, autoCompactThreshold);
+                }
+              }
+            : null,
         compactedWindow: compactedWindow,
         extraTools: extraTools,
         persona: companion ? companionPrompt : '',
@@ -658,6 +704,7 @@ class ChatDispatch {
         currentPolicy: currentPolicy,
       );
       _check();
+      if (appendState) completion.updates?.commit();
       return true;
     }
 

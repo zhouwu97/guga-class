@@ -49,6 +49,7 @@ class ModelAdapter {
     'reasoning_effort',
     'thinking',
     'stream_options',
+    'tool_choice',
     'max_tokens',
   ];
   static const _numbers = [
@@ -59,6 +60,7 @@ class ModelAdapter {
     'reportedWindow',
     'verifiedWindow',
     'windowRevision',
+    'truncatedOutput',
   ];
   final String id;
   final Map<String, dynamic> _initial;
@@ -74,11 +76,18 @@ class ModelAdapter {
   int? firstContentMs;
 
   bool offers(String field) => _profile[field] != false;
-  // 普通问答沿用原接口默认值，避免为一个未知可选字段多发请求。
-  // 有宿主硬上限时必须发出，即使曾被拒绝也不能无上限重试。
-  bool sendOutputLimit({required bool capped, required bool requested}) =>
-      capped ||
-      (offers('max_tokens') && (requested || _profile['max_tokens'] == true));
+  // 接口接受过 max_tokens 只说明它识别该字段。只有未带上限的回答被截断，
+  // 才记录该接口和型号实际遇到的限制。预留包括推理在内的输出空间。
+  void defaultTruncated(int tokens) {
+    _profile['truncatedOutput'] = tokens;
+  }
+
+  int? raisedOutput(int room) {
+    if (!offers('max_tokens')) return null;
+    final target = math.min(32000, room);
+    final prior = _profile['truncatedOutput'] as int?;
+    return prior != null && prior < target ? target : null;
+  }
 
   bool _disabled = false;
   bool get disabled => _disabled;

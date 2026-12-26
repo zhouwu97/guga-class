@@ -1,0 +1,278 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/ai_settings.dart';
+import 'package:guga_schedule/features/ai/agent_actions.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/chat_dispatch.dart';
+import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+import 'package:guga_schedule/features/ai/memory/memory_service.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'ai_loopback.dart';
+
+class _Profiles extends AiProfiles {
+  _Profiles(this.endpoint)
+    : super([
+        {'web_mode': 'off'},
+      ]);
+
+  @override
+  final AiEndpoint endpoint;
+
+  @override
+  int get effectiveWindow => 32000;
+
+  @override
+  Future<void> remember(AiEndpoint e, ModelAdapter adapter) async {}
+}
+
+enum Case {
+  lastTool,
+  lastToolWithText,
+  reserved,
+  readException,
+  readTimeout,
+  invalidDate,
+  batch;
+
+  bool get exhaust =>
+      this == lastTool || this == lastToolWithText || this == reserved;
+}
+
+const _exam = '材料力学';
+const _partial = '材料力学考试在 09:00 开始。';
+const _reservedAnswer = '$_partial 未核对冲突。';
+
+List<String> _tools(Data body) => [
+  for (final t in body['tools'] as List? ?? const [])
+    t['function']['name'] as String,
+];
+
+List<dynamic> _results(Data body) => [
+  for (final t in body['messages'])
+    if (t['role'] == 'tool') jsonDecode(t['content']),
+];
+
+void _busy(HttpResponse response) {
+  response.statusCode = 503;
+  response.headers.set(HttpHeaders.retryAfterHeader, '0');
+  response.write(
+    jsonEncode({
+      'error': {'message': 'overloaded'},
+    }),
+  );
+}
+
+Data _call(String name, Data args, {String? text}) => {
+  'choices': [
+    {
+      'message': {
+        if (text != null) 'content': text,
+        'tool_calls': [
+          {
+            'id': 'call-$name',
+            'type': 'function',
+            'function': {'name': name, 'arguments': jsonEncode(args)},
+          },
+        ],
+      },
+    },
+  ],
+};
+
+Future<void> _reproduce(Case scenario) async {
+  expect(aiBuiltinEnabled, isTrue, reason: '需要完整版');
+  final endpoint = await ModelLoopback.start();
+  final profiles = _Profiles(endpoint.endpoint);
+  final day = calendarDate(schoolToday());
+  final when = <String, dynamic>{'from': day, 'to': day};
+  final term = LocalTerm.create('本机测试');
+  term.exams.add(
+    LocalExam(
+      id: 'sample-exam',
+      name: _exam,
+      date: day,
+      start: '09:00',
+      end: '10:00',
+    ),
+  );
+  final session = ChatSession(term.id);
+  final reserve = scenario == Case.reserved;
+  final input = TurnInput.prepare(
+    session: session,
+    input: [if (!reserve) '不要查历史对话。', '查询今天的考试和课表。', '请核对日程冲突。'].join(),
+    profiles: profiles,
+    files: const [],
+    disabled: const {},
+    notice: fail,
+  )!;
+  expect(input.decision.recallsSession, reserve);
+  final policy = MemoryPolicy(
+    memoryEnabled: false,
+    activeSessionId: session.id,
+    activeWorkspaceId: term.id,
+    providerUrl: profiles.endpoint.url,
+  );
+  final budget = AgentBudget();
+  StoppedTurn? stopped;
+  late final ChatTurn turn;
+  turn = HttpOverrides.runWithHttpOverrides(
+    () => ChatTurn(
+      target: session,
+      budget: budget,
+      isCurrent: () => true,
+      publish: (_) {},
+      onTimeout: () => stopped = turn.captureStopped(),
+    ),
+    LoopbackHttp(),
+  );
+  turn.client.findProxy = (_) => 'DIRECT';
+  addTearDown(turn.stop);
+  final dispatch = ChatDispatch(
+    turn: turn,
+    input: input,
+    settings: profiles,
+    endpoint: profiles.endpoint,
+    term: term,
+    policy: policy,
+    service: MemoryService(store: MemoryStore()),
+    figures: GugaUiStateRegistry(),
+    cards: () => null,
+  );
+  var injected = false;
+  final actions = AgentActions(
+    read: () {
+      if (!injected &&
+          budget.attempted('get_schedule') &&
+          !scenario.exhaust &&
+          scenario != Case.invalidDate) {
+        injected = true;
+        if (scenario == Case.readTimeout) throw TimeoutException('内部读取超时');
+        throw StateError('内部读取失败');
+      }
+      return term;
+    },
+    confirmChanges: (_) => fail('不应触发写入'),
+  );
+  void enqueue(Object Function() response) {
+    if (scenario.exhaust) endpoint.replies.addAll([_busy, _busy]);
+    endpoint.replies.add((res) => res.write(jsonEncode(response())));
+  }
+
+  if (scenario == Case.batch) {
+    enqueue(() {
+      final result = _call('get_exams', when);
+      (result['choices'][0]['message']['tool_calls'] as List).add(
+        _call(
+          'get_schedule',
+          when,
+        )['choices'][0]['message']['tool_calls'].single,
+      );
+      return result;
+    });
+  } else {
+    enqueue(() => _call('get_exams', when));
+    enqueue(
+      () => _call(
+        'get_schedule',
+        scenario == Case.invalidDate ? {'from': 'bad-date'} : when,
+        text: scenario == Case.lastToolWithText ? _partial : null,
+      ),
+    );
+  }
+  const limited = '$_partial 课表未能查到。';
+  enqueue(() {
+    if (!scenario.exhaust) return ModelLoopback.answer(limited);
+    final last = endpoint.bodies.last;
+    return last['tool_choice'] != 'none' &&
+            _tools(last).contains('check_conflicts')
+        ? _call('check_conflicts', when)
+        : ModelLoopback.answer(_reservedAnswer);
+  });
+
+  final ok = await dispatch.execute(
+    actions: actions,
+    allowTavily: false,
+    autoCompact: false,
+    informRecipient: () async => false,
+    approveContext: (_) async => false,
+    onSent: turn.markSent,
+    notice: fail,
+    currentPolicy: () => turn.active() ? policy : null,
+  );
+  final accepted = turn.finish(success: ok);
+  final row = session.messages.lastOrNull;
+  final content = row?['role'] == 'assistant'
+      ? (row?['content'] as String?)
+      : null;
+  final steps = turn.run.state.processSteps;
+  final bodies = endpoint.bodies;
+  final finalTools = bodies.isEmpty ? <String>[] : _tools(bodies.last);
+  expect(stopped, isNull);
+  expect(budget.counts['modelRequests'], bodies.length);
+  expect(budget.attempts('get_exams'), 1);
+  expect(budget.attempts('get_schedule'), 1);
+  if (!scenario.exhaust) {
+    final results = _results(bodies.last);
+    expect(bodies, hasLength(scenario == Case.batch ? 2 : 3));
+    expect(results, hasLength(2));
+    expect(results.first.single['name'], _exam);
+    expect(steps.first.status.name, 'done');
+    expect(steps.last.status.name, 'failed');
+    expect(injected, scenario != Case.invalidDate);
+    expect(
+      results.last['error'],
+      scenario == Case.invalidDate ? contains('无效日期') : isNotEmpty,
+    );
+    expect(jsonEncode(bodies.last), isNot(contains('内部读取')));
+    expect(ok, isTrue);
+    expect(accepted, isTrue);
+    expect(content, contains(limited));
+    return;
+  }
+  final second = bodies[3];
+  expect(_tools(second), contains('get_schedule'));
+  expect(_results(second).single.single['name'], _exam);
+  expect(steps.first.count, '1 场');
+  expect(steps.first.status.name, 'done');
+
+  expect(bodies, hasLength(9));
+  expect(budget.remainingModels, 0);
+  for (final first in [0, 3, 6]) {
+    expect(endpoint.bytes[first + 1], endpoint.bytes[first]);
+    if (first != 6) {
+      expect(endpoint.bytes[first + 2], endpoint.bytes[first]);
+    }
+  }
+  expect(_results(bodies.last), hasLength(2));
+  expect(_results(bodies.last).first.single['name'], _exam);
+  expect(finalTools, contains('check_conflicts'));
+  expect(bodies.last['tools'], bodies[7]['tools']);
+  expect(bodies.last['tool_choice'], 'none');
+  expect(jsonEncode(bodies.last['messages'].last), contains('只交付最终回答'));
+  expect(budget.attempts('check_conflicts'), 0);
+  expect(ok, isTrue);
+  expect(accepted, isTrue);
+  expect(content, contains(_reservedAnswer));
+}
+
+void main() {
+  for (final scenario in Case.values) {
+    test(
+      scenario.exhaust
+          ? 'G5 请求用尽前保留最后一包交付 ${scenario.name}'
+          : 'G6 单项出错交付其他查询 ${scenario.name}',
+      () => _reproduce(scenario),
+      skip: !aiBuiltinEnabled,
+    );
+  }
+}

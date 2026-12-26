@@ -18,6 +18,7 @@ import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'tool_history.dart';
+import 'tools.dart' show calendarPrompt;
 import 'turn_decision.dart';
 import 'turn_shape.dart';
 import 'web_history.dart';
@@ -26,6 +27,7 @@ import 'web_history.dart';
 class TurnHistory {
   TurnHistory._(
     this.messages,
+    this.positions,
     this.recent,
     this.lookup,
     this.protected,
@@ -40,6 +42,7 @@ class TurnHistory {
            : null;
 
   final List<Data> messages;
+  final Map<Data, int> positions;
   final List<String> recent;
   final LookupAnchor? lookup;
   final SearchPrivacy protected;
@@ -130,6 +133,7 @@ class TurnHistory {
     ModelAdapter? adapter,
     int replayWindow = 0,
     bool allowReplayMemory = false,
+    bool allowCalendarReplay = false,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
@@ -223,6 +227,7 @@ class TurnHistory {
         for (final m in sources.available) m.id: m.revision,
     };
     final userPositions = <int, int>{};
+    final positions = Map<Data, int>.identity();
     var hasFigures = false;
     Data? targetRow, previousRow;
     for (final (:index, :row, tools: _) in session.historyRows(
@@ -242,6 +247,7 @@ class TurnHistory {
         continue;
       }
       rows.add(TimedUserMessage.attach(row, original[index]['sentAt']));
+      if (row['role'] == 'user') positions[rows.last] = index;
       if (row['role'] == 'user' &&
           (ChatSession.privateInput(original[index]) ||
               original[index]['userSkills'] != null)) {
@@ -275,21 +281,38 @@ class TurnHistory {
           final input = original[index - 1];
           final saved = answer['replay'];
           final trace = saved is Map ? saved['trace'] : null;
-          replay.collect(
-            adapter: adapter,
-            row: row,
-            question: input,
-            answer: answer,
-            available: (id, version) => available[id] == version,
-            originalCurrent: () =>
-                identical(session.messages.elementAtOrNull(index - 1), input) &&
-                identical(session.messages.elementAtOrNull(index), answer) &&
-                identical(answer['replay'], saved) &&
-                saved is Map &&
-                identical(saved['trace'], trace) &&
-                visible(index - 1) &&
-                visible(index),
-          );
+          // 思考可能复述发过的全部作息。原批次消失后，只可用本轮重新授权的同一份作息核对。
+          final calendar = saved is Map ? saved['calendar'] : null;
+          if (calendar == null ||
+              allowCalendarReplay &&
+                  (calendar == StateUpdate.digest([calendarPrompt(term)]) ||
+                      calendar ==
+                          StateUpdate.digest([
+                            for (final u in session.stateUpdates)
+                              if (u.index < index &&
+                                  u.calendar != null &&
+                                  u.matches(session))
+                                u.calendar,
+                          ]))) {
+            replay.collect(
+              adapter: adapter,
+              row: row,
+              question: input,
+              answer: answer,
+              available: (id, version) => available[id] == version,
+              originalCurrent: () =>
+                  identical(
+                    session.messages.elementAtOrNull(index - 1),
+                    input,
+                  ) &&
+                  identical(session.messages.elementAtOrNull(index), answer) &&
+                  identical(answer['replay'], saved) &&
+                  saved is Map &&
+                  identical(saved['trace'], trace) &&
+                  visible(index - 1) &&
+                  visible(index),
+            );
+          }
         }
       } else if (sources?.localOrigins.isNotEmpty == true &&
           row['role'] == 'user' &&
@@ -458,6 +481,7 @@ class TurnHistory {
     }
     return TurnHistory._(
       rows,
+      positions,
       recent,
       lookup,
       protected,

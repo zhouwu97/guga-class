@@ -126,6 +126,8 @@ Future<void> _pump(WidgetTester t, [int frames = 5]) async {
 }
 
 Future<void> _open(WidgetTester t, WorkspaceStore store, _Saved saved) async {
+  // 从前台打开，按正式入口的当前权限发出第一包。
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(393, 940);
   addTearDown(t.view.reset);
