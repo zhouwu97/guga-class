@@ -13,12 +13,16 @@ class QuestionCard extends StatefulWidget {
     required this.request,
     required DateTime this.expiresAt,
     required ValueChanged<AskResult> this.onResult,
+    this.draft,
+    this.canSubmit,
     this.containsCredential,
     this.now,
   }) : history = null;
 
   QuestionCard.history(AskResult result, {super.key})
     : request = result.request,
+      draft = null,
+      canSubmit = null,
       history = result,
       expiresAt = null,
       onResult = null,
@@ -26,6 +30,8 @@ class QuestionCard extends StatefulWidget {
       now = null;
 
   static const lifetime = Duration(minutes: 5);
+  final QuestionDraft? draft;
+  final bool Function()? canSubmit;
   final AskRequest request;
   final DateTime? expiresAt;
   final ValueChanged<AskResult>? onResult;
@@ -35,6 +41,15 @@ class QuestionCard extends StatefulWidget {
 
   @override
   State<QuestionCard> createState() => _QuestionCardState();
+}
+
+/// 随原调用留在内存，滚出列表、切对话都不会丢掉没交的内容。
+class QuestionDraft {
+  QuestionDraft(this.request)
+    : _answers = [for (final q in request.questions) _Draft(q)];
+  final AskRequest request;
+  final List<_Draft> _answers;
+  int _page = 0;
 }
 
 class _Draft {
@@ -86,11 +101,16 @@ class _QuestionCardState extends State<QuestionCard>
 
   void _reset() {
     _timer?.cancel();
-    _page = 0;
+    _page = widget.draft?._page ?? 0;
     _closing = false;
     _error = null;
     _result = widget.history;
-    _drafts = [for (final q in widget.request.questions) _Draft(q)];
+    assert(
+      widget.draft == null || identical(widget.draft!.request, widget.request),
+    );
+    _drafts =
+        widget.draft?._answers ??
+        [for (final q in widget.request.questions) _Draft(q)];
     if (_result == null) {
       _schedule();
     }
@@ -134,7 +154,11 @@ class _QuestionCardState extends State<QuestionCard>
   }
 
   void _finish(AskResult result) {
-    if (_result != null) return;
+    if (_result != null ||
+        result.status != AskStatus.expired &&
+            widget.canSubmit?.call() == false) {
+      return;
+    }
     _timer?.cancel();
     setState(() {
       _drafts.clear();
@@ -145,6 +169,7 @@ class _QuestionCardState extends State<QuestionCard>
 
   void _move(int next) {
     setState(() {
+      widget.draft?._page = next;
       _page = next;
       _error = null;
     });
@@ -255,7 +280,12 @@ class _QuestionCardState extends State<QuestionCard>
         Row(
           children: [
             Icon(
-              answered ? Icons.check_circle_outline : Icons.schedule_outlined,
+              switch (result.status) {
+                AskStatus.answered => Icons.check_circle_outline,
+                AskStatus.skipped ||
+                AskStatus.dismissed => Icons.arrow_forward_rounded,
+                _ => Icons.schedule_outlined,
+              },
               size: 16,
               color: answered
                   ? Theme.of(context).colorScheme.primary

@@ -10,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'ask_user.dart';
 import 'chat_queue.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
@@ -487,7 +488,43 @@ class ChatSession {
   }
 
   // 通用导出、模型历史和旧明文档都不读写待发文字。
-  Data _archive() => {...toJson(), 'messageQueue': ?_queue?.archive()};
+  final _questions = <String, AskResult>{};
+  AskResult? questionOf(Object? runId) => _questions[runId];
+  void recordQuestion(String runId, AskResult result) =>
+      _questions[runId] = result;
+
+  Data _archive() => {
+    ...toJson(),
+    'messageQueue': ?_queue?.archive(),
+    if (_questions.isNotEmpty)
+      'turnQuestions': {
+        for (final row in messages)
+          if (row['role'] == 'assistant')
+            if (questionOf(row['runId']) case final result?)
+              row['runId'] as String: {
+                'request': result.request.toJson(),
+                'result': result.toJson(),
+              },
+      },
+  };
+
+  void _readQuestions(Object? raw) {
+    if (raw is! Map || _invalidBounds) return;
+    for (final m in messages) {
+      final id = m['runId'];
+      if (id is! String || m['role'] != 'assistant') continue;
+      final entry = raw[id];
+      if (entry is! Map) continue;
+      try {
+        recordQuestion(
+          id,
+          AskRequest.parse(entry['request']).readResult(entry['result']),
+        );
+      } on FormatException {
+        // 损坏的卡片不能影响原轮正文。
+      }
+    }
+  }
 
   void _readQueue(Object? raw) {
     if (raw == null || _invalidBounds) return;
@@ -587,6 +624,11 @@ class ChatSession {
       .._compactedTo = min(index, compactedTo)
       ..provider = index < compactedTo ? null : provider
       ..reviewedMessages = index;
+    for (final m in target.messages) {
+      if (questionOf(m['runId']) case final result?) {
+        target.recordQuestion(m['runId'], result);
+      }
+    }
     if (inPlace) target._queue = _queue?.newVersion();
     if (inPlace && stateUpdates.isNotEmpty) {
       // 只保留切点之前的完整问答，沿用读档的顺序、原问绑定与整批核对。
@@ -1263,7 +1305,8 @@ class ChatCheckpoint {
 
   ChatSession committedCopy() {
     final copy = ChatSession.read(_source.toJson())
-      .._queue = _source._queue?.snapshot();
+      .._queue = _source._queue?.snapshot()
+      .._questions.addAll(_source._questions);
     if (current) _restore(copy);
     return copy;
   }
@@ -1341,7 +1384,9 @@ Future<ChatSession?> _openSession(Data envelope, List<int> key, bool large) {
     );
     final data = jsonDecode(utf8.decode(bytes));
     if (data is! Map<String, dynamic> || data['id'] != id) return null;
-    return ChatSession.read(data).._readQueue(data['messageQueue']);
+    return ChatSession.read(data)
+      .._readQueue(data['messageQueue'])
+      .._readQuestions(data['turnQuestions']);
   }
 
   return large ? Isolate.run(open) : open();

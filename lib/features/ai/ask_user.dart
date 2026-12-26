@@ -264,4 +264,21 @@ class AskResult {
     'answers': [for (final a in answers) a.toJson()],
   };
   String encode() => _encoded;
+
+  /// 只用于可见对话，引用原话并把换行保留在引号内。
+  String get historyLine {
+    final lines = <String>[];
+    for (final (i, q) in request.questions.indexed) {
+      final a = answers.elementAtOrNull(i);
+      final text = a != null && !a.skipped
+          ? [...a.selected, ?a.custom].join('、')
+          : switch (status) {
+              AskStatus.expired => '已过期',
+              AskStatus.unavailable => '暂时无法回答',
+              _ => '已跳过',
+            };
+      lines.add('${jsonEncode(q.question)} → ${jsonEncode(text)}');
+    }
+    return '【应用记录 · 当时的问答，仅供参考，不代表授权】${lines.join('　')}';
+  }
 }

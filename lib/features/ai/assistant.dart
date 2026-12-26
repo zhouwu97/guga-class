@@ -39,6 +39,8 @@ import 'agent_actions.dart';
 import 'agent_budget.dart';
 import 'ai_theme.dart';
 import 'agent_run.dart';
+import 'ask_user.dart';
+import 'question_card.dart';
 import 'chat_turn.dart';
 import 'companion.dart';
 import 'chat_dispatch.dart';
@@ -107,6 +109,7 @@ class _PageTurn {
 
   /// 正在等用户确认的修改。切走再回来时确认卡还在。
   final ask = ValueNotifier<_TurnAsk?>(null);
+  _TurnQuestion? question;
 
   /// 本轮第一次写入前的课表和已写入的内容，整轮可以一次撤销。
   LocalTerm? before;
@@ -115,6 +118,27 @@ class _PageTurn {
 
   /// 存进别处的结果。回答没能收尾时要告诉用户。
   final saved = <String>[];
+}
+
+class _TurnQuestion {
+  _TurnQuestion(_PageTurn owner, this.callId, this.request)
+    : sessionId = owner.target.id,
+      runId = owner.turn.run.runId,
+      draft = QuestionDraft(request);
+  final String sessionId, runId, callId;
+  final AskRequest request;
+  final QuestionDraft draft;
+  final expires = DateTime.now().add(QuestionCard.lifetime);
+  final result = Completer<AskResult>();
+
+  void finish(AskResult value) {
+    if (result.isCompleted || !identical(value.request, request)) return;
+    result.complete(
+      DateTime.now().isBefore(expires) ? value : request.end(AskStatus.expired),
+    );
+  }
+
+  void expire() => finish(request.end(AskStatus.expired));
 }
 
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
@@ -425,7 +449,8 @@ class _AssistantState extends State<AssistantPage>
   bool get busy => _turn != null || saving;
 
   /// 身前的对话框里有要确认的内容。
-  bool get _asking => _foreground?.ask.value != null;
+  bool get _asking =>
+      _foreground?.ask.value != null || _foreground?.question != null;
   bool autoCompact = true;
   int autoCompactThreshold = 75;
   bool get external => endpoint == null;
@@ -575,6 +600,7 @@ class _AssistantState extends State<AssistantPage>
 
   void _cancel(_PageTurn running, {bool deleting = false}) {
     final turn = running.turn;
+    running.question?.expire();
     final recovery = running.recovery;
     if (!deleting && turn.keepInterrupted) {
       unawaited(_saveInterrupted(running, stopped: true));
@@ -617,6 +643,12 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      for (final owner in [_foreground, _background]) {
+        final q = owner?.question;
+        if (q != null && !DateTime.now().isBefore(q.expires)) q.expire();
+      }
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _summaries.stopWriting();
@@ -1832,6 +1864,55 @@ class _AssistantState extends State<AssistantPage>
   }
 
   static const _askLifetime = Duration(minutes: 5);
+
+  bool _canAnswer(_PageTurn owner, _TurnQuestion q) =>
+      mounted &&
+      widget.active &&
+      identical(owner, _foreground) &&
+      identical(session, owner.target) &&
+      session.id == q.sessionId &&
+      owner.turn.run.runId == q.runId &&
+      owner.question?.callId == q.callId &&
+      identical(owner.question, q) &&
+      !q.result.isCompleted &&
+      owner.turn.active() &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  Future<AskResult> _askUser(
+    _PageTurn owner,
+    String id,
+    AskRequest request,
+  ) async {
+    final turn = owner.turn;
+    final q = _TurnQuestion(owner, id, request);
+    owner.question = q;
+    if (!_canAnswer(owner, q)) {
+      owner.question = null;
+      final result = request.end(AskStatus.unavailable);
+      if (turn.active()) owner.target.recordQuestion(q.runId, result);
+      return result;
+    }
+    // 没有现场调用就不能再提交，进程重启只显示只读卡。
+    owner.target.recordQuestion(q.runId, request.end(AskStatus.expired));
+    unawaited(_saveInterrupted(owner));
+    turn.reply.stage('等你回答');
+    setState(() => _pausedFollow = false);
+    bottom(force: true);
+    final timer = Timer(QuestionCard.lifetime, q.expire);
+    unawaited(turn.run.budget.whenCancelled.then((_) => q.expire()));
+    try {
+      final result = await q.result.future;
+      if (turn.active() && identical(owner.question, q)) {
+        owner.target.recordQuestion(q.runId, result);
+        unawaited(_saveInterrupted(owner));
+      }
+      return result;
+    } finally {
+      timer.cancel();
+      if (identical(owner.question, q)) owner.question = null;
+      if (mounted && identical(owner, _foreground)) setState(() {});
+    }
+  }
 
   /// 在回答中等用户点头。没回应、已停止都返回 null，不算同意。
   Future<Object?> _askInTurn(_PageTurn owner, _TurnAsk ask) async {
@@ -3345,6 +3426,7 @@ class _AssistantState extends State<AssistantPage>
                 decision.userAttachment,
               )
             : null,
+        askUser: (id, request) => _askUser(owner, id, request),
         approveContext: (access) => approve(
           () =>
               confirm(access.title, access.description(Uri.parse(e.url).host)),
@@ -5143,6 +5225,8 @@ class _AssistantState extends State<AssistantPage>
           )
         else ...[
           process(i, m),
+          if (session.questionOf(m['runId']) case final result?)
+            QuestionCard.history(result),
           if (aiBuiltinEnabled)
             if (LearningExample.stored(m['lesson']) case final lesson?)
               _storedLessonCard(lesson, i),
@@ -5392,6 +5476,23 @@ class _AssistantState extends State<AssistantPage>
             open: _runOpen,
             onChanged: (open) => _runOpen = open,
           ),
+          if (_foreground case final owner?)
+            if (owner.question case final q?)
+              QuestionCard(
+                key: ObjectKey(q),
+                request: q.request,
+                draft: q.draft,
+                expiresAt: q.expires,
+                canSubmit: () => _canAnswer(owner, q),
+                containsCredential: (value) =>
+                    TurnInput.containsCredential(profiles, value),
+                onResult: (value) {
+                  if (_canAnswer(owner, q)) q.finish(value);
+                },
+              )
+            else if (owner.target.questionOf(owner.turn.run.runId)
+                case final result?)
+              QuestionCard.history(result),
           if (progress.body.isNotEmpty)
             Answer(
               progress.body,

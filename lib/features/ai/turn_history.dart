@@ -261,7 +261,15 @@ class TurnHistory {
           });
           if (sources.withheld.contains(row)) continue;
         }
-        if (answer.containsKey('replay') &&
+        final question = session.questionOf(answer['runId']);
+        if (question != null &&
+            visible(index) &&
+            row['content'] != unavailableAnswer &&
+            sources?.withheld.contains(row) != true) {
+          row['content'] = '${question.historyLine}\n${row['content']}';
+        }
+        if (question == null &&
+            answer.containsKey('replay') &&
             index > from &&
             sources != null &&
             !sources.withheld.contains(row) &&

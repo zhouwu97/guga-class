@@ -119,6 +119,7 @@ class TurnAnswer {
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
+      !turn.run.budget.attempted('ask_user') &&
       !turn.run.usedUserSkill &&
       selected.isEmpty &&
       proposed.isEmpty &&
@@ -715,6 +716,7 @@ class TurnAnswer {
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
     ResponsesReplay.prune(_session.messages, turn.run.adapter);
+    if (turn.run.budget.attempted('ask_user')) return message;
     ReasoningReplay.save(
       turn.run.adapter,
       _session.messages[_session.messages.length - 2],

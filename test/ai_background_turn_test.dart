@@ -11,6 +11,8 @@ import 'package:guga_schedule/error_log.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/ask_user.dart';
+import 'package:guga_schedule/features/ai/question_card.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
@@ -380,6 +382,77 @@ class _Flow {
 }
 
 void main() {
+  group('问答接线', () {
+    Future<_Flow> waiting(WidgetTester t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.replies.clear();
+      f.model.tool('ask_user', {
+        'questions': [
+          {
+            'id': 'plan',
+            'question': '想先复习什么？',
+            'options': ['高等数学', '大学物理'],
+          },
+        ],
+      });
+      await f.send('排个复习计划');
+      await f.until(() => find.text('高等数学').evaluate().isNotEmpty);
+      return f;
+    }
+
+    testWidgets('切走再回来仍可答，等待时存过期，回答后仅可见说明跨轮', (t) async {
+      final f = await waiting(t);
+      await t.pump(const Duration(seconds: 31));
+      await f.tap(find.text('自己填写'));
+      await t.enterText(find.byType(TextFormField), '未交草稿');
+      await f.fresh();
+      expect(find.byType(QuestionCard), findsNothing);
+      final first = (await f.read()).firstWhere((s) => s.title == '排个复习计划');
+      expect(
+        first.questionOf(first.messages.last['runId'])?.status,
+        AskStatus.expired,
+      );
+      expect(jsonEncode(first.toJson()), isNot(contains('未交草稿')));
+      await f.select('排个复习计划');
+      await f.until(() => find.text('未交草稿').evaluate().isNotEmpty);
+      f.model.reply('先做两题。');
+      await t.ensureVisible(find.text('高等数学'));
+      await f.tap(find.text('高等数学'));
+      await f.until(
+        () =>
+            find.text('已回答').evaluate().isNotEmpty &&
+            find.byTooltip('停止').evaluate().isEmpty,
+      );
+      final done = (await f.read()).firstWhere((s) => s.id == first.id);
+      expect(
+        done.questionOf(done.messages.last['runId'])?.status,
+        AskStatus.answered,
+      );
+      expect(jsonEncode(done.toJson()), isNot(contains('高等数学')));
+      f.model.reply('继续。');
+      await f.send('接着呢');
+      final packet = jsonEncode(f.model.bodies.last['messages']);
+      expect(packet, contains('高等数学'));
+      expect(packet, isNot(contains('未交草稿')));
+      expect(packet, isNot(contains('大学物理')));
+      expect(packet, isNot(contains('tool_call_id')));
+      await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      await f.read();
+    });
+    testWidgets('停止后立即终止等待，过期和旧控件都不能再交', (t) async {
+      final f = await waiting(t);
+      final card = t.widget<QuestionCard>(find.byType(QuestionCard));
+      await f.tap(find.byTooltip('停止'));
+      expect(find.byTooltip('停止'), findsNothing);
+      card.onResult!(card.request.end(AskStatus.dismissed));
+      await t.pump(const Duration(minutes: 6));
+      await f.flush();
+      expect(f.model.bytes, hasLength(1));
+      expect(find.text('高等数学'), findsNothing);
+      await f.read();
+    });
+  });
   if (!aiBuiltinEnabled) return;
   testWidgets('U02 聊天输入框点名，气泡保留原输入，再次点名读取当前版本', (t) async {
     final f = _Flow(t);
