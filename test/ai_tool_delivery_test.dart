@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -34,7 +35,18 @@ class _Profiles extends AiProfiles {
   Future<void> remember(AiEndpoint e, ModelAdapter adapter) async {}
 }
 
-enum Case { lastTool, lastToolWithText, reserved }
+enum Case {
+  lastTool,
+  lastToolWithText,
+  reserved,
+  readException,
+  readTimeout,
+  invalidDate,
+  batch;
+
+  bool get exhaust =>
+      this == lastTool || this == lastToolWithText || this == reserved;
+}
 
 const _exam = '材料力学';
 const _partial = '材料力学考试在 09:00 开始。';
@@ -136,24 +148,50 @@ Future<void> _reproduce(Case scenario) async {
     figures: GugaUiStateRegistry(),
     cards: () => null,
   );
+  var injected = false;
   final actions = AgentActions(
-    read: () => term,
+    read: () {
+      if (!injected &&
+          budget.attempted('get_schedule') &&
+          !scenario.exhaust &&
+          scenario != Case.invalidDate) {
+        injected = true;
+        if (scenario == Case.readTimeout) throw TimeoutException('内部读取超时');
+        throw StateError('内部读取失败');
+      }
+      return term;
+    },
     confirmChanges: (_) => fail('不应触发写入'),
   );
   void enqueue(Object Function() response) {
-    endpoint.replies.addAll([_busy, _busy]);
+    if (scenario.exhaust) endpoint.replies.addAll([_busy, _busy]);
     endpoint.replies.add((res) => res.write(jsonEncode(response())));
   }
 
-  enqueue(() => _call('get_exams', when));
-  enqueue(
-    () => _call(
-      'get_schedule',
-      when,
-      text: scenario == Case.lastToolWithText ? _partial : null,
-    ),
-  );
+  if (scenario == Case.batch) {
+    enqueue(() {
+      final result = _call('get_exams', when);
+      (result['choices'][0]['message']['tool_calls'] as List).add(
+        _call(
+          'get_schedule',
+          when,
+        )['choices'][0]['message']['tool_calls'].single,
+      );
+      return result;
+    });
+  } else {
+    enqueue(() => _call('get_exams', when));
+    enqueue(
+      () => _call(
+        'get_schedule',
+        scenario == Case.invalidDate ? {'from': 'bad-date'} : when,
+        text: scenario == Case.lastToolWithText ? _partial : null,
+      ),
+    );
+  }
+  const limited = '$_partial 课表未能查到。';
   enqueue(() {
+    if (!scenario.exhaust) return ModelLoopback.answer(limited);
     final last = endpoint.bodies.last;
     return last['tool_choice'] != 'none' &&
             _tools(last).contains('check_conflicts')
@@ -183,6 +221,24 @@ Future<void> _reproduce(Case scenario) async {
   expect(budget.counts['modelRequests'], bodies.length);
   expect(budget.attempts('get_exams'), 1);
   expect(budget.attempts('get_schedule'), 1);
+  if (!scenario.exhaust) {
+    final results = _results(bodies.last);
+    expect(bodies, hasLength(scenario == Case.batch ? 2 : 3));
+    expect(results, hasLength(2));
+    expect(results.first.single['name'], _exam);
+    expect(steps.first.status.name, 'done');
+    expect(steps.last.status.name, 'failed');
+    expect(injected, scenario != Case.invalidDate);
+    expect(
+      results.last['error'],
+      scenario == Case.invalidDate ? contains('无效日期') : isNotEmpty,
+    );
+    expect(jsonEncode(bodies.last), isNot(contains('内部读取')));
+    expect(ok, isTrue);
+    expect(accepted, isTrue);
+    expect(content, contains(limited));
+    return;
+  }
   final second = bodies[3];
   expect(_tools(second), contains('get_schedule'));
   expect(_results(second).single.single['name'], _exam);
@@ -212,7 +268,9 @@ Future<void> _reproduce(Case scenario) async {
 void main() {
   for (final scenario in Case.values) {
     test(
-      'G5 请求用尽前保留最后一包交付 ${scenario.name}',
+      scenario.exhaust
+          ? 'G5 请求用尽前保留最后一包交付 ${scenario.name}'
+          : 'G6 单项出错交付其他查询 ${scenario.name}',
       () => _reproduce(scenario),
       skip: !aiBuiltinEnabled,
     );

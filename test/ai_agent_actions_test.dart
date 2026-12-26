@@ -53,10 +53,11 @@ class _Host {
   final plans = <StudyPlan>[];
   Future<void> Function()? wait;
 
+  bool failListing = false;
   final saved = <StudyPlan>[];
   late final actions = AgentActions(
     read: () => term,
-    plans: () => saved,
+    plans: () => failListing ? throw StateError('计划库细节') : saved,
     confirmChanges: (items) async {
       asked.add(items);
       await wait?.call();
@@ -669,6 +670,67 @@ void main() {
       expect(tail['tasks'], hasLength(3));
       expect(tail['remaining'], 0);
       expect(run.state.processSteps.map((s) => s.count), ['6 份', '40 项']);
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 调课已确认，后续查询异常保留回执且不再写入', () async {
+      final (answer, run, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('get_study_plans', {})
+          ..reply('调课已完成，计划未能查询。');
+      }, prepare: (host) => host.failListing = true);
+      final results = [
+        for (final row in model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool') jsonDecode(row['content']),
+      ];
+      expect(results, hasLength(2));
+      expect(results.first['status'], 'applied');
+      expect(results.last['error'], isNotEmpty);
+      expect(jsonEncode(model.bodies.last), isNot(contains('计划库细节')));
+      expect(host.asked, hasLength(1));
+      expect(run.budget.attempts('change_schedule'), 1);
+      expect(model.bodies, hasLength(3));
+      expect(answer.text, '调课已完成，计划未能查询。');
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 已确认但回执异常时不允许换参数再次提交', () async {
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', {..._move, 'exams': []})
+          ..reply('调课结果无法确认，请核对。');
+      }, wait: () => throw StateError('内部回执异常'));
+      expect(host.asked, hasLength(1));
+      expect(model.bodies, hasLength(3));
+      for (final row in (model.bodies.last['messages'] as List).where(
+        (m) => m['role'] == 'tool',
+      )) {
+        expect(jsonDecode(row['content'])['error'], contains('核对'));
+      }
+      expect(jsonEncode(model.bodies.last), isNot(contains('内部回执异常')));
+      expect(answer.text, contains('无法确认'));
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 读取异常同时取消，不回传结果也不重复执行', () async {
+      final budget = AgentBudget();
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('change_schedule', _move)
+              ..reply('不应接受');
+          },
+          budget: budget,
+          wait: () {
+            budget.cancel(reason: '用户取消');
+            throw StateError('已取消');
+          },
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(1));
     }, skip: !aiBuiltinEnabled);
 
     test('同名同参同结果第二次才提醒，仍执行，换页和数据变化不提醒', () async {
