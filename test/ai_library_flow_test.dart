@@ -80,6 +80,21 @@ class _Picker extends FilePicker {
   }) async => FilePickerResult(files);
 }
 
+class _FlowStorage extends ChatStorage {
+  _FlowStorage({super.root, super.keyProvider});
+  int pending = 0;
+
+  @override
+  Future<void> save(ChatSession s, {bool delete = false}) async {
+    pending++;
+    try {
+      await super.save(s, delete: delete);
+    } finally {
+      pending--;
+    }
+  }
+}
+
 class _Flow {
   _Flow(this.t);
   final WidgetTester t;
@@ -90,7 +105,7 @@ class _Flow {
     root: Directory('${root.path}/library'),
     keyProvider: _key,
   );
-  late final disk = ChatStorage(
+  late final disk = _FlowStorage(
     root: Directory('${root.path}/sessions'),
     keyProvider: _key,
   );
@@ -258,7 +273,14 @@ class _Flow {
     });
   }
 
+  // 回答可见时会话可能仍在写盘，此时界面已切回发送按钮，但不能发下一问。
+  Future<void> saved() => until(
+    () => find.byTooltip('停止').evaluate().isEmpty && disk.pending == 0,
+    '上一轮已结束并写盘',
+  );
+
   Future<void> send(String text) async {
+    await saved();
     await t.enterText(find.byType(TextField).first, text);
     await t.pump();
     await t.tap(find.byTooltip('发送'));
@@ -453,7 +475,8 @@ void main() {
       await f.see('已删除「甲.pdf」');
       await f.flush();
       await t.pump(const Duration(seconds: 6));
-      await f.flush(20);
+      // 倒计时结束才发起删除。等索引写回后，另一个实例才能读最终目录。
+      await f.until(() => f.library.versionGone(a.id, a.version), '删除已写盘');
       final again = LibraryStore(
         root: f.library.root,
         keyProvider: () async => List.filled(32, 5),
@@ -597,13 +620,16 @@ void main() {
         // 删除后，旧回答不再发送，文件名也不再出现。
         // 写入队列此时归界面时钟，不能放进真实异步区等。
         unawaited(f.library.remove(file.id));
-        await f.flush(20);
+        await f.until(
+          () => f.library.versionGone(file.id, file.version),
+          '文件版本已删除',
+        );
         f.model.reply('好的。');
         await f.send('那电容怎么选');
         await f.until(() => f.model.bytes.length == 5);
         expect(f.body(4), isNot(contains('起振要求')));
         expect(f.body(4), isNot(contains('模电课件.pdf')));
-        await f.flush();
+        await f.saved();
         expect(t.takeException(), isNull);
       });
     }
@@ -627,7 +653,7 @@ void main() {
       for (var i = 0; i < 2; i++) {
         expect(f.body(i), isNot(contains('机密名单')));
       }
-      await f.flush(10);
+      await f.saved();
     });
 
     testWidgets('从资料库选文件整份带入，不再提示保存', (t) async {
