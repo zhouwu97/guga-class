@@ -6,7 +6,7 @@ import 'companion.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart';
@@ -92,7 +92,6 @@ class AgentReply {
   bool _ambiguous = false;
   bool get hasFigureAnchor => run.state.figures > 0;
   Set<RepairSource> get repairSources => {
-    if (_protocol?.decision?.story == true) RepairSource.story,
     if (_ambiguous || run.usedUserSkill) RepairSource.localTool,
     if (_memoryProtocol) RepairSource.memoryProtocol,
     for (final name in run.state.toolNames)
@@ -118,7 +117,7 @@ class AgentReply {
 
   void configure({
     required String question,
-    TurnDecision? decision,
+    TurnAccess? decision,
     AvailabilityBinding? availability,
   }) {
     _saidOf = null;
@@ -150,8 +149,9 @@ class AgentReply {
     if (target == null ||
         !target.sent ||
         !target.current() ||
-        target.originals.length > 1)
+        target.originals.length > 1) {
       return '';
+    }
     return originalGugaBlock(target.source, forceFence: true);
   }
 

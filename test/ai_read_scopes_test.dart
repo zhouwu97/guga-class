@@ -1,15 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 
-TurnDecision decide(
+TurnAccess decide(
   String text, {
   Set<AiSkill> disabled = const {},
   bool attachment = false,
-}) => TurnDecision.resolve(
+}) => TurnAccess.resolve(
   text: text,
-  scene: const ConversationScene(),
+
   contextualInput: attachment,
   disabled: disabled,
 );
@@ -51,7 +51,7 @@ void main() {
     expect(turn.readTools, {'get_statistics'});
     expect(turn.allowsQuery('find_free_time', policy), false);
     final disabled = decide(text, disabled: {AiSkill.freeTime});
-    expect(disabled.guidance, isNot(contains(AiSkill.freeTime)));
+    expect(disabled.explicitSkill, isNull);
     expect(disabled.allowsQuery('find_free_time', policy), isTrue);
   });
 }

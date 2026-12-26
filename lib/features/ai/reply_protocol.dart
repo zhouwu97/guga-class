@@ -3,14 +3,14 @@ import 'dart:convert';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'generative_ui/lang/reply_blocks.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 /// 同时约束流式、停止时的片段和最终入库的回答。只替换独立协议块，
 /// 普通代码示例中的围栏不具有卡片、图解或审批语义。
 class ReplyProtocol {
   ReplyProtocol(String question, {this.decision, this.availability});
 
-  final TurnDecision? decision;
+  final TurnAccess? decision;
   final AvailabilityBinding? availability;
 
   bool _allowed(String source) {
@@ -42,7 +42,7 @@ class ReplyProtocol {
     int start = 0;
     var bound = false;
     String bind(Map request) {
-      if (bound || decision?.schedule != true) return "";
+      if (bound || decision?.schedule != true) return '';
       final card = availability?.card(request);
       if (card == null) return '';
       bound = true;

@@ -59,7 +59,6 @@ enum AiSkill {
     '查询未来两周的考试和空闲时间，生成一份可预览和保存的复习计划。',
     '先查考试和可用时间，再安排学习与休息，避开课程考试。优先生成 study_plan 原生卡片，每项列出具体日期、起止时间、科目和任务。由用户预览确认后保存，计划不写入课表。',
     OperationScope.study,
-    maxSteps: 6,
   ),
   stats(
     '课时统计',
@@ -76,15 +75,13 @@ enum AiSkill {
     this.summary,
     this.example,
     this.prompt,
-    this.scope, {
-    this.maxSteps = 5,
-  });
+    this.scope,
+  );
 
   final String title, summary, example, prompt;
   final AiIcons icon;
   final OperationScope scope;
   Set<String> get allowed => scope.tools;
-  final int maxSteps;
   bool get needsConfirm => scope.changes.isNotEmpty;
 
   bool get readOnly => !needsConfirm;

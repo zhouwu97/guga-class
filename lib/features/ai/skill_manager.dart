@@ -16,7 +16,7 @@ import 'user_skills.dart';
 part 'user_skill_pages.dart';
 
 /// 技能管理页（入口在 AI 页右上角「···」菜单，仅完整版编入）。
-/// 对话时系统按内容自动匹配已启用的技能，无需每次手动挑选；用户可在此查看权限并按需开关。
+/// 查看内置技能的用途、权限和开关。
 class SkillManagerPage extends StatefulWidget {
   const SkillManagerPage({
     super.key,
@@ -220,7 +220,7 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 10, 32, 0),
           child: Text(
-            '$enabledCount 个已开启 · 咕嘎会按你的问题自动挑选',
+            '$enabledCount 个已开启 · 在菜单里选择或输入 /技能名',
             style: TextStyle(
               fontSize: 13,
               color: ios.secondary,

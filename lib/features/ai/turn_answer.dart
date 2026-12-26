@@ -17,7 +17,6 @@ import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
 import 'context_search.dart';
 import 'files/library_store.dart';
-import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
@@ -32,7 +31,7 @@ import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'state_projection.dart';
 import 'model_adapter.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
 import 'user_skills.dart';
@@ -52,9 +51,6 @@ class TurnAnswer {
     required this.term,
     required this.decision,
     required this.history,
-    this.previousTopic,
-    this.continuedLessonRunId,
-    this.retry = false,
     this.edited = false,
     required this.question,
     required this.contextualInput,
@@ -85,11 +81,9 @@ class TurnAnswer {
   final AiEndpoint endpoint;
   final AiProfiles settings;
   final LocalTerm term;
-  final TurnDecision decision;
+  final TurnAccess decision;
   final TurnHistory history;
-  final LessonTopic? previousTopic;
-  final String? continuedLessonRunId;
-  final bool retry, edited;
+  final bool edited;
   final String question;
   final bool contextualInput;
   final DateTime spokenAt;
@@ -177,9 +171,8 @@ class TurnAnswer {
         .toList();
     final result = recallMemoriesHierarchical(
       available,
-      skill: decision.effectiveSkill,
+      skill: decision.skill,
       query: question,
-      recentContext: history.recent,
       previouslyUsed: {
         for (final row in turn.sources.visibleHistory)
           for (final entry in usedRevisions(row).entries)
@@ -220,11 +213,7 @@ class TurnAnswer {
         session: _session,
         route: ModelAdapter.identity(endpoint),
         scope: StateUpdate.digest([
-          decision.story,
-          decision.scene.from,
-          decision.avoidSchedule,
-          decision.refusesMemory,
-          decision.refusesChats,
+          decision.legacyStart,
           decision.schedule,
           decision.noTools,
           allowMemory,
@@ -294,7 +283,7 @@ class TurnAnswer {
             settings.endpoint == endpoint &&
             credentials.containsAll(settings.reservedTokens) &&
             policy.credentials.containsAll(live.credentials) &&
-            decision.recallsSession &&
+            decision.memory &&
             names.every(
               (name) =>
                   AgentTool.sourceFor(name) == ToolSource.calculation ||
@@ -308,10 +297,7 @@ class TurnAnswer {
         _memoriesCurrent() &&
         replayCurrent();
     final search =
-        settings.endpoint == null ||
-            contextualInput ||
-            decision.story ||
-            decision.noTools
+        settings.endpoint == null || contextualInput || decision.noTools
         ? null
         : ContextSearch(
             session: _session,
@@ -402,7 +388,6 @@ class TurnAnswer {
             : null,
         onDisclosure: (note) => reply.disclosure = note,
         onLookup: reply.verifiedLookup,
-        previousTopic: previousTopic,
         onFreeTime: turn.availability.observe,
         update: reply.update,
       ),
@@ -474,13 +459,6 @@ class TurnAnswer {
         ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.startsTopic && decision.openConversation ||
-          continuedLessonRunId != null ||
-          state.figures > 0 ||
-          retry)
-        'explanation': true,
-      if (decision.story) ...{'story': true, 'excludeFromReview': true},
-      if (decision.startsTopic) 'startsTopic': true,
       'tools': state.tools,
       // tools 只有成功步骤的展示名。保留实际派发的编号，含等待确认和未完成的调用。
       if (state.toolNames.isNotEmpty) 'toolNames': state.toolNames,
@@ -555,10 +533,7 @@ class TurnAnswer {
     answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
-    final kinds = decision.proposalKinds(
-      question,
-      imported: turn.run.usedImportedSkill,
-    );
+    final kinds = decision.proposalKinds(imported: turn.run.usedImportedSkill);
     if (previous.isNotEmpty) {
       validatedChanges(
         turn.reply.edit != null ? stripEditBusiness(answer.text) : answer.text,
@@ -584,7 +559,6 @@ class TurnAnswer {
         withoutMemoryPayload(modelText).trim() != modelText.trim();
     final budget = turn.run.budget;
     final sources = {
-      if (decision.story) RepairSource.story,
       if (hasAttachments) RepairSource.attachment,
       if (contextualInput || _search?.usedArchive == true) RepairSource.context,
       if (_remote) RepairSource.remote,
@@ -765,15 +739,6 @@ class TurnAnswer {
       credentials: settings.reservedTokens,
       protected: history.protected,
     );
-    if (decision.openConversation &&
-        sources.isEmpty &&
-        _sentMemories.isEmpty &&
-        !_insufficient &&
-        turn.run.state.toolNames.isEmpty) {
-      _session.lastLessonRunId = decision.startsTopic
-          ? turn.run.runId
-          : continuedLessonRunId;
-    }
     return message;
   }
 }

@@ -120,7 +120,6 @@ class DecisionDiagnostics {
   List<String> skillLoadedIds = const [];
   int skillLoadedBytes = 0, skillOmitted = 0;
   String? skillFallbackReason;
-  bool newTopic = false;
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
 
   int _transientRetries = 0;
@@ -148,7 +147,6 @@ class DecisionDiagnostics {
 
   Map<String, Object> get snapshot => {
     'skill': skill,
-    'newTopic': newTopic,
     if (historyUs != null) 'historyUs': historyUs!,
     if (firstDispatchMs != null) 'firstDispatchMs': firstDispatchMs!,
     if (selectedHistory != null) 'selectedHistory': selectedHistory!,

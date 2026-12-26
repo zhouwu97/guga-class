@@ -21,11 +21,10 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+
 import 'package:guga_schedule/features/ai/web_search.dart' show SearchSource;
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
-import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/research.dart'
     show SearchPrivacy, researchPrompt;
 import 'package:guga_schedule/features/ai/answer.dart';

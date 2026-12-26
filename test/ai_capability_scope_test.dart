@@ -20,7 +20,7 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -36,13 +36,13 @@ const _delete =
 const _compound = '查下周空闲和学期课时，再添加课程和考试';
 LocalTerm _term() => LocalTerm.create('测试')..start = DateTime(2026, 12, 14);
 
-TurnDecision _turn(
+TurnAccess _turn(
   String text, {
   bool attachment = false,
   Set<AiSkill> disabled = const {},
-}) => TurnDecision.resolve(
+}) => TurnAccess.resolve(
   text: text,
-  scene: const ConversationScene(),
+
   contextualInput: attachment,
   disabled: disabled,
 );
@@ -78,7 +78,7 @@ Future<List<Data>> _chat(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   AiSkill? selected,
   Set<AiSkill> disabled = const {},
-  TurnDecision? decision,
+  TurnAccess? decision,
   List<Data>? observed,
   LocalTerm? term,
   TurnInput? input,
@@ -259,26 +259,22 @@ void main() {
       final d = _turn(q);
       expect(d.readTools, toolNames.keys.toSet(), reason: q);
       expect(d.schedule, isTrue, reason: q);
-      expect(d.openConversation, isTrue);
+      expect(d.explicitSkill, isNull);
       expect(d.changeKinds, ChangeKind.values.toSet());
-      expect(
-        memoryCategoriesFor(d.effectiveSkill),
-        MemoryCategory.values.toSet(),
-      );
+      expect(memoryCategoriesFor(d.skill), MemoryCategory.values.toSet());
     }
     final plan = _turn('查课时和空闲，安排复习计划');
     final off = _turn(
       '查课时和空闲，安排复习计划',
       disabled: {AiSkill.study, AiSkill.freeTime},
     );
-    expect(off.maxSteps, plan.maxSteps);
-    expect(off.guidance, isEmpty);
+    expect(off.explicitSkill, isNull);
     expect(off.readTools, plan.readTools);
     final stats = _turn(' /课时统计\n查空闲与课时');
-    expect(stats.openConversation, isFalse);
+    expect(stats.explicitSkill, isNotNull);
     expect(stats.readTools, {'get_statistics'});
     expect(
-      memoryCategoriesFor(stats.effectiveSkill),
+      memoryCategoriesFor(stats.skill),
       isNot(contains(MemoryCategory.project)),
     );
     expect(stats.changeKinds, isEmpty);
@@ -299,7 +295,7 @@ void main() {
     const question = '查一下空闲时间，按口述材料的分组继续安排访谈';
     List<MemoryItem> recall(String text) => recallMemoriesHierarchical(
       items,
-      skill: _turn(text).effectiveSkill,
+      skill: _turn(text).skill,
       query: text,
       workspaceId: 'here',
     ).all;

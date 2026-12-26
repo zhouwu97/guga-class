@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
   group('成批裁剪的早期短问答', () {
@@ -658,9 +657,7 @@ void main() {
         {'role': 'assistant', 'content': '已结束'},
       ];
     final reloaded = ChatSession.read(s.toJson());
-    final state = ConversationScene.resolve(reloaded, '下一步');
-    expect(state.story, isFalse);
-    expect(state.from, 2);
+    expect(reloaded.legacySceneFrom(), 2);
     reloaded.messages.addAll([
       {
         'role': 'user',
@@ -672,9 +669,7 @@ void main() {
       {'role': 'assistant', 'content': '你好'},
       {'role': 'user', 'content': '退出角色扮演', 'fromCard': true},
     ]);
-    final next = ConversationScene.resolve(reloaded, '下一步');
-    expect(next.story, isFalse);
-    expect(next.from, 4);
+    expect(reloaded.legacySceneFrom(), 4);
   });
 
   test('旧会话首次演绎后的连续标记不恢复更早历史，主动退出并检索后仍留在现实环境', () {
@@ -687,9 +682,7 @@ void main() {
         {'role': 'user', 'content': '我们向前走。', 'scene': 'story'},
         {'role': 'assistant', 'content': '前方是营地。'},
       ];
-    final state = ConversationScene.resolve(s, '还有多远？');
-    expect(state.story, isFalse);
-    expect(state.from, 4);
+    expect(s.legacySceneFrom(), 4);
     s.messages.addAll([
       {
         'role': 'user',
@@ -699,9 +692,7 @@ void main() {
       },
       {'role': 'assistant', 'content': '未获取外部结论', 'webQuery': true},
     ]);
-    final fresh = ConversationScene.resolve(s, '然后呢');
-    expect(fresh.story, isFalse);
-    expect(s.contextFrom(fresh.from), isEmpty);
+    expect(s.contextFrom(s.legacySceneFrom()), isEmpty);
   });
 
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {
@@ -714,17 +705,15 @@ void main() {
         {'role': 'user', 'content': '我们来角色扮演', 'hasAttachments': true},
         {'role': 'assistant', 'content': '附件内容概要'},
       ];
-    expect(ConversationScene.resolve(s, '下一步').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
     final branch = s.forkBefore(2);
     s.messages.addAll([
       {'role': 'user', 'content': '我们来角色扮演'},
       {'role': 'assistant', 'content': '可以。'},
     ]);
-    expect(ConversationScene.resolve(s, '继续').story, isFalse);
-    expect(ConversationScene.resolve(branch, '继续').story, isFalse);
-    expect(ConversationScene.resolve(ChatSession('w'), '继续').story, isFalse);
-    expect(ConversationScene.resolve(s, '结束角色扮演').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
+    expect(branch.legacySceneFrom(), isNull);
     s.reset();
-    expect(ConversationScene.resolve(s, '继续').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
   });
 }

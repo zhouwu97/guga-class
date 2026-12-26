@@ -22,7 +22,7 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 /// 只在一次回答内保存已展示候选的句柄。旧对话仍从原存档读，不另建索引。
 class ContextSearch {
@@ -58,7 +58,7 @@ class ContextSearch {
   final void Function(String) onFigure;
   final void Function()? onAccess;
   // 本轮原话里的拒绝在派发前确定，发布、执行和后续复核都以它为上限。
-  final TurnDecision decision;
+  final TurnAccess decision;
   static const search = 'search_context', read = 'read_context';
   static bool isLookup(Object? name) => name == search || name == read;
   static bool onlyLookups(Object? names) =>
@@ -155,12 +155,10 @@ class ContextSearch {
       _issued.values.every((e) => e.current());
 
   List<String> _sources(MemoryPolicy p) => [
-    if (p.canSearchSession && decision.recallsSession) ...['history', 'figure'],
-    if (decision.recallsMemory &&
-        p.evaluate(MemoryOperation.activeSearch).isAllowed)
+    if (p.canSearchSession && decision.memory) ...['history', 'figure'],
+    if (decision.memory && p.evaluate(MemoryOperation.activeSearch).isAllowed)
       'memory',
-    if (decision.recallsFiles && p.canSearchSession && _files().isNotEmpty)
-      'file',
+    if (decision.memory && p.canSearchSession && _files().isNotEmpty) 'file',
   ];
   bool _allowed(String source) {
     final p = live();
@@ -176,7 +174,7 @@ class ContextSearch {
   late final sources = _sources(policy).where(_allowed).toList();
   // 只在发布时确定最大范围，执行、读回与后续请求仍要复核跨会话授权。
   late final bool otherChats =
-      decision.recallsChats &&
+      decision.memory &&
       policy.canReferenceChats &&
       live()?.canReferenceChats == true;
   bool get _canReadOtherChats =>
@@ -863,13 +861,13 @@ class ContextSearch {
     }
     final version = archive?.versionOf(s.id);
     int lowerBound() {
-      final scene = ConversationScene.resolve(s, '', end: end, forRecall: true);
-      if (scene.story || s.storySummary) return end;
+      if (s.storySummary) return end;
+      final scene = s.legacySceneFrom(end: end, forRecall: true);
       return max(
         // 压缩只缩短默认窗口，不收回访问权。重置和无法核实的旧档案由
         // accessFrom 挡住。
         s.accessFrom,
-        max(scene.from ?? 0, local ? decision.scene.from ?? 0 : 0),
+        max(scene ?? 0, local ? decision.legacyStart ?? 0 : 0),
       );
     }
 

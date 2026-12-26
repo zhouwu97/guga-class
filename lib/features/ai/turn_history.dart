@@ -17,7 +17,7 @@ import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'tool_history.dart';
 import 'tools.dart' show calendarPrompt;
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'web_history.dart';
 
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
@@ -25,7 +25,6 @@ class TurnHistory {
   TurnHistory._(
     this.messages,
     this.positions,
-    this.recent,
     this.protected,
     bool hasFigures, [
     this.edit,
@@ -39,7 +38,6 @@ class TurnHistory {
 
   final List<Data> messages;
   final Map<Data, int> positions;
-  final List<String> recent;
   final SearchPrivacy protected;
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
@@ -109,7 +107,7 @@ class TurnHistory {
 
   static TurnHistory prepare({
     required ChatSession session,
-    required TurnDecision decision,
+    required TurnAccess decision,
     required LocalTerm term,
     required String question,
     required Object content,
@@ -128,12 +126,11 @@ class TurnHistory {
     Set<String> credentials = const {},
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
-    final start = session.conversationStart(sceneFrom ?? decision.scene.from);
+    final start = session.conversationStart(sceneFrom ?? decision.legacyStart);
     final from = start ?? session.historyFrom;
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
-    final recent = <String>[];
-    final same = !decision.story && !contextualInput && term.id == session.term;
+    final same = !contextualInput && term.id == session.term;
     final allow = same && !decision.noTools;
     final hasFrames = allow && figures.hasControlFrames;
     // 追问线索只扩充记忆检索词，不参与选取历史。
@@ -206,8 +203,9 @@ class TurnHistory {
         final raw = reply.text.substring(f.block.start, f.block.end);
         if (f.checkedSummary(permits: permits) == null ||
             !permits(raw) ||
-            !permits(f.block.source))
+            !permits(f.block.source)) {
           continue;
+        }
         final cost = estimateTokens(raw) + 16;
         if (raw.length > chars || cost > room) continue;
         originals[f] = offset + f.index + 1;
@@ -218,7 +216,7 @@ class TurnHistory {
     final rows = <Data>[];
     final replay = ReasoningReplay();
     late final available = {
-      if (allowReplayMemory && !decision.refusesMemory && sources != null)
+      if (allowReplayMemory && sources != null)
         for (final m in sources.available) m.id: m.revision,
     };
     final userPositions = <int, int>{};
@@ -373,12 +371,11 @@ class TurnHistory {
           for (final f in reply.figures)
             if (originals[f] case final n?
                 when row.contains(
-                  '〔图 $n 原件〕\n' +
-                      reply.text.substring(f.block.start, f.block.end),
+                  '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
                 ))
               n: f.block.source,
         };
-        if (sent.isNotEmpty)
+        if (sent.isNotEmpty) {
           target = FigureEditTarget(
             sent.values.first,
             () =>
@@ -394,6 +391,7 @@ class TurnHistory {
             historyContent: row,
             originals: Map.unmodifiable(sent),
           );
+        }
       }
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
@@ -484,7 +482,6 @@ class TurnHistory {
     return TurnHistory._(
       rows,
       positions,
-      recent,
       protected,
       hasFigures,
       target,

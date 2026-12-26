@@ -14,7 +14,7 @@ import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 
 SelectedDocument doc(String text, [String extension = 'md']) =>
     SelectedDocument.parse(extension, Uint8List.fromList(utf8.encode(text)));
@@ -232,10 +232,7 @@ void main() {
         library: store,
         credentials: const {},
         evidence: const ChatEvidence(),
-        decision: TurnDecision.resolve(
-          text: question,
-          scene: const ConversationScene(),
-        ),
+        decision: TurnAccess.resolve(text: question),
         onFigure: (_) => fail('意外读取图解'),
       );
     }

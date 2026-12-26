@@ -117,7 +117,6 @@ class AgentContext {
     required bool Function(Data, Data, Set<Data>)? allowed,
     required bool Function(int) affordable,
     required bool Function() active,
-    required bool story,
     required bool Function(int, Data)? approved,
     String? edit,
   }) async {
@@ -154,12 +153,10 @@ class AgentContext {
       pool.addAll([q, a]);
     }
     if (pool.isEmpty) return size;
-    final picked = await HistoryWindow(question, pool.length).select(
-      pool,
-      remaining: budget,
-      excerpt: true,
-      includeSetup: story && identical(pool.first, _original.first),
-    );
+    final picked = await HistoryWindow(
+      question,
+      pool.length,
+    ).select(pool, remaining: budget, excerpt: true);
     if (!active()) throw const AiEndpointException('已停止');
     if (picked.isEmpty) return size;
     if (approved != null &&

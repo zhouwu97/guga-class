@@ -16,7 +16,7 @@ import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'fixtures/ai_layers.dart';
@@ -82,10 +82,7 @@ Future<Data> capture(
     await req.response.close();
   });
   try {
-    final decision = TurnDecision.resolve(
-      text: q,
-      scene: const ConversationScene(),
-    );
+    final decision = TurnAccess.resolve(text: q);
     await runAgent(
       client,
       endpoint,

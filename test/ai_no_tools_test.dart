@@ -6,7 +6,7 @@ import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 
@@ -56,11 +56,7 @@ void main() {
         final q = plain ? '只用文字讲解' : '给我图示和清单';
         final protocol = ReplyProtocol(
           q,
-          decision: TurnDecision.resolve(
-            text: q,
-            skill: AiSkill.free,
-            scene: const ConversationScene(),
-          ),
+          decision: TurnAccess.resolve(text: q, skill: AiSkill.free),
         );
         expect(
           protocol.present(reply, streaming: streaming),

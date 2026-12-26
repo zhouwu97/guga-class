@@ -12,7 +12,7 @@ import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
@@ -38,8 +38,7 @@ const reply =
 
 class _Loopback extends HttpOverrides {}
 
-TurnDecision decide(String text) =>
-    TurnDecision.resolve(text: text, scene: const ConversationScene());
+TurnAccess decide(String text) => TurnAccess.resolve(text: text);
 
 Data _finding(String text, int message) => {
   'op': 'add',

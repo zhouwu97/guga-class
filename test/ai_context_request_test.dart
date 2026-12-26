@@ -16,7 +16,7 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show calendarDate, schoolToday;
 
@@ -33,8 +33,7 @@ class _ObservedStorage extends ChatStorage {
   }
 }
 
-TurnDecision decide(String text) =>
-    TurnDecision.resolve(text: text, scene: const ConversationScene());
+TurnAccess decide(String text) => TurnAccess.resolve(text: text);
 
 void main() {
   const url = 'https://example.org/v1';
@@ -68,16 +67,11 @@ void main() {
     bool memory = true,
     bool builtin = true,
     String text = question,
-    bool story = false,
     Set<AiCapability> disabled = const {},
     Set<AiCapability> hostDisabled = const {},
     Future<bool> Function()? pending,
   }) {
-    final decision = TurnDecision.resolve(
-      text: text,
-      skill: AiSkill.free,
-      scene: ConversationScene(story: story),
-    );
+    final decision = TurnAccess.resolve(text: text, skill: AiSkill.free);
     return ContextRequestTool(
       decision: decision,
       question: text,
@@ -1653,7 +1647,6 @@ var v = <int>{4};
       make(incognito: true),
       make(memory: false),
       make(builtin: false),
-      make(story: true),
       make(disabled: {AiCapability.readMemory}),
       make(hostDisabled: {AiCapability.readMemory}),
       make(text: '解释分散练习，不要读取记忆。'),

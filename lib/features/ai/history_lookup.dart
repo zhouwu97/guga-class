@@ -10,7 +10,6 @@ import 'memory/memory_filter.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
 
 /// 授权后只查本轮问题之前的原始问答，不查摘要、选窗副本或其他会话。
 Data lookupHistory(
@@ -34,17 +33,8 @@ Data lookupHistory(
     return missing;
   }
   int lowerBound() {
-    final scene = ConversationScene.resolve(
-      session,
-      '',
-      end: end,
-      forRecall: true,
-    );
-    if (scene.story) return end;
-    return math.max(
-      session.accessFrom,
-      math.max(sceneStart ?? 0, scene.from ?? 0),
-    );
+    final scene = session.legacySceneFrom(end: end, forRecall: true);
+    return math.max(session.accessFrom, math.max(sceneStart ?? 0, scene ?? 0));
   }
 
   final from = lowerBound();

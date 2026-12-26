@@ -483,7 +483,6 @@ class ChatSession {
   String? provider;
   Data? pendingTask;
   // 连续讲解起始轮的标识。追问沿用，不落盘、不随编辑分支复制。
-  String? lastLessonRunId;
   bool pinned = false;
   int updated = 0;
   int _accessFrom = 0, _compactedTo = 0;
@@ -1114,7 +1113,6 @@ class ChatSession {
     reviewedMessages = messages.length;
     _accessFrom = _compactedTo = messages.length;
     ResponseCiphers.trim(messages, historyFrom);
-    lastLessonRunId = null;
     _resetEpoch++;
     _onReset?.call(id);
     discardSummary();

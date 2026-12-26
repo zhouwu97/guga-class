@@ -28,7 +28,6 @@ import 'session.dart';
 import 'state_projection.dart';
 import 'source_evidence.dart';
 import 'message_time.dart';
-import 'turn_decision.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
 
@@ -219,7 +218,7 @@ class ChatTurn {
     bool Function()? validDraft,
     int threshold = 75,
     Set<String> credentials = const {},
-    ConversationScene? scene,
+    int? sceneFrom,
     SourceAccess Function(Data)? access,
     bool Function(Iterable<Data>)? currentSources,
     Future<bool Function(Iterable<Data>)> Function()? reload,
@@ -229,21 +228,21 @@ class ChatTurn {
       throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
     }
 
-    var current = scene ?? ConversationScene.resolve(target, '');
+    var current = sceneFrom ?? target.legacySceneFrom();
     var view = target;
     if (target.summarySources.isNotEmpty &&
-        target.conversationStart(current.from) == null) {
+        target.conversationStart(current) == null) {
       final status = access?.call(target.summarySources);
       if (status == SourceAccess.deleted || status == SourceAccess.disabled) {
         if (status == SourceAccess.deleted && !manual) return false;
         if (prepared != null) return false;
         view = target.originalHistory();
-        current = ConversationScene.resolve(view, '');
+        current = view.legacySceneFrom();
       } else if (status != SourceAccess.available) {
         return paused();
       }
     }
-    final from = view.conversationStart(current.from);
+    final from = view.conversationStart(current);
     final begin = max(from ?? 0, view.compactedTo);
     final historyRoom = prefix?.historyRoom();
     if (historyRoom != null && historyRoom < 512) {

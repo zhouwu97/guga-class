@@ -24,10 +24,8 @@ import 'decision_diagnostics.dart';
 import 'research.dart';
 import 'responses.dart';
 import 'web_search.dart';
-
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
-
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
 import 'memory/memory_service.dart';
@@ -39,8 +37,7 @@ import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'state_projection.dart';
 import 'memory/memory_model.dart' show MemoryItem;
-import 'turn_decision.dart';
-import 'lesson_topic.dart';
+import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'skills.dart';
 import 'tool_declarations.dart';
@@ -145,7 +142,7 @@ Future<Completion> runAgent(
   void Function(PendingMemoryConfirmation)? onPendingMemoryConfirmation,
   void Function(int count)? onMemorySaved,
   int? maxTokens,
-  TurnDecision? decision,
+  TurnAccess? decision,
   ApproveContext? approveContext,
   void Function(String)? onStage,
   AgentRun? run,
@@ -155,7 +152,7 @@ Future<Completion> runAgent(
   void Function(String?)? onDisclosure,
   Object? previousNote,
   void Function(String)? onLookup,
-  LessonTopic? previousTopic,
+
   void Function(String)? onFreeTime,
   List<AgentTool> extraTools = const [],
   ContextSearch? contextSearch,
@@ -191,11 +188,10 @@ Future<Completion> runAgent(
       : '';
   final access =
       decision ??
-      TurnDecision.resolve(
+      TurnAccess.resolve(
         text: question,
         skill: selectedSkill,
-        image: image,
-        scene: ConversationScene.resolve(ChatSession(term.id), question),
+
         contextualInput: hasAttachments,
         disabled: disabledSkills,
       );
@@ -214,11 +210,11 @@ Future<Completion> runAgent(
     throw const AiEndpointException('附件与本轮授权不一致');
   }
   final skill = selectedSkill == null || selectedSkill == AiSkill.free
-      ? access.effectiveSkill
+      ? access.skill
       : selectedSkill;
   var imported = aiBuiltinEnabled && selected.any((s) => s.external);
   Set<ChangeKind> proposalKinds() => access
-      .proposalKinds(question, imported: imported)
+      .proposalKinds(imported: imported)
       .intersection(skill.scope.changes);
   final diagnostics = run?.diagnostics;
   final context = AgentContext(question, messages.length - 1, diagnostics);
@@ -244,9 +240,9 @@ Future<Completion> runAgent(
   final limits = run?.budget ?? budgetOverride ?? AgentBudget();
 
   onSkill?.call(access.skill);
-  final story = access.story;
+
   final noTools = access.noTools;
-  if (noTools || story) extraTools = const [];
+  if (noTools) extraTools = const [];
   final local = access.schedule;
   // 记忆工具由传入的策略限定工作区。一次性资料授权还要绑定实际查询的课表。
   final matchingSession =
@@ -277,7 +273,6 @@ Future<Completion> runAgent(
   // 仍须检查对话状态、用户意愿和本地数据隔离。
   final web =
       !noTools &&
-          !story &&
           !hasAttachments &&
           research?.enabled == true &&
           content is String
@@ -297,7 +292,6 @@ Future<Completion> runAgent(
   final remoteTools =
       extraTools.isNotEmpty &&
           extended &&
-          !story &&
           !imported &&
           !hasAttachments &&
           matchingSession &&
@@ -328,8 +322,8 @@ Future<Completion> runAgent(
   }
   var functions =
       fileTools.isNotEmpty ||
-      !story && (local || withMemory || extended || web?.mustSearch == true);
-  final native = functions && !noTools && !story;
+      (local || withMemory || extended || web?.mustSearch == true);
+  final native = functions && !noTools;
   final builtinReferences = hybridSkills && native;
   final catalog = PromptSkills(
     diagnostics,
@@ -351,7 +345,7 @@ Future<Completion> runAgent(
     diagnostics?.skillFallbackReason = 'no_tools';
   }
   var webRequested = false;
-  final stable = updates != null && !story && !hasAttachments && !imported;
+  final stable = updates != null && !hasAttachments && !imported;
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
   bool canLookUp() =>
@@ -372,7 +366,6 @@ Future<Completion> runAgent(
   };
   final lookup =
       extended &&
-          !story &&
           !hasAttachments &&
           aiBuiltinEnabled &&
           matchingSession &&
@@ -384,7 +377,6 @@ Future<Completion> runAgent(
       : const <AgentTool>[];
   final contextTool =
       !extended ||
-          story ||
           decision == null ||
           hasAttachments ||
           approveContext == null ||
@@ -395,6 +387,7 @@ Future<Completion> runAgent(
       : ContextRequestTool(
           decision: decision,
           hostCapabilities: capabilities,
+          directTools: queries.keys.toSet(),
           policy: memoryPolicy,
           currentPolicy: currentPolicy,
           term: term,
@@ -524,7 +517,7 @@ Future<Completion> runAgent(
               return result;
             });
           }),
-    if (!story && !noTools) ...calculationsFor(onLookup),
+    if (!noTools) ...calculationsFor(onLookup),
     if (acting) ...[
       if (canAct(AgentActions.change))
         action(
@@ -1035,7 +1028,7 @@ Future<Completion> runAgent(
           schemas: schemas,
           allowed: answerSources?.allowEarlier,
           approved: figurePrivacy?.permitsExcerpt,
-          story: story,
+
           active: active,
           edit: edit?.historyContent,
           affordable: (extra) => limits.canAfford(
@@ -1130,7 +1123,7 @@ Future<Completion> runAgent(
           prompt,
           earlier: context.earlier,
           replay: context.reasoning.replay,
-          injected: !story && memorySection.isNotEmpty,
+          injected: memorySection.isNotEmpty,
           stateMemories: exposed,
         );
         authorize();
@@ -1709,7 +1702,7 @@ Future<Completion> runAgent(
     beforeTool: checkSources,
     validate: validate,
     onRefused: (name, error) {
-      // 拦截也要说明实际结果。只有进入执行器的写入才延长动手步数。
+      // 仅实际尝试写入时记录回执。
       if (AgentActions.writes(name)) {
         if (error == 'unknown') {
           receipts.uncertain();
@@ -1734,8 +1727,6 @@ Future<Completion> runAgent(
   }
   return answer;
 }
-
-/// 动手的一轮最多请求几次模型。总请求数仍受 [AgentBudget.maxModels] 约束。
 
 // 复用当轮工具和普通历史的来源规则。计算表达式及结果不产生新的私密字段。
 void _protectReplay(SearchPrivacy privacy, Iterable<Data> rows) {

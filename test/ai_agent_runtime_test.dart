@@ -15,7 +15,7 @@ import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
@@ -148,11 +148,7 @@ Future<List<Data>> _chat(
       hasAttachments: attachment,
       decision: contextApproval == null
           ? null
-          : TurnDecision.resolve(
-              text: question,
-              skill: AiSkill.free,
-              scene: const ConversationScene(),
-            ),
+          : TurnAccess.resolve(text: question, skill: AiSkill.free),
       userText: contextApproval == null ? '' : question,
       sessionId: 's',
       memoryService: contextApproval == null

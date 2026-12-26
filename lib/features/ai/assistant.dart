@@ -85,7 +85,7 @@ import 'theme_page.dart';
 import 'tools.dart';
 import 'turn_input.dart';
 import 'turn_history.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'user_message.dart';
 
 part 'library_flow.dart';
@@ -1689,7 +1689,7 @@ class _AssistantState extends State<AssistantPage>
   void parse(
     Data m,
     int revision,
-    TurnDecision decision, {
+    TurnAccess decision, {
     bool expired = false,
     List<AiChange>? verified,
   }) {
@@ -3136,7 +3136,7 @@ class _AssistantState extends State<AssistantPage>
             webQuery == null &&
             !prepared.contextual &&
             !incognito &&
-            decision.recallsFiles &&
+            decision.memory &&
             normalizedOrigin != null) {
       await files.load();
       if (!mounted || !active()) return;
@@ -3690,7 +3690,8 @@ class _AssistantState extends State<AssistantPage>
           last?['role'] == 'assistant' &&
           last?['failed'] == true;
       final resting = pet.resting;
-      final retry = failed && resting && !external && isExplanation(last!);
+      final retry =
+          failed && resting && !external && canRetryAnswer(session, last!);
       final text = !resting
           ? pet.label.value
           : failed
@@ -4605,7 +4606,7 @@ class _AssistantState extends State<AssistantPage>
           if (ref case {'name': final String name} when name.isNotEmpty) name,
       ];
       if (names.isNotEmpty) {
-        final label = namedSkillRefs(question) == null ? '自动选用' : '已用技能';
+        final label = namedSkillRefs(question) == null ? '已加载' : '已选择';
         userSkills = '$label：${names.join("、")}';
       }
     }
@@ -4878,10 +4879,7 @@ class _AssistantState extends State<AssistantPage>
 
   String _displayReply(int index, Data message, String text) {
     final body = visibleReply(withoutPayload(text));
-    if (!isReadOnlyReplay(message) ||
-        index == 0 ||
-        !isExplanation(message) ||
-        !body.contains('```')) {
+    if (!isReadOnlyReplay(message) || index == 0 || !body.contains('```')) {
       return body;
     }
     return ReplayDecoder().replayDrawings(body);
@@ -5048,10 +5046,10 @@ class _AssistantState extends State<AssistantPage>
         i == session.messages.length - 1 &&
         i > session.historyFrom &&
         m['failed'] == true &&
-        isExplanation(m))
+        canRetryAnswer(session, m))
       TextButton(
         onPressed: busy ? null : () => request(retryExplanation: m),
-        child: const Text('重试讲解'),
+        child: const Text('重试回答'),
       )
     else if (!external &&
         i == session.messages.length - 1 &&

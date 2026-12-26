@@ -71,7 +71,6 @@ void main() {
     for (final skill in AiSkill.values) {
       expect(skill.title, isNotEmpty);
       expect(skill.summary, isNotEmpty);
-      expect(skill.maxSteps, skill == AiSkill.study ? 6 : 5);
       expect(skill.readOnly, !skill.needsConfirm);
       expect(AiSkill.byName(skill.name), skill);
       expect(AiSkill.command('/${skill.title} 明天'), skill);

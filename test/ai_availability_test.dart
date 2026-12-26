@@ -9,8 +9,7 @@ import 'package:guga_schedule/features/ai/components/card_state.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart';
 import 'package:guga_schedule/features/ai/components/renderer.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
-import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/session_availability.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
@@ -96,11 +95,7 @@ void main() {
     var permitted = true;
     ReplyProtocol answer(String request) => ReplyProtocol(
       request,
-      decision: TurnDecision.resolve(
-        text: request,
-        skill: AiSkill.freeTime,
-        scene: const ConversationScene(),
-      ),
+      decision: TurnAccess.resolve(text: request, skill: AiSkill.freeTime),
       availability: AvailabilityBinding(session, allowed: () => permitted),
     );
     const suggested =
@@ -223,23 +218,6 @@ void main() {
             for (var i = 0; i < s.minutes; i++) s.startMinute + i,
         ], expected);
       }
-    }
-  });
-
-  test('独立题名和指代追问分开处理，简答、纯代码不强求长推导', () {
-    expect(TurnShape.startsTopic('斐波那契'), isTrue);
-    for (final task in ['快速排序', '讲解傅里叶变换', '什么是协程？', '动态规划？']) {
-      expect(TurnShape.startsTopic(task), isTrue, reason: task);
-    }
-    for (final task in [
-      '讲解一下',
-      '解释一下刚才的题',
-      '二分查找这一步',
-      '那如果换成负数',
-      '讲讲第二种方法',
-      '怎么来的？',
-    ]) {
-      expect(TurnShape.startsTopic(task), isFalse, reason: task);
     }
   });
 
