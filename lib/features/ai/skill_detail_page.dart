@@ -379,7 +379,8 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
                 padding: const EdgeInsets.fromLTRB(36, 10, 36, 0),
                 child: Text(
                   skill.toggleable
-                      ? '这是咕嘎 AI 自带的技能。关掉后咕嘎不会再调用它，自由对话仍会兜底。'
+                      ? '这是咕嘎 AI 自带的技能。关掉后咕嘎不再自动挑选或点名使用它，相关提问交给自由对话。'
+                            '要禁止读取或改动，请到 AI 设置 → 能力权限。'
                       : '自由对话负责兜底，不能关闭。',
                   style: TextStyle(
                     fontSize: 12.5,

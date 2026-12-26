@@ -246,7 +246,8 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(36, 14, 36, 0),
           child: Text(
-            '关掉的技能咕嘎不会再调用。自由对话始终开启，负责兜底。',
+            '关掉的技能不会再被自动挑选或点名使用，相关提问交给始终开启的自由对话。'
+            '要禁止读取课表、考试或提出改动，请到 AI 设置 → 能力权限。',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.45,

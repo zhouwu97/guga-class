@@ -408,6 +408,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('内置技能 · 1 个工具'), findsOneWidget);
     expect(find.text('get_statistics'), findsOneWidget);
+    expect(
+      find.textContaining('关掉后咕嘎不再自动挑选或点名使用它'),
+      findsOneWidget,
+    );
+    // 说明指向真正管读写的能力权限
+    expect(find.textContaining('AI 设置 → 能力权限'), findsOneWidget);
     final detailSwitch = find.byKey(
       const ValueKey('skill-detail-switch-stats'),
     );
