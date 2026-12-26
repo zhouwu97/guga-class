@@ -1459,8 +1459,21 @@ Future<Completion> runAgent(
   }
 
   void validate(Completion answer, bool hasActions) {
+    // 导入技能不能代授权。拦截提案协议，保留其余正文及独立的应用说明。
+    final blockedProposal = imported && changePayload(answer.text) != null;
+    if (blockedProposal) {
+      while (true) {
+        final clean = withoutPayload(answer.text);
+        if (clean == answer.text) break;
+        answer.text = clean;
+      }
+      receipts.rejectImportedChange();
+      onDisclosure?.call(receipts.disclosure);
+      if (!hasActions && answer.text.isEmpty) terminalCall = true;
+    }
     if (answerOnly) {
       terminalCall =
+          blockedProposal ||
           hasActions ||
           changePayload(answer.text) != null ||
           withoutMemoryPayload(answer.text) != answer.text;
@@ -1659,7 +1672,9 @@ Future<Completion> runAgent(
         break;
       }
     }
-    if (body.trim().isEmpty) throw const AiEndpointException('未收到可交付的正文，本轮已结束');
+    if (body.trim().isEmpty && !(terminalCall && receipts.disclosure != null)) {
+      throw const AiEndpointException('未收到可交付的正文，本轮已结束');
+    }
     answer.text = body;
     return answer;
   }
