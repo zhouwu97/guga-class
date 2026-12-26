@@ -4247,7 +4247,11 @@ void main() {
 
     void expectKept(String source, {String? reason, bool same = false}) {
       final text = f.dispatch.message!['content'] as String;
-      expect(text, startsWith(same ? sameNotice : notice));
+      expect(
+        f.dispatch.message!['applicationNote'],
+        startsWith(same ? sameNotice : notice),
+      );
+      expect(text, isNot(contains(notice)));
       expect(replyBlocks(text).single.source, source);
       if (reason != null) {
         expect(f.turn.run.state.activities.join('\n'), contains(reason));
@@ -4255,16 +4259,33 @@ void main() {
     }
 
     group('ag-keep', () {
-      final kept = '$notice\n\n${diagram(original)}';
-      final unchanged = '$sameNotice\n\n${diagram(original)}';
+      final unchanged = diagram(original);
+      final kept = diagram(original);
+      String editDraft(String source) =>
+          '```guga-patch\n${jsonEncode([
+            [original.trim(), source.trim()],
+          ])}\n```';
+      test('图解和写入说明仅允许完整的固定组合', () {
+        for (final suffix in [sameNotice, notice, '有 2 处图解无法显示。']) {
+          final note = ActionReceipts.withMemoryFailure(
+            '课表没有改动。复习计划没有保存。$suffix',
+          );
+          expect(ActionReceipts.previous(note), '上轮应用说明：$note');
+          for (final extra in ['多余文本', '\n', '有 02 处图解无法显示。']) {
+            expect(ActionReceipts.previous('$note$extra'), isNull);
+            expect(ActionReceipts.previous('$extra$note'), isNull);
+          }
+        }
+      });
 
       void expectSource(String previous) {
         final rows = f.model.bodies.last['messages'] as List;
         final history = rows
             .where((row) => row['role'] == 'assistant')
             .map((row) => row['content'] as String);
-        expect(history.last, previous);
-        expect(history.where((s) => s.contains('bind:value')), [previous]);
+        final raw = history.last.replaceFirst(RegExp(r'〔图 [0-9]+ 原件〕\n'), '');
+        expect(raw, previous);
+        expect(history.where((s) => s.contains('bind:value')), hasLength(1));
         expect(f.turn.reply.edit?.sent, isTrue);
         expect(f.turn.reply.edit?.source, original);
       }
@@ -4274,13 +4295,13 @@ void main() {
           f.model.reply(diagram(original));
           await f.send(question: '绘制实验曲线');
           const prose = '已改成红色。';
-          f.model.reply('$prose\n${diagram("<unknown/>\n")}');
+          f.model.reply('$prose\n${editDraft("<unknown/>")}');
           f.model.reply(diagram(original));
           await f.send(question: '换成红色');
           if (reopen) f.session = await f.disk(f.session);
           final answer = f.session.messages.last;
-          final retained =
-              '$notice文中提到的改动没有生效。\n\n$prose\n${diagram(original)}';
+          final retained = '$prose\n${diagram(original)}';
+          expect(answer['applicationNote'], '$notice文中提到的改动没有生效。');
           expect(answer['content'], retained);
           expect(answer['activities'], contains('图解 1 · 修改未成功，已保留原图'));
           expect(answer['processSteps'].last['status'], 'failed');
@@ -4294,6 +4315,7 @@ void main() {
           f.model.reply(red);
           await f.send(question: '再改一次');
           expectSource(retained);
+          expect(jsonEncode(f.model.bodies.last), contains('上轮应用说明：$notice'));
           expect(f.dispatch.message!['content'], red);
           expect(f.model.bodies, hasLength(4));
         });
@@ -4303,12 +4325,14 @@ void main() {
         draw();
         for (final candidate in [original, '$original<timeline/>\n']) {
           final previous = f.session.messages.last['content'] as String;
-          f.model.reply(diagram(candidate));
+          f.model.reply(editDraft(candidate));
           await f.send(question: '再改一次');
           expectSource(previous);
+          f.session = await f.disk(f.session);
+          expect(f.session.messages.last['content'], diagram(original));
           expect(
-            f.dispatch.message!['content'],
-            candidate == original ? unchanged : kept,
+            f.session.messages.last['applicationNote'],
+            candidate == original ? sameNotice : notice,
           );
         }
         expect(f.model.bodies, hasLength(2));
@@ -4373,6 +4397,7 @@ void main() {
         f.session = await f.disk(f.session);
         final row = f.session.messages.last;
         expect(row['content'], unchanged);
+        expect(row['applicationNote'], sameNotice);
         expect(row['privateFigures'], isTrue);
         expect(row['publicFigureTools'], isNull);
         expect(f.session.canRecallPair(2), isFalse);
@@ -4389,7 +4414,8 @@ void main() {
         expect(f.turn.reply.edit, isNull);
         final messages = f.model.bodies.last['messages'] as List;
         final history = messages.firstWhere((r) => r['role'] == 'assistant');
-        expect(history['content'], contains('$sameNotice\n\n〔图解〕'));
+        expect(history['content'], contains('〔图解〕'));
+        expect(jsonEncode(messages), contains('上轮应用说明：$sameNotice'));
         expect(jsonEncode(messages), isNot(contains('Math.sin(k*x)')));
       });
 
@@ -4401,7 +4427,7 @@ void main() {
         const fact = '我偏好无糖茶';
         final candidate = '${diagram("<unknown/>\n")}\n${_candidate(fact)}';
         draw();
-        f.model.reply(candidate);
+        f.model.reply('${editDraft("<unknown/>")}\n${_candidate(fact)}');
         await f.send(question: fact, autoMemory: true);
         expect(f.dispatch.message!['content'], kept);
         expect(await f.reviewed([fact]), isEmpty);
