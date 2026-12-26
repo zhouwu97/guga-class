@@ -123,6 +123,7 @@ Future<Completion> runAgent(
   LocalTerm term,
   List<Data> messages, {
   BeforeHistoryFit? beforeHistoryFit,
+  void Function(SummaryPrefix)? onFirstWrite,
   FigureHistoryPrivacy? figurePrivacy,
   FigureEditTarget? Function()? figureEdit,
   required void Function(Completion) update,
@@ -224,6 +225,9 @@ Future<Completion> runAgent(
   final context = AgentContext(question, messages.length - 1, diagnostics);
   context.reading = figurePrivacy?.reading;
   context.updates = updates;
+  if (beforeHistoryFit != null && answerSources != null) {
+    context.summaryRevisions.addAll(answerSources.replayRevisions);
+  }
   context.figurePrivacy = figurePrivacy;
   if (messages.length > 2) {
     final prior = messages.sublist(0, messages.length - 1);
@@ -947,9 +951,16 @@ Future<Completion> runAgent(
         checkSources();
       }
 
-      if (beforeHistoryFit != null &&
-          (first || resized && round == 0 && size > contextLimit)) {
-        final changed = await beforeHistoryFit((
+      // historyRoom 可能只投影尾部。先按实际历史绑定更新，再复制，不共享估算时的可变映射。
+      SummaryPrefix prefix({String? written}) {
+        if (written == null) updates?.prepare(prompt, send: false);
+        final frozen = Map<Data, ProjectedUpdate>.identity()
+          ..addAll(updates?.history ?? const {});
+        return (
+          updates: frozen,
+          written: written,
+          revisions: Map<Data, Map<String, int>>.identity()
+            ..addAll(context.summaryRevisions),
           endpoint: e,
           header: prompt.first,
           padded: context.padded,
@@ -960,8 +971,24 @@ Future<Completion> runAgent(
           input: size,
           historyRoom: () => context.historyRoom(schemas, capacity),
           output: maxTokens ?? plan.output,
-          authorize: authorizeSources,
-        ));
+          authorize: () {
+            authorizeSources();
+            if (updates != null &&
+                (!updates.authorized(
+                      frozen.values.any((e) => e.update.calendar != null),
+                    ) ||
+                    frozen.values.any(
+                      (e) => !e.update.matches(updates.session),
+                    ))) {
+              deny(ReplanReason.authorizationChanged, '资料授权已变化，请重新发送');
+            }
+          },
+        );
+      }
+
+      if (beforeHistoryFit != null &&
+          (first || resized && round == 0 && size > contextLimit)) {
+        final changed = await beforeHistoryFit(prefix());
         if (changed) throw const HistoryCompacted();
       }
       if (size > contextLimit) {
@@ -1141,6 +1168,11 @@ Future<Completion> runAgent(
         }
         if (context.replayedWorkspace) answerSources?.replayedWorkspace = true;
         updates?.sent();
+        // 只在首步真正写出后留种子。兼容重试用最后实际发出的一包覆盖，失败轮不调度。
+        if (onFirstWrite != null && round == 0 && !supplement) {
+          final prior = outgoing.take(outgoing.length - context.wireTrailing);
+          onFirstWrite(prefix(written: jsonEncode(prior.toList())));
+        }
         sent?.call();
         if (diagnostics != null) {
           diagnostics.prefix(
@@ -1370,13 +1402,14 @@ Future<Completion> runAgent(
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
         if (round == 0 && !supplement) updates?.accepted();
-        if (updates != null ||
-            context.replayedToolCalls > 0 ||
+        if (context.replayedToolCalls > 0 ||
             hasReadContext() ||
             edit?.sent == true ||
             answerSources?.historyCurrent != null ||
             answerSources?.hasMemory == true) {
           checkSources();
+        } else if (updates?.current == false) {
+          deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
         }
         return result;
       }

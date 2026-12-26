@@ -30,6 +30,7 @@ import 'memory/memory_store.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
+import 'state_projection.dart';
 import 'skills.dart';
 import 'turn_answer.dart';
 import 'turn_decision.dart';
@@ -310,6 +311,12 @@ class ChatDispatch {
       }
       for (final row in rows) {
         if (access(row) != SourceAccess.available) return false;
+        // 摘要直接见过的记忆和原生回放版本须实时核对，普通回答仍按编号。
+        if (sourceRevisions(row['replayMemories']).entries.any(
+          (e) => !service.store.accessible(e.key, live, revision: e.value),
+        )) {
+          return false;
+        }
         if ((row['exposedMemories'] ?? row['memoryRevisions'])
             case final Map refs when refs.isNotEmpty) {
           if (live.storeReadOnlyProtected ||
@@ -512,8 +519,8 @@ class ChatDispatch {
       )) {
         attempted = true;
         if (await compress(prefix)) compactedWindow = prefix.window;
-      } else if (precompute != null && !policy.incognito) {
-        _seed = _SummarySeed(prefix, autoCompactThreshold, turn);
+      } else if (!appendState && precompute != null && !policy.incognito) {
+        _seed = _SummarySeed(prefix, autoCompactThreshold);
       }
       if (!sent) sentQuestion();
       return compressed;
@@ -622,6 +629,17 @@ class ChatDispatch {
       final completion = answer = TurnAnswer(
         appendState: appendState,
         beforeHistoryFit: beforeHistoryFit,
+        onFirstWrite:
+            appendState &&
+                beforeHistoryFit != null &&
+                precompute != null &&
+                !policy.incognito
+            ? (prefix) {
+                if (!attempted) {
+                  _seed = _SummarySeed(prefix, autoCompactThreshold);
+                }
+              }
+            : null,
         compactedWindow: compactedWindow,
         extraTools: extraTools,
         persona: companion ? companionPrompt : '',

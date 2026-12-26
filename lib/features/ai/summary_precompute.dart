@@ -2,17 +2,21 @@ part of 'chat_dispatch.dart';
 
 /// 只保留这一轮已经获准的协议与历史。后台不能复用已结束的回答、预算或授权闭包。
 class _SummarySeed {
-  _SummarySeed(SummaryPrefix first, this.threshold, ChatTurn turn)
+  _SummarySeed(SummaryPrefix first, this.threshold)
     : window = first.window,
       input = first.input,
       output = first.output,
       room = first.historyRoom(),
+      updates = first.updates,
+      written = first.written,
       header = first.header,
       tools = [...first.tools],
       history = [...first.history],
-      revisions = Map.identity()..addAll(turn.sources.replayRevisions);
+      revisions = first.revisions;
   final int window, input, output, threshold, room;
   final Data header;
+  final Map<Data, ProjectedUpdate> updates;
+  final String? written;
   final List<Data> tools, history;
   final Map<Data, Map<String, int>> revisions;
 
@@ -25,6 +29,9 @@ class _SummarySeed {
     return (
       endpoint: endpoint,
       header: header,
+      written: written,
+      revisions: revisions,
+      updates: updates,
       tools: tools,
       history: history,
       input: input,
@@ -181,6 +188,16 @@ class SummaryPrecompute {
                 s.compactedTo,
                 s.summary,
                 s.summarySources,
+                for (final u in s.stateUpdates)
+                  if (u.index < end)
+                    [
+                      u.index,
+                      u.renderHash,
+                      u.scope,
+                      u.route,
+                      u.profile,
+                      u.related,
+                    ],
                 s.messages.skip(s.accessFrom).take(end - s.accessFrom).toList(),
               ]),
             ),
@@ -250,7 +267,6 @@ class SummaryPrecompute {
       );
       worker.run.start();
       worker.run.adapter = settings.adapterFor(d.endpoint);
-      worker.sources.replayRevisions.addAll(seed.revisions);
       worker.sources.replayAllowed = (id, revision) {
         final live = currentPolicy();
         return live != null &&

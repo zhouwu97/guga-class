@@ -45,6 +45,7 @@ import 'web_search.dart';
 class TurnAnswer {
   TurnAnswer({
     this.beforeHistoryFit,
+    this.onFirstWrite,
     this.appendState = false,
     this.compactedWindow,
     required this.approveContext,
@@ -78,6 +79,7 @@ class TurnAnswer {
   final String persona;
 
   final BeforeHistoryFit? beforeHistoryFit;
+  final void Function(SummaryPrefix)? onFirstWrite;
   final bool appendState;
   StateProjection? updates;
   final int? compactedWindow;
@@ -289,7 +291,7 @@ class TurnAnswer {
           policy.capabilities.disabled.map((c) => c.name).toList()..sort(),
         ]),
         persistent: !transient,
-        authorized: () {
+        authorized: (calendar) {
           final live = currentPolicy();
           return live != null &&
               live.activeSessionId == _session.id &&
@@ -298,7 +300,7 @@ class TurnAnswer {
               live.incognito == policy.incognito &&
               settings.endpoint == endpoint &&
               policy.credentials.containsAll(live.credentials) &&
-              (updates?.includesCalendar != true ||
+              (!calendar ||
                   !live.capabilities.disabled.contains(
                     AiCapability.readSchedule,
                   ));
@@ -404,6 +406,7 @@ class TurnAnswer {
         history.messages,
         updates: updates,
         beforeHistoryFit: beforeHistoryFit,
+        onFirstWrite: onFirstWrite,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
         budget: compactedWindow ?? settings.effectiveWindow,

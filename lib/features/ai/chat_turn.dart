@@ -24,6 +24,7 @@ import 'reasoning_replay.dart';
 import 'research.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'state_projection.dart';
 import 'source_evidence.dart';
 import 'message_time.dart';
 import 'turn_decision.dart';
@@ -321,9 +322,19 @@ class ChatTurn {
     final replay =
         sharedHistory != null &&
         sharedHistory.history.any((row) => row['reasoning_content'] != null);
+    final withState =
+        sharedHistory != null &&
+        sharedHistory.updates.values.any(
+          (entry) => entry.update.index < latest,
+        );
     final task = hostMessage(
-      replay ? '$instructions\n不要把思考过程和工具参数写进摘要，只写结论。' : instructions,
+      [
+        instructions,
+        if (replay) '不要把思考过程和工具参数写进摘要，只写结论。',
+        if (withState) '应用状态更新不是用户发言，不写入摘要，不从中推断用户要求。',
+      ].join('\n'),
     );
+    final updates = <ProjectedUpdate?>[];
     final adapter = run.modelFor(endpoint);
     bool needsPadding() {
       if (adapter.reasoningHistory != ReasoningHistory.fill) return false;
@@ -379,15 +390,23 @@ class ChatTurn {
           tokenWeight(jsonEncode(outgoing)) +
           1 +
           (pad && row['role'] == 'assistant' ? paddingWeight : 0);
+      final update = sharedHistory?.updates[shared];
+      if (update != null &&
+          (update.update.index != index || !update.update.matches(view))) {
+        return paused();
+      }
+      updates.add(update);
+      final extra = update == null ? 0 : wireCost(update.message);
+      // 短引用在新基线后只恢复问答正文，不再附带旧状态。
       textCosts.add(cost);
       final actual = replay
           ? sharedHistory
                 .project(shared!, adapter.reasoningHistory)
                 .fold<int>(0, (sum, item) => sum + wireCost(item))
           : cost;
-      costs.add(actual);
+      costs.add(actual + extra);
       indices.add(index);
-      weight += actual;
+      weight += actual + extra;
       if (index == null) hasSummary = true;
       if (prefix == null && weight > room * 4) {
         scannedTo = index ?? begin;
@@ -455,6 +474,7 @@ class ChatTurn {
     }
     Iterable<Data> selected() sync* {
       if (hasSummary) yield rows.first;
+      // 压缩后必须重发基线，旧状态开销不能折算成恢复短问答的预算。
       yield* rows.skip(start);
     }
 
@@ -472,6 +492,12 @@ class ChatTurn {
       for (var i = 0; i < count; i++) {
         if (i >= lead && i < start) continue;
         final row = rows[i];
+        if (updates[i] case final item?) {
+          history.add(item.message);
+          input += wireCost(item.message);
+          replayed.addAll(item.update.memories);
+          if (item.update.calendar != null) workspaceTools.add('get_schedule');
+        }
         if (replay) {
           final original = sharedHistory.history[i];
           final group = sharedHistory.project(
@@ -483,7 +509,7 @@ class ChatTurn {
             input += wireCost(item);
           }
           if (fill && original['reasoning_content'] != null) {
-            replayed.addAll(sources.replayRevisions[original] ?? const {});
+            replayed.addAll(sharedHistory.revisions[original] ?? const {});
             workspaceTools.addAll(ReasoningReplay.workspaceTools(original));
           }
         } else {
@@ -500,7 +526,31 @@ class ChatTurn {
         throw const AiEndpointException('压缩请求补齐协议字段后超过窗口，已保留上下文');
       }
       if (onPrepared != null || prepared != null) {
-        projection = jsonEncode(history.skip(1).toList());
+        // 必须是已写出的首包前段。后续追加的新状态、问题和回答不参与匹配。
+        if (sharedHistory?.written case final String written
+            when onPrepared != null) {
+          final encoded = jsonEncode(history);
+          if (written != encoded &&
+              !written.startsWith(
+                '${encoded.substring(0, encoded.length - 1)},',
+              )) {
+            throw const AiEndpointException('摘要与主请求历史不一致');
+          }
+        }
+        projection = jsonEncode([
+          history,
+          schemas,
+          for (final (i, item) in updates.indexed)
+            if (included(i) && item != null)
+              [
+                item.update.index,
+                item.update.renderHash,
+                item.update.profile,
+                item.update.related,
+              ],
+          replayed,
+          workspaceTools.toList(),
+        ]);
       }
       onProjectedMemories?.call({
         for (final (i, original) in originals.indexed)
@@ -610,7 +660,18 @@ class ChatTurn {
             ))) {
       return false;
     }
-    if (replay) sharedHistory.authorize();
+    if (withState) {
+      if (replayed.entries.any(
+            (e) => sources.replayAllowed?.call(e.key, e.value) != true,
+          ) ||
+          updates.indexed.any(
+            (pair) =>
+                included(pair.$1) && pair.$2?.update.matches(view) == false,
+          )) {
+        throw const AiEndpointException('资料授权已变化，已保留上下文');
+      }
+    }
+    if (replay || withState) sharedHistory.authorize();
     final dependencies = summaryDependencies(
       [
         for (final (i, row) in originals.indexed)

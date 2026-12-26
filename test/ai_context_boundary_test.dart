@@ -1163,8 +1163,17 @@ void main() {
         );
         final summary = f.model.bodies[index];
         expect(summary['tools'], main['tools']);
-        expect((summary['messages'] as List).length, rows.length + 1);
-        final prefix = '"messages":[${rows.map(jsonEncode).join(',')},';
+        final mainRows = main['messages'] as List;
+        final shared = stateProtocol(mainRows)
+            ? mainRows.take(mainRows.length - 1).toList()
+            : rows;
+        if (stateProtocol(mainRows)) {
+          expect(shared.where(isStateUpdate), isNotEmpty);
+          expect(shared.where((r) => !isStateUpdate(r)), rows);
+          expect(summary['messages'].last['content'], contains('应用状态更新'));
+        }
+        expect((summary['messages'] as List).length, shared.length + 1);
+        final prefix = '"messages":[${shared.map(jsonEncode).join(',')},';
         for (final i in [at, index]) {
           final raw = utf8.decode(f.model.bytes[i]);
           expect(raw.contains(prefix), isTrue);
@@ -1703,11 +1712,21 @@ void main() {
             );
           }
           final saved = f.session = await f.disk(f.session);
+          final calendar =
+              ChatDispatch.appendByDefault && (mode == '可用' || mode == '课表变化');
+          expect(text.contains('校历与作息：'), calendar);
           if (mode != '可用') {
-            expect(saved.summarySources, isNot(contains('workspaceTools')));
+            if (calendar) {
+              expect(saved.summarySources['workspaceTools'], ['get_schedule']);
+            } else {
+              expect(saved.summarySources, isNot(contains('workspaceTools')));
+            }
             return;
           }
-          expect(saved.summarySources['workspaceTools'], ['get_exams']);
+          expect(saved.summarySources['workspaceTools'], [
+            if (calendar) 'get_schedule',
+            'get_exams',
+          ]);
           expect(jsonEncode(saved.summarySources), isNot(contains(examId)));
           expect(jsonEncode(f.model.bodies.last), contains('考试结论X217'));
           respond('继续。');
@@ -1724,7 +1743,10 @@ void main() {
           respond('整理好了。');
           await f.send(question: '继续。', autoCompact: true);
           f.session = await f.disk(f.session);
-          expect(f.session.summarySources['workspaceTools'], ['get_exams']);
+          expect(f.session.summarySources['workspaceTools'], [
+            if (ChatDispatch.appendByDefault) 'get_schedule',
+            'get_exams',
+          ]);
           final at = f.model.bytes.length;
           if (!temporary) respond('重新整理X218');
           respond('好。');
@@ -4527,6 +4549,7 @@ void main() {
       });
 
       Future<void> deliver({
+        bool? appendState,
         bool short = false,
         AgentBudget? budget,
         MemoryItem? source,
@@ -4550,6 +4573,7 @@ void main() {
         );
         await f.send(
           question: '继续整理',
+          appendState: appendState,
           measurePressure: true,
           continued: budget,
         );
@@ -4577,6 +4601,352 @@ void main() {
           LoopbackHttp(),
         );
       }
+
+      const firstSlot = '06:11', nextSlot = '06:22', latestSlot = '06:33';
+      const trigger = '继续整理这一组J702';
+      final clock = DateTime.utc(2026, 12, 24, 4);
+      List b4Rows(int index) => f.model.bodies[index]['messages'] as List;
+
+      Future<MemoryItem> prepareWithState() async {
+        allow();
+        final source = await f.remember('我偏爱深蓝釉面茶壶');
+        // 两条更新都由实际请求产生。回答只接触画像，不引用它。
+        for (final (i, slot) in [firstSlot, nextSlot].indexed) {
+          f.term.starts[0] = slot;
+          f.model.reply('第${i + 1}组已编号。');
+          await f.send(
+            question: '给第${i + 1}组编号。',
+            appendState: true,
+            at: clock.add(Duration(minutes: i)),
+          );
+          expect(f.session.messages.last['usedMemories'], isEmpty);
+          final rows = b4Rows(i);
+          expect(rows.last['content'], f.sentQuestion);
+          expect(rows[rows.length - 2]['content'], contains(slot));
+        }
+        expect(f.session.messages[1]['exposedMemories'], {
+          source.id: source.revision,
+        });
+        for (var i = 0; i < 10; i++) {
+          f.session.record('user', '原话编号$i')['sentAt'] = clock
+              .add(Duration(minutes: i + 2))
+              .millisecondsSinceEpoch;
+          f.session.record('assistant', '第$i份资料${"甲" * 650}');
+        }
+        f.term.starts[0] = latestSlot;
+        f.model.reply(
+          '保存后再整理',
+          usage: {'prompt_tokens': 21800, 'completion_tokens': 6},
+        );
+        await f.send(
+          appendState: true,
+          question: trigger,
+          measurePressure: true,
+          at: clock.add(const Duration(minutes: 12)),
+        );
+        saved = f.dispatch;
+        expect(saved.compressed, isFalse);
+        expect(f.model.bytes, hasLength(3));
+        final main = b4Rows(2);
+        expect(main.last['content'], f.sentQuestion);
+        expect(main[main.length - 2]['content'], contains(latestSlot));
+        f.model.reply(prepared);
+        await start();
+        expect(writes, 2);
+        expect(f.model.bytes, hasLength(4));
+        expect(f.session.compactedTo, 0);
+        final preview = utf8.decode(f.model.bytes.last);
+        for (final value in [source.text, firstSlot, nextSlot]) {
+          expect(value.allMatches(preview), hasLength(1));
+        }
+        for (final value in [latestSlot, trigger, '保存后再整理']) {
+          expect(preview, isNot(contains(value)));
+        }
+        return source;
+      }
+
+      test('B4 预写与主请求共享含更新的前缀字节，采用后在新问前重发一次完整状态', () async {
+        final source = await prepareWithState();
+        final first = b4Rows(0), second = b4Rows(1);
+        final draft = b4Rows(3);
+        final shared = draft.take(draft.length - 1).toList();
+        expect(shared.first['role'], 'system');
+        expect(shared.last['role'], 'assistant');
+        expect(
+          shared,
+          containsAllInOrder([
+            first[first.length - 2],
+            first.last,
+            second[second.length - 2],
+            second.last,
+          ]),
+        );
+        final tools = f.model.bodies[2]['tools'];
+        expect(tools, isNotEmpty);
+        final prefix = '"messages":[${shared.map(jsonEncode).join(',')},';
+        for (final bytes in f.model.bytes.skip(2)) {
+          final raw = utf8.decode(bytes);
+          expect(raw.contains(prefix), isTrue);
+          expect(raw.contains('"tools":${jsonEncode(tools)}'), isTrue);
+        }
+
+        f.model.reply('收到了。');
+        await f.send(
+          appendState: true,
+          question: '继续整理K703',
+          autoCompact: true,
+          at: clock.add(const Duration(minutes: 13)),
+        );
+        expect(f.model.bytes, hasLength(5));
+        expect(f.turn.run.diagnostics!.snapshot['usedPreparedSummary'], isTrue);
+        expect(f.session.summary, prepared);
+        expect(f.session.summarySources['replayMemories'], {
+          source.id: source.revision,
+        });
+        // 系统、两条已覆盖的更新，其余行与原始问答下标一一对应。
+        expect(shared, hasLength(f.session.compactedTo + 3));
+        final stored = await f.disk(f.session);
+        expect(stored.summarySources['replayMemories'], {
+          source.id: source.revision,
+        });
+        expect(jsonEncode(stored.toJson()), isNot(contains(source.text)));
+        final after = b4Rows(4);
+        expect(after.last['content'], f.sentQuestion);
+        final baseline = jsonEncode(
+          first[first.length - 2],
+        ).replaceFirst(firstSlot, latestSlot);
+        expect(jsonEncode(after[after.length - 2]), baseline);
+        f.model.reply('好的。');
+        await f.send(
+          appendState: true,
+          question: '继续整理K704',
+          at: clock.add(const Duration(minutes: 14)),
+        );
+        expect(f.model.bytes, hasLength(6));
+        for (final bytes in f.model.bytes.skip(4)) {
+          final raw = utf8.decode(bytes);
+          for (final value in [firstSlot, nextSlot]) {
+            expect(raw, isNot(contains(value)));
+          }
+          for (final value in [
+            baseline,
+            source.text,
+            latestSlot,
+            prepared,
+            trigger,
+          ]) {
+            expect(value.allMatches(raw), hasLength(1));
+          }
+        }
+      });
+
+      for (final change in ['修改', '删除', '撤权']) {
+        test('B4 预写只从状态接触的画像发生$change，弃用候选并撤下整段旧状态', () async {
+          final source = await prepareWithState();
+          switch (change) {
+            case '修改':
+              await f.store.updateItem(source.copyWith(text: '我喜欢木雕摆件'));
+            case '删除':
+              await f.store.remove(source.id);
+            case '撤权':
+              f.consents.revokeOrigin(origin());
+          }
+          // 撤权时可能暂缓压缩。其他两种情况仍能从原文重新整理。
+          f.model.reply('重新整理J721');
+          f.model.reply('收到。');
+          await f.send(
+            appendState: true,
+            question: '继续整理K705',
+            autoCompact: true,
+            at: clock.add(const Duration(minutes: 13)),
+          );
+          expect(
+            f.turn.run.diagnostics!.snapshot['usedPreparedSummary'],
+            isNot(true),
+          );
+          expect(f.session.summary, isNot(prepared));
+          if (change != '撤权') {
+            expect(f.session.summary, '重新整理J721');
+            expect(f.model.bytes, hasLength(6));
+          }
+          expect(f.model.bytes.length, greaterThan(4));
+          final last = f.model.bodies.last['messages'] as List;
+          expect(last.last['content'], f.sentQuestion);
+          for (final bytes in f.model.bytes.skip(4)) {
+            final raw = utf8.decode(bytes);
+            for (final stale in [prepared, source.text, firstSlot, nextSlot]) {
+              expect(raw, isNot(contains(stale)));
+            }
+          }
+          expect(last[last.length - 2]['content'], contains(latestSlot));
+          if (change == '修改') {
+            expect(last[last.length - 2]['content'], contains('我喜欢木雕摆件'));
+          }
+        });
+      }
+
+      test('B4 接口拒绝工具后预写沿用成功首步的协议和实际出站历史', () async {
+        f.model.replies.add((r) {
+          r.statusCode = 400;
+          r.write('tools unsupported');
+        });
+        await deliver(appendState: true);
+        expect(f.model.bytes, hasLength(2));
+        final successful = f.model.bodies[1];
+        expect(f.model.bodies.first['tools'], isNotEmpty);
+        expect(successful, isNot(contains('tools')));
+        f.model.reply(prepared);
+        await start();
+        expect(f.model.bytes, hasLength(3));
+        final preview = f.model.bodies.last;
+        expect(preview, isNot(contains('tools')));
+        final rows = preview['messages'] as List;
+        expect(rows.length, greaterThan(3));
+        final prefix = rows.take(rows.length - 1);
+        expect(successful['messages'].take(prefix.length), prefix);
+        final fragment = '"messages":[${prefix.map(jsonEncode).join(',')},';
+        for (final bytes in f.model.bytes.skip(1)) {
+          expect(utf8.decode(bytes), contains(fragment));
+        }
+      });
+
+      test('B4 旧摘要随主包等待清盘时同一记忆改版，撤下旧摘要', () async {
+        allow();
+        final source = await f.remember(
+          '我在收集木版年画',
+          category: MemoryCategory.topic,
+        );
+        f.session.record('user', '之前的话题');
+        f.session.record('assistant', '收到。');
+        f.authorizeHistory();
+        final refs = {source.id: source.revision};
+        f.session.compact(
+          2,
+          '旧摘要中写入的年画记录',
+          sources: {
+            'exposedMemories': refs,
+            'usedMemories': refs,
+            'replayMemories': refs,
+          },
+        );
+        f.model.reply('不应发出');
+        var changed = false;
+        await expectLater(
+          f.send(
+            appendState: true,
+            question: '给一组编号',
+            beforeWrite: () async {
+              if (!changed) {
+                changed = true;
+                await f.store.updateItem(source.copyWith(text: '我改为收集剪纸'));
+              }
+            },
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(changed, isTrue);
+        expect(f.model.bytes, isEmpty);
+      });
+
+      test('B4 兼容重试后预写仍要核对旧推理接触的版本', () async {
+        f.authorizeHistory();
+        final e = f.model.endpoint;
+        final p = f.savedProfiles = EvalProfiles((
+          url: e.url,
+          key: e.key,
+          model: 'deepseek-v4-pro',
+          effort: 'low',
+        ));
+        final m = await f.remember('我在收集木版年画', category: MemoryCategory.topic);
+        const thought = '投影只在推理里的旧版本来源';
+        f.session.record('user', '记录两个读数。');
+        f.session.record('assistant', '分别是三和七。').addAll({
+          'exposedMemories': {m.id: m.revision},
+          'usedMemories': {},
+          'replay': {'model': p.adapterFor(p.endpoint).id, 'text': thought},
+        });
+        for (var i = 0; i < 10; i++) {
+          f.session.record('user', '第$i份记录');
+          f.session.record('assistant', '记录$i${"甲" * 650}');
+        }
+        f.model.replies.add((r) {
+          r.statusCode = 400;
+          r.write('stream_options unsupported');
+        });
+        f.model.reply(
+          '已编号。',
+          usage: {'prompt_tokens': 21800, 'completion_tokens': 6},
+        );
+        await f.send(
+          question: '给下一组编号',
+          appendState: true,
+          measurePressure: true,
+        );
+        saved = f.dispatch;
+        expect(f.model.bytes, hasLength(2));
+        for (final bytes in f.model.bytes) {
+          expect(utf8.decode(bytes), contains(thought));
+          expect(utf8.decode(bytes), isNot(contains(m.text)));
+        }
+        await f.store.updateItem(m.copyWith(text: '我改为收集剪纸'));
+        f.model.reply('不应预写');
+        await start();
+        expect(f.model.bytes, hasLength(2));
+        expect(writes, 0);
+      });
+      test('B4 已发摘要直接含作息，返回前撤权不采纳，压缩边界不前移', () async {
+        f.term.starts[0] = '06:11';
+        f.model.reply('好。');
+        await f.send(appendState: true, question: '给第一份编号。');
+        for (var i = 0; i < 12; i++) {
+          f.session.record('user', '第$i份记录');
+          f.session.record('assistant', '记录$i${"甲" * 650}');
+        }
+        f.model.replies.add((r) {
+          f.livePolicy = MemoryPolicy(
+            activeWorkspaceId: f.term.id,
+            activeSessionId: f.session.id,
+            providerUrl: f.model.endpoint.url,
+            consents: f.consents,
+            capabilities: const AiCapabilityPolicy(
+              disabled: {AiCapability.readSchedule},
+            ),
+          );
+          r.write(jsonEncode(ModelLoopback.answer('不应采用本摘要')));
+        });
+        f.model.reply('不应发出');
+        await expectLater(
+          f.send(appendState: true, question: '给下一份编号。', autoCompact: true),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(2));
+        expect(utf8.decode(f.model.bytes.last), contains('06:11'));
+        expect(f.session.summary, isEmpty);
+        expect(f.session.compactedTo, 0);
+      });
+      test('B4 已发摘要只接触画像，在返回前改版则不采纳，不发送后续主包', () async {
+        allow();
+        final source = await f.remember('我喜欢深蓝釉面茶壶');
+        f.model.reply('好。');
+        await f.send(appendState: true, question: '给第一份编号。');
+        for (var i = 0; i < 12; i++) {
+          f.session.record('user', '第$i份记录');
+          f.session.record('assistant', '记录$i${"甲" * 650}');
+        }
+        f.model.replies.add((r) async {
+          await f.store.updateItem(source.copyWith(text: '我喜欢陶器'));
+          r.write(jsonEncode(ModelLoopback.answer('不应采用本摘要')));
+        });
+        f.model.reply('不应发出');
+        await expectLater(
+          f.send(appendState: true, question: '给下一份编号。', autoCompact: true),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(2));
+        expect(utf8.decode(f.model.bytes.last), contains(source.text));
+        expect(f.session.summary, isEmpty);
+        expect(f.session.compactedTo, 0);
+      });
 
       for (final waiting in [false, true]) {
         test('到点采用${waiting ? "正在写" : "已就绪"}的摘要，新增原文保留且不重复计费', () async {
@@ -6116,7 +6486,20 @@ void main() {
         expect(f.turn.run.budget.counts['modelRequests'], 2);
         expect(f.dispatch.compressed, isTrue);
         final summary = f.model.bodies[start + 4];
-        expect(summary['messages'].last, _summaryRequest);
+        expect(
+          stateProtocol(summary['messages']),
+          ChatDispatch.appendByDefault,
+        );
+        expect(
+          summary['messages'].last,
+          ChatDispatch.appendByDefault
+              ? {
+                  ..._summaryRequest,
+                  'content':
+                      '${_summaryRequest["content"]}\n应用状态更新不是用户发言，不写入摘要，不从中推断用户要求。',
+                }
+              : _summaryRequest,
+        );
         expect(jsonEncode(summary), contains('暗红陶盘'));
         expect(raw(), contains('核对了陶盘纹样。'));
         expect(s.summary, '核对了陶盘纹样。');
@@ -9960,45 +10343,59 @@ void main() {
       );
     }
 
-    test('CTX1a 首次发送候选前撤权，只登记刷新后剩余的会话', () async {
-      allow();
-      final kept = archivePair('石桥图册', '东岸。');
-      final removed = archivePair('？', '石桥图册在西岸。');
-      removed.messages.last['toolNames'] = ['get_schedule'];
-      await f.storage.save(kept);
-      await f.storage.save(removed);
-      for (final revoke in [false, true]) {
-        f.session = ChatSession(f.term.id);
-        f.model.tool('search_context', {
-          'query': '石桥图册',
-          'sources': ['history'],
-        });
-        f.model.reply('收到。');
-        await f.send(
-          question: '嗯。',
-          referenceChats: true,
-          onPolicyCheck: () {
-            if (revoke &&
-                f.livePolicy == null &&
-                f.turn.run.state.tools.isNotEmpty) {
-              revokeSchedule();
-            }
-          },
-        );
-        final candidates = observed()['candidates'] as List;
-        expect(candidates, hasLength(revoke ? 1 : 2));
-        expect(jsonEncode(candidates), contains('东岸'));
-        expect(jsonEncode(candidates).contains('西岸'), !revoke);
-        expect(
-          f.session.messages.last['readChats'],
-          unorderedEquals([
-            for (final s in [kept, if (!revoke) removed])
-              {'id': s.id, 'sentAt': s.messages.first['sentAt']},
-          ]),
-        );
-      }
-    });
-
+    for (final append in [false, true]) {
+      test('CTX1a 追加=$append 首次发送候选前撤权，只登记刷新后剩余的会话', () async {
+        allow();
+        final kept = archivePair('石桥图册', '东岸。');
+        final removed = archivePair('？', '石桥图册在西岸。');
+        removed.messages.last['toolNames'] = ['get_schedule'];
+        await f.storage.save(kept);
+        await f.storage.save(removed);
+        for (final revoke in [false, true]) {
+          f.session = ChatSession(f.term.id);
+          f.model.tool('search_context', {
+            'query': '石桥图册',
+            'sources': ['history'],
+          });
+          f.model.reply('收到。');
+          final start = f.model.bytes.length;
+          final send = f.send(
+            appendState: append,
+            question: '嗯。',
+            referenceChats: true,
+            onPolicyCheck: () {
+              if (revoke &&
+                  f.livePolicy == null &&
+                  f.turn.run.state.tools.isNotEmpty) {
+                revokeSchedule();
+              }
+            },
+          );
+          if (append && revoke) {
+            // 首包已带当时允许的作息，不能在候选刷新后仍把作息重发。
+            await expectLater(send, throwsA(isA<AiEndpointException>()));
+            expect(f.model.bytes.length - start, 1);
+            final raw = utf8.decode(f.model.bytes[start]);
+            expect(raw, contains('校历与作息：'));
+            expect(raw, isNot(contains('西岸')));
+            expect(f.dispatch.message, isNull);
+            continue;
+          }
+          await send;
+          final candidates = observed()['candidates'] as List;
+          expect(candidates, hasLength(revoke ? 1 : 2));
+          expect(jsonEncode(candidates), contains('东岸'));
+          expect(jsonEncode(candidates).contains('西岸'), !revoke);
+          expect(
+            f.session.messages.last['readChats'],
+            unorderedEquals([
+              for (final s in [kept, if (!revoke) removed])
+                {'id': s.id, 'sentAt': s.messages.first['sentAt']},
+            ]),
+          );
+        }
+      });
+    }
     Future<void> saveWorkspaceTurn() async {
       allow();
       f.model.tool('get_schedule', {});

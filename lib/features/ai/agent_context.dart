@@ -16,6 +16,9 @@ import 'state_projection.dart';
 typedef SummaryPrefix = ({
   AiEndpoint endpoint,
   Data header,
+  Map<Data, ProjectedUpdate> updates,
+  String? written,
+  Map<Data, Map<String, int>> revisions,
   bool padded,
   List<Data> Function(Data, ReasoningHistory) project,
   List<Data> tools,
@@ -62,6 +65,8 @@ class AgentContext {
   late List<Data> prompt;
   bool get initial => _consumed == 0;
   StateProjection? updates;
+  // 来源登记表在首次写出后清空，预写与兼容重试另需保留原历史行的版本。
+  final summaryRevisions = Map<Data, Map<String, int>>.identity();
   String? topic;
   int? _wireTrailing;
   int get wireTrailing => _wireTrailing ?? trailing;
@@ -387,6 +392,13 @@ class AgentContext {
           }
           prompt[index] = TimedUserMessage.attach(row, saved.stamp);
         });
+        if (summaryRevisions.isNotEmpty) {
+          for (var i = 1; i <= _prior; i++) {
+            if (summaryRevisions.remove(previous[i]) case final refs?) {
+              summaryRevisions[prompt[i]] = refs;
+            }
+          }
+        }
         final state = updates;
         if (state != null) {
           for (var i = 1; i <= _prior; i++) {

@@ -26,7 +26,7 @@ class StateProjection {
   final ChatSession session;
   final String route, scope, evidence;
   final bool persistent;
-  final bool Function() authorized;
+  final bool Function(bool calendar) authorized;
   bool rebase = false;
   bool sentRelated = false, _sentCalendar = false;
   bool get includesCalendar =>
@@ -49,7 +49,7 @@ class StateProjection {
   Data? next;
   Map<String, int> _included = const {};
   bool get current =>
-      (!_bound || authorized()) &&
+      (!_bound || authorized(includesCalendar)) &&
       _sent.entries.every((e) => allows(e.key, e.value)) &&
       _included.entries.every((e) => allows(e.key, e.value)) &&
       _candidate.every((u) => u.matches(session));
