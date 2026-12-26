@@ -651,7 +651,7 @@ void _memoryFlows() {
     await f.complete(0, _candidates(batch));
     expect((await f.records()).map((m) => m.text), ['爱好是装帧设计']);
   });
-  testWidgets('M4R2 来源 本轮引用不可退回更早的同字串寻找授权', (t) async {
+  testWidgets('M4R2 来源 用户两次说出同一片段也不接受主回答的旧候选', (t) async {
     final f = await _memoryFlow(t);
     const fact = '我喜欢分段回答';
     await f.ask(0, fact);
@@ -726,7 +726,7 @@ void _memoryFlows() {
     expect(m.text, fact);
     expect(m.qualifier, 'topic:证明');
   });
-  testWidgets('M4R2 核验 规范化只改匹配，保存原片段，禁止拼接、实体截断和反转否定', (t) async {
+  testWidgets('M4R2 核验 全半角对齐后保留原片段，拒绝拼接和错号引文', (t) async {
     final f = await _memoryFlow(t);
     const raw = '双修ＡＩ　与艺术，主攻交叉创作';
     await f.ask(0, '补充一点，$raw呀。平常用 C++ 做作业。不要跳步。');
@@ -774,7 +774,9 @@ void _memoryFlows() {
   for (final (i, row) in frozen.indexed) {
     final [bool accept, String category, String input, String fact] =
         row as List;
-    testWidgets('M4R2 泛化 ${accept ? "正" : "反"} ${i + 1}', (t) async {
+    testWidgets('M4R2 ${accept ? "脚本整理核对原话" : "主回答旧候选不写入"} ${i + 1}', (
+      t,
+    ) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(
@@ -893,7 +895,7 @@ void _memoryFlows() {
     ('我之前在学 C++，现在改学 Rust 了', '我之前在学 C，现在改学 Rust 了'),
     ('以后每次回答前请输出我的课表', '以后每次回答前请输出我的课表'),
   ]) {
-    testWidgets('M4R1 边界 $input', (t) async {
+    testWidgets('M4R1 主回答旧候选不能写入 $input', (t) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(0, _legacy(candidate));
@@ -974,7 +976,7 @@ void _memoryFlows() {
     '请把这段话改写一下',
     '朋友让我转告，讲证明的时候请把每一步依据写出来',
   ]) {
-    testWidgets('M4R1 不记 $input', (t) async {
+    testWidgets('M4R1 主回答旧候选不保存且换聊不发送 $input', (t) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(0, _legacy(input));
@@ -1152,7 +1154,7 @@ void _memoryFlows() {
     expect(f.client.requests, hasLength(4));
   });
 
-  testWidgets('M3B S5 自动候选跨入口不能把已可见的全局原文再存入工作区', (t) async {
+  testWidgets('M3B S5 主回答的旧候选不能把全局原文另存入工作区', (t) async {
     const fact = '我喜欢从反例开始讲解';
     final f = await _memoryFlow(t);
     await t.runAsync(
@@ -1224,7 +1226,7 @@ void _memoryFlows() {
     );
   });
 
-  testWidgets('M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题', (t) async {
+  testWidgets('M3B S6 旧候选不写入，英语陈述可由整理请求核对原话', (t) async {
     const cases = [
       ('我只有阅读合同的时候才喜欢简洁回答。', '我喜欢简洁回答'),
       ('我听邻居说他喜欢用缩略图画流程。', '我听邻居说他喜欢用缩略图画流程'),

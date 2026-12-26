@@ -560,6 +560,58 @@ void main() {
       expect(await store.load(), hasLength(truncated ? 0 : 1));
     });
   }
+  test('整理反例 编号、引文、助手、工具与条件逐项核验，有效条目仍可提交', () async {
+    session.messages.clear();
+    const said = '画受力图时我希望标方向。';
+    const question = '平时我喜欢分步练习。';
+    const hint = '是指用箭头吗？';
+    const toolText = '空档结果仅作本轮参考';
+    void pair(String input, String answer) {
+      session.record('user', input)['reviewOrigin'] = 'https://example.org';
+      session.record('assistant', answer);
+    }
+
+    pair(said, hint);
+    pair(question, toolText);
+    session.messages.last['toolNames'] = ['find_free_time'];
+    pair('知道了', '收到。');
+    Data proposed(String text, int index, String quote) =>
+        _finding(text, index)
+          ..['evidence'] = [
+            {'message': index, 'quote': quote},
+          ];
+    final reviewer = PeriodicMemoryReviewer(
+      store: store,
+      askModel: (_, _, prompt) async {
+        expect(prompt, contains(hint));
+        expect(prompt, isNot(contains(toolText)));
+        return jsonEncode([
+          proposed('编号不存在', 90, said),
+          proposed('原文不符', 0, question),
+          proposed('助手编号', 1, hint),
+          proposed('助手话冒充本人', 2, hint),
+          proposed('工具编号', 3, toolText),
+          proposed('工具内容冒充本人', 4, toolText),
+          proposed('证据内无条件', 0, '我希望标方向')..['condition'] = '画受力图',
+          proposed('平时喜欢分步练习。', 2, question),
+        ]);
+      },
+    );
+    final result = await reviewer.runIfDue(
+      session: session,
+      endpoint: endpoint,
+      policy: policy(),
+      currentPolicy: () => policy(),
+    );
+    expect(result.executed, isTrue);
+    expect(result.addedCount, 1);
+    expect(result.skippedCount, 7);
+    final only = (await store.load()).single;
+    expect(only.text, '平时喜欢分步练习。');
+    expect(only.evidence!.messageId, 'm2');
+    expect(only.evidence!.quote, question);
+  });
+
   test('后台整理按消息编号取原文，语义交给模型，证据和隐私由本机核验', () async {
     const good = '如果需要我辨识图表，请不要只靠红绿区分';
     const protected = [
