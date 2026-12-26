@@ -18,22 +18,52 @@ class ModelExchange {
   static const _backoff = [Duration(seconds: 1), Duration(seconds: 3)];
   int _retries = 0;
 
-  static Duration? _retryAfter(HttpClientResponse? response) {
+  /// 缺失或无效才用本地退避。若服务端要求等得更久，结束本轮并告知等待时间。
+  static Duration? _retryAfter(HttpClientResponse? response, Exception error) {
+    if (response == null) return null;
+    const limit = Duration(seconds: 5);
+    final int? seconds;
     try {
-      final value = response?.headers
+      final value = response.headers
           .value(HttpHeaders.retryAfterHeader)
           ?.trim();
-      if (value == null) return null;
-      final seconds = int.tryParse(value);
-      if (seconds != null) {
-        return seconds >= 0 && seconds <= 5 ? Duration(seconds: seconds) : null;
+      if (value == null || value.isEmpty) return null;
+      if (value.codeUnits.every((c) => c >= 48 && c <= 57)) {
+        // 先判断整秒上限再构造 Duration，避免大数转微秒时溢出。
+        seconds = int.tryParse(value);
+        if (seconds != null && seconds <= limit.inSeconds) {
+          return Duration(seconds: seconds);
+        }
+      } else {
+        final delay = HttpDate.parse(value).difference(DateTime.now().toUtc());
+        if (delay.isNegative) return Duration.zero;
+        if (delay <= limit) return delay;
+        seconds = (delay.inMicroseconds / Duration.microsecondsPerSecond)
+            .ceil();
       }
-      final delay = HttpDate.parse(value).difference(DateTime.now().toUtc());
-      if (delay.isNegative) return Duration.zero;
-      return delay <= const Duration(seconds: 5) ? delay : null;
     } on HttpException {
       return null;
     }
+    final status = response.statusCode;
+    final busy = error is AiEndpointException && error.busy;
+    final reason = switch (status) {
+      504 => '上游服务响应超时',
+      _ when busy => '模型服务繁忙',
+      200 => '模型服务中断了回答',
+      _ => '模型服务暂时不可用（$status）',
+    };
+    // 纯十进制数字解析失败说明已超过整数范围，也不能提前重发。
+    final hint = seconds == null || seconds > 365 * Duration.secondsPerDay
+        ? '接口要求等待超过一年，请检查服务状态'
+        : '请在约 ${_waitTime(seconds)}后重试';
+    throw AiEndpointException('$reason，$hint', statusCode: status, busy: busy);
+  }
+
+  static String _waitTime(int seconds) {
+    if (seconds < 60) return '$seconds 秒';
+    if (seconds < 3600) return '${(seconds / 60).ceil()} 分钟';
+    if (seconds < 86400) return '${(seconds / 3600).ceil()} 小时';
+    return '${(seconds / 86400).ceil()} 天';
   }
 
   /// 兼容降级可重建信封，但共享这次模型调用的两次传输重试额度。
@@ -100,14 +130,11 @@ class ModelExchange {
           null || 200 => !received && disconnected,
           _ => false,
         };
-        if (!transient ||
-            _retries >= _backoff.length ||
-            !budget.active ||
-            !canRetry()) {
-          rethrow;
-        }
+        if (!transient || !budget.active || !canRetry()) rethrow;
+        final requested = _retryAfter(response, error);
+        if (_retries >= _backoff.length) rethrow;
         budget.check(model: true);
-        final delay = _retryAfter(response) ?? _backoff[_retries];
+        final delay = requested ?? _backoff[_retries];
         _retries++;
         await _pause(delay);
         if (!canRetry()) throw const AiEndpointException('已停止');

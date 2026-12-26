@@ -334,6 +334,90 @@ void main() {
     }
   });
 
+  test('Retry-After 30 秒只发一包，保留状态、计量和等待提示', () async {
+    error(503, after: '30');
+    server.reply('不应送达');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>()
+            .having((e) => e.statusCode, '状态', 503)
+            .having((e) => e.busy, '繁忙', isTrue)
+            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 30 秒后重试'),
+      ),
+    );
+    expect(server.bytes, hasLength(1));
+    expect(run.budget.counts['modelRequests'], 1);
+    expect(run.budget.usageCounts['reportedRequests'], 1);
+  });
+
+  test('非流式请求同样遵守未来的 Retry-After 日期，不回显服务端正文', () async {
+    error(
+      503,
+      text: 'private-reply',
+      after: HttpDate.format(DateTime.now().add(const Duration(minutes: 2))),
+    );
+    server.reply('不应送达');
+    await expectLater(
+      askAiEndpoint(client, server.endpoint, '整理笔记', budget: run.budget),
+      throwsA(
+        isA<AiEndpointException>()
+            .having((e) => e.statusCode, '状态', 503)
+            .having((e) => e.message, '等待提示', '模型服务暂时不可用（503），请在约 2 分钟后重试'),
+      ),
+    );
+    expect(server.bytes, hasLength(1));
+    expect(run.budget.counts['modelRequests'], 1);
+  });
+
+  test('Retry-After 在最后一次失败才超过 5 秒，也提示等待时间', () async {
+    error(502);
+    error(502);
+    error(503, after: '6');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>()
+            .having((e) => e.statusCode, '状态', 503)
+            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 6 秒后重试'),
+      ),
+    );
+    expect(server.bytes, hasLength(3));
+    expect(server.bytes.last, server.bytes.first);
+  });
+
+  test('Retry-After 秒数超出时长或整数范围也不自动重发', () async {
+    for (final after in ['4611686018427387904', '18446744073709551616']) {
+      run = start();
+      error(503, after: after);
+      await expectLater(
+        send(),
+        throwsA(
+          isA<AiEndpointException>()
+              .having((e) => e.statusCode, '状态', 503)
+              .having((e) => e.message, '等待提示', contains('超过一年')),
+        ),
+      );
+      expect(run.budget.counts['modelRequests'], 1);
+    }
+    expect(server.bytes, hasLength(2));
+  });
+
+  test('Retry-After 缺失、无效或日期已过时仍可重试原包', () async {
+    for (final after in [
+      null,
+      'invalid',
+      HttpDate.format(DateTime.utc(2000)),
+    ]) {
+      run = start();
+      error(503, after: after);
+      server.reply('已完成');
+      expect((await send()).text, '已完成');
+      expect(run.budget.counts['modelRequests'], 2);
+      expect(server.bytes.last, server.bytes[server.bytes.length - 2]);
+    }
+  });
+
   test('401 到 404 与 429 即使写着繁忙也不重试', () async {
     for (final code in [401, 402, 403, 404, 429]) {
       error(code);
