@@ -179,21 +179,29 @@ class SkillTag extends StatelessWidget {
   final Color background, foreground;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: 18,
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    alignment: Alignment.center,
+  // 至少 18 高，系统字号放大时跟着长高，不把字裁掉。
+  Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
       color: background,
       borderRadius: BorderRadius.circular(6),
     ),
-    child: Text(
-      label,
-      style: TextStyle(
-        fontSize: 11,
-        height: 1.1,
-        fontWeight: FontWeight.w600,
-        color: foreground,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Align(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.1,
+              fontWeight: FontWeight.w600,
+              color: foreground,
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -429,16 +437,23 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
         ),
       ),
       const SizedBox(height: 8),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            '内置技能 · $toolCount 个工具',
-            style: TextStyle(fontSize: 14, color: ios.secondary),
-          ),
-          const SizedBox(width: 8),
-          SkillPermTag(skill.readOnly),
-        ],
+      // 窄屏或大字号放不下一行时，权限标签换到下一行。
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            Text(
+              '内置技能 · $toolCount 个工具',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: ios.secondary),
+            ),
+            SkillPermTag(skill.readOnly),
+          ],
+        ),
       ),
     ],
   );
