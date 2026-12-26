@@ -659,6 +659,24 @@ class ChatSession {
   bool inHistory(int index, {bool Function(Data)? memoryAllowed}) =>
       _historyAccess(index, historyFrom, memoryAllowed) == _HistoryAccess.full;
 
+  /// 只供同一接收方追问时取回用户自己发出的图片。中断不开放助手侧原件。
+  bool canCarryImages(int index) {
+    final access = _historyAccess(index, historyFrom, null);
+    if (access == _HistoryAccess.hidden) return false;
+    final question = messages[index];
+    if (question['role'] != 'user' ||
+        question['hasImages'] != true ||
+        question['fromCard'] == true) {
+      return false;
+    }
+    if (access == _HistoryAccess.full) return true;
+    final answer = messages.elementAtOrNull(index + 1);
+    return access == _HistoryAccess.proseOnly &&
+        answer?['role'] == 'assistant' &&
+        answer?['interrupted'] == true &&
+        answer?['runId'] is String;
+  }
+
   /// 没有公开来源证明的图既不能投影数据，也不能通过回查取得源码。
   static bool restrictsFigures(Data a) =>
       a['privateFigures'] == true ||

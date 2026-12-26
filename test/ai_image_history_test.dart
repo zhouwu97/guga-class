@@ -53,6 +53,27 @@ void main() {
     return turn;
   }
 
+  test('带图中断：只沿用已发送给同域的原图，助手原件仍不可引用', () {
+    const origin = 'https://api.example.com';
+    final session = ChatSession('term')..provider = origin;
+    final turn = sendPhoto(session);
+    expect(carriedImages(turn.interruptedCopy()!, origin), isEmpty);
+    turn.markSent();
+    final copy = ChatSession.read(
+      turn.interruptedCopy(reason: '已停止')!.toJson(),
+    );
+    expect(carriedImages(copy, origin), [_image]);
+    expect(carriedImages(copy, 'https://other.example.com'), isEmpty);
+    expect(carriedImages(copy, null), isEmpty);
+    expect(copy.inHistory(1), isFalse);
+    expect(copy.canRecallPair(0), isFalse);
+    copy.messages.first['fromCard'] = true;
+    expect(carriedImages(copy, origin), isEmpty);
+    copy.messages.first.remove('fromCard');
+    copy.reset();
+    expect(carriedImages(copy, origin), isEmpty);
+  });
+
   test('首轮只发图片，后台中断后重开仍能读回加密的会话和原图', () async {
     final store = open();
     final session = ChatSession('term');

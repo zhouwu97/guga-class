@@ -53,12 +53,7 @@ List<ChatImageRef> carriedImages(ChatSession session, String? providerOrigin) {
   for (var i = session.messages.length - 1; i >= session.historyFrom; i--) {
     final m = session.messages[i];
     if (m['role'] != 'user') continue;
-    if (m['hasImages'] != true ||
-        m['fromCard'] == true ||
-        !session.inHistory(i)) {
-      return const [];
-    }
-    return messageImages(m);
+    return session.canCarryImages(i) ? messageImages(m) : const [];
   }
   return const [];
 }

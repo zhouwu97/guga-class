@@ -1076,6 +1076,40 @@ void main() {
     await f.flush();
   }
 
+  for (final immediate in [true, false]) {
+    testWidgets('带图中断：${immediate ? "立即发送" : "停止后手打"}沿用原图一次', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await insertPhoto(f);
+      await f.send('请看这道题', consent: '继续');
+      const follow = '只讲第二小题';
+      if (immediate) {
+        final composer = find.byType(TextField).last;
+        await t.enterText(composer, follow);
+        await t.pump();
+        await f.tap(find.text('排队'));
+        // 加密写入完成、草稿清空后，这一条才可领取。
+        await f.until(
+          () => t.widget<TextField>(composer).controller!.text.isEmpty,
+        );
+        await f.tap(find.text('立即发送'));
+      } else {
+        await f.tap(find.byTooltip('停止'));
+        await f.send(follow);
+      }
+      await f.until(() => f.model.bytes.length == 2);
+      final messages = f.model.bodies.last['messages'] as List;
+      final image = base64Encode(tinyPng);
+      expect(
+        jsonEncode(messages.last),
+        allOf(contains(follow), contains(image)),
+      );
+      expect(image.allMatches(jsonEncode(messages)), hasLength(1));
+      expect(jsonEncode(messages), contains('这一轮被用户中途停止，内容未写完'));
+      f.answers.first.complete('迟到');
+      await f.finish(1, '先看已知条件。');
+    });
+  }
   testWidgets('排队接线 追问与手动发送一样沿用授权的上一轮原图', (t) async {
     final f = _Flow(t);
     await f.start();
