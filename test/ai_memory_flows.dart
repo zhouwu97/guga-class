@@ -2030,6 +2030,9 @@ void _memoryFlows() {
     expect(sys, contains(private));
     await f.complete(0, '极光是发光现象。');
     await f.fresh();
+    // 页面读取记忆随测试时钟推进。排空后再走完余下几帧，文件关闭后才用独立实例改写。
+    await f.drainMemoryReads();
+    await f.flush(12);
     await t.runAsync(
       () => f.reopen().updateItem(items.first.copyWith(useCount: 37)),
     );
