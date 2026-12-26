@@ -65,6 +65,15 @@ class SearchPrivacy {
 
   void said(String question) => _said = _plain(question);
 
+  /// 分开记录每段原话，避免两项拼接后意外放行另一个词。
+  void answered(Iterable<String> answers) {
+    for (final text in answers) {
+      _said += '\u0000${_plain(text)}';
+      protectNames([text]);
+      protectText(text, quotable: true);
+    }
+  }
+
   void protectValues(Iterable<String?> fields, {bool quotable = false}) {
     for (final value in fields.whereType<String>()) {
       final word = _plain(value);

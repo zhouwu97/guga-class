@@ -9,7 +9,14 @@ import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'package:guga_schedule/features/ai/research.dart';
+import 'package:guga_schedule/features/ai/web_search.dart';
 import 'ai_loopback.dart';
+
+class _NoNetwork extends Fake implements SearchProvider {
+  @override
+  String get host => 'search.example.org';
+}
 
 void main() {
   const args = {
@@ -27,7 +34,7 @@ void main() {
     run = AgentRun('chat')..start();
     addTearDown(run.finish);
   });
-  Future<void> send(AskUser? ask) async {
+  Future<void> send(AskUser? ask, {AgentResearch? web}) async {
     final reply = await runAgent(
       client,
       server.endpoint,
@@ -37,6 +44,7 @@ void main() {
       ],
       run: run,
       askUser: ask,
+      research: web,
       budget: 32000,
       update: (_) {},
       onTool: (_) {},
@@ -49,6 +57,44 @@ void main() {
       .whereType<Data>()
       .where((e) => e['role'] == 'tool')
       .toList();
+  test('归属：选项与补充允许用户原话检索，不能借给远程参数', () async {
+    const school = '沈阳理工大学图书馆';
+    const place = '大学城自习室';
+    final web = AgentResearch(
+      mode: WebSearchMode.auto,
+      provider: _NoNetwork(),
+      active: () => true,
+      onStage: run.stage,
+      run: run,
+    );
+    addTearDown(web.close);
+    web.privacy.protectValues([school, place, '未选地点'], quotable: true);
+    web.privacy.protectValues(['不可外发教室']);
+    server
+      ..tool('ask_user', {
+        'questions': [
+          {
+            'id': 's',
+            'question': '查哪里？',
+            'multiple': true,
+            'options': [place, '未选地点'],
+          },
+        ],
+      })
+      ..reply('好');
+    await send(
+      (id, q) async => q.submit(const [
+        AskAnswer('s', selected: [place], custom: school),
+      ]),
+      web: web,
+    );
+    for (final term in [school, place]) {
+      expect(web.canSend('$term开放时间'), isTrue);
+      expect(web.privacy.permitsRemote({'query': term}), isFalse);
+    }
+    expect(web.canSend('未选地点'), isFalse);
+    expect(web.canSend('不可外发教室'), isFalse);
+  });
   for (final status in AskStatus.values) {
     test('$status 是一次有效观察，工具编号不变、固定声明、不重放', () async {
       if (status == AskStatus.answered) {

@@ -28,6 +28,8 @@ import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -650,6 +652,51 @@ void main() {
     }
   });
   group('问答接线', () {
+    testWidgets('归属：压缩输入有可读问答，整理证据只有原问题', (t) async {
+      final f = _Flow(t);
+      await f.start(auto: true);
+      const original = '我习惯早上背单词，帮我排一下';
+      f.model.replies.clear();
+      f.model
+        ..tool('ask_user', {
+          'questions': [
+            {
+              'id': 'day',
+              'question': '周几？',
+              'options': ['周三', '周五'],
+            },
+          ],
+        })
+        ..reply('好的。');
+      await f.send(original);
+      await f.until(() => find.text('周三').evaluate().isNotEmpty);
+      await f.tap(find.text('周三'));
+      await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      final rows = saved
+          .originalHistory()
+          .historyRows()
+          .map((e) => e.row)
+          .toList();
+      expect(rows.last['content'], contains('周几？'));
+      expect(rows.last['content'], contains('周三'));
+      expect(jsonEncode(rows), isNot(contains('周五')));
+      final policy = MemoryPolicy(
+        builtinEnabled: true,
+        incognito: false,
+        memoryEnabled: true,
+        activeWorkspaceId: saved.term,
+        activeSessionId: saved.id,
+        providerUrl: _origin,
+        consents: ProviderConsentStore(),
+      );
+      expect(
+        saved.messages
+            .map((m) => PeriodicMemoryReviewer.original(m, policy))
+            .whereType<String>(),
+        [original],
+      );
+    });
     Future<_Flow> waiting(WidgetTester t) async {
       final f = _Flow(t);
       await f.start();

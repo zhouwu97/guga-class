@@ -532,14 +532,10 @@ Future<Completion> runAgent(
         if (!identical(result.request, request)) {
           throw const AiEndpointException('提问已失效');
         }
-        final value = result.encode();
         for (final answer in result.answers) {
-          for (final text in [...answer.selected, ?answer.custom]) {
-            privacy.protectHistory(text);
-          }
+          privacy.answered([...answer.selected, ?answer.custom]);
         }
-        privacy.protectText(value);
-        return value;
+        return result.encode();
       }),
     if (acting) ...[
       if (canAct(AgentActions.change))

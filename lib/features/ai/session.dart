@@ -831,7 +831,7 @@ class ChatSession {
     };
   }
 
-  static Data _contextRow(
+  Data _contextRow(
     Data m,
     _HistoryAccess access, {
     required String prefix,
@@ -841,6 +841,10 @@ class ChatSession {
     bool Function(String)? permits,
   }) {
     final text = m['content'].toString();
+    final answer = access == _HistoryAccess.full && m['role'] == 'assistant'
+        ? questionOf(m['runId'])
+        : null;
+    final note = answer == null ? '' : '${answer.historyLine}\n';
     final prose = m['role'] == 'assistant'
         ? figureContext(
             text,
@@ -853,8 +857,12 @@ class ChatSession {
           )
         : _withImages(m, text);
     if (m['role'] == 'assistant' && hasWebHistory(m)) {
-      return {'role': 'assistant', 'content': webHistoryText(m, prose)};
+      return {
+        'role': 'assistant',
+        'content': '$note${webHistoryText(m, prose)}',
+      };
     }
+    prefix = '$note$prefix';
     return {
       'role': m['role'],
       'content': m['status'] == null
@@ -1022,11 +1030,12 @@ class ChatSession {
     return (total + 3) ~/ 4;
   }
 
-  static int _rowWeight(Data m, _HistoryAccess access) {
+  int _rowWeight(Data m, _HistoryAccess access) {
     final role = m['role'], body = m['content'];
     final prefix = toolHistoryPrefix(completedToolLabels(m));
     if (role is! String ||
         body is! String ||
+        questionOf(m['runId']) != null ||
         m['status'] != null ||
         m['hasImages'] == true ||
         hasWebHistory(m)) {
@@ -1168,6 +1177,7 @@ class ChatSession {
 
   ChatSession originalHistory() => ChatSession._replacing(this)
     ..messages = messages
+    .._questions.addAll(_questions)
     .._accessFrom = accessFrom
     .._compactedTo = accessFrom
     ..provider = provider;

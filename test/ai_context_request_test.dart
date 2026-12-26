@@ -913,6 +913,24 @@ var v = <int>{4};
       }
     });
 
+    test('归属：提问没有新增资料依赖，回查能看到原回答', () async {
+      final s = old('蓝靛布', '缝法是锁边针。');
+      s.messages.last.addAll({
+        'tools': ['询问你'],
+        'toolNames': ['ask_user'],
+      });
+      await disk.save(s);
+      final tools = search(
+        history: true,
+        archive: disk,
+        memory: false,
+      ).tools(SearchPrivacy(), () => true);
+      final hit = jsonDecode(
+        await tools.first.execute({'query': '锁边针'}),
+      )['candidates'].single;
+      final row = jsonDecode(await tools.last.execute({'id': hit['id']}));
+      expect(row['data'], {'question': '蓝靛布', 'answer': '缝法是锁边针。'});
+    });
     test('R4 空搜索没有带回资料，候选与读取保留整对且不带操作说明', () async {
       final s = old('蓝靛布', '缝法是锁边针。');
       s.messages.last.addAll({

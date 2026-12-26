@@ -119,7 +119,6 @@ class TurnAnswer {
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
-      !turn.run.budget.attempted('ask_user') &&
       !turn.run.usedUserSkill &&
       selected.isEmpty &&
       proposed.isEmpty &&

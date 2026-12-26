@@ -800,7 +800,8 @@ class ContextSearch {
     for (final name in names) {
       if (name is! String) return null;
       switch (AgentTool.sourceFor(name)) {
-        case ToolSource.calculation ||
+        case ToolSource.question ||
+            ToolSource.calculation ||
             ToolSource.reference ||
             ToolSource.discovery ||
             ToolSource.progress:
@@ -816,10 +817,7 @@ class ContextSearch {
         case ToolSource.memory:
           // 空搜索没有带回资料。旧展示名不能证明实际派发了回查工具。
           if (!isLookup(name) || a['toolNames'] is! List) return null;
-        case ToolSource.question ||
-            ToolSource.attachment ||
-            ToolSource.oneShot ||
-            ToolSource.remote:
+        case ToolSource.attachment || ToolSource.oneShot || ToolSource.remote:
           return null;
       }
     }
