@@ -1231,22 +1231,24 @@ Future<Completion> runAgent(
         }
         sent?.call();
         if (diagnostics != null) {
-          final wireBody = jsonDecode(wireJson) as Data;
-          final wireMessages =
-              ((wireBody['input'] ?? wireBody['messages']) as List)
-                  .cast<Data>();
-          final wireTools = ((wireBody['tools'] as List?) ?? const [])
-              .cast<Data>();
-          diagnostics.prefix(
-            provider: adapter.id,
-            host: chatCompletionsUri(e.url).host,
-            protocol: wire.responses ? 'responses' : 'chat',
-            messages: wireMessages,
-            tools: wireTools,
-            trailing: context.wireTrailing,
-            hasReading: updates == null && context.reading?.sent == true,
-            replayed: context.replayedToolCalls,
-          );
+          if (diagnostics.prefixChange == null) {
+            final wireBody = jsonDecode(wireJson) as Data;
+            final wireMessages =
+                ((wireBody['input'] ?? wireBody['messages']) as List)
+                    .cast<Data>();
+            final wireTools = ((wireBody['tools'] as List?) ?? const [])
+                .cast<Data>();
+            diagnostics.prefix(
+              provider: adapter.id,
+              host: chatCompletionsUri(e.url).host,
+              protocol: wire.responses ? 'responses' : 'chat',
+              messages: wireMessages,
+              tools: wireTools,
+              trailing: context.wireTrailing,
+              hasReading: updates == null && context.reading?.sent == true,
+              replayed: context.replayedToolCalls,
+            );
+          }
           diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
           diagnostics.systemBytes ??= utf8
               .encode(prompt.first['content'])
