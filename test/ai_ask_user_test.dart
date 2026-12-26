@@ -18,6 +18,20 @@ void main() {
   const time = {'id': 't', 'question': '几点开始？'};
   AskRequest ask(List<Object?> rows) => AskRequest.parse({'questions': rows});
 
+  test('120 字题干和 40 字选项可以往返', () {
+    final group = ask([
+      {
+        ...chapter,
+        'question': '字' * 120,
+        'options': ['字' * 40, '乙'],
+      },
+    ]);
+    final result = group.submit([
+      AskAnswer('c', selected: ['字' * 40]),
+    ]);
+    expect(group.readResult(result.toJson()).encode(), result.encode());
+  });
+
   test('声明只提供提问，题目、选项和答案互不借用可变集合', () {
     final schema = askUserSchema['function'];
     expect(schema['name'], 'ask_user');
@@ -61,7 +75,7 @@ void main() {
           {...chapter, 'id': 'x' * 33},
         ],
         [
-          {...time, 'question': '字' * 81},
+          {...time, 'question': '字' * 121},
         ],
         [
           {...time, 'multiple': null},
@@ -99,7 +113,7 @@ void main() {
         [
           {
             ...time,
-            'options': ['甲', '字' * 25],
+            'options': ['甲', '字' * 41],
           },
         ],
         [

@@ -63,6 +63,7 @@ class AgentTool {
     'search_context' || 'read_context' => ToolSource.memory,
     'request_context' => ToolSource.oneShot,
     'change_schedule' || 'save_study_plan' => ToolSource.action,
+    'ask_user' => ToolSource.question,
     'plan_steps' => ToolSource.progress,
     _ when name.startsWith('mcp_') => ToolSource.remote,
     _ when name.contains('memor') => ToolSource.memory,
@@ -93,7 +94,7 @@ class AgentTool {
   int get maximum => switch (name) {
     'web_search' => AgentBudget.maxSearches,
     'fetch_url' => AgentBudget.maxPages,
-    'request_context' || 'load_skills' => 1,
+    'request_context' || 'load_skills' || 'ask_user' => 1,
     'discover_tools' => 2,
     'search_context' => 3,
     'read_context' => 4,
@@ -143,7 +144,12 @@ class AgentTool {
   }
 }
 
+bool mixedQuestion(Completion answer) =>
+    answer.calls.length > 1 &&
+    answer.calls.values.any((c) => c['function']['name'] == 'ask_user');
+
 enum ToolSource {
+  question,
   calculation,
   workspace,
   memory,
@@ -332,10 +338,11 @@ class AgentRuntime {
             return toolError(message);
           }
           limits.tool(tool.name, tool.maximum);
+          final question = tool.source == ToolSource.question;
           final target = args['target'];
           run?.beginTool(
             tool.name,
-            args: args,
+            args: question ? const {} : args,
             label: target is AgentTool
                 ? target.remoteInfo?.name
                 : tool.processLabel?.call(args),
@@ -368,18 +375,21 @@ class AgentRuntime {
             // 只隔离工具本身的异常。权限、来源、任务截止与检查点失败仍立即停止。
             final String value;
             try {
-              value = await limits
-                  .wait(Future.sync(() => tool.execute(args)))
-                  .timeout(
-                    tool.timeout,
-                    onTimeout: () {
-                      // 有副作用或正在等授权的操作可能仍在执行，不再调度下一步。
-                      if (tool.needsApproval) {
-                        limits.cancel(reason: '工具等待超时，已停止');
-                      }
-                      throw TimeoutException('工具等待超时');
-                    },
-                  );
+              Future<String> execute() =>
+                  limits.wait(Future.sync(() => tool.execute(args)));
+              // 卡片由宿主独立计时，停止仍通过预算立即唤醒等待。
+              value = question
+                  ? await limits.hold(execute)
+                  : await execute().timeout(
+                      tool.timeout,
+                      onTimeout: () {
+                        // 有副作用或正在等授权的操作可能仍在执行，不再调度下一步。
+                        if (tool.needsApproval) {
+                          limits.cancel(reason: '工具等待超时，已停止');
+                        }
+                        throw TimeoutException('工具等待超时');
+                      },
+                    );
             } on AiEndpointException {
               rethrow;
             } catch (error) {
@@ -430,7 +440,10 @@ class AgentRuntime {
               return toolError('结果格式无效，不能据此声称已完成');
             } else {
               label = action;
-              run?.toolResult(data, label: tool.processLabel?.call(args));
+              run?.toolResult(
+                question ? const {} : data,
+                label: tool.processLabel?.call(args),
+              );
               hasObservation = true;
               onTool(label);
             }
@@ -438,6 +451,7 @@ class AgentRuntime {
             // 猜到未开放的工具名时，宿主只做发现，不序列化内部工具对象。
             if (!unsafe &&
                 target is! AgentTool &&
+                !question &&
                 tool.source != ToolSource.progress) {
               final key = jsonEncode([tool.name, canonical(args)]);
               final same = observations[key] == value;
@@ -506,7 +520,14 @@ class AgentRuntime {
         if (raw is String && raw.length > 32768) return reject('参数过长');
         final args = raw is String ? jsonDecode(raw) : raw;
         if (args is Data) {
-          return lc.AgentAction(id: id, tool: name, toolInput: args);
+          // 调用编号取自协议层，参数中的同名字段没有覆盖权。
+          return lc.AgentAction(
+            id: id,
+            tool: name,
+            toolInput: tool.source == ToolSource.question
+                ? {'id': id, 'args': args}
+                : args,
+          );
         }
       } on FormatException {
         // 与非对象参数共用可恢复的错误。
@@ -564,6 +585,7 @@ class AgentRuntime {
         return const [];
       }
       fallback = query != null;
+      final mixed = mixedQuestion(answer);
       final actions = <lc.AgentAction>[];
       final ids = <String>{};
       // 批内先给实际业务工具留出次数，其余由本机参考与目录查找按调用顺序分配。
@@ -616,7 +638,15 @@ class AgentRuntime {
         }
         final name = f['name'] as String;
         final tool = _registry[name];
-        if (tool?.source == ToolSource.reference) {
+        if (mixed) {
+          replayable = false;
+          const reason = '提问须单独调用，本批操作均未执行。';
+          refusedNames.add(name);
+          onRefused?.call(name, reason);
+          actions.add(
+            lc.AgentAction(id: id, tool: refused, toolInput: {'error': reason}),
+          );
+        } else if (tool?.source == ToolSource.reference) {
           // 仅合并宿主已注册的静态参考。保存原 tool_calls 和每个响应 ID。
           // 参考请求即使失败也能用常驻说明继续回答，不计入连续失败轮。
           if (referenceRound ||

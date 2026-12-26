@@ -16,6 +16,7 @@ import 'agent_context.dart';
 import 'host_message.dart';
 import 'token_usage.dart';
 import 'agent_runtime.dart';
+import 'ask_user.dart';
 import 'prompt_skills.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
@@ -144,6 +145,7 @@ Future<Completion> runAgent(
   int? maxTokens,
   TurnAccess? decision,
   ApproveContext? approveContext,
+  AskUser? askUser,
   void Function(String)? onStage,
   AgentRun? run,
   AgentBudget? budgetOverride,
@@ -518,6 +520,22 @@ Future<Completion> runAgent(
             });
           }),
     if (!noTools) ...calculationsFor(onLookup),
+    if (native && askUser != null)
+      AgentTool(askUserSchema, '询问你', (call) async {
+        final AskRequest request;
+        try {
+          request = AskRequest.parse(call['args']);
+        } on FormatException {
+          return jsonEncode({'error': '提问参数无效，请根据已有资料继续。'});
+        }
+        final result = await askUser(call['id'], request);
+        if (!identical(result.request, request)) {
+          throw const AiEndpointException('提问已失效');
+        }
+        final value = result.encode();
+        privacy.protectText(value);
+        return value;
+      }),
     if (acting) ...[
       if (canAct(AgentActions.change))
         action(
@@ -1465,6 +1483,8 @@ Future<Completion> runAgent(
       answer.calls.clear();
       return;
     }
+    // 执行器逐个配对拒绝整包。不能进入远程、记忆或写入的预处理。
+    if (mixedQuestion(answer)) return;
     final requested = answer.calls.values
         .map((call) => call['function']['name'] as String)
         .toSet();

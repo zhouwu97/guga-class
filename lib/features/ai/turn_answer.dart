@@ -9,6 +9,7 @@ import 'agent.dart';
 import 'agent_actions.dart';
 import 'agent_context.dart';
 import 'agent_runtime.dart';
+import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
 import 'decision_diagnostics.dart';
@@ -45,6 +46,7 @@ class TurnAnswer {
     this.appendState = false,
     this.compactedWindow,
     required this.approveContext,
+    this.askUser,
     required this.turn,
     required this.endpoint,
     required this.settings,
@@ -78,6 +80,7 @@ class TurnAnswer {
   final int? compactedWindow;
   final ChatTurn turn;
   final ApproveContext? approveContext;
+  final AskUser? askUser;
   final AiEndpoint endpoint;
   final AiProfiles settings;
   final LocalTerm term;
@@ -353,6 +356,7 @@ class TurnAnswer {
         persona: persona,
         hasAttachments: contextualInput,
         approveContext: approveContext,
+        askUser: askUser,
         capabilities: policy.capabilities,
         memorySection: _section,
         currentPolicy: currentPolicy,

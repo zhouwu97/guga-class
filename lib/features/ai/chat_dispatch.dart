@@ -9,6 +9,7 @@ import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
 import '../../error_log.dart';
 import '../workspaces/workspace.dart';
+import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
 import 'agent_context.dart';
@@ -375,6 +376,7 @@ class ChatDispatch {
     required Future<bool> Function() informRecipient,
     Future<String> Function(SearchSource)? readPage,
     required ApproveContext approveContext,
+    AskUser? askUser,
     McpApproval? approveMcp,
     AgentActions? actions,
     required void Function() onSent,
@@ -642,6 +644,13 @@ class ChatDispatch {
         selected: input.selected,
         automatic: input.automatic,
         hasAttachments: input.hasAttachments,
+        askUser:
+            input.fromCard ||
+                input.compress ||
+                input.webQuery != null ||
+                decision.noTools
+            ? null
+            : askUser,
         approveContext: input.contextual || decision.noTools
             ? null
             : approveContext,

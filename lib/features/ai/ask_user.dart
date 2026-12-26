@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+typedef AskUser = Future<AskResult> Function(String callId, AskRequest request);
+
 /// 仅供有原生工具和交互宿主的聊天轮注册。答案没有操作授权语义。
 const Map<String, dynamic> askUserSchema = {
   'type': 'function',
@@ -31,13 +33,13 @@ const Map<String, dynamic> askUserSchema = {
                 'minLength': 1,
                 'maxLength': 32,
               },
-              'question': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+              'question': {'type': 'string', 'minLength': 1, 'maxLength': 120},
               'options': {
                 'type': 'array',
                 'description': '2–4 个不同的选项，省略或留空则只打字',
                 'maxItems': 4,
                 'uniqueItems': true,
-                'items': {'type': 'string', 'minLength': 1, 'maxLength': 24},
+                'items': {'type': 'string', 'minLength': 1, 'maxLength': 40},
               },
               'multiple': {'type': 'boolean', 'description': '允许多选，默认单选'},
             },
@@ -90,13 +92,13 @@ class AskQuestion {
         row.containsKey('multiple') && row['multiple'] is! bool) {
       throw const FormatException('请提供 2 至 4 个选项，或留空让用户填写');
     }
-    final labels = [for (final item in options) _text(item, 24)];
+    final labels = [for (final item in options) _text(item, 40)];
     if (labels.map((s) => s.trim()).toSet().length != labels.length) {
       throw const FormatException('同一道题的选项不能重复');
     }
     return AskQuestion._(
       _text(row['id'], 32).trim(),
-      _text(row['question'], 80),
+      _text(row['question'], 120),
       List.unmodifiable(labels),
       row['multiple'] == true,
     );
@@ -173,7 +175,7 @@ class AskAnswer {
       if (row['status'] == 'answered') {
         return AskAnswer(
           id,
-          selected: [for (final s in selected) _text(s, 24)],
+          selected: [for (final s in selected) _text(s, 40)],
           custom: row.containsKey('custom')
               ? _text(row['custom'], AskQuestion.customLimit)
               : null,
