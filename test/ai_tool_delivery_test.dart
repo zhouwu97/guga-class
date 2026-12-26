@@ -10,6 +10,7 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
@@ -331,6 +332,132 @@ Future<void> _reproduce(Case scenario, bool responses) async {
 }
 
 void main() {
+  test('常驻总览与会话目录按实际来源回放，目录变化或记忆改版后撤下旧密文', () async {
+    final model = await ModelLoopback.start()
+      ..responses = true;
+    final profiles = _Profiles(model.endpoint, true);
+    final term = LocalTerm.create('本机测试');
+    final session = ChatSession(term.id);
+    final origin = normalizeApiOrigin(model.endpoint.url)!;
+    final policy = MemoryPolicy(
+      activeWorkspaceId: term.id,
+      activeSessionId: session.id,
+      providerUrl: model.endpoint.url,
+      autoMemory: true,
+      referenceChats: true,
+      consents: ProviderConsentStore()
+        ..record(model.endpoint.url, ProviderConsentDecision.allowAlways),
+    );
+    final root = await Directory('build').createTemp('overview-');
+    addTearDown(() => root.delete(recursive: true));
+    Future<List<int>> key() async => List.filled(32, 37);
+    final archive = ChatStorage(
+      root: Directory('${root.path}/chats'),
+      keyProvider: key,
+    );
+    final other = ChatSession(term.id)..provider = origin;
+    other.record('user', '旧会话花卉标题')['historyOrigin'] = origin;
+    other.record('assistant', '不应自动发送的旧正文')['uiLanguage'] = 'v2';
+    await archive.save(other);
+    final store = MemoryStore(
+      root: Directory('${root.path}/memory'),
+      keyProvider: key,
+    );
+    final items = [
+      for (var i = 0; i < 40; i++)
+        MemoryItem.create(
+          category: MemoryCategory.preference,
+          text: i == 0 ? '我偏爱青釉茶具' : '样本$i ${'登山观察日记' * 10}',
+          important: i == 0,
+          source: MemorySource.manual,
+        ),
+    ];
+    await store.commitImported(items);
+
+    Future<String> ask(int n) async {
+      final turn = HttpOverrides.runWithHttpOverrides(
+        () => ChatTurn(
+          target: session,
+          budget: AgentBudget(),
+          isCurrent: () => true,
+          publish: (_) {},
+          onTimeout: () => fail('不应超时'),
+        ),
+        LoopbackHttp(),
+      );
+      addTearDown(turn.stop);
+      turn.client.findProxy = (_) => 'DIRECT';
+      final dispatch = ChatDispatch(
+        turn: turn,
+        input: TurnInput.prepare(
+          session: session,
+          input: '第$n问，讲讲树木。',
+          profiles: profiles,
+          files: const [],
+          disabled: const {},
+          notice: fail,
+        )!,
+        settings: profiles,
+        endpoint: model.endpoint,
+        term: term,
+        policy: policy,
+        service: MemoryService(store: store),
+        archive: archive,
+        figures: GugaUiStateRegistry(),
+        cards: () => null,
+        appendState: true,
+      );
+      model.replies.add((res) {
+        final packet = jsonDecode(
+          model.encode(ModelLoopback.answer('收到第$n问。')),
+        );
+        packet['output'].insert(0, {
+          'type': 'reasoning',
+          'id': 'rs_$n',
+          'encrypted_content': 'CIPHER_$n',
+          'summary': [],
+        });
+        res.write(jsonEncode(packet));
+      });
+      final ok = await dispatch.execute(
+        allowTavily: false,
+        autoCompact: false,
+        informRecipient: () async => false,
+        approveContext: (_) async => false,
+        onSent: turn.markSent,
+        notice: fail,
+        currentPolicy: () => policy,
+      );
+      expect(turn.finish(success: ok), isTrue);
+      expect(model.paths, hasLength(n));
+      return jsonEncode(jsonDecode(utf8.decode(model.bytes.last))['input']);
+    }
+
+    final first = await ask(1);
+    expect(first, contains(items.first.text));
+    expect(first, contains('未列出'));
+    expect(first, contains('旧会话花卉标题'));
+    expect(first, isNot(contains('不应自动发送的旧正文')));
+    final exposed = session.messages.last['exposedMemories'] as Map;
+    expect(exposed[items.first.id], items.first.revision);
+    final next = await ask(2);
+    expect(next, contains('CIPHER_1'));
+    expect(items.first.text.allMatches(next), hasLength(1));
+    await archive.save(other, delete: true);
+    final removed = await ask(3);
+    expect(removed, isNot(contains('旧会话花卉标题')));
+    expect(removed, isNot(contains('CIPHER_')));
+    await store.remove(items.firstWhere((m) => !exposed.containsKey(m.id)).id);
+    expect(await ask(4), isNot(contains('CIPHER_')));
+    expect(session.stateUpdates.first.index, 6);
+    await store.updateItem(items.first.copyWith(text: '我偏爱白釉茶具'));
+    final changed = await ask(5);
+    expect(changed, isNot(contains('CIPHER_')));
+    expect(changed, isNot(contains(items.first.text)));
+    expect(changed, contains('我偏爱白釉茶具'));
+    expect(session.stateUpdates.first.index, 8);
+  }, skip: !aiBuiltinEnabled);
+
   for (final responses in [false, true]) {
     group(responses ? 'Responses' : 'Chat', () {
       for (final scenario in Case.values) {

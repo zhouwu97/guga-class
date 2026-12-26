@@ -106,6 +106,10 @@ final class ReasoningReplay {
     }
     final native = value.containsKey('responses');
     if (native && !validSourceId(value['responses'])) return false;
+    final directory = value.containsKey('directory');
+    if (directory && (!native || !validSourceId(value['directory']))) {
+      return false;
+    }
     final encrypted = value.containsKey('encrypted');
     if (encrypted &&
         (!native || ResponseCiphers.size(value['encrypted']) == null)) {
@@ -113,6 +117,7 @@ final class ReasoningReplay {
     }
     final size =
         value.length -
+        (directory ? 1 : 0) -
         (calendar == null ? 0 : 1) -
         (native ? 1 : 0) -
         (encrypted ? 1 : 0);
@@ -254,6 +259,8 @@ final class ReasoningReplay {
     final replay = answer['replay'] = <String, dynamic>{
       'model': adapter.id,
       'text': text,
+      if (native && sources.directoryDigest != null)
+        'directory': sources.directoryDigest,
       if (native && encrypted != null && encrypted.isNotEmpty)
         'encrypted': encrypted,
       if (calendarSource != null) 'calendar': calendarSource,

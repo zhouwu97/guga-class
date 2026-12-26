@@ -91,6 +91,7 @@ final class _ToolReplay {
       a['toolNames'],
       a['replay']['model'],
       a['replay']['text'],
+      if (a['replay']['directory'] != null) a['replay']['directory'],
       if (saved.isEmpty) a['replay']['calendar'],
       ReasoningReplay.revisions(a),
       saved['allExams'],

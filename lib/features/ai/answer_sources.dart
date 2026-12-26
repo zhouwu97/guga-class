@@ -62,6 +62,25 @@ class AnswerSources {
       );
   Iterable<MemoryItem> available = const [];
   MemoryRecallResult? recalled;
+  String? directoryDigest;
+
+  // 总览的未列出计数、旧会话标题和文件名没有逐条记忆版本。只绑定本轮
+  // 实际给模型的目录，不把标题当成已读的原文，也不在存档里复制目录。
+  void bindDirectories(String? directory) {
+    final index = recalled?.directory ?? '';
+    directoryDigest = index.isEmpty && (directory == null || directory.isEmpty)
+        ? null
+        : StateUpdate.digest([index, directory ?? '']);
+    for (final entry in history.entries) {
+      final replay = entry.value['replay'];
+      if (replay is Map &&
+          replay.containsKey('directory') &&
+          replay['directory'] != directoryDigest) {
+        // 仅撤下出站副本的原生回放，正文仍按自己的来源权限处理。
+        entry.key.remove('reasoning_content');
+      }
+    }
+  }
 
   // 仅拒绝记忆时使用。自动保存和周期整理的证据时间是用户发言时间。
   final localOrigins = <String, ({int index, MemoryEvidenceKey evidence})>{};
