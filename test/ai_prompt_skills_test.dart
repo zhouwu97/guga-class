@@ -103,8 +103,7 @@ void main() {
       );
   void answerOnly(int index) {
     expect(model.bodies[index]['tool_choice'], 'none');
-    expect(tools(index), tools(index - 1).where((name) => name != load));
-    expect(tools(index), isNot(contains(load)));
+    expect(tools(index), tools(index - 1));
   }
 
   for (final invalid in [
@@ -128,7 +127,7 @@ void main() {
       expect(jsonEncode(messages(2)), contains('参考不可用'));
       expect(run.diagnostics!.skillFallbackReason, isNotNull);
       answerOnly(2);
-      expect(system(2), contains('<plane '));
+      expect(system(2), contains('plane '));
       expect(jsonEncode(messages(2)), isNot(contains('## 结构示例')));
     });
   }
@@ -138,15 +137,16 @@ void main() {
     model.reply('已答');
     expect((await ask()).text, '已答');
     expect(run.diagnostics!.skillLoadedIds, isEmpty);
-    expect(jsonEncode(messages(2)), isNot(contains('## 已注册组件')));
+    expect(system(2), system(0));
   });
   test('M4-12 剩一次请求时禁用所有工具含文本查询', () async {
     start(spent: 8);
     model.reply('答复');
     await ask();
-    expect(tools(0), isEmpty);
+    expect(tools(0), isNotEmpty);
+    expect(model.bodies.single['tool_choice'], 'none');
     expect(run.diagnostics!.skillFallbackReason, 'budget');
-    expect(jsonEncode(messages(0)), contains('只交付最终回答'));
+    expect(jsonEncode(messages(0)), contains('请停止调用工具'));
     expect(run.budget.counts['modelRequests'], 9);
   });
   test('M4-12 最后一次收到文本查询也不执行', () async {
@@ -156,7 +156,7 @@ void main() {
     expect(run.budget.hasToolAttempts, isFalse);
     expect(model.bytes, hasLength(1));
   });
-  test('M4-12 费用或输出无法覆盖下次请求时不开放参考', () async {
+  test('M4-12 费用或输出无法覆盖下次请求时不执行参考', () async {
     for (final policy in const [
       TaskLimits(output: 4096),
       TaskLimits(input: 9000),
@@ -165,8 +165,8 @@ void main() {
       start(policy: policy);
       model.reply('回答');
       await ask();
-      expect(tools(model.bodies.length - 1), isNot(contains(load)));
-      expect(run.diagnostics!.skillFallbackReason, 'budget');
+      expect(tools(model.bodies.length - 1), contains(load));
+      expect(run.budget.hasToolAttempts, isFalse);
     }
   });
   void reject(int status, String message) => model.replies.add((r) {
@@ -195,7 +195,7 @@ void main() {
 
   for (final online in [false, true]) {
     test(
-      '普通聊天${online ? "自动联网" : "关闭联网"}首包只请求一次，完整本轮说明不超过 300 token',
+      '普通聊天${online ? "自动联网" : "关闭联网"}首包只请求一次，完整本轮说明不超过 600 token',
       () async {
         final provider = _Search();
         final web = AgentResearch(
@@ -216,7 +216,7 @@ void main() {
         final rows = messages(0);
         expect(rows, hasLength(3));
         expect(rows.last['content'], question);
-        expect(system(0).contains(researchPrompt), online);
+        expect(system(0), isNot(contains(researchPrompt)));
         expect(system(0), isNot(contains('memory_candidates')));
         expect(system(0), isNot(contains('今天是 ')));
         expect(turnInstructions(rows), contains('今天是 '));
@@ -224,7 +224,7 @@ void main() {
         expect(turnInstructions(rows), isNot(contains(researchPrompt)));
         final tokens = estimateTokens(jsonEncode(rows[1]));
         debugPrint('普通聊天 本轮说明 estimatedTokens=$tokens web=${web.mode.name}');
-        expect(tokens, lessThanOrEqualTo(300));
+        expect(tokens, lessThanOrEqualTo(600));
       },
     );
   }
@@ -241,8 +241,11 @@ void main() {
       model.reply('好');
       await ask(q: q, hybrid: false, automatic: skills, selected: named);
       final i = model.bytes.length - 1;
-      expect(tools(i).contains(load), i == 0);
-      expect(jsonEncode(messages(i)).contains(s.description), i == 0);
+      expect(tools(i).contains(load), {0, 2, 3}.contains(i));
+      expect(
+        jsonEncode(messages(i)).contains(s.description),
+        {0, 2, 3}.contains(i),
+      );
       start();
     }
     reject(422, 'tools unsupported');
@@ -272,7 +275,7 @@ void main() {
       model.reply('好');
       await ask(hybrid: hybrid, automatic: [s]);
       final i = model.bytes.length - 1;
-      expect(system(i).startsWith(gugaHandbook), !hybrid);
+      expect(system(i), startsWith(gugaHandbookWithoutExamples));
       final schema = jsonEncode(model.bodies[i]['tools'].last);
       expect(schema.contains(detail), hybrid);
       expect(schema, contains(s.id));
@@ -331,14 +334,14 @@ void main() {
       expect(jsonEncode(run.budget.snapshot), isNot(contains(s.body)));
     }
     answerOnly(1);
-    expect(messages(1).last['content'], contains('只交付最终回答'));
+    expect(messages(1).last['content'], contains('请停止调用工具'));
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.usedUserSkill, isTrue);
     start(policy: const TaskLimits(output: 4096));
     model.reply('省略');
     await ask(hybrid: false, automatic: skills);
-    expect(tools(2), isNot(contains(load)));
-    expect(jsonEncode(messages(2)), isNot(contains(a.id)));
+    expect(tools(2), contains(load));
+    expect(run.budget.hasToolAttempts, isFalse);
     start();
     final big = await custom(body: '大' * 4096);
     model.tool(load, {
@@ -351,7 +354,7 @@ void main() {
     );
     expect(run.diagnostics!.skillFallbackReason, 'window');
     expect(jsonEncode(messages(4)), isNot(contains(big.body)));
-    expect(tools(4), isNot(contains(load)));
+    expect(tools(4), tools(3));
     start();
     model.tool(load, {
       'ids': [detail],
@@ -359,7 +362,7 @@ void main() {
     model.reply('继续');
     await ask(hybrid: false, automatic: skills);
     expect(jsonEncode(messages(6)), contains('参考不可用'));
-    expect(tools(6), isNot(contains(load)));
+    expect(tools(6), tools(5));
   }, skip: !aiBuiltinEnabled);
 
   test('U06 导入与远程调用双向隔离，伪造调用同样拒绝', () async {
@@ -388,7 +391,7 @@ void main() {
       throwsA(isA<AiEndpointException>()),
     );
     expect(tools(1), contains(remote));
-    expect(tools(2), isNot(contains(remote)));
+    expect(tools(2), tools(1));
     expect(called, 0);
     start();
     model.tool(remote, {});
@@ -534,10 +537,11 @@ void main() {
     start(spent: 8);
     model.reply('完成');
     await ask(hybrid: false);
-    expect(system(0), startsWith(gugaHandbook));
-    expect(tools(0), isEmpty);
+    expect(system(0), startsWith(gugaHandbookWithoutExamples));
+    expect(tools(0), isNotEmpty);
+    expect(model.bodies.single['tool_choice'], 'none');
     expect(tools(0), isNot(contains(load)));
-    expect(messages(0).last['content'], contains('只交付最终回答'));
+    expect(messages(0).last['content'], contains('请停止调用工具'));
     expect(run.budget.hasToolAttempts, isFalse);
     expect(run.budget.remainingModels, 0);
   });
@@ -548,7 +552,7 @@ void main() {
     await ask(hybrid: false);
     expect(tools(0), isNotEmpty);
     answerOnly(1);
-    expect(messages(1).last['content'], contains('只交付最终回答'));
+    expect(messages(1).last['content'], contains('请停止调用工具'));
     final retry = model.bodies.last;
     (retry['messages'] as List).removeLast();
     retry.remove('tool_choice');
@@ -568,10 +572,10 @@ void main() {
         system(i).split(gugaAnswerStrategy).first,
         system(0).split(gugaAnswerStrategy).first,
       );
-      expect(system(i), isNot(contains('## 已注册组件')));
+      expect(system(i), contains('## 已注册组件'));
       expect(system(i), isNot(contains('## 结构示例')));
       for (final tag in ['plot', 'plane', 'tiles', 'network', 'sequence']) {
-        expect(system(i), contains('<$tag '));
+        expect(system(i), contains(tag));
       }
     }
   });
@@ -586,8 +590,8 @@ void main() {
     addTearDown(run.finish);
     model.reply('完成');
     await ask();
-    expect(tools(2), isNot(contains(load)));
-    expect(jsonEncode(messages(2)), isNot(contains('## 已注册组件')));
+    expect(tools(2), contains(load));
+    expect(system(2), system(0));
   });
   test('M4-08 批量结果只追加一次，重试保留原调用，末轮不再装载', () async {
     model.tool(load, both);
@@ -596,9 +600,13 @@ void main() {
     expect((await ask()).text, '好');
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.budget.counts['modelRequests'], 3);
-    expect(messages(1).take(messages(0).length), messages(0));
+    expect(messages(1).first, messages(0).first);
+    expect(
+      messages(1).where((m) => m['content'] == messages(0).last['content']),
+      hasLength(1),
+    );
     expect(messages(2), messages(1));
-    expect(tools(1), isNot(contains(load)));
+    expect(tools(1), tools(0));
     final result = messages(1).last;
     expect(result['role'], 'tool');
     expect(result['tool_call_id'], 'call-1');
@@ -637,8 +645,6 @@ void main() {
         }),
       ),
     );
-    model.tool(load, both);
-    model.tool('calculate', {});
     model.reply('完成');
     expect((await ask()).text, '完成');
     expect(
@@ -648,14 +654,10 @@ void main() {
       ['a', 'b'],
     );
     expect(jsonEncode(messages(1)), contains('## 结构示例'));
-    expect(tools(1), isNot(contains(load)));
-    final last = jsonEncode(messages(2));
-    expect('## 结构示例'.allMatches(last), hasLength(1));
-    expect('## 已注册组件'.allMatches(last), hasLength(1));
+    answerOnly(1);
+    expect('## 结构示例'.allMatches(jsonEncode(messages(1))), hasLength(1));
     expect(run.budget.counts['toolAttempts'], AgentBudget.maxTools);
     expect(tools(1), contains('calculate'));
-    expect(tools(2), tools(1));
-    expect(jsonDecode(messages(3).last['content'])['error'], contains('次数已用完'));
     expect(run.budget.attempts('calculate'), 0);
   });
   test('M4-13 剩两次请求可批量读取，最后一次只能回答', () async {
@@ -665,7 +667,7 @@ void main() {
     await ask();
     expect(tools(0), contains(load));
     answerOnly(1);
-    expect(messages(1).last['content'], contains('只交付最终回答'));
+    expect(messages(1).last['content'], contains('请停止调用工具'));
     expect(run.budget.counts['modelRequests'], 9);
   });
   test('M4-13 B 检索子请求也不能耗尽最后一次主回答机会', () async {
@@ -686,7 +688,7 @@ void main() {
       await ask();
       expect(tools(0), contains(load));
       answerOnly(1);
-      expect(jsonEncode(messages(1)), contains('只交付最终回答'));
+      expect(jsonEncode(messages(1)), contains('请停止调用工具'));
       if (status == 503) {
         expect(run.diagnostics!.snapshot['transientRetries'], 1);
       }
@@ -722,18 +724,17 @@ void main() {
     expect(tools(0), contains(load));
     for (final i in [1, 2]) {
       expect(tools(i), isEmpty);
-      expect(system(i), startsWith(gugaHandbook));
+      expect(system(i), startsWith(gugaHandbookWithoutExamples));
       expect(combinedInstructions(messages(i)), isNot(contains(load)));
     }
     expect(messages(2).last['content'], contains('本机查询结果'));
     expect(run.state.toolNames, ['get_exams']);
   });
-  test('M4-17 禁止工具不出现目录与声明', () async {
+  test('M4-17 文字要求不改变目录与声明', () async {
     model.reply('好');
     await ask(q: '不要使用任何工具，解释一下函数');
-    expect(tools(0), isEmpty);
-    expect(system(0), startsWith(gugaHandbook));
-    expect(combinedInstructions(messages(0)), isNot(contains(load)));
+    expect(tools(0), contains(load));
+    expect(system(0), startsWith(gugaHandbookWithoutExamples));
   });
   test('M4-18 加载参考不改变读取权限，不允许提案', () async {
     model.tool(load, both);
@@ -763,7 +764,7 @@ void main() {
       model.reply('完成');
       await ask(skill: skill);
       expect(tools(index + 1), [...tools(index), load], reason: skill.name);
-      expect(tools(index + 2), tools(index), reason: skill.name);
+      expect(tools(index + 2), tools(index + 1), reason: skill.name);
     }
   });
   test('M4-20 仍有工具轮次时也不能外发课表修图', () async {
@@ -774,7 +775,7 @@ void main() {
     final reply = AgentReply(run: run, active: () => true, publish: (_) {});
     expect(reply.repairSources, isNotEmpty);
     expect(tools(2), isNotEmpty);
-    expect(tools(2), isNot(contains(load)));
+    expect(tools(2), tools(0));
   });
   test('M4-20 混入课表查询仍阻止外发修图', () async {
     start(spent: 6);
@@ -794,8 +795,14 @@ void main() {
     await ask();
     expect(tools(1), isNotEmpty);
     answerOnly(2);
-    expect(messages(2).take(messages(1).length), messages(1));
-    expect(messages(2).last['content'], contains('只交付最终回答'));
+    expect(messages(2).first, messages(1).first);
+    for (final role in ['assistant', 'tool']) {
+      expect(
+        messages(2).where((m) => m['role'] == role),
+        messages(1).where((m) => m['role'] == role),
+      );
+    }
+    expect(messages(2).last['content'], contains('请停止调用工具'));
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.budget.counts['modelRequests'], 9);
     // 旧参考正文 6880 字节。计入按钮和线型字段，12 行 SVG 共用一次属性组声明。

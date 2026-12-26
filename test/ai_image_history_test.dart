@@ -69,7 +69,7 @@ void main() {
     expect(restored.title, '图片');
     expect(restored.messages, hasLength(2));
     expect(restored.messages.every((m) => m['failed'] == true), isTrue);
-    expect(restored.messages.last['content'], contains('重新发送'));
+    expect(restored.messages.last['error'], contains('重新发送'));
     expect(restored.context, isEmpty);
     expect(messageImages(restored.messages.first), [_image]);
     expect(await reopened.readImage(_image.id), tinyPng);

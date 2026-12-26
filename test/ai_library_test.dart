@@ -359,7 +359,7 @@ void main() {
       expect(await find(search, '封存条目'), isEmpty);
     });
 
-    test('未授权、关闭授权、临时对话和用户拒绝时没有文件来源', () async {
+    test('未授权、关闭授权和临时对话排除文件，措辞不改变来源', () async {
       await store.add('资料.md', doc('内容'), workspaceId: 't1');
       Future<void> closed(ContextSearch search) async {
         expect(search.sources, isNot(contains('file')));
@@ -375,7 +375,7 @@ void main() {
         "Don't read my files, just explain it",
         '不使用工具，直接回答',
       ]) {
-        await closed(engine(question: text));
+        expect(engine(question: text).sources, contains('file'), reason: text);
       }
       // 说的是别的动作，不算拒绝查找。
       for (final text in ['不要改动文件里的结论，帮我解释一下', '资料里没看懂起振条件', '别联网，看看课件怎么说']) {

@@ -1681,7 +1681,6 @@ var v = <int>{4};
     for (final tool in [
       make(disabled: {AiCapability.readExams}),
       make(hostDisabled: {AiCapability.readSchedule}),
-      make(text: '请解释分散练习，不用访问我的课表'),
     ]) {
       expect(jsonDecode(await tool.execute(base)), contains('error'));
     }

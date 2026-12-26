@@ -834,7 +834,7 @@ void main() {
         await insertPhoto(f);
         await f.send('这是课表', consent: '继续');
         await f.until(() => find.textContaining('看到了课表').evaluate().isNotEmpty);
-        await f.flush();
+        await settle(f);
         if (edit) {
           final dynamic page = t.state(find.byType(AssistantPage));
           unawaited(page.editMessage(0) as Future<void>);
@@ -855,6 +855,7 @@ void main() {
           contains(base64Encode(tinyPng)),
         );
         await t.ensureVisible(find.text('先不改'));
+        await f.flush();
         await f.tap(find.text('先不改'));
         await f.until(() => find.textContaining('完成核对').evaluate().isNotEmpty);
         expect(f.store.book.active.overrides, isEmpty);
@@ -1610,7 +1611,7 @@ void main() {
       ..provider = _origin;
     for (var i = 0; i < 12; i++) {
       s.record('user', '材料编号$i');
-      final body = '第$i份资料${'甲' * 750}';
+      final body = '第$i份资料${'甲' * 540}';
       if (withFigures && i < 2) {
         final title = i == 0 ? '样本甲图' : '受限乙图';
         s

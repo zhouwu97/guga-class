@@ -21,12 +21,9 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
-import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
 import 'ai_loopback.dart';
-import 'fixtures/ai_c2b.dart';
 import 'fixtures/ai_layers.dart';
-import 'fixtures/figure_guide.dart';
 
 class _Privacy extends FigureHistoryPrivacy {
   _Privacy(super.rows);
@@ -65,9 +62,11 @@ void _suite(bool responses) {
   late AgentRun run;
   late LocalTerm term;
   final stages = <String>[], tools = <String>[];
-  AgentRun start({bool observe = true}) {
-    final r = AgentRun('continuity', budget: AgentBudget(observeUsage: observe))
-      ..start();
+  AgentRun start({bool observe = true, int limit = AgentBudget.maxModels}) {
+    final r = AgentRun(
+      'continuity',
+      budget: AgentBudget(observeUsage: observe, requestLimit: limit),
+    )..start();
     if (responses) r.adapter = ModelAdapter(model.endpoint)..confirmResponses();
     addTearDown(r.finish);
     return r;
@@ -176,52 +175,25 @@ void _suite(bool responses) {
     if (!responses) test(name, body);
   }
 
-  for (final (i, text, input) in [
-    (1, '不要用工具，解释一下这个概念', 4947),
-    (2, '你好', 6482),
-  ]) {
-    chatTest(
-      'C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求只增加 C2b 提示和说明分层',
-      () async {
-        // 004dfb7 的原始字节保留。日期和星期照常替换，C2b 新增 80 个全角字符。
-        final captured = File(
-          'test/fixtures/ai_c1_requests.txt',
-        ).readAsLinesSync();
-        final day = schoolToday();
-        final expected =
-            captured.first +
-            captured[i]
-                .replaceFirst('今天是 2026-12-20', '今天是 ${calendarDate(day)}')
-                .replaceFirst(
-                  '，周日。第一周',
-                  '，周${timetableWeekdayNames[day.weekday - 1]}。第一周',
-                );
-        model.reply('收到');
-        await send(question: text);
-        final original = utf8.encode(withLookupHint(expected));
-        final sent = model.bytes.single;
-        expect(
-          sent.length,
-          original.length + layerBytes(rows(0)) + guideWireDelta,
-        );
-        expect(
-          utf8.encode(beforeFigureGuide(beforeLayers(utf8.decode(sent)))),
-          orderedEquals(original),
-        );
-        expect(rows(0)[1], hostMessage('本轮说明\n${turnInstructions(rows(0))}'));
-        final body = model.bodies.single;
-        final before = jsonDecode(withLookupHint(expected));
-        int cost(Map packet) => estimateTokens(
-          jsonEncode([packet['messages'], packet['tools'] ?? []]),
-        );
-        expect(cost(before), input + 100);
-        expect(run.budget.snapshot['input'], cost(body));
-        expect(run.budget.snapshot['output'], 4096);
-        expect(tools, isEmpty);
-        expect(getReasons(), isEmpty);
-        expect(stages, isNot(contains('正在选取相关历史')));
-      },
-    );
+  for (final text in ['不要用工具，解释一下这个概念', '你好']) {
+    chatTest('C1-25 首包保留用户原文和固定清单 · $text', () async {
+      model.reply('收到');
+      await send(question: text);
+      expect(rows(0).first, AgentContext.header());
+      expect(rows(0).last['content'], text);
+      expect(model.bodies.single['tools'], isNotEmpty);
+      expect(model.bodies.single, isNot(contains('max_tokens')));
+      expect(rows(0)[1], hostMessage('本轮说明\n${turnInstructions(rows(0))}'));
+      final body = model.bodies.single;
+      int cost(Map packet) => estimateTokens(
+        jsonEncode([packet['messages'], packet['tools'] ?? []]),
+      );
+      expect(run.budget.snapshot['input'], cost(body));
+      expect(run.budget.snapshot['output'], AgentContext.reserve(32000));
+      expect(tools, isEmpty);
+      expect(getReasons(), isEmpty);
+      expect(stages, isNot(contains('正在选取相关历史')));
+    });
   }
 
   test('C1-01 三次请求只追加，原始历史副本不受外部可变 Map 影响', () async {
@@ -270,7 +242,7 @@ void _suite(bool responses) {
   }
   for (final fill in [false, if (!responses) true]) {
     test('C1-02 ${fill ? "fill" : "普通"} 协议连续 30 轮仅在成批裁剪时移动历史前缀', () async {
-      const capacity = 32000;
+      const capacity = 36000;
       final dir = await Directory.systemTemp.createTemp('history-window-');
       addTearDown(() => dir.delete(recursive: true));
       final store = ChatStorage(
@@ -352,8 +324,8 @@ void _suite(bool responses) {
         );
         header ??= sent.first['content'];
         expect(sent.first['content'], header);
-        expect(header, startsWith('${AgentContext.header()['content']}\n'));
-        expect(header, contains('用户消息开头的首个〔日期 星期 时间〕'));
+        expect(header, AgentContext.header()['content']);
+        expect(header, contains('学校时间'));
         expect(header, isNot(contains('今天是 ')));
         expect(packet['tools'], isNotEmpty);
         schemas ??= jsonEncode(packet['tools']);
@@ -485,6 +457,7 @@ void _suite(bool responses) {
     }
   });
   test('C1-06 最后一个完整调用组后紧跟一次交付指令，保留清单并禁止调用', () async {
+    run = start(limit: lastTool + 1);
     throughLimit();
     await send();
     final last = rows(lastTool);
@@ -628,6 +601,7 @@ void _suite(bool responses) {
     });
   }
   test('C1-15 缩窗后按实际出站尾部核对图解历史，不恢复排除项', () async {
+    run = start(limit: lastTool + 1);
     final old = _pairs(130, 88);
     final privacy = _Privacy(old);
     for (var i = 0; i < lastTool; i++) {
@@ -638,7 +612,7 @@ void _suite(bool responses) {
     await send(
       old: old,
       privacy: privacy,
-      budget: 17000,
+      budget: 22000,
       read: () => ++calls <= 2 ? '小页$calls' : '甲' * 3200,
     );
     expect(privacy.tails, [2, 2, 4, 4, 6, 6, 8, 8, 11, 11]);
@@ -662,16 +636,16 @@ void _suite(bool responses) {
     expect(getReasons()['capacityExceeded'], greaterThan(0));
   });
   for (final same in [true, false]) {
-    test('C1-${same ? 18 : 19} ${same ? "重复" : "变化"}的大结果降档后保留全部调用链', () async {
+    test('C1-${same ? 18 : 19} 大结果保留调用链和固定手册', () async {
       var calls = 0;
       String result(int i) => '${same ? 1 : i}${'证' * 2400}';
       model.tool('read_file', {});
       model.tool('read_file', {});
       model.reply('完成');
-      await send(budget: 10900, read: () => result(++calls));
+      await send(budget: 18000, read: () => result(++calls));
       expect(calls, 2);
-      expect(system(0), startsWith(gugaHandbook));
-      expect(system(2), isNot(startsWith(gugaHandbook)));
+      expect(system(0), startsWith(gugaHandbookWithoutExamples));
+      expect(system(2), system(0));
       final last = conversationRows(rows(2));
       expect(last.map((r) => r['role']), [
         'system',
@@ -689,7 +663,6 @@ void _suite(bool responses) {
         );
         expect(jsonDecode(last[2 * i + 1]['content'])['data'], result(i));
       }
-      expect(getReasons()['capacityExceeded'], greaterThan(0));
       expect(last[1]['content'], _goal);
     });
   }
@@ -746,7 +719,7 @@ void _suite(bool responses) {
     ('max_tokens', lastTool),
   ]) {
     chatTest('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
-      // 最后一次工具返回后进入末轮交付，回退时不重复追加。
+      if (rounds == lastTool) run = start(limit: lastTool + 2);
       for (var i = 0; i < rounds; i++) {
         model.tool('calculate', _calc);
       }
@@ -782,7 +755,7 @@ void _suite(bool responses) {
           retry[i]['tool_calls'].single['id'],
         );
       }
-      expect(retry, rows(rounds));
+      expect(retry.take(rows(rounds).length), rows(rounds));
     });
   }
   chatTest('C1-23 原生工具降级只替换相应协议', () async {

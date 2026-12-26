@@ -4,7 +4,7 @@
 
 ## 一次发送
 
-1. [AssistantPage](../lib/features/ai/assistant.dart) 的 `request` 等待配置、权限与附件准备，检查当前草稿和会话，交给 [TurnInput.prepare](../lib/features/ai/turn_input.dart)。[TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 根据用户本轮原话、技能、剧情与附件确定权限。`TurnShape` 只参与历史边界和追问。`Workbook.uiLanguage` 保留存档往返，不参与请求。
+1. [AssistantPage](../lib/features/ai/assistant.dart) 等待配置、权限与附件准备，核对当前草稿和会话，交给 [TurnInput.prepare](../lib/features/ai/turn_input.dart)。[TurnAccess.resolve](../lib/features/ai/turn_access.dart) 根据明确选择、应用设置和输入来源限定可用范围。旧场景标记只用于读取存档。
 2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。普通无图问答之间可以承接同会话的控件读数，图源取回和追溯边界见[图解历史](#图解历史)。
 3. [TurnAnswer.finish](../lib/features/ai/turn_answer.dart) 依次检查身份、按权限召回记忆、经 `_complete` 调用 [runAgent](../lib/features/ai/agent.dart)。`model` 拼接提示，[AgentRuntime](../lib/features/ai/agent_runtime.dart) 调度工具。`validate` 拦截未授权操作。流式更新交给 `AgentReply.update` 和 `AgentRun.present`。
 4. 每轮工具执行前，`AgentReply.nextRound` 保存清除内部协议的正文。`assemble` 合并末段后，`_checkEvidence` 核对整条回答的联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 将完整正文写入 `content`，将工具完成时的正文偏移、标签以及该次公开检索词和来源编号写入可选的 `toolSteps`。核对修订后的围栏长度后更新偏移。[Answer](../lib/features/ai/answer.dart) 按原文偏移分段，段末胶囊只合并当时已有的 `webSources` 编号，复制时保留原文编号并附标题和网址。运行时在段间显示步骤，完成后 [ReplyProcess](../lib/features/ai/search_view.dart) 用一行展示搜索次数和去重来源数，过程与来源分别展开。无步骤的旧消息沿用原有回放方式。页面接收消息、登记待确认项、解析提案并按会话策略持久化。回答交付并保存后登记未整理的用户发言。
@@ -14,7 +14,7 @@
 
 ## 表达、授权与预算
 
-- [手册](../lib/features/ai/generative_ui/lang/handbook.dart)与 `gugaAnswerStrategy` 是统一前缀。模型可选择使用 `guga` 围栏。只用文字或要求代码时，[ReplyIntent](../lib/features/ai/reply_intent.dart) 同时约束提示与输出。图解源码在受限组件运行时求值，HTML 预览另有沙箱。拒绝所有工具的轮次不发工具定义。对课表的拒绝同时限制依赖课表的统计、空档和冲突查询。本机数据组件还受当前能力权限限制。
+- [手册](../lib/features/ai/generative_ui/lang/handbook.dart)与固定系统说明构成统一前缀。文字限制由模型遵守，硬限制来自设置、无痕和授权。[协议处理](../lib/features/ai/reply_protocol.dart) 核对卡片和本机资料，图解源码在受限组件运行时求值，HTML 预览另有沙箱。
 - 本机查找工具 `lookup_trace` 返回已核验的输入、下标约定、结果和逐步轨迹。工具说明和返回值都不要求模型复制旧图解。
 - 必要输入过大时先裁手册示例，保留原则和核心语法。整段对话放不下时，[HistoryWindow](../lib/features/ai/history_window.dart) 按时间顺序累计完整问答的成本，保留已有摘要和连续的最近问答。越界时一次回落到约一半历史预算，目标最多 17K，随后逐轮追加。更早的原话可在已授权范围内按需回查。极小窗口或单轮本身放不下时沿用整轮节选。接口明确报告更低上限时，缩窗重试成功后才沿用较小值。
 - 成批裁剪时，从被裁区保留整组估算不超过 256 Token 的完整短问答，合计最多 2,000 Token，且不超过可用历史预算的八分之一。首轮符合条件时优先，其他问答从新到旧挑选，按原顺序放在连续历史之前。摘要范围内的短问答引用随压缩结果确定，不另存原文。短问答只保留正文和时间，历史工具轨迹和思考随该批裁掉。
@@ -135,9 +135,7 @@
 
 在任务预算中更改已核对容量或重新输入同一有效值并保存，会清除该接口与模型的旧反馈。保存时更新本地核对版本，先前对话迟到的观测不能恢复旧上限。此后的缩窗重试成功仍可记录新的反馈。只改费用等其他预算项不会重置窗口。
 
-`ModelPlan` 只读用户明确要求的形式、已开放工具与实际中间结果。各档见[任务预算表](ai-acceptance.md#2-任务预算)。预留受上下文、Token 和费用剩余量限制。普通首轮在未验证 `max_tokens` 且无硬上限时不增加探测字段。该情形的预留用于本机计量，实际输出长度由接口决定。已经观测到支持、明确指定输出上限或复杂输出时按分配发送。配置费用或输出硬上限时必须带限制，接口拒绝就停止。没有额外的模型分类或逐轮复核请求。
-
-[ReportWriting](../lib/features/ai/report.dart) 与 `ModelPlan` 共用本轮报告判定。报告专用的 L3 指引要求首稿按任务范围完整覆盖各组成部分。开篇给出核心判断，各节先给结论再说明依据。按问题需要展开总体与分项诊断、成因与对策、各阶段的转折与影响，或阶段目标、具体安排与检查方式。对比用一致标准逐项覆盖全部对象，区分事实和推断，示例注明假设。简单问题直接回答。
+[统一预算](../lib/features/ai/agent_budget.dart) 最多九次请求。按窗口四分之一和 8192 的较小值预留输出，默认不发送上限参数。配置输出或费用硬上限时按剩余额度限制，接口拒绝就停止。末步保持工具声明并禁止执行。实际截断与成功空答各最多接写两次，正常回答不再因题型或篇幅要求补写。
 
 用户明确要求可视化、图解或图表时，首稿须用图呈现所有能由数据、结构、时间线、对比或流程支撑的主要结论。图展示数值、关系或变化，正文解释其意义。用户只要文字或拒绝配图时不画图，未指定形式时按内容需要配图。
 
@@ -233,7 +231,7 @@
 
 本轮允许的图解读数和空档筛选状态在历史之后、本轮说明之前单独发出。历史原位保留已批准的原件或占位，不把实时值写回原回答。来源行出窗或被占位替换时一并撤下读数。[FigureHistoryPrivacy](../lib/features/ai/security/repair_privacy.dart) 在写出前核对来源行、补充行位置、字段与原始读数。一次工具往返沿用同一份快照。图解原件本身仍受紧邻关系、定位和授权约束，这些条件改变时历史中的原件也可能变成摘要。
 
-用户要求修改或复用时，[FigureEdit](../lib/features/ai/turn_shape.dart) 与 [TurnHistory](../lib/features/ai/turn_history.dart) 先按提问日期、话题内图号、标题和单图回复的正文引用取交集。没有这些限定时才用最近单图指代。省略指代的修改指令仅在紧邻的上一轮恰有一张合格图解、没有换题或其他目标限定时承接。[TurnInput](../lib/features/ai/turn_input.dart) 在推断新题前核对上一轮，[TurnDecision](../lib/features/ai/turn_decision.dart) 将这类指令保留在原话题。列举或解释要求的分句中出现动作词或图号，不据此取原件或放宽删除限制。纯提问、操作陈述、否定修改、紧邻多图或中间隔轮均不能单靠省略指代取图。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。
+[TurnHistory](../lib/features/ai/turn_history.dart) 在预算内按序号提供紧邻回答的合格原件，优先保留操作过的图。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。补丁各片段必须共同唯一定位一张已发送、仍获准的原件。
 
 普通历史只在目标图的原位放回源码。若该图有成功交互帧，按消息、块下标和源码精确匹配，附上通过检查的有界可见读数。要求沿用当前状态时由模型写入新图初值，缺少读数时说明情况。旧消息、临时读数及存档格式均保持原状。[授权回查](ai-context-derived.md) 只提供获准的原件。两条路径共用本轮内存中的 `FigureEditTarget`。`HistoryWindow` 选窗后，`runAgent` 核对序列化请求中的历史是已批准消息的有序子集，仅在实际发送原件时启用对照。正文由模型说明修改或另画。
 

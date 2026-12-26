@@ -83,7 +83,7 @@ void main() {
       final previous = rows.where((row) => row['role'] == 'assistant').single;
       final historyText = previous['content'] as String;
       expect(historyText, contains(charts.last));
-      expect('<plot'.allMatches(historyText), hasLength(1));
+      expect('<plot'.allMatches(historyText), hasLength(charts.length));
       expect(next['answer'], '已收到。');
       delivery.add(first['finalizeUs'] as int);
       history.add(next['historyUs'] as int);
@@ -181,12 +181,14 @@ void main() {
             .where((m) => m['role'] == 'assistant')
             .map((m) => m['content'] as String)
             .join('\n');
+        final originals = replyBlocks(
+          history,
+        ).where((b) => b.language == 'guga').map((b) => b.source);
         expect(
-          replyBlocks(
-            history,
-          ).where((b) => b.language == 'guga').map((b) => b.source),
-          [replyBlocks(_plot(target)).single.source],
+          originals,
+          charts.map((chart) => replyBlocks(chart).single.source),
         );
+        expect(originals, contains(replyBlocks(_plot(target)).single.source));
       });
     }
   }, skip: !aiBuiltinEnabled);

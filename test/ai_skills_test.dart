@@ -296,14 +296,14 @@ void main() {
         isA<AiEndpointException>().having(
           (e) => '$e',
           'message',
-          contains('连续失败'),
+          contains('未收到可交付的正文'),
         ),
       ),
     );
     expect(requests.length, 3);
     final forced = requests.last['messages'].last;
     expect(forced['role'], 'user');
-    expect(forced['content'], startsWith('$hostMarker\n现在只交付最终回答'));
+    expect(forced['content'], startsWith('$hostMarker\n请停止调用工具'));
     expect(requests[1]['tools'], isNotEmpty);
     expect(requests.last['tools'], requests[1]['tools']);
     expect(requests.last['tool_choice'], 'none');
@@ -344,7 +344,7 @@ void main() {
       onTry: (text) => tried = text,
     );
 
-    expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     for (final g in ['默认', '课表', '时间', '考试与统计']) {
       expect(find.text(g), findsOneWidget);
     }
@@ -360,7 +360,7 @@ void main() {
     await tester.tap(statsSwitch);
     await tester.pumpAndSettle();
     expect(disabled, {AiSkill.stats});
-    expect(find.text('7 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('7 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     expect(chipText('off', '1'), findsOneWidget);
 
     // 进详情页：开关是关的；打开后返回，列表同步
@@ -385,7 +385,7 @@ void main() {
 
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     expect(
       tester
           .widget<IosSwitch>(find.byKey(const ValueKey('skill-switch-stats')))
@@ -545,7 +545,7 @@ void main() {
 
       await tester.tap(find.text('技能'));
       await tester.pumpAndSettle();
-      expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+      expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
 
       final statsSwitch = find.byKey(const ValueKey('skill-switch-stats'));
       await tester.scrollUntilVisible(

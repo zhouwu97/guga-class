@@ -724,7 +724,7 @@ void main() {
       );
       expect(
         find.textContaining('文中提到的改动没有生效。', findRichText: true),
-        findsWidgets,
+        findsNothing,
       );
       expect(find.text('图解暂时无法显示'), findsNothing);
       expect(find.text('读数4'), findsOneWidget);

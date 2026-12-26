@@ -53,7 +53,7 @@ void main() {
       expect(input.content, isNot(contains('草稿')));
       expect(input.canResearch, isFalse);
       expect(input.decision.memory, isFalse);
-      expect(input.decision.schedule, isFalse);
+      expect(input.decision.schedule, isTrue);
       expect(input.question, isNot(contains('查一下')));
       expect(
         TurnInput.prepare(

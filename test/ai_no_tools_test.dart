@@ -48,7 +48,7 @@ void main() {
     expect(direct('联网查天气预报'), isFalse);
   });
 
-  test('S4 只用文字同时约束流式与落盘，正常回答保留图和卡，新回答丢弃旧围栏', () {
+  test('S4 文字限制不重写流式与落盘内容，正常回答保留图和卡，新回答丢弃旧围栏', () {
     const reply =
         '解释。\n```guga\n<text>数据</text>\n```\n```guga-card\n{"type":"checklist","data":{"items":[{"id":"1","text":"一"}]}}\n```';
     for (final streaming in [true, false]) {
@@ -58,17 +58,14 @@ void main() {
           q,
           decision: TurnAccess.resolve(text: q, skill: AiSkill.free),
         );
-        expect(
-          protocol.present(reply, streaming: streaming),
-          plain ? '解释。' : reply,
-        );
+        expect(protocol.present(reply, streaming: streaming), reply);
         for (final kind in ['availability', 'compose', 'start']) {
           expect(
             protocol.present(
               '正文\n```guga-ui\n{"kind":"$kind"}\n```',
               streaming: streaming,
             ),
-            '正文',
+            '正文\n',
           );
         }
       }
