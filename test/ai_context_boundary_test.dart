@@ -11597,18 +11597,15 @@ void main() {
       final names = [
         for (final t in packet['tools'] as List) t['function']['name'],
       ];
-      if (stateProtocol(packet['messages'])) {
-        expect(names, contains(name));
-        expect(packet['tools'], packets.first['tools']);
-        expect(
-          turnInstructions(
-            packet['messages'],
-          ).split('本步禁止调用：').last.split('。').first.split('、'),
-          contains(name),
-        );
-      } else {
-        expect(names, isNot(contains(name)));
-      }
+      // 声明与顺序在所有模式下均保持固定，禁用通过本步说明和执行前拦截落实。
+      expect(names, contains(name));
+      expect(packet['tools'], packets.first['tools']);
+      expect(
+        turnInstructions(
+          packet['messages'],
+        ).split('本步禁止调用：').last.split('。').first.split('、'),
+        contains(name),
+      );
     }
 
     test('M3 查过历史和记忆后可以联网，照抄资料的检索词不发出', () async {
