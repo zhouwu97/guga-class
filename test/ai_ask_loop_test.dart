@@ -134,7 +134,7 @@ void main() {
       expect(server.bodies.first['tools'], server.bodies.last['tools']);
     });
   }
-  test('两次无效只按已有资料收尾，断点保留校验次数而非答卷', () async {
+  test('两次无效只关闭提问，断点保留校验次数而非答卷', () async {
     server
       ..tool('ask_user', {'questions': []})
       ..batch(
@@ -156,15 +156,16 @@ void main() {
     );
     expect(
       jsonDecode(rows.last['content'])['error'],
-      allOf(contains('请填写 1 至 120 个字'), contains('已有资料')),
+      allOf(contains('请填写 1 至 120 个字'), contains('本轮不再提问，请用其他办法或已有资料继续')),
     );
-    expect(server.bodies.last['tool_choice'], 'none');
+    expect(server.bodies.last['tool_choice'], isNot('none'));
     expect(server.bytes, hasLength(3));
     expect(run.budget.attempted('ask_user'), isFalse);
     final snapshot = run.budget.snapshot;
     expect(jsonEncode(snapshot), isNot(contains('长长')));
     final restored = AgentBudget.restore(snapshot, const TaskLimits());
     expect(restored.questionErrors, 2);
+    expect(restored.questionsClosed, isTrue);
     expect(restored.attempted('ask_user'), isFalse);
   });
   test('提问参数不是对象也只能修正一次，原始参数不出现在错误结果中', () async {
@@ -178,8 +179,26 @@ void main() {
       expect(jsonDecode(row['content'])['error'], contains('问题或答案字段无效'));
       expect(row['content'], isNot(contains('错误内容')));
     }
-    expect(server.bodies.last['tool_choice'], 'none');
+    expect(server.bodies.last['tool_choice'], isNot('none'));
+    expect(run.budget.questionsClosed, isTrue);
     expect(run.budget.attempted('ask_user'), isFalse);
+  });
+  test('两次无效后第三次有效提问仍拒绝，原有课表查询可继续执行', () async {
+    server
+      ..tool('ask_user', {'questions': []})
+      ..batch('ask_user', 1, (_) => {'questions': []})
+      ..tool('ask_user', args)
+      ..batch('get_schedule', 1, (_) => {})
+      ..reply('好');
+    await send((_, _) => fail('本轮提问已关闭'));
+    final rows = results();
+    expect(rows, hasLength(4));
+    expect(jsonDecode(rows[2]['content'])['error'], contains('次数已用完'));
+    expect(rows.last['tool_call_id'], 'get_schedule-0');
+    expect(jsonDecode(rows.last['content']), isA<List>());
+    expect(run.budget.attempted('ask_user'), isFalse);
+    expect(run.budget.attempts('get_schedule'), 1);
+    expect(server.bodies.first['tools'], server.bodies.last['tools']);
   });
   for (final status in AskStatus.values) {
     test('$status 是一次有效观察，工具编号不变、固定声明、不重放', () async {

@@ -530,11 +530,10 @@ class AgentRuntime {
       lc.AgentAction invalid(String reason) {
         if (!question) return reject(reason);
         limits.invalidQuestion();
-        // 首次校验不消耗普通工具连续失败的耐心，第二次直接进入收尾轮。
+        // 提问单独限制修正次数，不触发其他工具的连续失败保护。
         hasObservation = true;
         if (limits.questionsClosed) {
-          onStuck?.call();
-          return reject('$reason。本轮不再提问，请用已有资料回答。');
+          return reject('$reason。本轮不再提问，请用其他办法或已有资料继续。');
         }
         return reject('$reason。可以修正后单独提问一次。');
       }
