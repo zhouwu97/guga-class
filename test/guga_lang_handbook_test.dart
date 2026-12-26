@@ -24,6 +24,7 @@ const numeric = 'min={0} max={5} step={1} unit="m"';
 const series =
     'series={[{label:"A",value:1,color:"#3b82f6"},{label:"B",value:2,color:"rgba(3,80,36,0.5)"},{label:"C",value:3,color:"warning"}]}';
 const samples = [
+  '<button ask>换个例子？</button>',
   '''
 <card tone="green"><title tag="通过" tone="green">结果</title><box tone="purple">摘要</box></card>
 <grid><grid-item tone="blue">TCP</grid-item></grid>

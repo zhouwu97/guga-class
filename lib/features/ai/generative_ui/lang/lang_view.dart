@@ -65,6 +65,7 @@ class GugaLangView extends StatefulWidget {
     this.onRenderError,
     this.initialControls = const {},
     this.onDraftPrompt,
+    this.figureNumber,
     this.onControlsChanged,
     this.onControlFrame,
     this.incomplete = false,
@@ -77,6 +78,7 @@ class GugaLangView extends StatefulWidget {
   final GugaLangDiagnostics? diagnostics;
   final Map<String, Object?> initialControls;
   final bool Function(String)? onDraftPrompt;
+  final int? Function(String)? figureNumber;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
@@ -393,7 +395,15 @@ class _GugaLangViewState extends State<GugaLangView>
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _canDraft
-            ? () => _draft(n, '请修改这张图，补全第 $line 行未显示的部分，保留其他内容。')
+            ? () {
+                final number = widget.figureNumber?.call(widget.source);
+                if (widget.figureNumber != null && number == null) {
+                  showDockToast(context, '当前话题无法定位这张图');
+                  return;
+                }
+                final target = number == null ? '这张图' : '第$number张图';
+                _draft(n, '请修改$target，补全第 $line 行未显示的部分，保留其他内容。');
+              }
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -445,6 +455,14 @@ class _GugaLangViewState extends State<GugaLangView>
         if (n.type == '#omitted') return _omitted(context, n);
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
         if (gugaFigureNames.contains(n.type)) return _figure(n, log);
+        if (n.draftQuestion case final question?) {
+          return _button(
+            context,
+            n,
+            children,
+            _canDraft ? () => _draft(n, question) : null,
+          );
+        }
         final view =
             _layout(
               context,

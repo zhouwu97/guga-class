@@ -643,7 +643,19 @@ Widget _button(
   final solid = !const {'outline', 'ghost'}.contains(n.str('variant'));
   final square = _iconOnly(n);
   final color = Theme.of(context).colorScheme.onSurface;
-  final child = children.isEmpty
+  final question = n.draftQuestion;
+  final child = question != null
+      ? Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.north_west_rounded, size: 16),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(question, style: const TextStyle(fontSize: 14)),
+            ),
+          ],
+        )
+      : children.isEmpty
       ? _rich(n.str('label', n.text), const TextStyle(fontSize: 14))
       : Wrap(
           spacing: 4,
@@ -664,7 +676,8 @@ Widget _button(
       height: square ? 40 : null,
       child: TextButton(
         onPressed:
-            n.props['disabled'] == true || !n.events.containsKey('onClick')
+            n.props['disabled'] == true ||
+                question == null && !n.events.containsKey('onClick')
             ? null
             : click,
         style: TextButton.styleFrom(
@@ -675,6 +688,12 @@ Widget _button(
               ? (color.computeLuminance() < .4 ? Colors.white : Colors.black)
               : color,
           backgroundColor: solid ? color : null,
+          disabledBackgroundColor: question != null
+              ? IosColors.of(context).fill
+              : null,
+          disabledForegroundColor: question != null
+              ? IosColors.of(context).secondary
+              : null,
           side: solid || n.str('variant') == 'ghost'
               ? null
               : BorderSide(

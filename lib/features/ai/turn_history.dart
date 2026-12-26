@@ -46,6 +46,74 @@ class TurnHistory {
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
 
+  static bool _visiblePair(
+    List<Data> original,
+    int from,
+    bool Function(int) visible,
+    int i,
+  ) {
+    if (i <= from) return false;
+    final a = original[i], q = original[i - 1];
+    return a['role'] == 'assistant' &&
+        q['role'] == 'user' &&
+        visible(i) &&
+        visible(i - 1) &&
+        !ChatSession.privateInput(q) &&
+        a['story'] != true &&
+        a['status'] == null &&
+        a['content'] is String;
+  }
+
+  static List<_FigureReply> _figureReplies(
+    List<Data> original,
+    int previous,
+    bool Function(int) visiblePair,
+    bool locateEarlier,
+  ) {
+    final eligible = <_FigureReply>[];
+    for (var i = previous; visiblePair(i); i -= 2) {
+      final a = original[i], q = original[i - 1];
+      final body = a['content'] as String;
+      final blocks = HistoryFigure.inMessage(a);
+      if (blocks.isNotEmpty) {
+        eligible.add((
+          index: i,
+          text: body,
+          date: locateEarlier ? historyDate(q['sentAt']) : null,
+          figures: blocks,
+        ));
+      }
+      if (!locateEarlier ||
+          a['tools'] is List && (a['tools'] as List).isNotEmpty ||
+          body.contains('```guga-ui') ||
+          body.contains('```guga-card') ||
+          body.contains('```guga-failure')) {
+        break;
+      }
+    }
+    return eligible;
+  }
+
+  /// 点补全时才按与出站相同的可见问答顺序计算图号。这里只填文字，
+  /// 实际发送时仍由 prepare 按当时的来源和授权重新定位。
+  static int? figureNumber(ChatSession session, int index, String source) {
+    final from = session.conversationStart(null) ?? session.historyFrom;
+    final replies = _figureReplies(
+      session.messages,
+      session.messages.length - 1,
+      (i) => _visiblePair(session.messages, from, session.inHistory, i),
+      true,
+    );
+    var count = 0;
+    for (final reply in replies.reversed) {
+      for (final f in reply.figures) {
+        count++;
+        if (reply.index == index && f.block.source == source) return count;
+      }
+    }
+    return null;
+  }
+
   static TurnHistory prepare({
     required ChatSession session,
     required TurnDecision decision,
@@ -101,40 +169,13 @@ class TurnHistory {
       cardId: 'guga',
     );
     ({HistoryFigure figure, GugaFigureSummary frame})? live;
-    bool visiblePair(int i) {
-      if (i <= from) return false;
-      final a = original[i], q = original[i - 1];
-      return a['role'] == 'assistant' &&
-          q['role'] == 'user' &&
-          visible(i) &&
-          visible(i - 1) &&
-          !ChatSession.privateInput(q) &&
-          a['story'] != true &&
-          a['status'] == null &&
-          a['content'] is String;
-    }
-
+    bool visiblePair(int i) => _visiblePair(original, from, visible, i);
     // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
     final previous = original.length - 2;
-    for (var i = previous; allow && visiblePair(i); i -= 2) {
-      final a = original[i], q = original[i - 1];
-      final body = a['content'] as String;
-      final blocks = HistoryFigure.inMessage(a);
-      if (blocks.isNotEmpty) {
-        eligible.add((
-          index: i,
-          text: body,
-          date: locateEarlier ? historyDate(q['sentAt']) : null,
-          figures: blocks,
-        ));
-      }
-      if (!locateEarlier ||
-          a['tools'] is List && (a['tools'] as List).isNotEmpty ||
-          body.contains('```guga-ui') ||
-          body.contains('```guga-card') ||
-          body.contains('```guga-failure')) {
-        break;
-      }
+    if (allow) {
+      eligible.addAll(
+        _figureReplies(original, previous, visiblePair, locateEarlier),
+      );
     }
     final immediate = eligible.firstOrNull;
     // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。

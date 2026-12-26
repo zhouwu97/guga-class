@@ -255,9 +255,13 @@ class _Runtime {
         case _Element():
           out.flush(this, at);
           node(at);
-          out.nodes.add(
-            _renderPart(block, scope, structure, '$path/${ordinal++}'),
+          final part = _renderPart(
+            block,
+            scope,
+            structure,
+            '$path/${ordinal++}',
           );
+          if (part != null) out.nodes.add(part);
       }
     }
   }
@@ -344,6 +348,16 @@ class _Runtime {
       scope.values.putIfAbsent(entry.key, () => entry.value);
     }
     if (out.nodes.isNotEmpty) out.flush(this, tag.at);
+    if (tag.type == 'button' && props.containsKey('ask')) {
+      final hasLabel = props.containsKey('label');
+      if (props['ask'] != true ||
+          events.isNotEmpty ||
+          out.nodes.isNotEmpty ||
+          hasLabel && out.text.isNotEmpty ||
+          !isDraftQuestion(hasLabel ? props['label'] : out.text.toString())) {
+        fail(tag.at, '追问按钮只用 1 至 80 字的单行纯文字，不能同时绑定其他动作');
+      }
+    }
     return GugaNode._(
       tag.type,
       tag.at,

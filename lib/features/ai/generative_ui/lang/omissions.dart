@@ -37,6 +37,8 @@ const _annotations = {
 bool _hasSibling(List<_Block> body, Map<int, _Issue> issues) {
   for (final b in body) {
     switch (b) {
+      case _Text():
+        return true;
       case _Element():
         if (!issues.containsKey(b.at) &&
             (!_containers.contains(b.type) || _hasSibling(b.body, issues))) {
@@ -56,7 +58,7 @@ bool _hasSibling(List<_Block> body, Map<int, _Issue> issues) {
 }
 
 extension _Omissions on _Runtime {
-  GugaNode _renderPart(
+  GugaNode? _renderPart(
     _Element tag,
     _Scope scope,
     Set<String> structure,
@@ -67,6 +69,7 @@ extension _Omissions on _Runtime {
       try {
         return _element(tag, scope, structure, path);
       } on _MemberError catch (e) {
+        if (tag.incomplete) return null;
         issue = e.issue;
       }
     }
@@ -113,8 +116,7 @@ extension _Omissions on _Runtime {
         .where(
           (n) =>
               n.type != '#omitted' &&
-              n.props['opacity'] != 0 &&
-              !_containers.contains(n.type) &&
+              (!_containers.contains(n.type) || n.text.trim().isNotEmpty) &&
               !const {
                 'spacer',
                 'divider',
@@ -153,7 +155,7 @@ extension _Omissions on _Runtime {
                   tag.binding != null ||
                   tag.events.isNotEmpty) ||
           lost.isNotEmpty &&
-              outputs.any((n) => n.dependencies.any(lost.contains))) {
+              result.allNodes.any((n) => n.dependencies.any(lost.contains))) {
         fail(issue.at, issue.reason);
       }
     }

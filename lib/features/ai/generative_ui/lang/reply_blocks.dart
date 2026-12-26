@@ -15,6 +15,7 @@ class ReplyBlock {
   final int start, end, sourceStart, roots;
   final String source, language;
   final bool raw, incomplete;
+  bool get isPatch => language == 'guga-patch' || language == 'guga_patch';
 }
 
 final _fence = RegExp(

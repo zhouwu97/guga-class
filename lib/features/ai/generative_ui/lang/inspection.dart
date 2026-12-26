@@ -267,6 +267,7 @@ GugaInspection inspectGuga(
               keep('控件 ${block.type} $writes');
             }
             for (final key in {
+              if (block.type == 'button') 'ask',
               'unit',
               'label',
               'title',
@@ -343,6 +344,12 @@ GugaInspection inspectGuga(
     final run = _Runtime(template, delivery: true);
     final first = run.render(const {});
     collectIssues(first);
+    if (editSource != null &&
+        editLosses.isEmpty &&
+        run._omissions.any((part) => _controls.contains(part.$1.type))) {
+      // 坏控件仍在 AST 中，不能仅靠节点数量通过对照。
+      editLosses.add('未能显示的控件');
+    }
     for (final entry in first.state.entries) {
       if (readings.length == 6) break;
       if (entry.value is num || entry.value is bool) {
@@ -364,7 +371,7 @@ GugaInspection inspectGuga(
         .where((n) => _controls.contains(n.type))
         .toList();
     for (final (i, node) in inputs.indexed) {
-      if (node.events.isNotEmpty) {
+      if (node.events.isNotEmpty || node.draftQuestion != null) {
         controls.add(node.type);
         for (final label in [
           ...node.eventTargets,
@@ -374,7 +381,7 @@ GugaInspection inspectGuga(
           labels.add('${node.type}:$label');
         }
       }
-      if (!first.drivesOutput(node)) {
+      if (node.draftQuestion == null && !first.drivesOutput(node)) {
         warnings.add('控件 ${i + 1} <${node.type}> 未驱动可见输出');
       }
     }

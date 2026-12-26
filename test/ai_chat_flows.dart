@@ -865,6 +865,76 @@ void _replyReviewTests() {
 }
 
 void _draftSuggestionTests() {
+  testWidgets('图解追问补全指向被点击的第一张图', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('画两个实验');
+    const a = '```guga\n<text>甲实验</text><missing/>\n```';
+    const b = '```guga\n<text>乙实验</text>\n```';
+    await flow.reply(0, '$a\n$b');
+    await flow.waitForFigure();
+    final hint = find.textContaining('请求补全');
+    await tester.ensureVisible(hint);
+    await tester.tap(hint);
+    await flow.flush();
+    final input = tester
+        .widget<TextField>(find.byType(TextField).first)
+        .controller!
+        .text;
+    expect(input, contains('第1张图'));
+    expect(flow.client.requests, hasLength(1));
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final prior = messages.lastWhere(
+      (m) => m['role'] == 'assistant',
+    )['content'];
+    expect(prior, contains(a));
+    expect(prior, isNot(contains(b)));
+    await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
+  });
+  testWidgets('图解追问按当前读数回填，已有草稿不覆盖，发送前不请求', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('演示参数变化');
+    const source =
+        '```guga\n{@state n=1}<stepper bind:value={n}/><button ask>为什么是 {n}？</button>\n```';
+    await flow.reply(0, source);
+    await flow.waitForFigure();
+    final next = find.byKey(const ValueKey('guga-step-next-n'));
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await flow.flush();
+    final field = find.byType(TextField).first;
+    String input() => tester.widget<TextField>(field).controller!.text;
+    expect(input(), isEmpty);
+    const question = '为什么是 2？';
+    await tester.enterText(field, '草稿');
+    await flow.tap(question);
+    expect(input(), '草稿');
+    await tester.enterText(field, '');
+    await tester.pump();
+    await flow.tap(question);
+    expect(input(), question);
+    expect(flow.client.requests, hasLength(1));
+    expect(chat.saved!.messages.last['content'], source);
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    expect(flow.client.requests, hasLength(2));
+    expect(
+      clockBody(flow.client.requests.last.body['messages'].last['content']),
+      question,
+    );
+    await flow.reply(1, '已经增加一步。');
+  });
   for (final formal in [false, true]) {
     testWidgets('教学追问只回填，保留已有草稿，按发送才会请求 · ${formal ? '标准协议' : '简写'}', (
       tester,

@@ -84,6 +84,7 @@ import 'user_skills.dart';
 import 'theme_page.dart';
 import 'tools.dart';
 import 'turn_input.dart';
+import 'turn_history.dart';
 import 'turn_decision.dart';
 import 'user_message.dart';
 
@@ -4750,6 +4751,8 @@ class _AssistantState extends State<AssistantPage>
                   ? (body, fallback) =>
                         _nativeCard(body, fallback, message: m, index: i)
                   : null,
+              figureNumber: (source) =>
+                  TurnHistory.figureNumber(session, i, source),
               onDraftPrompt: !researched && !external && _messageCanAct(m, i)
                   ? (value) => _draftFromReplay(m, i, value)
                   : null,

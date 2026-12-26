@@ -77,7 +77,7 @@ class _EditShape {
 
   late final List<Object> tree;
   // 控件总数，以及能被控件改动的状态。换一种控件或给状态改名都不会减少。
-  int controls = 0;
+  int controls = 0, questions = 0;
   final operable = <String>{};
   final connections = <_Connection, int>{};
   final fields = <String, List<Object?>>{};
@@ -123,6 +123,7 @@ class _EditShape {
     if (_controls.contains(e.type)) {
       final binding = allowed.contains('bind:value') ? e.binding : null;
       controls++;
+      if (e.type == 'button' && e.props.containsKey('ask')) questions++;
       _count((e.type, null, null, null));
       if (binding != null) {
         operable.add(binding);
@@ -158,6 +159,7 @@ class _EditShape {
 /// 修改稿。另画新图不拿来与旧图比较控件。只看结构，不看用户或模型的措辞。
 List<String> _lostControls(_EditShape before, _EditShape after) {
   if (after.controls >= before.controls &&
+      after.questions >= before.questions &&
       after.operable.length >= before.operable.length) {
     return const [];
   }
@@ -180,6 +182,9 @@ List<String> _lostControls(_EditShape before, _EditShape after) {
     if (binding != null || event != null) continue;
     final less = count - (after.connections[(type, null, null, null)] ?? 0);
     if (less > 0) counts[_controlName(type)] = less;
+  }
+  if (after.questions < before.questions && !counts.containsKey('按钮')) {
+    counts['追问按钮'] = before.questions - after.questions;
   }
   return counts.isEmpty
       ? const ['可操作的参数']

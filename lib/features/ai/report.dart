@@ -135,7 +135,7 @@ abstract final class ReportWriting {
     var cursor = 0, open = false;
     for (final block in replyBlocks(text)) {
       // 补丁由图解交付阶段决定合并或一次整图回退，不能先触发补写。
-      if (block.language == 'guga-patch') return null;
+      if (block.isPatch) return null;
       prose.write(text.substring(cursor, block.start));
       prose.write('\n\uFFFC\n');
       if (block.incomplete) {

@@ -55,14 +55,16 @@ class _Element extends _Block {
   final String? binding;
   final Map<String, _Event> events;
   final List<_Block> body;
+  final bool incomplete;
   const _Element(
     super.at,
     this.type,
     this.props,
     this.binding,
     this.events,
-    this.body,
-  );
+    this.body, {
+    this.incomplete = false,
+  });
 }
 
 sealed class _Expr {

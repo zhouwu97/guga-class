@@ -111,6 +111,11 @@ class GugaNode {
     this.structureDependencies,
   );
 
+  /// 追问没有事件闭包，按钮显示和点击回填共用同一份已校验的文字。
+  String? get draftQuestion => type == 'button' && props['ask'] == true
+      ? (props['label'] as String?) ?? text
+      : null;
+
   /// 节点自身（含控制流和绑定）的读取，不包含子组件和未执行的事件。
   late final Set<String> dependencies = Set.unmodifiable({
     ...structureDependencies,

@@ -51,7 +51,7 @@ const _tags = {
   'icon': 'name color size',
   'spacer': 'size flex',
   'divider': 'color height',
-  'button': 'variant label color block disabled onClick',
+  'button': 'variant label color block disabled onClick ask',
   'list': 'marker connector gap',
   'list-item': 'marker gap title tag label current tone icon group',
   'sequence': 'actors messages',

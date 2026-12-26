@@ -235,7 +235,7 @@ class AgentReply {
     );
     _checkCurrent();
     // 合并前不向视图、停止快照和事件流暴露补丁。
-    if (!replyBlocks(body).any((b) => b.language == 'guga-patch')) {
+    if (!replyBlocks(body).any((b) => b.isPatch)) {
       run.present(body);
     }
     final checked = await checkGugaReply(

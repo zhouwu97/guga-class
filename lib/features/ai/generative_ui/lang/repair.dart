@@ -42,7 +42,7 @@ bool figureBusinessBlock(ReplyBlock block) {
 String stripEditBusiness(String text) {
   final blocks = replyBlocks(text).toList();
   if (blocks.where((b) => b.language == 'guga').length != 1 &&
-      !blocks.any((b) => b.language == 'guga-patch')) {
+      !blocks.any((b) => b.isPatch)) {
     return text;
   }
   final out = StringBuffer();
@@ -545,7 +545,7 @@ Future<String> checkGugaReply(
   final local = Stopwatch()..start();
   final record = audit ?? GugaReplyAudit();
   var all = replyBlocks(body).toList();
-  final patches = all.where((b) => b.language == 'guga-patch').toList();
+  final patches = all.where((b) => b.isPatch).toList();
   String? rewrite;
   if (patches.isNotEmpty) {
     final patch = patches.first;
@@ -560,10 +560,7 @@ Future<String> checkGugaReply(
       final out = StringBuffer();
       var cursor = 0;
       for (final b in all.where(
-        (b) =>
-            b.language == 'guga-patch' ||
-            b.language == 'guga' ||
-            figureBusinessBlock(b),
+        (b) => b.isPatch || b.language == 'guga' || figureBusinessBlock(b),
       )) {
         out.write(body.substring(cursor, b.start));
         cursor = b.end;

@@ -127,6 +127,13 @@ void main() {
     }
     expect(rendered.any((s) => s.contains('溢出')), isTrue);
   });
+  test('流式、停止和纯文字同样识别下划线协议', () async {
+    final delta = patch([
+      ['aaa', 'bbb'],
+    ]).replaceFirst('guga-patch', 'guga_patch');
+    expect(ReplyProtocol('修改图1').present(delta, streaming: true), isEmpty);
+    expect(await check(delta), contains('<text>bbb</text>'));
+  });
   test('流式、停止和纯文字不展示补丁，代码举例保留', () {
     final body = patch([
       ['aaa', 'bbb'],

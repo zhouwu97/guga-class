@@ -523,6 +523,14 @@ class _Parser extends _Lexer {
       }
     }
     if (!closed && _issues.containsKey(at)) fail('标签尚未完成', at);
-    return _Element(at, name, props, binding, events, children);
+    return _Element(
+      at,
+      name,
+      props,
+      binding,
+      events,
+      children,
+      incomplete: !closed,
+    );
   }
 }

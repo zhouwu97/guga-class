@@ -40,6 +40,27 @@ void main() {
     expect(next.nodes.single.children.last.text, '末尾');
     expect(next.nodes.single.children[2].type, '#omitted');
   });
+  test('纯文本容器可独立保留，动态成员错误等待标签闭合', () {
+    for (final s in ['<card>说明</card><untitled/>', '<card>说明<other/></card>']) {
+      expect(inspectGuga(s).failed, isFalse);
+    }
+    const s = '{@const a=[1]}<text>正常</text><text>{a.foo()}';
+    final prefix = GugaParser().parsePrefix(s).evaluate();
+    expect(prefix.nodes.single.text, '正常');
+  });
+  test('缺失控件检查子图依赖，编辑时不能用损坏的控件充数', () {
+    const base =
+        '{@state x=1,y=2}<slider bind:value={x}/><stepper bind:value={y}/>';
+    final bad = base.replaceFirst('<slider', '<slider label={missing}');
+    expect(
+      inspectGuga('$bad<svg><circle cx={x} cy={20} r={2}/></svg>').failed,
+      isTrue,
+    );
+    const output = '<metric value={y}/>';
+    expect(inspectGuga('$bad$output').failed, isFalse);
+    final r = inspectGuga('$bad$output', editSource: '$base$output');
+    expect(r.editLosses, isNotEmpty);
+  });
   test('唯一控件、主体、共享数据或不可靠边界、数值及越界错误保留整图失败', () {
     for (final source in [
       '<text>说明</text><slider bind:value={x}/>',
