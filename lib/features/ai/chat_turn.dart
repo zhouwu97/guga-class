@@ -841,7 +841,10 @@ class ChatTurn {
       ..add({
         'role': 'assistant',
         'content': partial,
-        'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
+        if ((reason ?? run.budget.stopReason) == '已停止')
+          'stopped': true
+        else
+          'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
         if (reply.disclosure case final note?) 'applicationNote': note,
         ...sources.fields(partial),
         'runId': run.runId,

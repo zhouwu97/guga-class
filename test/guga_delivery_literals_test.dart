@@ -97,6 +97,15 @@ void main() {
     expect(r.frames.join(), isNot(contains('担心')));
     expect(r.prompts, isEmpty);
   });
+  test('工具前后的消息分段，标题、列表和代码围栏独立成行', () async {
+    for (final tail in ['## 本周安排', '- 周三', '```text\n一\n```']) {
+      for (final before in ['我先查课表', '我先查课表\n', '我先查课表\n\n']) {
+        final r = await receive([tail], previous: before);
+        expect(r.body, '我先查课表\n\n$tail');
+        expect(r.frames.last, r.body);
+      }
+    }
+  });
   test('工具前后的表情不入库，不重复消费紧邻的例子', () async {
     const text = '先看 [表情:开心]。\n\n[表情:平静] 是例子。';
     final r = await receive(

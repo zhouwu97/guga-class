@@ -14,7 +14,7 @@ void _webRoundTests() {
     const q = '/search 月食日期';
     await flow.send(q);
     expect(flow.client.requests, hasLength(1));
-    expect(jsonEncode(flow.client.requests.single.body['input']), contains(q));
+    expect(flow.client.requests.single.body['input'], '月食日期');
     await flow.flush();
   });
 

@@ -4668,7 +4668,7 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
-    final failed = m['failed'] == true || m['insufficientEvidence'] == true;
+    final failed = m['failed'] == true || m['stopped'] == true || m['insufficientEvidence'] == true;
     final metrics = m['runMetrics'];
     final ms = metrics is Map ? metrics['elapsedMs'] : null;
     final first = metrics is Map ? metrics['firstTextMs'] : null;
@@ -4681,7 +4681,8 @@ class _AssistantState extends State<AssistantPage>
         ? (m['memories'] ?? const [])
         : const [];
     final showSkill = skill != null && skill != AiSkill.free;
-    if (activities.isEmpty &&
+    if (!failed &&
+        activities.isEmpty &&
         thought == null &&
         !showSkill &&
         userSkills == null &&
@@ -4929,13 +4930,14 @@ class _AssistantState extends State<AssistantPage>
             '应用说明：$note',
             style: TextStyle(fontSize: 13, color: ios.secondary),
           ),
-        if (stopped.reason case final reason?)
+        if (stopped.reason case final reason? when reason != '已停止')
           Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
             const SizedBox(width: 6),
-            Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
+            if (stopped.process == null)
+              Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
             if (partial.isNotEmpty)
               IconButton(
                 tooltip: '复制回答',
@@ -5119,8 +5121,8 @@ class _AssistantState extends State<AssistantPage>
               figureControls: _figureControls(m['runId'] as String? ?? 'm$i'),
               term: m['localFigures'] == false ? null : term,
               capabilities: capabilityPolicy,
-              verifiedLinks: researched
-                  ? _verifiedLinks(m['webSources'])
+              verifiedLinks: researched || m['webQuery'] == true
+                  ? _verifiedLinks(m['webSources'] ?? const [])
                   : null,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) =>
@@ -5228,7 +5230,7 @@ class _AssistantState extends State<AssistantPage>
               ),
           if (m['applicationNote'] case final String note)
             Text('应用说明：$note', style: small),
-          if (m['error'] != null)
+          if (m['error'] != null && m['stopped'] != true)
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
             children: [

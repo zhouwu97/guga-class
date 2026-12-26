@@ -78,7 +78,13 @@ class AgentReply {
   Timer? _ticker, _clock;
   Completion? _partial;
   String _prefix = '';
-  String _join(String text) => _prefix + text;
+  String _join(String text) {
+    if (_prefix.isEmpty || text.isEmpty) return _prefix + text;
+    final left = RegExp(r'(?:\r?\n){1,2}$').firstMatch(_prefix)?[0] ?? '';
+    final right = RegExp(r'^(?:\r?\n){1,2}').firstMatch(text)?[0] ?? '';
+    final breaks = '\n'.allMatches(left + right).length;
+    return _prefix + '\n' * (2 - breaks).clamp(0, 2) + text;
+  }
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;

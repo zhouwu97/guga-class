@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../ios.dart';
-import 'answer.dart' show confirmAnswerLink;
+import 'answer.dart' show Answer, confirmAnswerLink;
 import 'web_search.dart';
 
 /// 与消息中的 at 共用原始正文坐标。只有已校验的来源才可用于段末胶囊和过程列表。
@@ -285,9 +285,10 @@ class SearchReply extends StatelessWidget {
           const SizedBox(height: 10),
         ],
         if (body.isNotEmpty)
-          SelectableText(
+          Answer.markdown(
+            context,
             body,
-            style: const TextStyle(fontSize: 16, height: 1.55),
+            verifiedLinks: {for (final src in sources) src.uri.toString()},
           ),
         if (body.isNotEmpty) const SizedBox(height: 12),
         for (final (i, source) in sources.indexed)
