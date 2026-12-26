@@ -291,8 +291,9 @@ class AgentContext {
       ?state.next,
       result[question],
       if (end < layer) result[end],
-      if (result[layer]['content'] != layerPrefix) result[layer],
+      // 目录在首包就已固定。后续新增的临时禁令不能插进已发出的提问与目录之间。
       ...result.getRange(layer + 1, question),
+      if (result[layer]['content'] != layerPrefix) result[layer],
       if (topic case final text?) hostMessage(text),
       ...result.skip(question + 1),
     ];

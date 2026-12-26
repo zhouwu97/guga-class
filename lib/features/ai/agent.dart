@@ -1016,10 +1016,15 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
-      // 仅作前缀复用的声明不能挤掉交付空间。
+      // 首包尚未选窗，长历史本身超窗不代表清单放不下。收尾不能挤掉已有结果。
       if (none &&
           schemas.isNotEmpty &&
-          (size > contextLimit || !limits.canAfford(size, 1))) {
+          (!limits.canAfford(size, 1) ||
+              size > contextLimit &&
+                  (!first ||
+                      previousSheet == null ||
+                      context.historyRoom(schemas, capacity) <
+                          (contextLimit ~/ 3).clamp(512, 2048)))) {
         schemas.clear();
         size = context.size(schemas, contextLimit);
       }
@@ -1853,12 +1858,11 @@ Future<Completion> runAgent(
     model: model,
     offered: (name) => offered.contains(name),
     prohibited: (name) {
-      // 未开放的远程名只交给本机目录查找。执行器仍核对查找权限与额度，
-      // 丢弃这次参数，后续重新调用且获准才可发送远程请求。
       if (!noTools &&
           (!functions ||
               !byName.containsKey(name) ||
               offered.contains(name) ||
+              // 未开放的远程名称只转成本机目录查找。派发器丢弃参数并另查目录额度。
               unopened(name) != null)) {
         return null;
       }
