@@ -14,12 +14,11 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
-import 'package:guga_schedule/features/ai/lesson_topic.dart';
 import 'package:guga_schedule/features/ai/message_time.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
@@ -88,7 +87,6 @@ void _suite(bool responses) {
     String question = _goal,
     int budget = 32000,
     List<Data> old = const [],
-    LessonTopic? topic,
     FigureHistoryPrivacy? privacy,
     bool Function()? current,
     bool Function()? memory,
@@ -108,14 +106,6 @@ void _suite(bool responses) {
     update: (_) {},
     onTool: tools.add,
     onStage: stages.add,
-    previousTopic: topic,
-    decision: topic == null
-        ? null
-        : TurnDecision.resolve(
-            text: question,
-            scene: const ConversationScene(),
-          ),
-    userText: topic == null ? '' : question,
     maxTokens: maxTokens,
     stillActive: current,
     memoryCurrent: memory,
@@ -312,10 +302,7 @@ void _suite(bool responses) {
       ) async {
         run = start()..adapter = adapter;
         chat.record('user', q);
-        final decision = TurnDecision.resolve(
-          text: q,
-          scene: const ConversationScene(),
-        );
+        final decision = TurnAccess.resolve(text: q);
         final history = TurnHistory.prepare(
           session: chat,
           decision: decision,
@@ -475,28 +462,6 @@ void _suite(bool responses) {
     expect(stages, isNot(contains('正在选取相关历史')));
     prefix(0, 1);
   });
-  test('C1-04 题名装饰保留到最后，不改变用户原文', () async {
-    final session = ChatSession(term.id);
-    session.record('user', '塑性形变');
-    session.record('assistant', '塑性形变是不可恢复的变化。')
-      ..['runId'] = 'lesson'
-      ..['startsTopic'] = true
-      ..['explanation'] = true;
-    session.lastLessonRunId = 'lesson';
-    const q = '弹性形变';
-    final topic = LessonTopic.previous(
-      session,
-      TurnDecision.resolve(text: q, scene: const ConversationScene()),
-      q,
-    )!;
-    twice();
-    await send(question: q, topic: topic);
-    expect(rows(0).last['content'], topic.withQuestion(q));
-    prefix(0, 1);
-    prefix(1, 2);
-    expect(session.messages.first['content'], '塑性形变');
-    expect(combinedInstructions(rows(2)), isNot(contains('塑性形变')));
-  });
   test('C1-05 工具往返均不再要求输出候选', () async {
     twice();
     await send();
@@ -519,14 +484,14 @@ void _suite(bool responses) {
       expect(jsonEncode(rows(i)), isNot(contains('已进入工具流程')));
     }
   });
-  test('C1-06 最后一个完整调用组后紧跟一次交付指令，不再开放工具', () async {
+  test('C1-06 最后一个完整调用组后紧跟一次交付指令，保留清单并禁止调用', () async {
     throughLimit();
     await send();
     final last = rows(lastTool);
     expect(last.last['role'], 'user');
-    expect(last.last['content'], startsWith('$hostMarker\n现在只交付最终回答'));
+    expect(last.last['content'], startsWith('$hostMarker\n请停止调用工具'));
     expect(
-      last.where((m) => m['content'].toString().contains('现在只交付最终回答')),
+      last.where((m) => m['content'].toString().contains('请停止调用工具')),
       hasLength(1),
     );
     expect(
@@ -535,7 +500,7 @@ void _suite(bool responses) {
     );
     expect(model.bodies.last['tools'], model.bodies.first['tools']);
     expect(model.bodies.last['tool_choice'], 'none');
-    expect(getReasons()['toolSetChanged'], 1);
+    expect(getReasons(), isNot(contains('toolSetChanged')));
     expect(tools, hasLength(lastTool));
     for (var i = 1; i <= lastTool; i++) {
       prefix(i - 1, i);
@@ -595,21 +560,13 @@ void _suite(bool responses) {
     prefix(1, 2);
     expect(tools, hasLength(1));
   });
-  test('C1-09 报告补写仅在原消息尾部加入首稿和临时指令', () async {
+  test('C1-09 正常交付报告不额外要求补写', () async {
     model.tool('calculate', _calc);
     const draft = '## 一、核算结果\n总计三。';
     model.reply(draft);
-    model.reply('## 核验清单\n- 已复算');
     await send(question: '请写一份核算报告，附核验清单');
-    expect(model.bytes, hasLength(3));
-    prefix(1, 2);
-    expect(rows(2).length, rows(1).length + 2);
-    expect(rows(2)[rows(2).length - 2], {
-      'role': 'assistant',
-      'content': draft,
-    });
-    expect(rows(2).last['role'], 'user');
-    expect(model.bodies.last, isNot(contains('tools')));
+    expect(model.bytes, hasLength(2));
+    prefix(0, 1);
   });
   test('C1-10 工具轮助手正文不能触发图解历史规则', () async {
     model.replies.add(
@@ -808,7 +765,7 @@ void _suite(bool responses) {
         retry.where(
           (m) =>
               m['role'] == 'user' &&
-              m['content'].startsWith('$hostMarker\n现在只交付最终回答'),
+              m['content'].startsWith('$hostMarker\n请停止调用工具'),
         ),
         hasLength(rounds == lastTool ? 1 : 0),
       );
@@ -850,13 +807,13 @@ void _suite(bool responses) {
       context.assemble(
         history,
         layer: '说明',
-        control: '现在只交付最终回答。',
+        control: '请停止调用工具。',
         forceControl: true,
       );
       expect(context.prompt.skip(1).map((r) => r['content']), [
         '$hostMarker\n本轮说明\n说明',
         '量一下窗台',
-        '$hostMarker\n现在只交付最终回答。不要提到这条说明。',
+        '$hostMarker\n请停止调用工具。不要提到这条说明。',
       ]);
     }
   });
@@ -878,7 +835,7 @@ void _suite(bool responses) {
       throughLimit();
       await send(question: '计算 CANARY-GOAL-91');
       final d = run.diagnostics!.snapshot;
-      expect(getReasons(), {'parameterFallback': 1, 'toolSetChanged': 1});
+      expect(getReasons(), {'parameterFallback': 1});
       expect(jsonEncode(d), isNot(contains('CANARY')));
       expect(jsonEncode(d), isNot(contains('PRIVATE-ECHO')));
       expect(jsonEncode(d), isNot(contains('calculate')));

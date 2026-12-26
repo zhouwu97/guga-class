@@ -12,7 +12,6 @@ class StateProjection {
   StateProjection({
     required this.session,
     required this.route,
-    required this.toolScope,
     required this.scope,
     required this.positions,
     required Iterable<MemoryItem> available,
@@ -25,24 +24,6 @@ class StateProjection {
        _question = session.messages.length - 1;
 
   // 只在这个会话仍存活时复用上一轮成功声明的内置工具。没有执行器、资料、参数或答案。
-  static final _sheets =
-      Expando<({String scope, List<Data> tools, List<String> rules})>();
-  final String toolScope;
-  ({String scope, List<Data> tools, List<String> rules})? get sheet {
-    final prior = _sheets[session];
-    return persistent && prior?.scope == toolScope ? prior : null;
-  }
-
-  void rememberTools(List<Data> tools, List<String> rules) {
-    _sheets[session] = persistent && tools.isNotEmpty
-        ? (
-            scope: toolScope,
-            tools: List.unmodifiable(tools),
-            rules: List.unmodifiable(rules),
-          )
-        : null;
-  }
-
   final ChatSession session;
   final String route, scope, evidence;
   final bool persistent;

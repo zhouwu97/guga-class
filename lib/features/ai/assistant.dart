@@ -55,7 +55,6 @@ import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/render_probe.dart';
-import 'reply_intent.dart';
 import 'generative_ui/state.dart';
 import 'live2d/scene.dart';
 import 'live2d/stage.dart';
@@ -86,7 +85,7 @@ import 'theme_page.dart';
 import 'tools.dart';
 import 'turn_input.dart';
 import 'turn_history.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'user_message.dart';
 
 part 'library_flow.dart';
@@ -120,17 +119,22 @@ class _PageTurn {
 
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
 class _TurnAsk {
-  _TurnAsk.changes(this.items, this.revision, this.webInContext, bool external)
-    : plan = null,
+  _TurnAsk.changes(
+    this.items,
+    this.revision,
+    this.webInContext,
+    this.attachment,
+    bool external,
+  ) : plan = null,
       chosen = items.where((c) => !external || !c.deleting).toSet();
-  _TurnAsk.plan(StudyPlan this.plan)
+  _TurnAsk.plan(StudyPlan this.plan, this.attachment)
     : items = const [],
       webInContext = false,
       chosen = const {},
       revision = 0;
   final List<AiChange> items;
   final Set<AiChange> chosen;
-  final bool webInContext;
+  final bool webInContext, attachment;
   final int revision;
   final StudyPlan? plan;
   final _answer = Completer<Object?>();
@@ -481,6 +485,13 @@ class _AssistantState extends State<AssistantPage>
   int petTapCount = 0;
 
   Set<AiSkill> disabledSkills = const {};
+  AiSkill? _draftSkill;
+  String _suggestion = '';
+  void _selectSuggestion(AiSkill skill) {
+    _suggestion = input.text;
+    _draftSkill = skill;
+  }
+
   bool memoryEnabled = true;
   bool autoMemory = false;
   bool referenceChats = false;
@@ -725,6 +736,15 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (!session.messages.contains(message)) return;
+      if (failure != null &&
+          (message['toolNames'] as List? ?? const []).any(
+            (e) => e == 'update_memory' || e == 'forget_memory',
+          )) {
+        message['applicationNote'] = ActionReceipts.withMemoryFailure(
+          message['applicationNote'] as String?,
+        );
+        changed = true;
+      }
       final i = _approvalRows[action];
       final steps = ProcessStep.read(message);
       if (i != null && i < steps.length && steps[i].waitingMemory) {
@@ -810,6 +830,7 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
+      if (!input.text.startsWith(_suggestion)) _draftSkill = null;
       widget.dock?.refresh();
       livePet?.sync(mood, typed: input.text.characters.length);
     });
@@ -1668,7 +1689,7 @@ class _AssistantState extends State<AssistantPage>
   void parse(
     Data m,
     int revision,
-    TurnDecision decision, {
+    TurnAccess decision, {
     bool expired = false,
     List<AiChange>? verified,
   }) {
@@ -1794,6 +1815,7 @@ class _AssistantState extends State<AssistantPage>
     _PageTurn owner,
     LocalTerm initial,
     bool Function() external,
+    bool attachment,
   ) {
     LocalTerm read() =>
         store.book.active.id == initial.id ? store.book.active : initial;
@@ -1819,6 +1841,7 @@ class _AssistantState extends State<AssistantPage>
           items,
           store.revision,
           owner.turn.sources.hasWeb,
+          attachment,
           owner.turn.sources.hasWeb || external(),
         );
         try {
@@ -1885,7 +1908,10 @@ class _AssistantState extends State<AssistantPage>
                 allowSave: true,
                 current: authorized,
               );
-              final answer = await _askInTurn(owner, _TurnAsk.plan(plan));
+              final answer = await _askInTurn(
+                owner,
+                _TurnAsk.plan(plan, attachment),
+              );
               if (answer == false) {
                 return (reply: ActionReply.declined, plan: null);
               }
@@ -2850,11 +2876,6 @@ class _AssistantState extends State<AssistantPage>
       final current = endpoint;
       final question = edit?.text ?? input.text;
       final search = singleSearch || edit?.searchOnly == true;
-      if (search &&
-          (TurnDecision.declinesTools(question) || declinesWeb(question))) {
-        notice('本轮已要求不使用工具或联网，未发出查询');
-        return false;
-      }
       if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
         return false;
@@ -2898,7 +2919,12 @@ class _AssistantState extends State<AssistantPage>
         notice('点名技能请直接发送，不能使用单次搜索');
         return false;
       }
-      if (direct && !custom) webQuery = question.trim();
+      if (direct && !custom) {
+        webQuery = question.trim().replaceFirst(
+          RegExp(r'^/search\s+', caseSensitive: false),
+          '',
+        );
+      }
       if (search && webQuery == null) return false;
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
@@ -2918,6 +2944,15 @@ class _AssistantState extends State<AssistantPage>
       }
       final prepared = TurnInput.prepare(
         userSkills: skills,
+        selectedSkill:
+            edit == null &&
+                !compress &&
+                retryExplanation == null &&
+                webQuery == null &&
+                !fromCard &&
+                !custom
+            ? _draftSkill
+            : null,
         session: session,
         input: original,
         files: attachments,
@@ -3101,7 +3136,7 @@ class _AssistantState extends State<AssistantPage>
             webQuery == null &&
             !prepared.contextual &&
             !incognito &&
-            decision.recallsFiles &&
+            decision.memory &&
             normalizedOrigin != null) {
       await files.load();
       if (!mounted || !active()) return;
@@ -3260,6 +3295,7 @@ class _AssistantState extends State<AssistantPage>
                 term,
                 () =>
                     prepared.contextual || dispatch.answer?.usedLibrary == true,
+                decision.userAttachment,
               )
             : null,
         approveContext: (access) => approve(
@@ -3654,7 +3690,8 @@ class _AssistantState extends State<AssistantPage>
           last?['role'] == 'assistant' &&
           last?['failed'] == true;
       final resting = pet.resting;
-      final retry = failed && resting && !external && isExplanation(last!);
+      final retry =
+          failed && resting && !external && canRetryAnswer(session, last!);
       final text = !resting
           ? pet.label.value
           : failed
@@ -4401,6 +4438,14 @@ class _AssistantState extends State<AssistantPage>
                   ),
             ],
           ),
+          if (ask?.attachment ?? m?['attachmentProposal'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '依据附件内容，请核对课程、考试和时间。',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ),
           if (ask?.webInContext ?? m?['webInContext'] == true)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -4561,7 +4606,7 @@ class _AssistantState extends State<AssistantPage>
           if (ref case {'name': final String name} when name.isNotEmpty) name,
       ];
       if (names.isNotEmpty) {
-        final label = namedSkillRefs(question) == null ? '自动选用' : '已用技能';
+        final label = namedSkillRefs(question) == null ? '已加载' : '已选择';
         userSkills = '$label：${names.join("、")}';
       }
     }
@@ -4623,7 +4668,10 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
-    final failed = m['failed'] == true || m['insufficientEvidence'] == true;
+    final failed =
+        m['failed'] == true ||
+        m['stopped'] == true ||
+        m['insufficientEvidence'] == true;
     final metrics = m['runMetrics'];
     final ms = metrics is Map ? metrics['elapsedMs'] : null;
     final first = metrics is Map ? metrics['firstTextMs'] : null;
@@ -4636,7 +4684,8 @@ class _AssistantState extends State<AssistantPage>
         ? (m['memories'] ?? const [])
         : const [];
     final showSkill = skill != null && skill != AiSkill.free;
-    if (activities.isEmpty &&
+    if (!failed &&
+        activities.isEmpty &&
         thought == null &&
         !showSkill &&
         userSkills == null &&
@@ -4830,16 +4879,7 @@ class _AssistantState extends State<AssistantPage>
 
   String _displayReply(int index, Data message, String text) {
     final body = visibleReply(withoutPayload(text));
-    if (!isReadOnlyReplay(message) ||
-        index == 0 ||
-        !isExplanation(message) ||
-        !body.contains('```')) {
-      return body;
-    }
-    final previous = session.messages[index - 1];
-    if (previous['role'] != 'user' ||
-        previous['content'] is! String ||
-        ReplyIntent.declined(previous['content'] as String)) {
+    if (!isReadOnlyReplay(message) || index == 0 || !body.contains('```')) {
       return body;
     }
     return ReplayDecoder().replayDrawings(body);
@@ -4879,13 +4919,19 @@ class _AssistantState extends State<AssistantPage>
           ),
           const SizedBox(height: 6),
         ],
-        if (stopped.reason case final reason?)
+        if (stopped.process?['applicationNote'] case final String note)
+          Text(
+            '应用说明：$note',
+            style: TextStyle(fontSize: 13, color: ios.secondary),
+          ),
+        if (stopped.reason case final reason? when reason != '已停止')
           Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
             const SizedBox(width: 6),
-            Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
+            if (stopped.process == null)
+              Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
             if (partial.isNotEmpty)
               IconButton(
                 tooltip: '复制回答',
@@ -4898,6 +4944,8 @@ class _AssistantState extends State<AssistantPage>
                             partial,
                             uiLanguage: stopped.uiLanguage,
                             sources: stopped.sources,
+                            applicationNote:
+                                stopped.process?['applicationNote'] as String?,
                           )
                         : partial,
                   ),
@@ -4998,10 +5046,10 @@ class _AssistantState extends State<AssistantPage>
         i == session.messages.length - 1 &&
         i > session.historyFrom &&
         m['failed'] == true &&
-        isExplanation(m))
+        canRetryAnswer(session, m))
       TextButton(
         onPressed: busy ? null : () => request(retryExplanation: m),
-        child: const Text('重试讲解'),
+        child: const Text('重试回答'),
       )
     else if (!external &&
         i == session.messages.length - 1 &&
@@ -5067,8 +5115,8 @@ class _AssistantState extends State<AssistantPage>
               figureControls: _figureControls(m['runId'] as String? ?? 'm$i'),
               term: m['localFigures'] == false ? null : term,
               capabilities: capabilityPolicy,
-              verifiedLinks: researched
-                  ? _verifiedLinks(m['webSources'])
+              verifiedLinks: researched || m['webQuery'] == true
+                  ? _verifiedLinks(m['webSources'] ?? const [])
                   : null,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) =>
@@ -5174,7 +5222,9 @@ class _AssistantState extends State<AssistantPage>
                 padding: const EdgeInsets.only(left: 21),
                 child: Text('$item', style: small.copyWith(fontSize: 12)),
               ),
-          if (m['error'] != null)
+          if (m['applicationNote'] case final String note)
+            Text('应用说明：$note', style: small),
+          if (m['error'] != null && m['stopped'] != true)
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
             children: [
@@ -5187,6 +5237,7 @@ class _AssistantState extends State<AssistantPage>
                     text: aiBuiltinEnabled
                         ? copyableReply(
                             visibleReply(text),
+                            applicationNote: m['applicationNote'] as String?,
                             uiLanguage: language,
                             sources: m['webSources'] is List
                                 ? m['webSources'] as List
@@ -5398,6 +5449,11 @@ class _AssistantState extends State<AssistantPage>
               ),
             ],
           ),
+          if (ask.attachment)
+            Text(
+              '依据附件内容，请核对计划和时间。',
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
           for (final MapEntry(key: date, value: tasks) in byDay.entries) ...[
             const SizedBox(height: 10),
             Text(
@@ -5586,6 +5642,7 @@ class _AssistantState extends State<AssistantPage>
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
+                _selectSuggestion(AiSkill.scan);
                 attach();
               },
             ),
@@ -5594,6 +5651,7 @@ class _AssistantState extends State<AssistantPage>
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
+                _selectSuggestion(AiSkill.freeTime);
                 beginTyping();
               },
             ),
@@ -5602,6 +5660,7 @@ class _AssistantState extends State<AssistantPage>
               '按通知调整课程',
               () {
                 input.text = '我收到一条调课通知：';
+                _selectSuggestion(AiSkill.adjust);
                 beginTyping();
               },
             ),
@@ -5612,6 +5671,7 @@ class _AssistantState extends State<AssistantPage>
                 '按考试安排复习计划',
                 () {
                   input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
+                  _selectSuggestion(AiSkill.study);
                   beginTyping();
                 },
               ),

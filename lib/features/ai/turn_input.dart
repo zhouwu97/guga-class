@@ -6,15 +6,12 @@ import '../../ai_settings.dart';
 import 'agent_runtime.dart' show AgentTool;
 import 'files/document.dart';
 import 'files/file_tools.dart';
-import 'generative_ui/lesson.dart';
 import 'generative_ui/decision_marker.dart';
-import 'generative_ui/figure_context.dart' show HistoryFigure;
-import 'history_lookup.dart' show hasHistoryDate;
 import 'memory/memory_protocol.dart';
 import 'research.dart' show publicKeywords;
 import 'session.dart';
 import 'skills.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'user_skills.dart';
 import 'web_search.dart';
 
@@ -91,6 +88,7 @@ class MessageEdit {
     this.text,
     this.searchOnly,
     this.attached,
+    this.fromCard,
     this._originalCommand,
     this._skillRefs, [
     this.images = const [],
@@ -109,6 +107,7 @@ class MessageEdit {
       text ?? original,
       !attached && (source['singleSearch'] == true || storedSearch),
       attached,
+      source['fromCard'] == true,
       customCommand(original)?.toLowerCase(),
       namedSkillRefs(source),
     );
@@ -116,7 +115,7 @@ class MessageEdit {
 
   final ChatSession target;
   final String text;
-  final bool searchOnly, attached;
+  final bool searchOnly, attached, fromCard;
   final String? _originalCommand;
   final Object? _skillRefs;
   Object? get skillRefs =>
@@ -133,6 +132,7 @@ class MessageEdit {
     value,
     searchOnly,
     attached,
+    fromCard,
     _originalCommand,
     _skillRefs,
     images,
@@ -143,6 +143,7 @@ class MessageEdit {
     text,
     searchOnly,
     attached,
+    fromCard,
     _originalCommand,
     _skillRefs,
     List.unmodifiable(value),
@@ -152,10 +153,44 @@ class MessageEdit {
 String visibleReply(String text) =>
     withoutMemoryPayload(stripGugaUiDecisionMarker(text));
 
-bool isExplanation(Data message) =>
-    message['role'] == 'assistant' &&
-    (message['explanation'] == true ||
-        LearningExample.stored(message['lesson']) != null);
+bool canRetryAnswer(ChatSession session, Data message) {
+  final rows = session.messages;
+  if (rows.length < session.historyFrom + 2 ||
+      !identical(rows.last, message) ||
+      message['role'] != 'assistant' ||
+      message['failed'] != true ||
+      message['status'] != null ||
+      message['pendingMemory'] == true ||
+      message['applied'] != null ||
+      message['applicationNote'] != null ||
+      message['externalTool'] == true ||
+      message['webQuery'] == true ||
+      message['agentSearch'] == true ||
+      message['stopped'] == true) {
+    return false;
+  }
+  final q = rows[rows.length - 2];
+  if (q['role'] != 'user' ||
+      q['hasAttachments'] == true ||
+      q['hasImages'] == true ||
+      q['fromCard'] == true ||
+      q['singleSearch'] == true ||
+      q['content'] is! String ||
+      originalInput(q).trim().isEmpty) {
+    return false;
+  }
+  return (message['toolNames'] as List? ?? const []).every(
+    (name) =>
+        name is String &&
+        !name.startsWith('mcp_') &&
+        !const {
+          'change_schedule',
+          'save_study_plan',
+          'update_memory',
+          'forget_memory',
+        }.contains(name),
+  );
+}
 
 /// 只接受输入框文字作为本轮意图。区分独立的公开检索词、模型可见的内容、
 /// 会话要存的文字与本地决策依据，避免重试或编辑时附带未发送的草稿。
@@ -180,7 +215,7 @@ class TurnInput {
     required this.original,
   }) : _now = now ?? DateTime.now;
   final ChatSession session;
-  final TurnDecision decision;
+  final TurnAccess decision;
   final String question, text;
   final String? original;
   final List<UserSkill> selected, automatic;
@@ -199,42 +234,8 @@ class TurnInput {
 
   bool get contextual => hasAttachments || fromCard;
   bool get canResearch =>
-      webQuery == null &&
-      !compress &&
-      !decision.story &&
-      !decision.noTools &&
-      !contextual;
+      webQuery == null && !compress && !decision.noTools && !contextual;
   bool get keepDraft => retry != null || edited;
-
-  // 与追问的近期上下文一样最多看四轮，足以跨过数次更正，不让久远的同名词串题。
-  // 此时还没有记忆授权快照，只使用无需额外授权即可进入历史的完整问答。
-  static Iterable<String> _recentQuestions(
-    ChatSession session,
-    int end,
-    int? scene,
-  ) sync* {
-    final rows = session.messages;
-    for (
-      var i = end - 2;
-      i >= end - 8 && i >= session.compactedTo && i >= (scene ?? 0);
-      i -= 2
-    ) {
-      final q = rows[i], a = rows[i + 1];
-      if (q['role'] != 'user' ||
-          a['role'] != 'assistant' ||
-          a['story'] == true) {
-        break;
-      }
-      final text = q['content'];
-      if (text is String &&
-          !ChatSession.privateInput(q) &&
-          session.inHistory(i) &&
-          session.inHistory(i + 1)) {
-        yield text;
-      }
-      if (q['switchesTopic'] == true) break;
-    }
-  }
 
   static bool containsCredential(AiProfiles profiles, String query) =>
       profiles.items.any(
@@ -250,17 +251,11 @@ class TurnInput {
     String question,
     WebSearchMode mode,
   ) =>
-      mode == WebSearchMode.auto &&
-      !TurnDecision.declinesTools(question) &&
-      !declinesWeb(question) &&
-      explicitlyRequestsWeb(question) &&
-      AiSkill.command(question) == null &&
-      AiSkill.route(question) == AiSkill.free &&
-      publicKeywords(question.trim(), limit: 1200) &&
-      !RegExp(
-        r'[，,；;。！？!?]|(?:并|再|然后|同时)(?:请|帮我)?(?:解释|分析|总结|对比|整理|说明|规划)',
-      ).hasMatch(question) &&
-      !ConversationScene.resolve(session, question).story;
+      mode != WebSearchMode.off &&
+      RegExp(
+        r'^/search\s+\S',
+        caseSensitive: false,
+      ).hasMatch(question.trimLeft());
 
   static TurnInput? prepare({
     DateTime Function()? now,
@@ -280,6 +275,7 @@ class TurnInput {
     List<UserSkill> userSkills = const [],
   }) {
     final target = edit?.target ?? session;
+    fromCard = fromCard || edit?.fromCard == true;
     final attachedEdit = edit?.attached == true;
     final rows = target.messages;
     final end = rows.length - (retry == null ? 0 : 2);
@@ -287,24 +283,12 @@ class TurnInput {
         (edit != null ||
             compress ||
             fromCard ||
-            end < target.historyFrom ||
-            rows.last != retry ||
-            !isExplanation(retry) ||
-            retry['failed'] != true ||
-            rows[end]['role'] != 'user' ||
-            rows[end]['hasAttachments'] == true ||
-            rows[end]['hasImages'] == true ||
-            rows[end]['fromCard'] == true ||
-            rows[end]['content'] is! String ||
+            !canRetryAnswer(target, retry) ||
             profiles.endpoint == null)) {
       return null;
     }
     if (webQuery != null &&
         (compress ||
-            TurnDecision.declinesTools(edit?.text ?? input) ||
-            TurnDecision.declinesTools(webQuery) ||
-            declinesWeb(edit?.text ?? input) ||
-            ConversationScene.resolve(target, edit?.text ?? input).story ||
             !publicKeywords(webQuery, limit: 1200) ||
             containsCredential(profiles, webQuery) ||
             retry != null ||
@@ -390,9 +374,7 @@ class TurnInput {
     if (aiBuiltinEnabled &&
         !compress &&
         contextual &&
-        profiles.webMode == WebSearchMode.required &&
-        !TurnDecision.declinesTools(question) &&
-        !declinesWeb(question)) {
+        profiles.webMode == WebSearchMode.required) {
       notice('附件和卡片不能用于强制联网，请单独提交公开检索词');
       return null;
     }
@@ -406,26 +388,12 @@ class TurnInput {
     if (text.isEmpty && !compress && !attachments.any((f) => f.image != null)) {
       return null;
     }
-    final scene = webQuery != null
-        ? const ConversationScene()
-        : ConversationScene.resolve(target, compress ? '' : question, end: end);
-    final decision = TurnDecision.resolve(
+    final decision = TurnAccess.resolve(
       text: question,
-      // 这里只为题名推断核实紧邻问答。选窗、来源和原件仍由 TurnHistory 复核。
-      hasAdjacentFigure: () =>
-          end - 2 >= (scene.from ?? 0) &&
-          !hasHistoryDate(question) &&
-          target.inHistory(end - 2) &&
-          target.inHistory(end - 1) &&
-          HistoryFigure.inMessage(
-                rows[end - 1],
-              ).singleOrNull?.checkedSummary() !=
-              null,
-      recentQuestions: _recentQuestions(target, end, scene.from),
+      userAttachment: contextual && !fromCard,
       disabled: disabled,
       skill: selectedSkill,
-      image: carry.isNotEmpty || attachments.any((f) => f.image != null),
-      scene: scene,
+      legacyStart: target.legacySceneFrom(end: end),
       contextualInput: contextual,
     );
     return TurnInput._(
@@ -454,8 +422,7 @@ class TurnInput {
     );
   }
 
-  List<AgentTool> fileTools(bool Function() active) =>
-      decision.noTools || decision.story
+  List<AgentTool> fileTools(bool Function() active) => decision.noTools
       ? const []
       : selectedFileTools(
           [
@@ -472,8 +439,7 @@ class TurnInput {
   Object get content {
     final directory = <Data>[];
     for (final f in attachments) {
-      if (f.content case final SelectedDocument d
-          when !decision.noTools && !decision.story) {
+      if (f.content case final SelectedDocument d when !decision.noTools) {
         directory.add({
           'file': directory.length + 1,
           'name': f.name,
@@ -541,9 +507,6 @@ class TurnInput {
     }
     if (fromCard) message['fromCard'] = true;
     message['inputVersion'] = 2;
-    if (decision.switchesTopic && webQuery == null) {
-      message['switchesTopic'] = true;
-    }
     if (hasAttachments) {
       message['hasAttachments'] = true;
       message['hasFiles'] = mergedText;
@@ -566,23 +529,17 @@ class TurnInput {
     if ((hasAttachments || webQuery != null) &&
         reviewOrigin != null &&
         !fromCard &&
-        !decision.story &&
         !decision.noTools &&
         selected.isEmpty &&
         question.isNotEmpty &&
         text.startsWith(question) &&
-        original == null &&
-        !TurnDecision.resolve(
-          text: question,
-          scene: const ConversationScene(),
-        ).avoidMemory) {
+        original == null) {
       message['typedReviewOrigin'] = reviewOrigin;
       message['reviewTextLength'] = question.length;
     }
     if (contextual ||
         webQuery != null ||
-        decision.avoidMemory ||
-        decision.story ||
+        !decision.memory ||
         reviewOrigin == null && historyOrigin == null && localOrigin == null) {
       message['excludeFromReview'] = true;
     } else {

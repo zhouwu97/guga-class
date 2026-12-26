@@ -22,7 +22,6 @@ import 'context_request.dart';
 import 'files/library_store.dart';
 import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
-import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
 import 'mcp/transport.dart';
 import 'memory/memory_service.dart';
@@ -31,12 +30,9 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
 import 'state_projection.dart';
-import 'skills.dart';
 import 'turn_answer.dart';
-import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
-import 'turn_shape.dart';
 import 'web_search.dart';
 
 part 'summary_precompute.dart';
@@ -63,7 +59,9 @@ class ChatDispatch {
   });
 
   /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
-  static const appendByDefault = bool.fromEnvironment('GUGA_APPEND_STATE');
+  static const appendByDefault =
+      aiBuiltinEnabled &&
+      bool.fromEnvironment('GUGA_APPEND_STATE', defaultValue: true);
   final bool appendState;
   final bool companion;
   final SummaryPrecompute? precompute;
@@ -145,7 +143,7 @@ class ChatDispatch {
       if (snapshot != null)
         for (final m in snapshot.items) m.id,
     };
-    final start = session.conversationStart(decision.scene.from);
+    final start = session.conversationStart(decision.legacyStart);
     final from = session.summarySources.isNotEmpty
         ? session.accessFrom
         : start ?? session.historyFrom;
@@ -161,7 +159,7 @@ class ChatDispatch {
       if (!compacting &&
           adapter != null &&
           adapter.usesResponses &&
-          decision.recallsChats &&
+          decision.memory &&
           policy.canReferenceChats &&
           !policy.storeReadOnlyProtected)
         for (final row in session.messages.skip(start ?? session.historyFrom))
@@ -213,7 +211,7 @@ class ChatDispatch {
         if (!chats.every((id) => titles[id]?.call() == true)) return false;
         final files = directory['files'] as List;
         if (files.isEmpty) return true;
-        if (!decision.recallsFiles || !policy.canSearchSession) return false;
+        if (!decision.memory || !policy.canSearchSession) return false;
         final ids = library
             ?.available(term.id, origin)
             .map((f) => f.id)
@@ -223,8 +221,7 @@ class ChatDispatch {
     }
 
     // 只在设置明确关闭时允许按可见原文重建。单轮拒绝或无痕优先保留旧摘要。
-    final temporary =
-        policy.incognito || decision.refusesMemory || decision.refusesChats;
+    final temporary = policy.incognito;
     final disabled = temporary ? SourceAccess.paused : SourceAccess.disabled;
     final memoryDenied =
         !policy.capabilities.allows(AiCapability.readMemory) ||
@@ -236,7 +233,7 @@ class ChatDispatch {
           ok = SourceAccess.available;
       if (row['workspaceTools'] case final List names) {
         final live = currentPolicy();
-        if (live == null || live.incognito || !decision.recallsSession) {
+        if (live == null || live.incognito || !decision.memory) {
           return paused;
         }
         if (names.any((name) => !policy.capabilities.allowsTool(name))) {
@@ -266,7 +263,7 @@ class ChatDispatch {
           if (shelf != null &&
               shelf.loaded &&
               !shelf.failed &&
-              decision.recallsFiles &&
+              decision.memory &&
               (shelf.allows(origin) == false ||
                   sourceReferences(
                     refs,
@@ -312,7 +309,7 @@ class ChatDispatch {
       if (used.keys.any((id) => !present.contains(id))) return gone;
       if (legacy) {
         if (stamp <= snapshot.reviewAfter) return gone;
-        if (row['memoryOrigin'] != origin || decision.refusesMemory) {
+        if (row['memoryOrigin'] != origin) {
           return paused;
         }
       }
@@ -321,17 +318,6 @@ class ChatDispatch {
         if (refs.entries.any((e) => available[e.key]?.revision != e.value)) {
           return gone;
         }
-      }
-      if (decision.refusesMemory &&
-          used.isNotEmpty &&
-          (isSummary ||
-              compacting ||
-              !used.entries.every(
-                (e) =>
-                    e.value == 1 &&
-                    turn.sources.localOrigins.containsKey(e.key),
-              ))) {
-        return paused;
       }
       return state;
     }
@@ -408,7 +394,7 @@ class ChatDispatch {
     final origin = normalizeApiOrigin(endpoint.url);
     turn.start(
       profiles: settings,
-      question: decision.story || decision.noTools ? '' : question,
+      question: decision.noTools ? '' : question,
       allowTavily: allowTavily,
       enableResearch: input.canResearch || query != null,
       informRecipient: informRecipient,
@@ -421,7 +407,6 @@ class ChatDispatch {
         !input.compress &&
         autoCompact &&
         session.messages.length - session.accessFrom >= 4 &&
-        !decision.switchesTopic &&
         !turn.deferAutoCompact;
     Future<bool> compress(SummaryPrefix? prefix) async {
       reply.stage('正在压缩上下文');
@@ -447,7 +432,7 @@ class ChatDispatch {
         reload: () async =>
             (await _loadSources(currentPolicy, compacting: true)).current,
         credentials: settings.reservedTokens,
-        scene: decision.scene,
+        sceneFrom: decision.legacyStart,
       );
       if (draft != null && held!.valid() && precompute?._epoch == held.epoch) {
         compressed = await attempt(draft);
@@ -460,39 +445,16 @@ class ChatDispatch {
     }
 
     if (query == null && input.compress) return compress(null);
-    final sameContext =
-        query == null &&
-        origin != null &&
-        session.provider == origin &&
-        !input.contextual &&
-        !input.keepDraft &&
-        settings.webMode != WebSearchMode.required &&
-        !decision.story &&
-        decision.openConversation;
-    final previousTopic = sameContext
-        ? LessonTopic.previous(session, decision, question)
-        : null;
-    final continuing =
-        sameContext &&
-            !decision.startsTopic &&
-            (decision.repeatedSubject || TurnShape.refersBack(question))
-        ? session.lastLessonRunId
-        : null;
-    // 仅在这次讲解完成后重新建立衔接。失败、停止和切走都不能沿用旧题名。
-    session.lastLessonRunId = null;
     if (query == null) {
       session.provider = origin;
       reply.configure(
         decision: decision,
         availability: AvailabilityBinding(
           turn.availability,
-          question,
-          automatic: decision.guidance.contains(AiSkill.freeTime),
           allowed: () =>
               turn.active() &&
               session.term == term.id &&
               !input.contextual &&
-              !turn.review.needsReview &&
               turn.research?.attempted != true &&
               decision.allowsQuery('find_free_time', policy.capabilities),
         ),
@@ -524,7 +486,7 @@ class ChatDispatch {
       _check();
       final result = session.record('assistant', run.state.body);
       result.addAll(turn.sources.fields(run.state.body));
-      if (turn.review.missing) result['insufficientEvidence'] = true;
+      result['planSources'] = <String>[];
       result['excludeFromReview'] = true;
       result['webSources'] = turn.singleSources;
       if (run.state.reasoning.isNotEmpty) {
@@ -538,7 +500,6 @@ class ChatDispatch {
       result['runMetrics'] = run.metrics;
       return true;
     }
-    run.diagnostics?.newTopic = decision.startsTopic;
     if (!automatic) sentQuestion();
     var attempted = false;
     int? compactedWindow;
@@ -567,7 +528,7 @@ class ChatDispatch {
       _check();
       final snapshot = loaded.snapshot;
       var history = session;
-      var sceneFrom = decision.scene.from;
+      var sceneFrom = decision.legacyStart;
       if (session.summarySources.isNotEmpty) {
         final access = loaded.access(session.summarySources);
         if (access == SourceAccess.deleted) {
@@ -576,13 +537,10 @@ class ChatDispatch {
           history = session.originalHistory();
         }
         if (access != SourceAccess.available) {
-          sceneFrom ??= ConversationScene.resolve(history, '').from;
+          sceneFrom ??= history.legacySceneFrom();
         }
       }
       projectedHistory = history;
-      if (decision.refusesMemory && turn.sources.available.isNotEmpty) {
-        turn.sources.locateEvidence(history, sceneFrom);
-      }
       bool memoryAllowed(Data row) =>
           loaded.access(row) == SourceAccess.available;
 
@@ -601,7 +559,7 @@ class ChatDispatch {
       };
       final prepared = TurnHistory.prepare(
         allowCalendarReplay:
-            decision.recallsSession &&
+            decision.memory &&
             decision.allowsQuery('get_schedule', policy.capabilities),
         adapter: run.adapter,
         replayWindow: settings.effectiveWindow,
@@ -644,13 +602,11 @@ class ChatDispatch {
       _check();
       final extraTools = tools ??= [
         ...input.fileTools(turn.active),
-        if (!decision.story &&
-            !decision.noTools &&
+        if (!decision.noTools &&
             !input.selected.any((skill) => skill.external) &&
             approveMcp != null &&
             !policy.incognito &&
             !input.contextual &&
-            !declinesMcp(question) &&
             settings.webMode == WebSearchMode.auto &&
             turn.research?.mustSearch != true)
           ...await mcpTools(
@@ -667,27 +623,6 @@ class ChatDispatch {
       _check();
       final completion = answer = TurnAnswer(
         appendState: appendState,
-        toolScope: appendState
-            ? StateUpdate.digest([
-                run.adapter?.id,
-                term.id,
-                policy.incognito,
-                policy.capabilities.serializeDisabled(),
-                policy.memoryEnabled,
-                policy.referenceChats,
-                policy.autoMemory,
-                policy.consents?.decisionFor(endpoint.url).name,
-                policy.storeReadOnlyProtected,
-                settings.webMode.name,
-                settings.useTavily,
-                allowTavily,
-                actions != null,
-                actions?.confirmPlan != null,
-                actions?.plans != null,
-                input.contextual,
-                decision.explicitSkill?.name,
-              ])
-            : '',
         beforeHistoryFit: beforeHistoryFit,
         onFirstWrite:
             appendState &&
@@ -703,9 +638,7 @@ class ChatDispatch {
         compactedWindow: compactedWindow,
         extraTools: extraTools,
         persona: companion ? companionPrompt : '',
-        actions: decision.noTools || decision.story || policy.incognito
-            ? null
-            : actions,
+        actions: decision.noTools || policy.incognito ? null : actions,
         selected: input.selected,
         automatic: input.automatic,
         hasAttachments: input.hasAttachments,
@@ -718,14 +651,7 @@ class ChatDispatch {
         term: term,
         decision: decision,
         history: prepared,
-        continuedLessonRunId: continuing,
-        retry: input.retry != null,
         edited: input.edited,
-        previousTopic:
-            previousTopic != null &&
-                !TurnInput.containsCredential(settings, previousTopic.name)
-            ? previousTopic
-            : null,
         question: question,
         contextualInput: input.contextual,
         spokenAt: input.spokenAt,
@@ -803,15 +729,17 @@ class ChatDispatch {
     } else {
       turn.run.failedDelivery++;
     }
-    final failed = session.record(
-      'assistant',
-      '${kept.text}\n$cutoff$reason'.trim(),
-    );
+    final failed = session.record('assistant', kept.text);
+    failed['error'] = '$cutoff$reason';
+    if (turn.reply.disclosure case final note?) {
+      failed['applicationNote'] = note;
+    }
     failed.addAll(turn.sources.fields(kept.text));
     failed['uiLanguage'] = 'v2';
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
+    failed['toolNames'] = turn.run.state.toolNames;
     failed.addAll(turn.run.state.processRecord(interrupted: true));
     if (turn.run.state.toolSteps.isNotEmpty) {
       failed['toolSteps'] = turn.run.state.toolSteps;
@@ -822,9 +750,6 @@ class ChatDispatch {
       failed['webSources'] = turn.run.state.sources;
     }
     failed['activities'] = turn.run.state.activities;
-    if (input.webQuery == null && !input.contextual && !input.decision.story) {
-      failed['explanation'] = true;
-    }
     failed['failed'] = true;
   }
 }

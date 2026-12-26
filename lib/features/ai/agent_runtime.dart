@@ -232,7 +232,6 @@ class AgentRuntime {
     this.unopened,
     this.beforeTool,
     this.stepLimit,
-    this.unfinished,
     this.onRefused,
     this.onReminder,
     this.onStuck,
@@ -260,7 +259,6 @@ class AgentRuntime {
   final int Function()? stepLimit;
 
   /// 该做的写入没做成时返回要退给模型的话。每轮最多退一次。
-  final String? Function()? unfinished;
 
   /// 请求没能执行就被拦下时调用。
   final void Function(String name, String error)? onRefused;
@@ -297,7 +295,7 @@ class AgentRuntime {
     final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
-    var referenceRound = false, unopenedRound = false, returned = false;
+    var referenceRound = false, unopenedRound = false;
     var replayable = true;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
@@ -389,7 +387,10 @@ class AgentRuntime {
               _checkActive();
               beforeTool?.call();
               final timeout = error is TimeoutException;
-              if (unsafe) uncertain.add(tool.name);
+              if (unsafe) {
+                uncertain.add(tool.name);
+                onRefused?.call(tool.name, 'unknown');
+              }
               run?.toolError(timeout ? 'timeout' : 'failed');
               run?.activity('$action未完成');
               // 外发的只有固定说明，异常消息可能含有本机记录或地址。
@@ -544,37 +545,11 @@ class AgentRuntime {
       hasObservation = false;
       referenceRound = unopenedRound = false;
       final schemas = [for (final tool in _registry.values) tool.schema];
-      var answer = await model(history, schemas, round++);
+      final answer = await model(history, schemas, round++);
       _checkActive();
       var query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
       validate(answer, answer.calls.isNotEmpty || query != null);
-      if (answer.calls.isEmpty &&
-          query == null &&
-          !returned &&
-          answer.finishReason != 'refusal' &&
-          !answer.interrupted) {
-        // 有余量时退回一次。只剩最后一步就仅纠正正文，应用仍注明没有写入。
-        final note =
-            round < (stepLimit?.call() ?? maxSteps) &&
-                limits.remainingModels > 2
-            ? unfinished?.call()
-            : null;
-        if (note != null) {
-          returned = true;
-          history
-            ..add({
-              'role': 'assistant',
-              'content': answer.text,
-              if (answer.reasoning.isNotEmpty)
-                'reasoning_content': answer.reasoning,
-            })
-            ..add(hostInstruction(note));
-          answer = await model(history, schemas, round++);
-          _checkActive();
-          query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
-          validate(answer, answer.calls.isNotEmpty || query != null);
-        }
-      }
+      if (query != null) query = queryFromText(answer.text);
       final calls = answer.calls.values;
       if (calls.isEmpty && query == null) {
         return [
@@ -726,7 +701,6 @@ class AgentRuntime {
       final delivered = finish == null ? answer : await finish(history, answer);
       if (run?.adapter?.reasoningHistory.replay == true &&
           replayable &&
-          !returned &&
           !fallback &&
           identical(delivered, answer) &&
           history.length > messages.length) {

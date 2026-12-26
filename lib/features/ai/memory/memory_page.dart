@@ -584,7 +584,12 @@ class _MemoryPageState extends State<MemoryPage>
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    '来源：${existing.source.label} · 修订 v${existing.revision} · 工具读取 ${existing.useCount} 次',
+                                    [
+                                      '来源：${existing.source.label}',
+                                      '修订 v${existing.revision}',
+                                      if (existing.useCount > 0)
+                                        'AI 查阅过 ${existing.useCount} 次',
+                                    ].join(' · '),
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       color: ios.secondary,

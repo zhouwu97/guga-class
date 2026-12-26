@@ -54,8 +54,6 @@ void main() {
   test('矢量坐标不能冒充可核对的学科原始数据，不能自称来源已验证', () {
     final doc = parseGugaUiJsonl(_compile([_arm], controls: false));
     expect(doc.nodes.values.where((n) => n.type == 'vector'), isNotEmpty);
-    expect(matchesFigureInput('数列 [8,2,1]', doc), isFalse);
-    expect(matchesFigureInput('说明惯性系', doc), isTrue);
     expect(
       () => parseGugaUiJsonl(
         _compile([

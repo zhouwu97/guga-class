@@ -1287,7 +1287,10 @@ void _memoryFlows() {
   });
   testWidgets('M3B S7 新来源可重述，迟到回复、历史复述和不同范围不能重建', (t) async {
     const fact = '我喜欢先看图再看文字说明';
-    const append = bool.fromEnvironment('GUGA_APPEND_STATE');
+    const append = bool.fromEnvironment(
+      'GUGA_APPEND_STATE',
+      defaultValue: true,
+    );
     const late = append ? 2 : 1;
     final f = await _memoryFlow(t, requests: late + 3);
     await f.ask(0, fact);
@@ -1312,7 +1315,7 @@ void _memoryFlows() {
     final originals = conversationRows(body['messages']).where(
       (row) => row['role'] == 'user' && clockBody(row['content']) == fact,
     );
-    expect(originals, hasLength(2));
+    expect(originals, hasLength(late + 1));
     for (final (i, row) in originals.indexed) {
       final stamp = saved[2 * i]['sentAt'] as int;
       final at = DateTime.fromMillisecondsSinceEpoch(stamp, isUtc: true);
@@ -1321,7 +1324,7 @@ void _memoryFlows() {
         clockPrefix(at.add(const Duration(hours: 8))) + fact,
       );
     }
-    expect(fact.allMatches(jsonEncode(body)), hasLength(2));
+    expect(fact.allMatches(jsonEncode(body)), hasLength(late + 1));
     await f.complete(late + 1, _candidate(fact));
     expect(await f.records(), isEmpty);
     await f.fresh();

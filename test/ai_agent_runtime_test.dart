@@ -8,20 +8,18 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
-import 'package:guga_schedule/features/ai/notice_review.dart';
+
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/lookup_anchor.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
-import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
@@ -35,10 +33,10 @@ import 'package:timetable/timetable.dart' show Course, CourseSource;
 import 'fixtures/ai_layers.dart';
 
 // 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
-Data _savedLookup(LookupAnchor anchor) => {
+Data _savedLookup(Map input) => {
   'kind': 'lookup',
-  'title': anchor.method == 'binary' ? '二分查找' : '顺序查找',
-  ...anchor.parameters,
+  'title': input['method'] == 'binary' ? '二分查找' : '顺序查找',
+  ...input.cast<String, dynamic>(),
 };
 
 class _Http extends HttpOverrides {}
@@ -150,11 +148,7 @@ Future<List<Data>> _chat(
       hasAttachments: attachment,
       decision: contextApproval == null
           ? null
-          : TurnDecision.resolve(
-              text: question,
-              skill: AiSkill.free,
-              scene: const ConversationScene(),
-            ),
+          : TurnAccess.resolve(text: question, skill: AiSkill.free),
       userText: contextApproval == null ? '' : question,
       sessionId: 's',
       memoryService: contextApproval == null
@@ -817,64 +811,6 @@ void main() {
     }
   });
 
-  test('转载、往届、不同赛区以及单独的模型断言都不能当成本届通知', () {
-    final review = NoticeReview('查 2027 年第八届浙江赛区官方通知，做备赛计划', 2026);
-    final source = Uri.parse('https://organizer.example.org/news');
-    for (final title in [
-      '2027 第八届浙江赛区官方通知 转载',
-      '2026 第八届浙江赛区官方通知',
-      '2027 第七届浙江赛区组委会通知',
-      '2027 第八届江苏赛区官方通知',
-      '2027 第八届浙江赛区报名经验',
-    ]) {
-      review.inspect(WebSearchResult('已核实官方日期', [SearchSource(title, source)]));
-      expect(review.missing, isTrue, reason: title);
-    }
-    final candidate = SearchSource('2027 第八届浙江赛区组委会公告', source);
-    review.inspect(WebSearchResult('往届通知', [candidate]));
-    expect(review.missing, isTrue);
-    review.inspect(WebSearchResult('报名办法', [candidate]));
-    expect(review.missing, isFalse);
-    expect(review.summary([candidate]), contains('[1]'));
-    expect(review.summary([candidate]), contains('未核验原文'));
-  });
-
-  test('查找图追问复用会话中当前值，不能以原始目标或手绘帧冒充', () async {
-    final original = LookupAnchor.fromTask('二分查找 [3,7,7,10] 目标为 7，从 1 开始编号')!;
-    expect(original.indexFrom, 1);
-    final body = wrapReplay(
-      expandInlineFigure(_savedLookup(original), basic: false),
-    );
-    final current = <LookupAnchor>[];
-    figureContext(
-      body,
-      current: (_) => {'target': 9, 'step': 2},
-      onLookup: current.add,
-    );
-    final anchor = current.single.followUp('这一步为什么？')!;
-    expect(anchor.target, 9);
-    expect(anchor.followUp('目标改成 3，继续演示')!.target, 3);
-    expect(anchor.followUp('另外举一个 [1,2] 的例子'), isNull);
-    final tool = calculationsFor('这一步为什么？', null, anchor).last;
-    expect(
-      jsonDecode(await tool.execute(original.parameters)),
-      contains('error'),
-    );
-    expect(jsonDecode(await tool.execute(anchor.parameters))['index'], -1);
-    final other = wrapReplay(
-      expandInlineFigure({
-        'kind': 'bars',
-        'title': '替代数据',
-        'items': [2, 4],
-        'labels': ['甲', '乙'],
-      }, basic: false),
-    );
-
-    final doc = parseGugaUiJsonl(uiBody(other)!);
-    expect(matchesFigureInput('画数据 [9,3] 的柱状图', doc), isFalse);
-    expect(matchesFigureInput('画数据 [2,4] 的柱状图', doc), isTrue);
-  });
-
   test('流式拒绝旧查找图，结束保留正文，不再请求模型', () async {
     const task = '请逐步演示二分查找，在 [-4, 1, 5, 9] 中找 5，下标从 1 开始';
     final run = AgentRun('local');
@@ -952,104 +888,6 @@ void main() {
     expect(run.state.tools, ['联网搜索']);
     run.finish();
   });
-  test('明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义', () {
-    final initial = LookupAnchor.checked({
-      'items': [-13, -5, 0, 4, 7, 26],
-      'target': -5,
-      'method': 'binary',
-      'indexFrom': 1,
-    });
-    expect(initial.followUp('改成 -9，再画一次')!.target, -9);
-    expect(initial.followUp('改为 0')!.target, 0);
-    expect(initial.followUp('把目标换成 26，下标从 0 开始')!.indexFrom, 0);
-    expect(initial.followUp('下标改成 0')!.target, -5);
-    expect(initial.followUp('下标改成 0')!.indexFrom, 0);
-    expect(initial.followUp('改成 4 或者 7'), isNull);
-    expect(initial.followUp('把目标换成 -6.2'), isNull);
-    expect(initial.followUp('改成 1000000'), isNull);
-    expect(initial.followUp('这一步换成 [7,8,9]'), isNull);
-    expect(initial.followUp('把第 2 项改成 5'), isNull);
-    expect(initial.followUp('把第 2 步改成 5 步'), isNull);
-  });
-
-  test('改写检索条件立即取消旧依据，后续自动补查不能再偷换届次和区域', () async {
-    final run = AgentRun('revise')..start();
-    final p = _Search();
-    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
-    final r = AgentResearch(
-      mode: WebSearchMode.auto,
-      provider: p,
-      active: () => true,
-      onStage: run.stage,
-      run: run,
-      review: review,
-    );
-    addTearDown(r.close);
-    final before = SearchSource(
-      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('events.example.org', '/before'),
-    );
-    p.result = WebSearchResult('正式报名时间', [before]);
-    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区'});
-    expect(review.accepts(before.uri), isTrue);
-    p.result = const WebSearchResult('', []);
-    review.confirmQuery('星屿挑战赛 2028 广东赛区 通知', edited: true);
-    await r.tools.first.execute({'query': '报名信息补充'});
-    expect(review.missing, isTrue);
-    expect(review.accepts(before.uri), isFalse);
-    final after = SearchSource(
-      '2028 广东赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('events.example.org', '/after'),
-    );
-    p.result = WebSearchResult('报名方式', [before, after]);
-    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区 其他报名途径'});
-    expect(review.accepts(before.uri), isFalse);
-    expect(review.accepts(after.uri), isTrue);
-    run.finish();
-  });
-
-  test('不使用无片段的来源、不同比赛及旧查询主张锁定计划日期', () async {
-    final run = AgentRun('only-evidence')..start();
-    final p = _Search();
-    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
-    final r = AgentResearch(
-      mode: WebSearchMode.auto,
-      provider: p,
-      active: () => true,
-      onStage: run.stage,
-      run: run,
-      review: review,
-    );
-    addTearDown(r.close);
-    final missing = SearchSource(
-      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('public.example.org', '/one'),
-    );
-    final other = SearchSource(
-      '2027 浙江赛区 明日挑战赛 官方报名通知',
-      Uri.https('public.example.org', '/other'),
-    );
-    p.result = WebSearchResult(
-      '比赛报名安排',
-      [missing, other],
-      excerpts: {other.uri: '报名须知'},
-    );
-    await r.tools.first.execute({'query': '星屿挑战赛 浙江赛区 官方报名通知'});
-    expect(r.sources.map((s) => s.uri), [other.uri]);
-    expect(review.missing, isTrue);
-    expect(review.accepts(other.uri), isFalse);
-    expect(review.accepts(missing.uri), isFalse);
-    p.result = WebSearchResult(
-      '报名公告',
-      [missing],
-      excerpts: {missing.uri: '2027 报名安排'},
-    );
-    await r.tools.first.execute({'query': '星屿挑战赛 组委会 浙江赛区'});
-    expect(review.accepts(missing.uri), isTrue);
-    expect(review.missing, isFalse);
-    expect(review.accepts(other.uri), isFalse);
-    run.finish();
-  });
 
   test('检索按本轮网址编号，错误结果不会解锁强制联网，关闭后迟到的许可无效', () async {
     final run = AgentRun('test')..start();
@@ -1097,31 +935,26 @@ void main() {
     run.finish();
   });
 
-  test('回放查找图和计算工具保留用户下标，拒绝错例', () async {
-    const task = '逐步演示二分查找，在 [-5, 4, 4, 8, 17] 中找 8，下标从 1 开始';
-    final anchor = LookupAnchor.fromTask(task)!;
-    expect(anchor.indexFrom, 1);
+  test('查找参数只取工具输入，省略下标时从零开始', () async {
+    final args = <String, dynamic>{
+      'method': 'binary',
+      'items': [-5, 4, 4, 8, 17],
+      'target': 8,
+    };
+    final tool = calculationTools.singleWhere((t) => t.name == 'lookup_trace');
+    expect(jsonDecode(await tool.execute(args))['index'], 3);
+    final checked = jsonDecode(await tool.execute({...args, 'indexFrom': 1}));
+    expect(checked['index'], 4);
     final result = wrapReplay(
-      expandInlineFigure(_savedLookup(anchor), basic: false),
+      expandInlineFigure(_savedLookup(checked['input']), basic: false),
     );
-    final doc = parseGugaUiJsonl(uiBody(result)!);
-    expect(anchor.matches(doc), isTrue);
     expect(
       figureContext(result, current: (_) => {'step': 2}),
       contains('对应下标 4'),
     );
-    final tool = calculationsFor(
-      task,
-      null,
-    ).singleWhere((t) => t.name == 'lookup_trace');
-    final args = anchor.parameters..remove('indexFrom');
-    expect(jsonDecode(await tool.execute(args))['index'], 4);
+    expect(jsonDecode(await tool.execute({...args, 'target': 7}))['index'], -1);
     expect(
-      jsonDecode(await tool.execute({...args, 'target': 7})),
-      contains('error'),
-    );
-    expect(
-      jsonDecode(await tool.execute({...args, 'indexFrom': 0})),
+      jsonDecode(await tool.execute({...args, 'indexFrom': 2})),
       contains('error'),
     );
   });
@@ -1452,8 +1285,6 @@ void main() {
       ),
       '可见文字',
     );
-    expect(declinesWeb('不要联网，帮我估算'), isTrue);
-    expect(declinesWeb('联网核实'), isFalse);
   });
 
   test('随机数据查找轨迹与原生图解共用参数，非法运算、超预算和乱序拒绝执行', () async {
@@ -1512,7 +1343,7 @@ void main() {
         'indexFrom': start,
       });
       final figure = expandInlineFigure(
-        _savedLookup(LookupAnchor.checked(result['input'])),
+        _savedLookup(result['input']),
         basic: false,
       );
       final model = parseGugaUiJsonl(figure);

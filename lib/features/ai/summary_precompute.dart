@@ -106,7 +106,6 @@ class SummaryPrecompute {
     if (held == null) return null;
     if (!held.valid() ||
         held.window != prefix.window ||
-        d.input.decision.refusesMemory ||
         d.session.messages.length <= held.end) {
       cancel();
       return null;
@@ -134,7 +133,6 @@ class SummaryPrecompute {
         d.turn.deferAutoCompact ||
         seed.room < 512 ||
         d.policy.incognito ||
-        d.input.decision.refusesMemory ||
         d.policy.consents?.decisionFor(d.endpoint.url) ==
             ProviderConsentDecision.allowOnce ||
         currentPolicy() == null) {
@@ -149,7 +147,7 @@ class SummaryPrecompute {
       seed.threshold,
       seed.output,
     );
-    final base = AgentContext.limit(seed.window) - seed.room;
+    final base = seed.window - seed.output - seed.room;
     final cycleStart =
         base +
         (s.compactedTo > s.accessFrom
@@ -279,7 +277,7 @@ class SummaryPrecompute {
         authorized: (names) {
           final live = currentPolicy();
           return live != null &&
-              d.input.decision.recallsSession &&
+              d.input.decision.memory &&
               names.every(
                 (n) =>
                     AgentTool.sourceFor(n) == ToolSource.calculation ||
@@ -306,7 +304,7 @@ class SummaryPrecompute {
         manual: false,
         prefix: seed.prefix(d.endpoint, check),
         threshold: seed.threshold,
-        scene: d.input.decision.scene,
+        sceneFrom: d.input.decision.legacyStart,
         credentials: credentials,
         access: loaded.access,
         currentSources: loaded.current,

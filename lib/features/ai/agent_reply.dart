@@ -6,11 +6,9 @@ import 'companion.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
-import 'generative_ui/lookup_anchor.dart';
-import 'generative_ui/lang/delivery_text.dart' show withDisclosure;
 import 'generative_ui/lang/repair.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
@@ -24,7 +22,7 @@ class AgentReply {
   final AgentRun run;
   final bool Function() active;
   final void Function(AgentRunView view) publish;
-  bool Function(String)? withhold;
+  String Function(String)? project;
   String? disclosure;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
@@ -62,11 +60,7 @@ class AgentReply {
   String get saying {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
-    final text = _joined || tail.trim().isEmpty
-        ? _round
-        : withhold?.call(tail) == true
-        ? ''
-        : tail;
+    final text = _joined || tail.trim().isEmpty ? _round : tail;
     // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
     if (head == _saidOf) return _said;
@@ -83,19 +77,21 @@ class AgentReply {
   Timer? _ticker, _clock;
   Completion? _partial;
   String _prefix = '';
-  String _join(String text) => _prefix.isEmpty
-      ? text
-      : text.trim().isEmpty
-      ? _prefix
-      : '$_prefix\n\n${text.trimLeft()}';
+  String _join(String text) {
+    if (_prefix.isEmpty || text.isEmpty) return _prefix + text;
+    final left = RegExp(r'(?:\r?\n){1,2}$').firstMatch(_prefix)?[0] ?? '';
+    final right = RegExp(r'^(?:\r?\n){1,2}').firstMatch(text)?[0] ?? '';
+    final breaks = '\n'.allMatches(left + right).length;
+    return _prefix + '\n' * (2 - breaks).clamp(0, 2) + text;
+  }
+
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;
-  LookupAnchor? _computed;
+  String? _computed;
   bool _ambiguous = false;
   bool get hasFigureAnchor => run.state.figures > 0;
   Set<RepairSource> get repairSources => {
-    if (_protocol?.decision?.story == true) RepairSource.story,
     if (_ambiguous || run.usedUserSkill) RepairSource.localTool,
     if (_memoryProtocol) RepairSource.memoryProtocol,
     for (final name in run.state.toolNames)
@@ -121,7 +117,7 @@ class AgentReply {
 
   void configure({
     required String question,
-    TurnDecision? decision,
+    TurnAccess? decision,
     AvailabilityBinding? availability,
   }) {
     _saidOf = null;
@@ -132,9 +128,9 @@ class AgentReply {
     );
   }
 
-  void verifiedLookup(LookupAnchor anchor) {
-    if (_computed != null && !_computed!.same(anchor)) _ambiguous = true;
-    _computed = anchor;
+  void verifiedLookup(String input) {
+    if (_computed != null && _computed != input) _ambiguous = true;
+    _computed = input;
   }
 
   String _prose(String raw) {
@@ -150,14 +146,19 @@ class AgentReply {
     final body = _presentation(() => patch = true);
     if (!patch) return body;
     final target = edit ?? pendingEdit?.call();
-    if (target == null || !target.sent || !target.current()) return '';
+    if (target == null ||
+        !target.sent ||
+        !target.current() ||
+        target.originals.length > 1) {
+      return '';
+    }
     return originalGugaBlock(target.source, forceFence: true);
   }
 
   String _presentation(void Function() onPatch) {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
-    var text = _join(withhold?.call(tail) == true ? '' : tail);
+    var text = _join(project?.call(tail) ?? tail);
     if ((edit ?? pendingEdit?.call())?.sent == true) {
       // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
       final start = text.lastIndexOf('\n') + 1;
@@ -209,12 +210,11 @@ class AgentReply {
         : stripGugaUiDecisionMarker(
             _prose(_shown(answer.text, streaming: false)),
           );
-    final part = withoutMemoryPayload(raw).trim();
-    _memoryProtocol |= part != raw.trim();
-    if (withhold?.call(part) != true) {
-      _prefix = _join(part).trim();
-      if (part.isNotEmpty) _round = part;
-    }
+    final prose = withoutMemoryPayload(raw);
+    _memoryProtocol |= prose != raw;
+    final part = project?.call(prose) ?? prose;
+    _prefix = _join(part);
+    if (part.isNotEmpty) _round = part;
     _partial = null;
     refresh();
   }
@@ -225,7 +225,7 @@ class AgentReply {
     final part = _shown(answer.text, streaming: false);
     if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
-    answer.text = _join(part);
+    answer.text = _join(project?.call(part) ?? part);
     _prefix = '';
     return previous;
   }
@@ -266,7 +266,7 @@ class AgentReply {
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
-    final clean = edit != null && !protocol.plain
+    final clean = edit != null && replyBlocks(stripped).any((b) => b.isPatch)
         ? stripEditBusiness(stripped)
         : stripped;
     final body = protocol.present(
@@ -288,17 +288,13 @@ class AgentReply {
       active: active,
       contextLimit: budget,
       audit: audit,
-      editSource: edit?.source,
+      editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
+      originals: edit?.originals ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
-      plain: protocol.plain,
+      plain: false,
       question: question,
-      review: (prompt) {
-        run.stage(AgentRunView.checkingFigure);
-        publish(run.view);
-        return repair(prompt);
-      },
       request: (prompt) {
         run.stage('正在修复图解');
         publish(run.view);
@@ -306,7 +302,7 @@ class AgentReply {
       },
     );
     _checkCurrent();
-    final delivered = withDisclosure(checked, disclosure);
+    final delivered = checked;
     run.alignSteps(body, delivered);
     run.present(delivered);
     return delivered;

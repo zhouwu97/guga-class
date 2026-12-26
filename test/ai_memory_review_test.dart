@@ -12,7 +12,7 @@ import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
@@ -38,8 +38,7 @@ const reply =
 
 class _Loopback extends HttpOverrides {}
 
-TurnDecision decide(String text) =>
-    TurnDecision.resolve(text: text, scene: const ConversationScene());
+TurnAccess decide(String text) => TurnAccess.resolve(text: text);
 
 Data _finding(String text, int message) => {
   'op': 'add',
@@ -184,6 +183,220 @@ void main() {
       ),
     ).items;
     expect(items, hasLength(2));
+  });
+
+  test('记忆范围 工具新增和后台整理都按类别决定缺省范围，显式限定不扩大', () async {
+    final service = MemoryService(store: store);
+    const personal = '我花生过敏';
+    const local = '我在学概率论';
+    const limited = '这学期我偏好晨读';
+    final tool = await service.applyToolOperations(
+      policy: policy(),
+      userText: '请记住$personal。$local。$limited。',
+      operations: [
+        for (final (category, text) in [
+          ('profile', personal),
+          ('topic', local),
+          ('preference', limited),
+        ])
+          {
+            'op': 'add',
+            'category': category,
+            'text': text,
+            'evidence': text,
+            if (text == limited) 'scope': 'workspace',
+          },
+      ],
+    );
+    expect(tool.savedCount, 3);
+    final now = DateTime.now();
+    const facts = ['我每晚十点休息', '我在做校园地图项目', '我希望通过法语考试', '我喜欢结对练习'];
+    final result = await service.applyReview(
+      snapshot: await store.loadDetailed(),
+      sources: [
+        for (final (i, text) in facts.indexed)
+          (index: i, sentAt: now.millisecondsSinceEpoch, text: text),
+      ],
+      targets: [],
+      operations: [
+        for (final (i, category) in [
+          'routine',
+          'project',
+          'goal',
+          'preference',
+        ].indexed)
+          _finding(facts[i], i)
+            ..['category'] = category
+            ..remove('scope'),
+      ],
+      policy: policy(),
+      current: () => true,
+      now: now,
+    );
+    expect(result.savedCount, facts.length);
+    final items = await store.load();
+    expect(items, hasLength(7));
+    for (final item in items) {
+      final global = [
+        personal,
+        facts[0],
+        facts[2],
+        facts[3],
+      ].contains(item.text);
+      expect(item.scope, global ? MemoryScope.global : MemoryScope.workspace);
+      final other = await service.getById(
+        policy: policy(workspace: 'B'),
+        id: item.id,
+      );
+      expect(other?.text, global ? item.text : null, reason: item.text);
+    }
+  });
+
+  test('记忆类别 工具只列可写类别，目标支持到期日和天数，旧任务事件仍可本机读删', () async {
+    final service = MemoryService(store: store);
+    final fn = memoryToolsFor(
+      policy(),
+    ).singleWhere((t) => t['function']['name'] == 'update_memory')['function'];
+    final props =
+        fn['parameters']['properties']['operations']['items']['properties'];
+    expect(props['category']['enum'], [
+      'profile',
+      'preference',
+      'routine',
+      'goal',
+      'topic',
+      'project',
+    ]);
+    expect(
+      fn['description'],
+      allOf(
+        contains('goal'),
+        contains('days'),
+        contains('expires'),
+        contains('本学期'),
+        contains('本对话'),
+      ),
+    );
+    expect(props['expires']['type'], 'string');
+    final now = DateTime(2026, 12, 26, 15);
+    const fact = '我想在年底前读完这本书';
+    Future<MemoryMutationOutcome> goal(Data extra) =>
+        service.applyToolOperations(
+          policy: policy(),
+          userText: fact,
+          now: now,
+          operations: [
+            {
+              'op': 'add',
+              'category': 'goal',
+              'text': fact,
+              'evidence': fact,
+              ...extra,
+            },
+          ],
+        );
+    for (final args in [
+      {'expires': '2026-12-25'},
+      {'expires': '2026-12-32'},
+      {'expires': '2026-12-31', 'days': 1},
+    ]) {
+      expect((await goal(args)).ok, isFalse);
+    }
+    final item = (await goal({'expires': '2026-12-31'})).saved.single.item;
+    expect(item.expires, DateTime(2027).millisecondsSinceEpoch);
+    final updated = await goal({
+      'op': 'replace',
+      'id': item.id,
+      'days': 3,
+      'text': '我打算在年底前把书读完',
+    });
+    expect(
+      updated.saved.single.item.expires,
+      now.add(const Duration(days: 3)).millisecondsSinceEpoch,
+    );
+    for (final category in [MemoryCategory.task, MemoryCategory.event]) {
+      final old = (await store.upsert(
+        MemoryDraft(
+          category: category,
+          text: '旧${category.title}',
+          source: MemorySource.manual,
+        ),
+        now: now,
+      )).saved!;
+      expect((await store.getById(old.id, now: now))?.text, old.text);
+      expect(
+        await service.getById(policy: policy(), id: old.id, now: now),
+        isNull,
+      );
+      final deletion = await service.forget(
+        policy: policy(),
+        id: old.id,
+        now: now,
+      );
+      expect(
+        (await service.confirm(
+          deletion.pendingConfirmation!,
+          policy: policy(),
+          now: now,
+        )).ok,
+        isTrue,
+      );
+      expect(await store.getById(old.id, now: now), isNull);
+    }
+  });
+
+  test('记忆退回 工具按原因指导修正，不泄露原文，用户提示保持不变', () async {
+    final service = MemoryService(store: store);
+    final now = DateTime.now();
+    const op = {
+      'op': 'add',
+      'category': 'profile',
+      'text': fact,
+      'evidence': fact,
+    };
+    Future<void> rejected(List<Data> ops, String reason) async {
+      final ui = await service.applyToolOperations(
+        policy: policy(),
+        operations: ops,
+        userText: fact,
+        spokenAt: now,
+        now: now,
+      );
+      expect(ui.message, '操作无效、已过期或超出记忆权限');
+      expect(ui.pendingConfirmation, isNull);
+      final Data reply = jsonDecode(
+        await executeMemoryTool(
+          service: service,
+          policy: policy(),
+          name: 'update_memory',
+          rawArgs: {'operations': ops},
+          userText: fact,
+          spokenAt: now,
+          now: now,
+        ),
+      );
+      expect(reply['error'], contains(reason));
+      expect(reply['error'], isNot(contains(fact)));
+      expect(reply['error'], isNot(contains('13800000000')));
+    }
+
+    await rejected([
+      {...op, 'text': '号码 13800000000'},
+    ], '敏感');
+    await rejected([
+      {...op, 'scope': 'other'},
+    ], '范围');
+    await rejected([
+      {'op': 'remove', 'id': 'missing'},
+    ], '编号');
+    await rejected(List.filled(17, op), '16');
+    await rejected([
+      {...op, 'category': 'event'},
+    ], 'goal');
+    final item = await add(fact);
+    await store.remove(item.id, now: now);
+    await rejected([op], '删除');
+    expect(await store.load(), isEmpty);
   });
 
   test('工具原话 无标点、中英文和相对日期允许正文独立，缺证据能补', () async {

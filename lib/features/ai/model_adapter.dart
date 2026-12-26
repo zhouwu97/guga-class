@@ -4,8 +4,6 @@ import 'dart:math' as math;
 import 'package:cryptography/dart.dart';
 
 import '../../ai_endpoint.dart';
-import 'reply_intent.dart';
-import 'report.dart';
 
 enum ReasoningHistory {
   normal,
@@ -362,50 +360,5 @@ class ModelAdapter {
 
     if (firstMs != null) sample('firstMs', firstMs);
     sample('turnMs', turnMs);
-  }
-}
-
-/// 只读明确的交付形式、开放能力和本轮中间结果，不据题材分配权限。
-class ModelPlan {
-  ModelPlan(
-    String question, {
-    required bool tools,
-    required bool research,
-    required int ceiling,
-    bool story = false,
-  }) : steps = tools ? ceiling : 1 {
-    final code =
-        ReplyIntent.keepSvgCode(question) ||
-        RegExp(
-          r'(?:写|提供|给我|生成|输出|返回)(?:出|一份|一段|完整的?|可运行的?|\s)*(?:源?代码|程序)|\b(?:write|generate|return) (?:the |complete |working )*code\b',
-          caseSensitive: false,
-        ).hasMatch(question);
-    final interactive =
-        !ReplyIntent.declined(question) &&
-        RegExp(
-          r'(?:请|做|给我|用|提供|生成|展示|制作)(?:一个|一份|可|出|\s)*(?:交互|互动|可调)|\b(?:make|build|show|create) (?:an? )?interactive\b',
-          caseSensitive: false,
-        ).hasMatch(question);
-    final multiple =
-        research ||
-        RegExp(
-          r'(?:请|要|做|进行|分)(?:多步|分步|深入|多轮|多来源)(?:检索|研究|调查|查询|核对)|\b(?:research in depth|compare sources|multi-step research)\b',
-          caseSensitive: false,
-        ).hasMatch(question);
-    // 多节图文报告沿用长输出档，不增加工具轮数或绕过用户的费用、输出与上下文限制。
-    report = !story && !code && ReportWriting.requested(question);
-    output = code || interactive || report
-        ? 8192
-        : multiple
-        ? 6144
-        : 4096;
-  }
-
-  late final bool report;
-  int steps;
-  late int output;
-  void observe(int round) {
-    if (round < 1) return;
-    output = math.max(output, round == 1 ? 5120 : 6144);
   }
 }

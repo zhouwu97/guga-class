@@ -9,7 +9,6 @@ import 'replay.dart' show isGugaFigure, savedUiLanguage;
 import 'parser.dart';
 import 'protocol.dart';
 import 'lookup.dart';
-import 'lookup_anchor.dart';
 import 'svg_diagram.dart';
 import 'tree_layout.dart';
 
@@ -19,13 +18,13 @@ class FigureEditTarget {
     this.source,
     this.current, {
     this.historyContent,
-    this.weak = false,
+    this.originals = const {},
   });
+  final Map<int, String> originals;
 
   final String source;
   final bool Function() current;
   final String? historyContent;
-  final bool weak;
   bool sent = false;
 
   bool included(List<Map> prompt, int trailing) {
@@ -206,13 +205,13 @@ String figureContext(
   List<HistoryFigure>? figures,
   bool hideFigures = false,
   HistoryFigure? source,
+  Map<HistoryFigure, int> originals = const {},
   ({HistoryFigure figure, GugaFigureSummary frame})? live,
   bool Function(String)? permits,
   Map<String, num> Function(int index)? current,
   num? Function(int index, GugaUiDocument doc, String id)? displayedMetric,
   List<String>? Function(int index, GugaUiDocument doc, String id)?
   vectorLabels,
-  void Function(LookupAnchor)? onLookup,
   void Function(String)? onReading,
 }) {
   String withReading(String state, [String? raw]) {
@@ -234,11 +233,12 @@ String figureContext(
         continue;
       }
       final current = live?.figure == f ? live?.frame : null;
+      final original = f == source || originals.containsKey(f);
       var projection = f.checkedSummary(
-        current: f == source ? null : current,
+        current: original ? null : current,
         permits: permits,
       );
-      if (projection != null && f == source) {
+      if (projection != null && original) {
         final raw = text.substring(b.start, b.end);
         final safe = permits?.call(raw) ?? RepairPrivacy.permitsFigure(raw);
         final snapshot = safe && current != null
@@ -256,7 +256,11 @@ String figureContext(
         if (!safe) {
           projection = null;
         } else {
-          final original = annotated(raw, f.initial);
+          final number = originals[f];
+          final original = annotated(
+            number == null ? raw : '〔图 $number 原件〕\n$raw',
+            f.initial,
+          );
           projection = snapshot == null
               ? original
               : withReading(annotated(snapshot, current), original);
@@ -313,14 +317,6 @@ String figureContext(
             details['起始下标'] = lookupIndexFrom(p);
             final target = eval.evaluate(p['target']) as num;
             details['当前目标'] = target;
-            onLookup?.call(
-              LookupAnchor.checked({
-                'items': p['items'],
-                'method': p['method'],
-                'target': target.toInt(),
-                'indexFrom': lookupIndexFrom(p),
-              }),
-            );
             final path = lookupTrace(
               (p['items'] as List).cast<int>(),
               target.toInt(),

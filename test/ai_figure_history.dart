@@ -98,10 +98,6 @@ class _FigureChat {
     session.record('assistant', answer).addAll({
       'uiLanguage': 'v2',
       'runId': run,
-      if (input.decision.startsTopic) ...{
-        'startsTopic': true,
-        'explanation': true,
-      },
       ...?extra,
     });
   }
@@ -576,42 +572,6 @@ void _figureHistoryTests() {
           });
         }
       }
-
-      test('S3 疑问结构、承接词与独立题名分开判定', () {
-        for (final q in [
-          original,
-          'What is left',
-          'How does tension vary',
-          'WHY does x rise',
-          'Which side wins',
-          'When is the next peak',
-          'Where to begin',
-          'Is energy conserved',
-          'Are both equal',
-          'Does the sign matter',
-          'Can we compare',
-          'The maximum?',
-          'The boundary？',
-          'So the limit',
-          'And the phase',
-          'Then the angle',
-          'What about speed',
-          'How about x',
-          '那结果',
-          '所以最终结果',
-          '然后下一步',
-          '那么变化量',
-        ]) {
-          expect(TurnShape.title(q), isFalse, reason: q);
-          expect(TurnShape.startsTopic(q), isFalse, reason: q);
-          expect(TurnShape.independentSubject(q), isNull, reason: q);
-        }
-        for (final q in ['Binary search', 'Explain binary search', '二分查找']) {
-          expect(TurnShape.startsTopic(q), isTrue, reason: q);
-          expect(TurnShape.independentSubject(q), isNotNull, reason: q);
-        }
-        expect(TurnShape.independentSubject('换个话题，讲讲光合作用'), isNull);
-      });
 
       for (final q in ['Binary search', 'Explain binary search', '二分查找']) {
         test('S6 推断题名保留紧邻回答、末图原件及最后操作帧 $q', () async {

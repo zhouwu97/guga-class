@@ -27,39 +27,57 @@ typedef PlanReceipt = ({ActionReply reply, StudyPlan? plan});
 class ActionReceipts {
   /// 每个工具最近一次提交没有写入的原因。用户答复过就算有了结论。
   /// 模型怎么说都不算，回答收尾前以这里为准。
-  final _unwritten = <String, String>{};
-  bool get settled => _unwritten.isEmpty;
+  final _unwritten = <String>{};
   bool _applied = false;
+  static const _uncertain = '写入结果未能确认，请核对。';
+  bool _unknown = false;
+  void uncertain() {
+    _unknown = true;
+  }
+
+  static const _memory = '记忆没有更新。';
+  static const _none = '课表没有改动。', _partial = '还有修改没有写入课表。', _plan = '复习计划没有保存。';
+  static String withMemoryFailure(String? note) =>
+      note?.endsWith(_memory) == true ? note! : (note ?? '') + _memory;
+  static String? previous(Object? stored) {
+    if (stored is! String || stored.isEmpty) return null;
+    for (final a in ['', _none, _partial, _uncertain]) {
+      for (final b in ['', _plan]) {
+        if (stored == a + b || stored == a + b + _memory) {
+          return '上轮应用说明：$stored';
+        }
+      }
+    }
+    return null;
+  }
 
   void settle(String tool, String result) {
     final data = jsonDecode(result);
-    final status = data is Map ? data['status'] : null;
-    if (tool == AgentActions.change && status == 'applied') _applied = true;
-    if (status == null) {
-      _unwritten[tool] = data is Map ? '${data['error'] ?? ''}' : '';
-    } else {
+    if (data is Map &&
+        tool == AgentActions.change &&
+        data['status'] == 'applied') {
+      _applied = true;
+      if (data['not_applied'] == null) {
+        _unwritten.remove(tool);
+        return;
+      }
+    } else if (data is Map &&
+        tool == AgentActions.plan &&
+        data['status'] == 'saved') {
       _unwritten.remove(tool);
+      return;
     }
+    _unwritten.add(tool);
   }
 
-  /// 次数用完仍须出具未写入回执，但不能再要求模型重交。
-  String? unfinished(bool Function(String) canRetry) {
-    final pending = _unwritten.keys.where(canRetry);
-    if (pending.isEmpty) return null;
-    return [
-      for (final key in pending) '应用核对：刚才的 $key 没有写入。原因：${_unwritten[key]}',
-      '已有资料足够就现在改正后重新提交；缺信息或做不了，就告诉用户没有改成和原因。'
-          '上一段回答没有采用。',
-    ].join('\n');
-  }
-
-  /// 到最后仍没写入时由应用注明，不依赖模型如实转述。
-  String? get disclosure => settled
+  String? get disclosure => _unknown
+      ? _uncertain
+      : _unwritten.isEmpty
       ? null
       : [
-          if (_unwritten.containsKey(AgentActions.change))
-            _applied ? '还有修改没有写入课表。' : '课表没有改动。',
-          if (_unwritten.containsKey(AgentActions.plan)) '复习计划没有保存。',
+          if (_unwritten.contains(AgentActions.change))
+            _applied ? _partial : _none,
+          if (_unwritten.contains(AgentActions.plan)) _plan,
         ].join();
 }
 
@@ -113,7 +131,7 @@ class AgentActions extends ActionReceipts {
     };
     return toolSchema(
       change,
-      '修改课表或考试。用户提出要改就调用，同一件事的改动一次交齐。'
+      '修改课表或考试。今天已经过去的时间不能再安排。用户提出要改就调用，同一件事的改动一次交齐。'
       '本机核对后请用户确认，同意的部分才写入，返回实际结果。返回 error 时按原因改正再交。'
       '缺少必要信息先追问，不要猜。',
       {
@@ -295,6 +313,7 @@ class AgentActions extends ActionReceipts {
   void beginTurn() {
     _refusals.clear();
     _unwritten.clear();
+    _unknown = false;
     _applied = false;
   }
 

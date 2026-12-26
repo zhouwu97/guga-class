@@ -2,7 +2,7 @@ import '../../ai_import.dart';
 import 'glass.dart';
 import 'security/capabilities.dart';
 
-/// 自动匹配仅供展示与本机协作。只有明确选择才采用对应的操作范围。
+/// 只有斜线命令或界面显选才采用对应的操作范围。
 enum AiSkill {
   free(
     '自由对话',
@@ -59,7 +59,6 @@ enum AiSkill {
     '查询未来两周的考试和空闲时间，生成一份可预览和保存的复习计划。',
     '先查考试和可用时间，再安排学习与休息，避开课程考试。优先生成 study_plan 原生卡片，每项列出具体日期、起止时间、科目和任务。由用户预览确认后保存，计划不写入课表。',
     OperationScope.study,
-    maxSteps: 6,
   ),
   stats(
     '课时统计',
@@ -76,15 +75,13 @@ enum AiSkill {
     this.summary,
     this.example,
     this.prompt,
-    this.scope, {
-    this.maxSteps = 5,
-  });
+    this.scope,
+  );
 
   final String title, summary, example, prompt;
   final AiIcons icon;
   final OperationScope scope;
   Set<String> get allowed => scope.tools;
-  final int maxSteps;
   bool get needsConfirm => scope.changes.isNotEmpty;
 
   bool get readOnly => !needsConfirm;
@@ -117,99 +114,5 @@ enum AiSkill {
     if (!text.startsWith('/')) return null;
     final name = text.substring(1).split(RegExp(r'\s')).first;
     return values.where((s) => s.title == name).firstOrNull;
-  }
-
-  /// 现有发送协议把附件序列化为单独一行的 [文件名]内容。
-  static AiSkill fromMessage(
-    Object? content, {
-    Set<AiSkill> disabled = const {},
-  }) {
-    final image =
-        content is List &&
-        content.any((p) => p is Map && p['type'] == 'image_url');
-    Object? text = content;
-    if (content is List) {
-      final part = content
-          .whereType<Map>()
-          .where((p) => p['type'] == 'text')
-          .firstOrNull;
-      text = part?['text'];
-    }
-    final input = text is String
-        ? text.split(RegExp(r'^\[.*?\]', multiLine: true)).first
-        : '';
-    return route(input, image: image, disabled: disabled);
-  }
-
-  static AiSkill route(
-    String input, {
-    bool image = false,
-    Set<AiSkill> disabled = const {},
-  }) {
-    final matched = _match(input.trim(), image: image);
-    if (matched.toggleable && disabled.contains(matched)) return free;
-    return matched;
-  }
-
-  static final _stats = RegExp('课时(?!间)|统计.{0,16}(课程|课表|上课|节课)');
-  static final _exams = RegExp('考试|考场|考表|待考');
-  static final _availability = RegExp('空闲|有空|没课|空课|空档');
-  static final _agenda = RegExp('日程|课表|什么课|哪些课|有课吗|上课|今天.{0,3}安排|明天.{0,3}安排');
-
-  /// 否定分句按数据来源收窄，不能借另一技能取回同类数据。
-  static Set<String> namedQueries(String clause) => {
-    if (_stats.hasMatch(clause)) 'get_statistics',
-    if (_exams.hasMatch(clause) ||
-        RegExp(r'\bexams?\b', caseSensitive: false).hasMatch(clause))
-      'get_exams',
-    if (_availability.hasMatch(clause) ||
-        RegExp(
-          r'\b(?:free time|availability)\b',
-          caseSensitive: false,
-        ).hasMatch(clause))
-      'find_free_time',
-    if (_agenda.hasMatch(clause) ||
-        RegExp(
-          r'课程|\b(?:schedule|timetable|calendar|classes)\b',
-          caseSensitive: false,
-        ).hasMatch(clause))
-      'get_schedule',
-  };
-
-  static final _study = RegExp('复习计划|复习安排|复习规划|安排.{0,10}复习|备考计划|备赛计划|备赛安排');
-
-  static Set<AiSkill> guidance(String text, Set<AiSkill> disabled) => {
-    if (!disabled.contains(study) &&
-        (_study.hasMatch(text) || text == study.example))
-      study,
-    if (!disabled.contains(freeTime) && _availability.hasMatch(text)) freeTime,
-  };
-
-  static AiSkill _match(String text, {required bool image}) {
-    final selected = command(text);
-    if (selected != null) return selected;
-    for (final skill in values) {
-      if (text.isNotEmpty && text == skill.example) return skill;
-    }
-    if (_study.hasMatch(text)) return study;
-    if (_stats.hasMatch(text)) return stats;
-    if (RegExp('调课|停课|换教室|补课通知|课.{0,8}(改到|调到|改至|调至)').hasMatch(text)) {
-      return adjust;
-    }
-    if (RegExp('识别|导入|扫描').hasMatch(text) &&
-        RegExp('课表|课程|考表|考试|截图|图片').hasMatch(text)) {
-      return scan;
-    }
-    if (_exams.hasMatch(text) &&
-        RegExp('修改|删除|取消|更改|改到|改至|添加|新增').hasMatch(text)) {
-      return exams;
-    }
-    if (_availability.hasMatch(text)) return freeTime;
-    if (_agenda.hasMatch(text) &&
-        !RegExp('添加|删除|新增|改|取消|统计|课时').hasMatch(text)) {
-      return agenda;
-    }
-    if (_exams.hasMatch(text)) return exams;
-    return image && (text.isEmpty || text.contains('识别')) ? scan : free;
   }
 }

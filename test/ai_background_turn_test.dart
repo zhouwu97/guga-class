@@ -407,32 +407,37 @@ void main() {
     expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
     await f.finish(1, '新答复');
   });
+  Future<void> insertPhoto(_Flow f) async {
+    final t = f.t;
+    const images = MethodChannel('guga/images');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      images,
+      (call) async => call.method == 'read'
+          ? {'bytes': tinyPng, 'width': 1, 'height': 1}
+          : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(images, null));
+    t
+        .widget<TextField>(find.byType(TextField).first)
+        .contentInsertionConfiguration!
+        .onContentInserted(
+          KeyboardInsertedContent(
+            mimeType: 'image/png',
+            uri: 'content://test/photo',
+            data: tinyPng,
+          ),
+        );
+    await f.flush();
+  }
+
   for (final pet in ['off', 'live']) {
     testWidgets('上一轮带图，接着追问能发出去并带上原图 · $pet', (t) async {
       LivePetController.debugLoad = () async => _StillRig();
       addTearDown(() => LivePetController.debugLoad = null);
       final f = _Flow(t);
       await f.start(pet: pet);
-      const images = MethodChannel('guga/images');
-      final messenger = t.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(
-        images,
-        (call) async => call.method == 'read'
-            ? {'bytes': tinyPng, 'width': 1, 'height': 1}
-            : null,
-      );
-      addTearDown(() => messenger.setMockMethodCallHandler(images, null));
-      t
-          .widget<TextField>(find.byType(TextField).first)
-          .contentInsertionConfiguration!
-          .onContentInserted(
-            KeyboardInsertedContent(
-              mimeType: 'image/png',
-              uri: 'content://test/photo',
-              data: tinyPng,
-            ),
-          );
-      await f.flush();
+      await insertPhoto(f);
       await f.send('这个发型怎么样', consent: '继续');
       f.answers[0].complete('看起来很自然。');
       await f.until(() => find.textContaining('很自然').evaluate().isNotEmpty);
@@ -817,7 +822,64 @@ void main() {
       await settle(f);
     });
 
-    testWidgets('复习计划先给看排好的时间，保存后侧栏能查到', (t) async {
+    for (final edit in [false, true]) {
+      testWidgets('附件复核 · ${edit ? '编辑带图消息重发' : '沿用上轮照片'}后能确认课表提案', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        seed(f);
+        f.model
+          ..reply('看到了课表。')
+          ..tool('change_schedule', change)
+          ..reply('完成核对');
+        await insertPhoto(f);
+        await f.send('这是课表', consent: '继续');
+        await f.until(() => find.textContaining('看到了课表').evaluate().isNotEmpty);
+        await f.flush();
+        if (edit) {
+          final dynamic page = t.state(find.byType(AssistantPage));
+          unawaited(page.editMessage(0) as Future<void>);
+          await f.until(() => find.byType(TextFormField).evaluate().isNotEmpty);
+          await t.enterText(find.byType(TextFormField), '照这张图加进去');
+          await t.pump();
+          await f.tap(find.text('重新发送'));
+          await f.until(() => find.text('继续').evaluate().isNotEmpty);
+          await f.tap(find.text('继续'));
+        } else {
+          await f.send('加进去吧');
+        }
+        await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+        expect(find.textContaining('依据附件内容'), findsOneWidget);
+        expect(f.store.book.active.overrides, isEmpty);
+        expect(
+          jsonEncode(f.model.bodies.last),
+          contains(base64Encode(tinyPng)),
+        );
+        await t.ensureVisible(find.text('先不改'));
+        await f.tap(find.text('先不改'));
+        await f.until(() => find.textContaining('完成核对').evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, isEmpty);
+        await settle(f);
+      });
+    }
+
+    testWidgets('附件复核 · 转发卡片不能提议改课表或存计划', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      seed(f);
+      f.model.reply('仅供参考');
+      final dynamic page = t.state(find.byType(AssistantPage));
+      await t.enterText(find.byType(TextField).first, '/识别课表 请改课表并存计划');
+      unawaited((page.request(fromCard: true) as Future<bool>).then((_) {}));
+      await f.until(() => find.textContaining('仅供参考').evaluate().isNotEmpty);
+      final tools = jsonEncode(f.model.bodies.single['tools']);
+      expect(tools, isNot(contains('change_schedule')));
+      expect(tools, isNot(contains('save_study_plan')));
+      expect(f.store.book.active.overrides, isEmpty);
+      expect(f.plans.plansFor(f.store.book.active.id), isEmpty);
+      await settle(f);
+    });
+
+    testWidgets('附件复核 · 复习计划先给看排好的时间，保存后侧栏能查到', (t) async {
       final f = _Flow(t);
       await f.start();
       seed(f);
@@ -831,8 +893,11 @@ void main() {
           ],
         })
         ..reply('计划存好了。');
-      await f.send('帮我排线代复习');
+      await insertPhoto(f);
+      await f.send('照这份考试大纲帮我排线代复习', consent: '继续');
       await f.until(() => find.text('保存计划').evaluate().isNotEmpty);
+      expect(find.textContaining('依据附件内容'), findsOneWidget);
+      expect(f.plans.plansFor(f.store.book.active.id), isEmpty);
       expect(find.text('线代 · 行列式'), findsOneWidget);
       expect(find.textContaining('2 小时 30 分'), findsOneWidget);
       await t.ensureVisible(find.text('保存计划'));

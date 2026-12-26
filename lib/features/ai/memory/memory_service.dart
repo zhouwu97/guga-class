@@ -51,6 +51,7 @@ class MemoryMutationOutcome {
   const MemoryMutationOutcome({
     required this.ok,
     required this.message,
+    this.toolError,
     this.affectedIds = const [],
     this.savedCount = 0,
     this.saved = const [],
@@ -60,6 +61,8 @@ class MemoryMutationOutcome {
 
   final bool ok;
   final String message;
+  // 仅随工具结果返回修正建议，不把原话、编号或跨范围条目信息带出。
+  final String? toolError;
   final List<String> affectedIds;
   final int savedCount;
   final List<MemoryChange> saved;
@@ -190,6 +193,39 @@ class MemoryService {
     ok: false,
     message: '操作无效、已过期或超出记忆权限',
   );
+
+  static MemoryMutationOutcome _reject(String reason) => MemoryMutationOutcome(
+    ok: false,
+    message: invalid.message,
+    toolError: reason,
+  );
+
+  static const _scopeDenied = '没有该范围的写入权限，请核对当前课表、对话和授权。';
+  static const _stale = '当前范围内编号不存在或版本已变，请先核对最新条目。';
+  static const _tooMany = '条数过多，每次最多 16 项。';
+  static const _sensitive = '含敏感信息或凭据，不能写入，请勿重试。';
+  static const _duplicate = '记忆已存在，请勿重复新增。需要更正时用原编号替换。';
+  static const _category = '类别不可写。带日期的目标用 goal 和 days 或 expires，课表与考试请实时查询。';
+
+  // 省略才使用默认值。显式传错不得扩大到全局，更新和合并继承原条目范围。
+  static MemoryScope? _scope(Map row, MemoryScope fallback) {
+    if (!row.containsKey('scope')) return fallback;
+    final raw = row['scope'];
+    return raw is String ? MemoryScope.byName(raw) : null;
+  }
+
+  static int? _endOfDay(Object? date) {
+    if (date is! String || date.length != 10) return null;
+    final parsed = DateTime.tryParse(date);
+    if (parsed == null || parsed.toIso8601String().split('T').first != date) {
+      return null;
+    }
+    return DateTime(
+      parsed.year,
+      parsed.month,
+      parsed.day + 1,
+    ).millisecondsSinceEpoch;
+  }
 
   Future<MemoryMutationOutcome> confirm(
     PendingMemoryConfirmation pending, {
@@ -323,7 +359,6 @@ class MemoryService {
       final op = row['op'];
       final indices = row['targets'];
       if (row['category'] is! String ||
-          row['scope'] is! String ||
           row['text'] is! String ||
           row['important'] is! bool ||
           !row.containsKey('expires') ||
@@ -336,13 +371,12 @@ class MemoryService {
         continue;
       }
       final category = MemoryCategory.byName(row['category']);
-      final scope = MemoryScope.byName(row['scope']);
-      if (category == null ||
-          scope == null ||
-          category == MemoryCategory.task ||
-          category == MemoryCategory.event) {
-        continue;
-      }
+      if (category == null || !category.writableByModel) continue;
+      final scope = _scope(
+        row,
+        indices.isEmpty ? category.defaultScope : targets[indices.first].scope,
+      );
+      if (scope == null) continue;
       final text = (row['text'] as String).trim();
       if (containsForbiddenMemory(text) ||
           policy.hasCredential(text) ||
@@ -370,21 +404,8 @@ class MemoryService {
         continue;
       }
       final date = row['expires'];
-      int? expires;
-      if (date != null) {
-        if (date is! String || date.length != 10) continue;
-        final parsed = DateTime.tryParse(date);
-        if (parsed == null ||
-            parsed.toIso8601String().split('T').first != date) {
-          continue;
-        }
-        expires = DateTime(
-          parsed.year,
-          parsed.month,
-          parsed.day + 1,
-        ).millisecondsSinceEpoch;
-        if (expires <= stamp) continue;
-      }
+      final expires = _endOfDay(date);
+      if (date != null && (expires == null || expires <= stamp)) continue;
       final additional = [
         ...evidence.skip(1),
         if (op == 'merge')
@@ -636,7 +657,7 @@ class MemoryService {
           normalizeMemoryText(m.text),
     };
     for (final m in changes.values.whereType<MemoryItem>()) {
-      if (!seen.add(normalizeMemoryText(m.text))) return invalid;
+      if (!seen.add(normalizeMemoryText(m.text))) return _reject(_duplicate);
     }
     if (!authorized()) return invalid;
     final ok = await store.commitPreview(
@@ -652,7 +673,7 @@ class MemoryService {
       canCommit: authorized,
       now: now,
     );
-    if (!ok) return invalid;
+    if (!ok) return _reject(_stale);
     final saved = [
       for (final item in changes.values.whereType<MemoryItem>())
         (item: item, previous: before[item.id], merged: const <MemoryItem>[]),
@@ -679,12 +700,12 @@ class MemoryService {
     String? sessionId,
     DateTime? now,
   }) async {
-    if (operations.length > 16 ||
-        !policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
-      return invalid;
+    if (!policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
+      return _reject(_scopeDenied);
     }
+    if (operations.length > 16) return _reject(_tooMany);
     final load = await store.loadDetailed(now: now);
-    if (load.readOnlyProtected) return invalid;
+    if (load.readOnlyProtected) return _reject('记忆库暂时只读，请勿重试。');
     final clock = now ?? DateTime.now();
     bool visible(MemoryItem m) => policy.canAccessScope(
       scope: m.scope.name,
@@ -713,34 +734,65 @@ class MemoryService {
     for (final op in operations) {
       final action = op['op'];
       final text = op['text'] is String ? (op['text'] as String).trim() : '';
-      final path = op['path'] as String?;
+      final path = op['path'];
       if (path != null &&
-          (path.trim().isEmpty ||
-              path.length > 80 ||
-              containsForbiddenMemory(path))) {
-        return invalid;
+          (path is! String || path.trim().isEmpty || path.length > 80)) {
+        return _reject('path 须为不超过 80 字的非空路径。');
       }
-      if (action != 'move' &&
-          action != 'remove' &&
-          (text.isEmpty || containsForbiddenMemory(text))) {
-        return invalid;
+      if (path is String &&
+          (containsSensitiveMemory(path) || policy.hasCredential(path))) {
+        return _reject(_sensitive);
       }
       MemoryEvidence? basis;
+      int? expires;
+      MemoryCategory? category;
       if (action == 'add' || action == 'replace' || action == 'merge') {
+        if (text.isEmpty || text.length > 240) {
+          return _reject('text 须为不超过 240 字的非空短句。');
+        }
+        if (containsSensitiveMemory(text) ||
+            policy.hasCredential(text) ||
+            containsSensitiveMemory(userText) ||
+            policy.hasCredential(userText)) {
+          return _reject(_sensitive);
+        }
+        if (declinesMemoryStorage(userText)) {
+          return _reject('用户拒绝存储，请勿重试。');
+        }
         final raw = op['evidence'];
         final quote = raw is String ? alignedQuote(userText, raw) : null;
         if (quote == null) return missing;
-        if (declinesMemoryStorage(userText) ||
-            containsSensitiveMemory(userText) ||
-            policy.hasCredential(userText) ||
-            policy.hasCredential(text) ||
-            containsForbiddenMemory(quote) ||
-            policy.hasCredential(quote) ||
-            stamp <= load.reviewAfter ||
-            sent.isAfter(clock) ||
+        if (containsSensitiveMemory(quote) || policy.hasCredential(quote)) {
+          return _reject(_sensitive);
+        }
+        if (quote.length > 240) return _reject('evidence 最多 240 字。');
+        if (stamp <= load.reviewAfter ||
             _deleted(load, visible, quote, stamp) ||
             _deleted(load, visible, text, stamp)) {
-          return invalid;
+          return _reject('用户已删除或更正过这条记忆，不能用旧发言恢复。');
+        }
+        if (sent.isAfter(clock)) return _reject('发言时间无效。');
+        if (op.containsKey('category')) {
+          final rawCategory = op['category'];
+          if (rawCategory is! String) return _reject(_category);
+          category = MemoryCategory.byName(rawCategory);
+          if (category == null || !category.writableByModel) {
+            return _reject(_category);
+          }
+        }
+        final days = op['days'];
+        if (op.containsKey('expires')) {
+          expires = _endOfDay(op['expires']);
+          if (days != null ||
+              expires == null ||
+              expires <= clock.millisecondsSinceEpoch) {
+            return _reject('expires 须为今天或以后的最后有效日 YYYY-MM-DD，不能与 days 同用。');
+          }
+        } else if (days != null) {
+          if (days is! int || days < 1 || days > 365) {
+            return _reject('days 须为 1 到 365 的整数。');
+          }
+          expires = clock.add(Duration(days: days)).millisecondsSinceEpoch;
         }
         basis = MemoryEvidence(
           sessionId: sid,
@@ -751,31 +803,25 @@ class MemoryService {
       }
       if (action != 'add' && action != 'replace') automatic = false;
       if (action == 'add') {
-        final category = MemoryCategory.byName(op['category'] as String?);
-        final scope = MemoryScope.byName(
-          (op['scope'] ?? 'workspace') as String,
-        );
-        if (category == null ||
-            category == MemoryCategory.task ||
-            category == MemoryCategory.event ||
-            scope == null ||
+        if (category == null) return _reject(_category);
+        final scope = _scope(op, category.defaultScope);
+        if (scope == null ||
             !policy.canAccessScope(
               scope: scope.name,
               itemWorkspaceId: policy.activeWorkspaceId,
               itemSessionId: sid,
             )) {
-          return invalid;
+          return _reject(_scopeDenied);
         }
         final draft = MemoryDraft(
           category: category,
-          type: MemoryType.byName(op['type'] as String?),
+          type: op['type'] is String ? MemoryType.byName(op['type']) : null,
           scope: scope,
           workspaceId: scope == MemoryScope.workspace
               ? policy.activeWorkspaceId
               : null,
           text: text,
           path: path,
-          days: op['days'] as int?,
           evidence: basis,
           source: MemorySource.explicit,
         );
@@ -789,20 +835,24 @@ class MemoryService {
           allowOverwriteLocked: true,
         );
         final saved = result.saved;
-        if (saved == null || !visible(saved) || result.previous != null) {
-          return invalid;
+        if (result.previous != null) return _reject(_duplicate);
+        if (saved == null) return _reject('未能新增记忆，请核对类别、路径和原话。');
+        if (saved.scope != scope || !visible(saved)) {
+          return _reject(_scopeDenied);
         }
-        next[saved.id] = saved;
+        next[saved.id] = expires == null
+            ? saved
+            : saved.copyWith(expires: expires);
         continue;
       }
       // 已有条目由编号定位，锁定和手写条目必须由用户确认。
       final ids = action == 'merge' ? op['ids'] : [op['id']];
+      if (ids is List && ids.length > 16) return _reject(_tooMany);
       if (ids is! List ||
           ids.isEmpty ||
-          ids.length > 16 ||
           ids.toSet().length != ids.length ||
           ids.any((id) => !next.containsKey(id))) {
-        return invalid;
+        return _reject(_stale);
       }
       final item = next[ids.first]!;
       if (item.locked || item.source == MemorySource.manual) automatic = false;
@@ -810,11 +860,9 @@ class MemoryService {
         case 'remove':
           next.remove(item.id);
         case 'move':
-          if (path == null) return invalid;
-          final scope = MemoryScope.byName(
-            (op['scope'] ?? item.scope.name) as String,
-          );
-          if (scope == null) return invalid;
+          if (path == null) return _reject('移动记忆须提供 path。');
+          final scope = _scope(op, item.scope);
+          if (scope == null) return _reject(_scopeDenied);
           final moved = item.copyWith(
             path: path,
             scope: scope,
@@ -825,47 +873,51 @@ class MemoryService {
             revision: item.revision + 1,
             updated: clock.millisecondsSinceEpoch,
           );
-          if (!visible(moved)) return invalid;
+          if (!visible(moved)) return _reject(_scopeDenied);
           next[item.id] = moved;
         case 'merge':
         case 'replace':
           if (action == 'merge') {
-            if (ids.length < 2 ||
-                ids.any((id) => next[id]!.scope != item.scope)) {
-              return invalid;
+            if (ids.length < 2) return _reject('合并至少需要两个不同编号。');
+            if (ids.any((id) => next[id]!.scope != item.scope)) {
+              return _reject('不能合并不同范围的记忆。');
             }
             for (final id in ids.skip(1)) {
               next.remove(id);
             }
           }
-          final category =
-              MemoryCategory.byName(op['category'] as String?) ?? item.category;
-          if (category == MemoryCategory.event ||
-              category == MemoryCategory.task ||
-              op['scope'] != null && op['scope'] != item.scope.name ||
-              item.evidence?.timestamp != null &&
-                  item.evidence!.timestamp! > stamp) {
-            return invalid;
+          if (!(category ?? item.category).writableByModel) {
+            return _reject(_category);
+          }
+          if (_scope(op, item.scope) != item.scope) {
+            return _reject('替换或合并不能修改原范围，请沿用原条目的范围。');
+          }
+          if (item.evidence?.timestamp != null &&
+              item.evidence!.timestamp! > stamp) {
+            return _reject(_stale);
           }
           next[item.id] = item
               .withNextRevision(
                 text: text,
                 path: path,
-                category: MemoryCategory.byName(op['category'] as String?),
+                category: category,
+                expires: expires,
                 source: MemorySource.explicit,
                 evidence: basis,
                 updatedAt: clock.millisecondsSinceEpoch,
               )
               .copyWith(undoItems: action == 'replace' ? [item] : const []);
         default:
-          return invalid;
+          return _reject('操作类型无效，请核对 op。');
       }
     }
     final changes = <String, MemoryItem?>{
       for (final id in {...before.keys, ...next.keys})
         if (before[id] != next[id]) id: next[id],
     };
-    if (changes.isEmpty) return invalid;
+    if (changes.isEmpty) {
+      return _reject('当前范围内没有可操作的条目，请核对编号。');
+    }
     final summary = [
       if (deleteAll) '清空当前可访问的全部记忆（含全局）',
       for (final id in changes.keys)
@@ -915,7 +967,7 @@ class MemoryService {
     bool Function()? stillActive,
   }) async {
     if (!policy.evaluate(MemoryOperation.activeSearch).isAllowed) {
-      return invalid;
+      return _reject(_scopeDenied);
     }
     final ids = <String>[];
     if (!deleteAll) {

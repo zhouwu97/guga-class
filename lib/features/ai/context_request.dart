@@ -6,7 +6,7 @@ import 'decision_diagnostics.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 enum ContextSource {
   courses('课程安排', 'get_schedule'),
@@ -91,6 +91,7 @@ class ContextRequestTool {
   ContextRequestTool({
     required this.decision,
     required this.hostCapabilities,
+    this.directTools = const {},
     required this.policy,
     this.currentPolicy,
     this.term,
@@ -100,8 +101,9 @@ class ContextRequestTool {
     required this.query,
     required this.protect,
   });
-  final TurnDecision decision;
+  final TurnAccess decision;
   final AiCapabilityPolicy hostCapabilities;
+  final Set<String> directTools;
   final MemoryPolicy policy;
   final MemoryPolicy? Function()? currentPolicy;
   final LocalTerm? term;
@@ -116,13 +118,14 @@ class ContextRequestTool {
   static const name = 'request_context';
   Set<ContextSource> get _sources => _allowed(policy);
   Set<ContextSource> _allowed(MemoryPolicy policy) {
-    if (decision.story || !policy.builtinEnabled) {
+    if (!policy.builtinEnabled) {
       return const {};
     }
     return {
-      if (!decision.schedule && !decision.avoidSchedule)
+      if (!decision.contextualInput && !policy.incognito)
         for (final source in ContextSource.values)
-          if (decision.readTools.contains(source.tool) &&
+          if (!directTools.contains(source.tool) &&
+              decision.readTools.contains(source.tool) &&
               hostCapabilities.allowsTool(source.tool) &&
               policy.capabilities.allowsTool(source.tool))
             source,

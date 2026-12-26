@@ -6,20 +6,12 @@ import '../agent_budget.dart';
 import '../agent_run.dart';
 import '../agent_runtime.dart';
 import '../session.dart' show Data;
-import '../web_search.dart';
 import 'catalog.dart';
 import 'protocol.dart';
 import 'schema.dart';
 import 'transport.dart';
 
 export 'settings.dart' show McpSettingsPage, askMcp;
-
-bool declinesMcp(String question) =>
-    declinesWeb(question) ||
-    RegExp(
-      r'(?:禁止|不要|别|不许|不需要|不用|无需|不得|不)\s*(?:再|去)?(?:调用|用|使用|接入|连接)?\s*(?:任何|所有)?(?:MCP|外部工具|远程工具|工具|外发)|\b(?:do not|don.t|no|never)\s+(?:use |call )?(?:mcp|tools?|remote tools?)\b',
-      caseSensitive: false,
-    ).hasMatch(question);
 
 typedef McpApproval = Future<bool> Function(McpRequest);
 

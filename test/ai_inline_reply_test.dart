@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:guga_schedule/features/ai/reply_intent.dart';
 
 import 'dart:math';
 import 'package:guga_schedule/features/ai/generative_ui/tree_layout.dart';
@@ -169,13 +168,6 @@ void main() {
     expect(find.text('3 → 5'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     reg.disposeAll();
-  });
-
-  test('纯文字、源码和字符画偏好只按当前请求生效', () {
-    for (final q in ['用 ASCII 画一棵树', '只要文字', '给我字符画', '输出 Mermaid 源码']) {
-      expect(ReplyIntent.declined(q), isTrue, reason: q);
-    }
-    expect(ReplyIntent.declined('不要用字符画，画成真正的图'), isFalse);
   });
 
   test('重画时恢复可核对的层级。流和回放一致，不修改普通代码或缺失数据', () {

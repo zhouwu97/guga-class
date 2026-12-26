@@ -6,7 +6,7 @@ import 'dart:math' show max, min;
 import '../../error_log.dart';
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
-import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
+import '../workspaces/workspace.dart' show UiLanguage;
 import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
 import 'agent_context.dart';
@@ -19,7 +19,7 @@ import 'generative_ui/lang/delivery_text.dart';
 import 'host_message.dart';
 import 'history_window.dart' show shortPairs;
 import 'model_adapter.dart';
-import 'notice_review.dart';
+import 'session_availability.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
 import 'research.dart';
@@ -28,7 +28,6 @@ import 'session.dart';
 import 'state_projection.dart';
 import 'source_evidence.dart';
 import 'message_time.dart';
-import 'turn_decision.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
 
@@ -78,7 +77,6 @@ class ChatTurn {
   late final AgentReply reply;
   late final DeadlineWatch _deadline;
   final availability = SessionAvailability();
-  late final NoticeReview review;
   late final SearchProvider _provider;
   AgentResearch? _research;
   AgentResearch? get research => _research;
@@ -100,7 +98,6 @@ class ChatTurn {
     Future<String> Function(SearchSource)? readPage,
   }) {
     reply.start();
-    review = NoticeReview(question, schoolToday().year);
     // 商店版不创建检索服务，即使从旧配置读到了启用联网的选项。
     if (!aiBuiltinEnabled) return;
     final endpoint = profiles.endpoint!;
@@ -136,13 +133,12 @@ class ChatTurn {
       },
     );
     // 需核对通知或引用不匹配时暂缓当前段；此前核实的段落保留。
-    reply.withhold = (text) =>
-        review.needsReview ||
-        (research?.attempted == true &&
-            !WebSearchResult(text, research!.sources).referencesMatch());
-    if (!enableResearch ||
-        profiles.webMode == WebSearchMode.off ||
-        declinesWeb(question)) {
+    reply.project = (text) => filterCitations(
+      text,
+      research?.sources ?? const [],
+      context: research?.attempted == true,
+    );
+    if (!enableResearch || profiles.webMode == WebSearchMode.off) {
       return;
     }
     _research = AgentResearch(
@@ -151,10 +147,7 @@ class ChatTurn {
           : null,
       credentials: profiles.reservedTokens,
       readPage: readPage,
-      review: review,
-      mode: explicitlyRequestsWeb(question)
-          ? WebSearchMode.required
-          : profiles.webMode,
+      mode: profiles.webMode,
       provider: _provider,
       active: active,
       onStage: reply.stage,
@@ -175,9 +168,7 @@ class ChatTurn {
       _provider.search(query, onStage: reply.stage, active: active),
     );
     if (!active()) throw const AiEndpointException('已停止');
-    if (result.text.trim().isEmpty ||
-        result.sources.isEmpty ||
-        !result.referencesMatch()) {
+    if (result.text.trim().isEmpty || result.sources.isEmpty) {
       throw const AiEndpointException('没有可核验来源');
     }
     run.toolResult({
@@ -189,10 +180,7 @@ class ChatTurn {
     for (final source in result.sources) {
       run.source(source.toJson());
     }
-    review.inspect(result);
-    run.present(
-      review.needsReview ? review.summary(result.sources) : result.text,
-    );
+    run.present(filterCitations(result.text, result.sources));
     _singleSources = [
       for (final (index, source) in result.sources.indexed)
         (SourceEvidence()..summary = result.summaryOf(source)).record(
@@ -230,7 +218,7 @@ class ChatTurn {
     bool Function()? validDraft,
     int threshold = 75,
     Set<String> credentials = const {},
-    ConversationScene? scene,
+    int? sceneFrom,
     SourceAccess Function(Data)? access,
     bool Function(Iterable<Data>)? currentSources,
     Future<bool Function(Iterable<Data>)> Function()? reload,
@@ -240,21 +228,21 @@ class ChatTurn {
       throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
     }
 
-    var current = scene ?? ConversationScene.resolve(target, '');
+    var current = sceneFrom ?? target.legacySceneFrom();
     var view = target;
     if (target.summarySources.isNotEmpty &&
-        target.conversationStart(current.from) == null) {
+        target.conversationStart(current) == null) {
       final status = access?.call(target.summarySources);
       if (status == SourceAccess.deleted || status == SourceAccess.disabled) {
         if (status == SourceAccess.deleted && !manual) return false;
         if (prepared != null) return false;
         view = target.originalHistory();
-        current = ConversationScene.resolve(view, '');
+        current = view.legacySceneFrom();
       } else if (status != SourceAccess.available) {
         return paused();
       }
     }
-    final from = view.conversationStart(current.from);
+    final from = view.conversationStart(current);
     final begin = max(from ?? 0, view.compactedTo);
     final historyRoom = prefix?.historyRoom();
     if (historyRoom != null && historyRoom < 512) {
@@ -749,7 +737,16 @@ class ChatTurn {
       end,
       summary,
       pairs: pairs,
-      story: current.story,
+      story:
+          from == null && view.storySummary ||
+          view.messages
+              .getRange(begin, end)
+              .any(
+                (row) =>
+                    row['story'] == true ||
+                    row['scene'] == 'enter' ||
+                    row['scene'] == 'story',
+              ),
       tools: executed,
       sources: dependencies,
       fromOriginals: !identical(view, target),
@@ -789,13 +786,15 @@ class ChatTurn {
       uiLanguage: UiLanguage.v2,
       reason: run.budget.stopReason,
       localFigures: reply.localFigures,
-      partial: interruptedReply(reply.visible.trim()).text,
+      partial: interruptedReply(reply.visible).text,
       process:
-          run.state.tasks.isEmpty &&
+          reply.disclosure == null &&
+              run.state.tasks.isEmpty &&
               run.state.processSteps.every((s) => s.thought)
           ? null
           : {
               ...run.state.processRecord(interrupted: true),
+              if (reply.disclosure case final note?) 'applicationNote': note,
               'stopped': true,
               'toolSteps': run.state.toolSteps,
               'webSources': run.state.sources,
@@ -830,7 +829,7 @@ class ChatTurn {
     }
     final copy = committedCopy();
     if (index < copy.messages.length) copy.messages.length = index;
-    final partial = interruptedReply(reply.visible.trim()).text;
+    final partial = interruptedReply(reply.visible).text;
     if (copy.title.isEmpty) {
       copy.title = text.trim().isEmpty
           ? '图片'
@@ -840,10 +839,12 @@ class ChatTurn {
       ..add({...Data.from(first), 'failed': true})
       ..add({
         'role': 'assistant',
-        'content': [
-          if (partial.isNotEmpty) partial,
-          reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
-        ].join('\n'),
+        'content': partial,
+        if ((reason ?? run.budget.stopReason) == '已停止')
+          'stopped': true
+        else
+          'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
+        if (reply.disclosure case final note?) 'applicationNote': note,
         ...sources.fields(partial),
         'runId': run.runId,
         ...run.state.processRecord(interrupted: true),

@@ -81,6 +81,19 @@ String copyableReply(
   String text, {
   UiLanguage? uiLanguage = UiLanguage.v2,
   List sources = const [],
+  String? applicationNote,
+}) {
+  final body = _copyBody(text, uiLanguage: uiLanguage, sources: sources);
+  return [
+    if (body.isNotEmpty) body,
+    if (applicationNote != null) '应用说明：$applicationNote',
+  ].join('\n\n');
+}
+
+String _copyBody(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+  List sources = const [],
 }) {
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
@@ -124,7 +137,7 @@ String copyableReply(
         '[${i + 1}] ${source.title}\n${source.uri}',
   ];
   return [
-    out.toString().trim(),
+    out.toString(),
     if (refs.isNotEmpty) '来源\n${refs.join('\n')}',
   ].join('\n\n');
 }
@@ -312,13 +325,17 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
-Future<void> confirmAnswerLink(BuildContext context, String? url) async {
+Future<void> confirmAnswerLink(
+  BuildContext context,
+  String? url, {
+  bool unknown = false,
+}) async {
   if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
   final open = await showIosDialog<bool>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: const Text('使用浏览器打开？'),
-      content: Text(url),
+      content: Text(unknown ? '$url\n\n这个网址不在本次检索结果中，请核对后再打开' : url),
       actions: [
         CupertinoDialogAction(
           onPressed: () => Navigator.pop(ctx),
@@ -379,7 +396,7 @@ class Answer extends StatelessWidget {
   )?
   uiBuilder;
 
-  MarkdownStyleSheet sheet(BuildContext context) {
+  static MarkdownStyleSheet sheet(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
     final body = TextStyle(fontSize: 16, height: 1.55, color: scheme.onSurface);
@@ -420,26 +437,36 @@ class Answer extends StatelessWidget {
     );
   }
 
+  static Widget markdown(
+    BuildContext context,
+    String s, {
+    bool streaming = false,
+    Set<String>? verifiedLinks,
+  }) => _AnswerMarkdown(
+    data: s.trim(),
+    inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
+    builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
+    selectable: !streaming,
+    styleSheet: sheet(context),
+    sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
+    onTapLink: (label, url, title) => confirmAnswerLink(
+      context,
+      url,
+      unknown: verifiedLinks != null && !verifiedLinks.contains(url),
+    ),
+  );
   @override
   Widget build(BuildContext context) {
     final children = <Widget>[];
-    final style = sheet(context);
     void markdownBlock(String s) {
       s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
-        _AnswerMarkdown(
-          data: s.trim(),
-          inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
-          builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
-          selectable: !streaming,
-          styleSheet: style,
-          sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
-          onTapLink: (label, url, title) {
-            if (verifiedLinks == null || verifiedLinks!.contains(url)) {
-              confirmAnswerLink(context, url);
-            }
-          },
+        Answer.markdown(
+          context,
+          s,
+          streaming: streaming,
+          verifiedLinks: verifiedLinks,
         ),
       );
     }

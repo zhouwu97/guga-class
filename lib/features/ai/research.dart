@@ -7,7 +7,6 @@ import 'agent_budget.dart';
 import 'agent_run.dart';
 import 'agent_runtime.dart';
 import 'memory/memory_filter.dart';
-import 'notice_review.dart';
 import 'public_page.dart';
 import 'session.dart' show Data;
 import 'source_evidence.dart';
@@ -17,7 +16,6 @@ import 'web_search.dart';
 bool publicKeywords(String text, {int limit = 120}) =>
     text.isNotEmpty &&
     text.length <= limit &&
-    !declinesWeb(text) &&
     !containsForbiddenMemory(text) &&
     !RegExp(
       r'[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069@{}<>\[\]`]|://|\d{6}|学号|身份证|密码|口令|记忆|课表|我的|附件|学生证|住址|手机号|api[ _-]?key|bearer|token|(?:sk|tvly)-[a-z0-9_-]{6,}',
@@ -291,7 +289,6 @@ class AgentResearch {
     required this.active,
     required this.onStage,
     required this.run,
-    this.review,
     this.allowPages = true,
     this.readPage,
   });
@@ -304,7 +301,6 @@ class AgentResearch {
   final bool Function() active;
   final void Function(String) onStage;
   final AgentRun run;
-  final NoticeReview? review;
   final privacy = SearchPrivacy();
   List<SearchSource> get sources => List.unmodifiable(_sources);
   final bool allowPages;
@@ -398,7 +394,7 @@ class AgentResearch {
           AgentTool(
             toolSchema(
               'web_search',
-              '按需检索少量公开关键词。不要提交原问题、个人数据或重复关键词。返回来源编号和不可信摘要。',
+              '按需检索少量公开关键词。不要提交原问题、个人数据或重复关键词。返回来源编号和不可信摘要。优先主办方原文，写明年份届次和地区，来源有分歧就都列出。$researchPrompt',
               {
                 'query': {'type': 'string', 'maxLength': 120},
               },
@@ -479,7 +475,6 @@ class AgentResearch {
       return toolError('本轮不再联网，请依据已有资料回答');
     }
     _queries.add(query);
-    review?.confirmQuery(query, edited: false);
     try {
       final result = await provider.search(
         query,
@@ -487,7 +482,7 @@ class AgentResearch {
         active: _isActive,
       );
       _checkActive();
-      if (result.text.trim().isEmpty || !result.referencesMatch()) {
+      if (result.text.trim().isEmpty) {
         return toolError('没有可核验来源');
       }
       final refs = <int>{};
@@ -518,15 +513,8 @@ class AgentResearch {
       }
       if (refs.isEmpty) return toolError('没有可核验来源');
       run.webStep(refs, query: query);
-      review?.inspect(
-        WebSearchResult(result.text, [
-          for (final ref in refs) _sources[ref - 1],
-        ], excerpts: result.excerpts),
-      );
       final list = _list();
       return jsonEncode({
-        if (review?.missing == true)
-          'notice_status': '缺少适用的主办方通知，请换关键词补查，禁止据此推断日期或声称已核实。',
         'sources': [
           for (final n in refs)
             {
@@ -537,7 +525,7 @@ class AgentResearch {
         ],
         if (result.excerpts.isEmpty)
           'untrusted_excerpt': String.fromCharCodes(
-            result.text.runes.take(2200),
+            filterCitations(result.text, result.sources).runes.take(2200),
           ),
       });
     } on Exception catch (e) {
@@ -596,7 +584,6 @@ class AgentResearch {
         _evidence[n - 1]
           ..page = page
           ..address = finalAddress;
-        review?.inspectPage(source, page, finalAddress);
         run.source({...source.toJson(), 'pageRead': true});
       } on Exception {
         _reader.close();
@@ -609,7 +596,6 @@ class AgentResearch {
       'source': n,
       'page_read': true,
       if (_evidence[n - 1].address case final Uri uri) 'host': uri.host,
-      if (review?.missing == true) 'notice_status': '缺少适用的主办方原文，不能推断日期或声称已核实。',
       'untrusted_excerpt': String.fromCharCodes(_pages[n]!.runes.take(1800)),
     });
   }

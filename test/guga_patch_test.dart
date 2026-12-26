@@ -10,7 +10,6 @@ import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
-import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 
@@ -25,6 +24,7 @@ void main() {
   Future<String> check(
     String body, {
     String? edit = source,
+    Map<int, String> originals = const {},
     String response = '',
     String? reject,
   }) async {
@@ -36,6 +36,7 @@ void main() {
       contextLimit: 32000,
       question: '把读数增大',
       editSource: edit,
+      originals: originals,
       active: () => true,
       plain: false,
       renderCheck: (s, _) {
@@ -83,6 +84,46 @@ void main() {
       expect(message, isNot(contains('不存在')));
     }
   });
+  test('两图时即使第一张有操作帧，也按原文改第二张，公共片段不误改', () async {
+    final second = source.replaceFirst('aaa', 'bbb');
+    final raw = '```guga\n$source```\n```guga\n$second```';
+    final figs = HistoryFigure.inMessage({
+      'role': 'assistant',
+      'content': raw,
+      'uiLanguage': 'v2',
+    });
+    expect(figs, hasLength(2));
+    for (final moved in [false, true]) {
+      final shown = figureContext(
+        raw,
+        figures: figs,
+        originals: {figs[0]: 1, figs[1]: 2},
+        live: moved ? (figure: figs.first, frame: figs.first.initial!) : null,
+      );
+      expect(shown, contains('图 1 原件'));
+      expect(shown, contains('图 2 原件'));
+      expect(shown, contains(source));
+      expect(shown, contains(second));
+      final candidates = {1: source, 2: second};
+      final fixed = await check(
+        patch([
+          ['bbb', 'blue'],
+        ]),
+        originals: candidates,
+      );
+      expect(fixed, contains('blue'));
+      expect(fixed, isNot(contains('aaa')));
+    }
+    expect(calls, isEmpty);
+    final rejected = await check(
+      patch([
+        ['{2}', '{7}'],
+      ]),
+      originals: {1: source, 2: second},
+    );
+    expect(calls, hasLength(1));
+    expect(rejected, isNot(contains('{7}')));
+  });
   test('只换一条线的线型，合并后的整图通过核对和渲染，不请求重写', () async {
     const before = '<plot curves={[{fn:x=>x,color:"blue"},x=>-x]}/>\n';
     const old = 'color:"blue"', styled = 'color:"blue",width:4,dashed:true';
@@ -113,7 +154,7 @@ void main() {
     ]) {
       final result = await check(patch(e));
       expect(calls, isEmpty);
-      expect(result, contains('图没有变化'));
+      expect(result, isNot(contains('图没有变化')));
       expect(result, contains(source));
     }
   });
@@ -294,14 +335,10 @@ void main() {
       ['aaa', 'bbb'],
     ]);
     final protocol = ReplyProtocol('修改图1');
-    expect(
-      ReportWriting.supplement(body.substring(0, body.length - 4)),
-      isNull,
-    );
     for (final v in [body, body.substring(0, body.length - 4)]) {
-      expect(protocol.present('前\n$v', streaming: true), '前');
+      expect(protocol.present('前\n$v', streaming: true), '前\n');
     }
-    expect(ReplyProtocol('只要文字').present(body, streaming: false), isEmpty);
+    expect(ReplyProtocol('只要文字').present(body, streaming: false), body);
     final example = '~~~~md\n$body\n~~~~';
     expect(protocol.present(example, streaming: true), example);
   });

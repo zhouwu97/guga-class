@@ -3,23 +3,19 @@ import 'dart:convert';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'generative_ui/lang/reply_blocks.dart';
-import 'reply_intent.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 /// 同时约束流式、停止时的片段和最终入库的回答。只替换独立协议块，
 /// 普通代码示例中的围栏不具有卡片、图解或审批语义。
 class ReplyProtocol {
-  ReplyProtocol(String question, {this.decision, this.availability})
-    : plain = ReplyIntent.declined(question),
-      svgSource = ReplyIntent.keepSvgCode(question);
+  ReplyProtocol(String question, {this.decision, this.availability});
 
-  final TurnDecision? decision;
+  final TurnAccess? decision;
   final AvailabilityBinding? availability;
-  final bool plain, svgSource;
 
   bool _allowed(String source) {
     final access = decision;
-    if (access == null || !access.schedule || plain) return false;
+    if (access == null || !access.schedule) return false;
     try {
       final data = jsonDecode(source);
       if (data is! Map) return false;
@@ -46,7 +42,7 @@ class ReplyProtocol {
     int start = 0;
     var bound = false;
     String bind(Map request) {
-      if (bound || plain || decision?.schedule != true) return '';
+      if (bound || decision?.schedule != true) return '';
       final card = availability?.card(request);
       if (card == null) return '';
       bound = true;
@@ -62,15 +58,11 @@ class ReplyProtocol {
           block.sourceStart == text.length &&
           language.length > 4 &&
           'guga-patch'.startsWith(language);
-      if (partialPatch || block.isPatch && (plain || streaming)) {
-        if (!plain) onPatch?.call();
+      if (partialPatch || block.isPatch && streaming) {
+        onPatch?.call();
         replacement = '';
-      } else if (language == 'guga' && plain) {
+      } else if (language == 'guga-ui') {
         replacement = '';
-      } else if (language == 'guga-ui' || language == 'svg') {
-        replacement = language == 'svg' && svgSource
-            ? '```xml\n${block.source.trimRight()}\n```'
-            : '';
       } else if (language == 'guga-card') {
         if (block.incomplete) {
           replacement = '';
@@ -88,10 +80,6 @@ class ReplyProtocol {
       }
     }
     out.write(text.substring(start));
-    if (!streaming && !bound && availability?.automatic == true) {
-      final card = bind(const {});
-      if (card.isNotEmpty) out.write('\n\n$card');
-    }
-    return out.toString().trimRight();
+    return out.toString();
   }
 }

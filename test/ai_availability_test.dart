@@ -9,10 +9,9 @@ import 'package:guga_schedule/features/ai/components/card_state.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart';
 import 'package:guga_schedule/features/ai/components/renderer.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
-import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/notice_review.dart';
+import 'package:guga_schedule/features/ai/session_availability.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
@@ -91,59 +90,49 @@ final _hours = find.byKey(const ValueKey('availability-hours'));
 final _minutes = find.byKey(const ValueKey('availability-minutes'));
 
 void main() {
-  test('空档协议只接受本轮真实范围和有限组合，纯文本、未查询及权限关闭均不出卡', () {
+  test('空档协议仅采用实查范围和有效卡片参数', () {
     final session = SessionAvailability();
     var permitted = true;
-    ReplyProtocol answer(String request, {bool automatic = true}) =>
-        ReplyProtocol(
-          request,
-          decision: TurnDecision.resolve(
-            text: request,
-            skill: AiSkill.freeTime,
-            scene: const ConversationScene(),
-          ),
-          availability: AvailabilityBinding(
-            session,
-            request,
-            automatic: automatic,
-            allowed: () => permitted,
-          ),
-        );
+    ReplyProtocol answer(String request) => ReplyProtocol(
+      request,
+      decision: TurnAccess.resolve(text: request, skill: AiSkill.freeTime),
+      availability: AvailabilityBinding(session, allowed: () => permitted),
+    );
     const suggested =
-        '正文\n```guga-card\n{"type":"free_time","data":{"period":"morning","min_minutes":60,"view":"timeline","sections":["chart","send","filters"],"slots":["虚假"],"url":"外部","save":true}}\n```';
+        '正文\n```guga-card\n{"type":"free_time","data":{"period":"morning","min_minutes":60,"view":"timeline","sections":["summary","chart","filters"],"slots":["虚假"],"url":"外部","save":true}}\n```';
     const old =
         '正文\n```guga-card\n{"type":"free_time","data":{"from":"2099-01-01","to":"2099-01-31","title":"假标题","id":"假ID"}}\n```';
     final reply = answer('下午找一个半小时的空档');
-    expect(reply.present(suggested, streaming: false), '正文');
-    expect(reply.present(old, streaming: false), '正文');
+    expect(reply.present(suggested, streaming: false).trim(), '正文');
+    expect(reply.present(old, streaming: false).trim(), '正文');
     session.observe('{"error":"失败"}');
-    expect(reply.present(suggested, streaming: false), '正文');
+    expect(reply.present(suggested, streaming: false).trim(), '正文');
     session.observe('{"2027-06-16":[],"2027-06-17":["15:15–17:45"]}');
     final result = reply.present('$suggested\n$old', streaming: false);
     expect(RegExp('```guga-card').allMatches(result), hasLength(1));
     expect(result, contains('"from":"2027-06-16"'));
     expect(result, contains('"to":"2027-06-17"'));
-    expect(result, contains('"min_minutes":90'));
-    expect(result, contains('"period":"afternoon"'));
+    expect(result, contains('"min_minutes":60'));
+    expect(result, contains('"period":"morning"'));
     expect(result, contains('"view":"timeline"'));
     expect(result, contains('"sections":["summary","chart","filters"]'));
     for (final rejected in ['虚假', '2099', '假标题', '假ID', '外部', 'send', 'save']) {
       expect(result, isNot(contains(rejected)));
     }
-    expect(answer('查空档，只要文字').present(suggested, streaming: false), '正文');
-    expect(answer('只要代码').present(old, streaming: false), '正文');
+    expect(reply.present('正文', streaming: false), '正文');
     expect(
-      answer('没有图', automatic: false).present('正文', streaming: false),
-      '正文',
+      answer('只要文字').present(suggested, streaming: false),
+      reply.present(suggested, streaming: false),
     );
-    expect(reply.present('正文', streaming: true), '正文');
-    expect(reply.present('正文', streaming: false), contains('"min_minutes":90'));
-    expect(reply.present(old, streaming: false), isNot(contains('2099')));
-    expect(
-      answer('找1小时30分钟的空档').present('正文', streaming: false),
-      contains('"min_minutes":90'),
-    );
-    expect(answer('连续十五小时的空档').present('正文', streaming: false), '正文');
+    for (final invalid in [
+      suggested.replaceFirst('60', '841'),
+      suggested.replaceFirst('60', '14'),
+      suggested.replaceFirst('morning', 'bad'),
+      suggested.replaceFirst('timeline', 'bad'),
+      suggested.replaceFirst('summary', 'send'),
+    ]) {
+      expect(reply.present(invalid, streaming: false).trim(), '正文');
+    }
     final long = const FreeSlotEntry(
       date: '2027-07-16',
       start: '08:00',
@@ -153,7 +142,7 @@ void main() {
     expect(long.minutes, 720);
     expect(long.end, '20:00');
     permitted = false;
-    expect(reply.present(suggested, streaming: false), '正文');
+    expect(reply.present(suggested, streaming: false).trim(), '正文');
     expect(
       parseGugaCard(
         old.split('\n')[2],
@@ -229,23 +218,6 @@ void main() {
             for (var i = 0; i < s.minutes; i++) s.startMinute + i,
         ], expected);
       }
-    }
-  });
-
-  test('独立题名和指代追问分开处理，简答、纯代码不强求长推导', () {
-    expect(TurnShape.startsTopic('斐波那契'), isTrue);
-    for (final task in ['快速排序', '讲解傅里叶变换', '什么是协程？', '动态规划？']) {
-      expect(TurnShape.startsTopic(task), isTrue, reason: task);
-    }
-    for (final task in [
-      '讲解一下',
-      '解释一下刚才的题',
-      '二分查找这一步',
-      '那如果换成负数',
-      '讲讲第二种方法',
-      '怎么来的？',
-    ]) {
-      expect(TurnShape.startsTopic(task), isFalse, reason: task);
     }
   });
 

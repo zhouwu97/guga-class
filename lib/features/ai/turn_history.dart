@@ -7,9 +7,7 @@ import 'components/card_model.dart';
 import 'components/card_state.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
-import 'history_lookup.dart';
 import 'host_message.dart';
 import 'message_time.dart';
 import 'model_adapter.dart';
@@ -19,8 +17,7 @@ import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'tool_history.dart';
 import 'tools.dart' show calendarPrompt;
-import 'turn_decision.dart';
-import 'turn_shape.dart';
+import 'turn_access.dart';
 import 'web_history.dart';
 
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
@@ -28,8 +25,6 @@ class TurnHistory {
   TurnHistory._(
     this.messages,
     this.positions,
-    this.recent,
-    this.lookup,
     this.protected,
     bool hasFigures, [
     this.edit,
@@ -43,8 +38,6 @@ class TurnHistory {
 
   final List<Data> messages;
   final Map<Data, int> positions;
-  final List<String> recent;
-  final LookupAnchor? lookup;
   final SearchPrivacy protected;
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
@@ -75,16 +68,11 @@ class TurnHistory {
   ) {
     final eligible = <_FigureReply>[];
     for (var i = previous; visiblePair(i); i -= 2) {
-      final a = original[i], q = original[i - 1];
+      final a = original[i];
       final body = a['content'] as String;
       final blocks = HistoryFigure.inMessage(a);
       if (blocks.isNotEmpty) {
-        eligible.add((
-          index: i,
-          text: body,
-          date: locateEarlier ? historyDate(q['sentAt']) : null,
-          figures: blocks,
-        ));
+        eligible.add((index: i, text: body, figures: blocks));
       }
       if (!locateEarlier ||
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||
@@ -119,7 +107,7 @@ class TurnHistory {
 
   static TurnHistory prepare({
     required ChatSession session,
-    required TurnDecision decision,
+    required TurnAccess decision,
     required LocalTerm term,
     required String question,
     required Object content,
@@ -138,17 +126,14 @@ class TurnHistory {
     Set<String> credentials = const {},
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
-    final start = session.conversationStart(sceneFrom ?? decision.scene.from);
+    final start = session.conversationStart(sceneFrom ?? decision.legacyStart);
     final from = start ?? session.historyFrom;
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
-    final recent = <String>[];
-    final same = !decision.story && !contextualInput && term.id == session.term;
+    final same = !contextualInput && term.id == session.term;
     final allow = same && !decision.noTools;
-    final locateEarlier = allow && FigureEdit.requested(question);
     final hasFrames = allow && figures.hasControlFrames;
     // 追问线索只扩充记忆检索词，不参与选取历史。
-    final expandRecall = decision.memory && TurnShape.refersBack(question);
     for (var i = original.length - 1; i >= from; i--) {
       final m = original[i];
       if (m['role'] != 'user' || !ChatSession.inConversation(m)) continue;
@@ -157,12 +142,6 @@ class TurnHistory {
       if (ChatSession.privateInput(m)) {
         protected.protectText(body);
         continue;
-      }
-      if (expandRecall &&
-          recent.length < 4 &&
-          i < original.length - 1 &&
-          visible(i)) {
-        recent.add(body);
       }
     }
     final eligible = <_FigureReply>[];
@@ -177,33 +156,11 @@ class TurnHistory {
     // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
     final previous = original.length - 2;
     if (allow) {
-      eligible.addAll(
-        _figureReplies(original, previous, visiblePair, locateEarlier),
-      );
+      eligible.addAll(_figureReplies(original, previous, visiblePair, false));
     }
     final immediate = eligible.firstOrNull;
     // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
-    final adjacent = immediate?.index == previous
-        ? immediate?.figures.last
-        : null;
-    final located = locateEarlier
-        ? _target(
-            question,
-            eligible,
-            historyDate(original.last['sentAt']) ?? schoolToday(),
-          )
-        : null;
-    final source = located ?? adjacent;
-    final reply = source == null
-        ? null
-        : eligible.firstWhere((r) => r.figures.contains(source));
-    if (hasFrames && located != null && reply != null) {
-      final frame = figures.controlFrame(
-        '${scope(reply.index)}/${located.index}',
-        located.block.source,
-      );
-      if (frame != null) live = (figure: located, frame: frame);
-    } else if (hasFrames && adjacent != null && immediate != null) {
+    if (hasFrames && immediate != null) {
       final event = figures.latestFrame(scope(immediate.index), [
         for (final f in immediate.figures) f.block.source,
       ]);
@@ -211,6 +168,7 @@ class TurnHistory {
         live = (figure: immediate.figures[event.index], frame: event.frame);
       }
     }
+    final reply = immediate;
     bool permits(String value) {
       return same &&
           RepairPrivacy.permitsFigure(
@@ -220,10 +178,45 @@ class TurnHistory {
           );
     }
 
+    final originals = <HistoryFigure, int>{};
+    if (reply != null) {
+      final prior = _figureReplies(
+        original,
+        previous,
+        (i) => _visiblePair(
+          original,
+          session.conversationStart(null) ?? session.historyFrom,
+          session.inHistory,
+          i,
+        ),
+        true,
+      );
+      final offset = prior.skip(1).fold<int>(0, (n, r) => n + r.figures.length);
+      var room = replayWindow > 0
+          ? AgentContext.limit(replayWindow) ~/ 2
+          : 17000;
+      var chars = 256 * 1024;
+      for (final f in {
+        if (live != null) live.figure,
+        ...reply.figures.reversed,
+      }) {
+        final raw = reply.text.substring(f.block.start, f.block.end);
+        if (f.checkedSummary(permits: permits) == null ||
+            !permits(raw) ||
+            !permits(f.block.source)) {
+          continue;
+        }
+        final cost = estimateTokens(raw) + 16;
+        if (raw.length > chars || cost > room) continue;
+        originals[f] = offset + f.index + 1;
+        room -= cost;
+        chars -= raw.length;
+      }
+    }
     final rows = <Data>[];
     final replay = ReasoningReplay();
     late final available = {
-      if (allowReplayMemory && !decision.refusesMemory && sources != null)
+      if (allowReplayMemory && sources != null)
         for (final m in sources.available) m.id: m.revision,
     };
     final userPositions = <int, int>{};
@@ -235,7 +228,7 @@ class TurnHistory {
       withheld: sources?.withheld,
       start: start,
       live: live,
-      source: source,
+      originals: originals,
       permits: permits,
     )) {
       if (index == null) {
@@ -329,7 +322,6 @@ class TurnHistory {
     }
     FigureEditTarget? target;
     FigureReading? reading;
-    LookupAnchor? lookup;
     void separate(Data row, String stable, List<String> states) {
       final text = row['content'];
       if (states.isEmpty ||
@@ -353,7 +345,7 @@ class TurnHistory {
           figureContext(
             reply.text,
             figures: HistoryFigure.inMessage(a),
-            source: source,
+            originals: originals,
             live: live,
             permits: permits,
             onReading: states.add,
@@ -364,7 +356,9 @@ class TurnHistory {
         states,
       );
     }
-    if (source != null && reply != null && source.initial != null) {
+    if (reply != null &&
+        originals.isNotEmpty &&
+        sources?.withheld.contains(targetRow) != true) {
       final i = reply.index;
       final q = original[i - 1], a = original[i];
       final stamp = q['sentAt'],
@@ -372,22 +366,32 @@ class TurnHistory {
           run = a['runId'],
           version = a['uiLanguage'];
       final row = targetRow?['content'];
-      final b = source.block;
-      if (row is String && row.contains(reply.text.substring(b.start, b.end))) {
-        target = FigureEditTarget(
-          b.source,
-          () =>
-              identical(session.messages.elementAtOrNull(i - 1), q) &&
-              identical(session.messages.elementAtOrNull(i), a) &&
-              q['sentAt'] == stamp &&
-              q['content'] == input &&
-              a['content'] == reply.text &&
-              a['runId'] == run &&
-              a['uiLanguage'] == version &&
-              visible(i - 1) &&
-              visible(i),
-          historyContent: row,
-        );
+      if (row is String) {
+        final sent = {
+          for (final f in reply.figures)
+            if (originals[f] case final n?
+                when row.contains(
+                  '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
+                ))
+              n: f.block.source,
+        };
+        if (sent.isNotEmpty) {
+          target = FigureEditTarget(
+            sent.values.first,
+            () =>
+                identical(session.messages.elementAtOrNull(i - 1), q) &&
+                identical(session.messages.elementAtOrNull(i), a) &&
+                q['sentAt'] == stamp &&
+                q['content'] == input &&
+                a['content'] == reply.text &&
+                a['runId'] == run &&
+                a['uiLanguage'] == version &&
+                visible(i - 1) &&
+                visible(i),
+            historyContent: row,
+            originals: Map.unmodifiable(sent),
+          );
+        }
       }
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
@@ -398,7 +402,6 @@ class TurnHistory {
       final a = original[previous];
       final body = a['content'] as String;
       if (body.contains('```guga-ui')) {
-        final anchors = <LookupAnchor>[];
         String scope(int block) => GugaUiStateRegistry.scopeKey(
           workspaceId: term.id,
           sessionId: session.id,
@@ -411,7 +414,6 @@ class TurnHistory {
               body,
               figures: const [],
               permits: permits,
-              onLookup: onReading == null ? anchors.add : null,
               onReading: onReading,
               current: (block) => figures.currentNumbers(scope(block)),
               displayedMetric: (block, doc, id) =>
@@ -430,13 +432,11 @@ class TurnHistory {
           hasWebHistory(a) ? webHistoryText(a, stable) : stable,
           states,
         );
-        lookup = anchors.length == 1 ? anchors.single.followUp(question) : null;
       } else if (allowAvailability &&
           decision.schedule &&
           decision.readTools.contains('find_free_time') &&
           a['runId'] is String &&
-          body.contains('```guga-card') &&
-          _selection.hasMatch(question)) {
+          body.contains('```guga-card')) {
         final cleaned = previousRow['content'] as String;
         final states = <String>[];
         final stable = StringBuffer();
@@ -482,71 +482,12 @@ class TurnHistory {
     return TurnHistory._(
       rows,
       positions,
-      recent,
-      lookup,
       protected,
       hasFigures,
       target,
       reading,
     );
   }
-
-  // 图号在当前可见话题中按时间正序计数。标题、图号和指代必须指向同一块。
-  static HistoryFigure? _target(
-    String question,
-    List<_FigureReply> replies,
-    DateTime today,
-  ) {
-    if (replies.isEmpty) return null;
-    final all = replies.reversed.expand((r) => r.figures).toList();
-    final range = figureDates(question, today);
-    final candidates = replies
-        .where((r) => withinDates(r.date, range))
-        .expand((r) => r.figures)
-        .toSet();
-    var specified = range != null;
-    for (final quote in FigureEdit.quote.allMatches(question)) {
-      final line = quote[1]!.trim();
-      if (line.length < 4) return null;
-      final matches = replies.where((r) {
-        final b = r.figures.first.block;
-        return r.figures.length == 1 &&
-            [
-              r.text.substring(0, b.start),
-              r.text.substring(b.end),
-            ].any((s) => s.split('\n').any((l) => l.trim() == line));
-      });
-      candidates.retainAll(matches.map((r) => r.figures.single));
-      specified = true;
-    }
-    for (final m in FigureEdit.number.allMatches(question)) {
-      final n = FigureEdit.ordinal(m);
-      if (n < 1 || n > all.length) return null;
-      candidates.retainAll([all[n - 1]]);
-      specified = true;
-    }
-    final titles = all.map((f) => f.initial?.title ?? '').toSet();
-    for (final title in titles) {
-      if (title.length < 2 ||
-          title.endsWith('…') ||
-          !question.contains(title)) {
-        continue;
-      }
-      candidates.retainWhere((f) => f.initial?.title == title);
-      specified = true;
-    }
-    if (specified) return candidates.singleOrNull;
-    return FigureEdit.adjacent.hasMatch(question)
-        ? replies.first.figures.singleOrNull
-        : null;
-  }
-
-  static final _selection = RegExp('刚选|选中|所选|我选|筛选|[这那](一?[段天]|个时[间段])');
 }
 
-typedef _FigureReply = ({
-  int index,
-  String text,
-  DateTime? date,
-  List<HistoryFigure> figures,
-});
+typedef _FigureReply = ({int index, String text, List<HistoryFigure> figures});

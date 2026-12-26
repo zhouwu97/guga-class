@@ -514,7 +514,6 @@ class ChatSession {
   String? provider;
   Data? pendingTask;
   // 连续讲解起始轮的标识。追问沿用，不落盘、不随编辑分支复制。
-  String? lastLessonRunId;
   bool pinned = false;
   int updated = 0;
   int _accessFrom = 0, _compactedTo = 0;
@@ -739,28 +738,28 @@ class ChatSession {
   bool get hasContext =>
       summary.isNotEmpty || messages.skip(compactedTo).any(inConversation);
 
-  /// 普通请求与压缩共用的起点。null 表示仍可用压缩摘要。
-  /// 旧回答的 startsTopic 混有推断，不能据此截断，也不重新解释存档原文。
-  /// 旧档的演绎区间只隔离已有内容，不能改变新消息的权限。
+  /// 同一会话可接续尚未退出的旧剧情。跨会话取材只看最后一段之后的内容。
   int? legacySceneFrom({int? end, bool forRecall = false}) {
     final stop = end ?? messages.length;
     final lower = forRecall ? accessFrom : compactedTo;
+    int? first;
     for (var i = stop - 1; i >= lower; i--) {
       final m = messages[i];
       final user = m['role'] == 'user';
-      if (user &&
-          m['scene'] == 'exit' &&
-          m['fromCard'] != true &&
-          m['failed'] != true) {
-        return i;
-      }
-      if (m['story'] == true || user && m['scene'] != null) {
-        return min(stop, i + (user ? 2 : 1));
+      if (user && (m['fromCard'] == true || m['failed'] == true)) continue;
+      final marker = user ? m['scene'] : null;
+      if (marker == 'exit') return first ?? i;
+      if (marker == 'enter' || marker == 'story' || m['story'] == true) {
+        if (forRecall) return min(stop, i + (user ? 2 : 1));
+        if (marker == 'enter') return i;
+        first = user ? i : max(lower, i - 1);
       }
     }
-    return storySummary ? compactedTo : null;
+    return storySummary && !forRecall ? null : first;
   }
 
+  /// 普通请求与压缩共用的起点。null 表示仍可用压缩摘要。
+  /// 旧回答的 startsTopic 混有推断，不能据此截断，也不重新解释存档原文。
   int? conversationStart(int? scene) {
     scene ??= legacySceneFrom();
     final lower = max(historyFrom, scene ?? 0);
@@ -793,6 +792,7 @@ class ChatSession {
     Data m,
     _HistoryAccess access, {
     required String prefix,
+    Map<HistoryFigure, int> originals = const {},
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
@@ -803,6 +803,7 @@ class ChatSession {
             text,
             figures: HistoryFigure.inMessage(m),
             hideFigures: access == _HistoryAccess.proseOnly,
+            originals: originals,
             source: source,
             live: live,
             permits: permits,
@@ -857,6 +858,7 @@ class ChatSession {
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
+    Map<HistoryFigure, int> originals = const {},
     bool includePairs = true,
   }) sync* {
     start ??= legacySceneFrom();
@@ -919,6 +921,7 @@ class ChatSession {
           messages[i],
           access,
           prefix: toolHistoryPrefix(tools),
+          originals: originals,
           source: source,
           live: live,
           permits: permits,
@@ -1143,7 +1146,6 @@ class ChatSession {
     reviewedMessages = messages.length;
     _accessFrom = _compactedTo = messages.length;
     ResponseCiphers.trim(messages, historyFrom);
-    lastLessonRunId = null;
     _resetEpoch++;
     _onReset?.call(id);
     discardSummary();

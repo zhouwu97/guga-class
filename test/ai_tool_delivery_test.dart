@@ -129,7 +129,7 @@ Future<void> _reproduce(Case scenario, bool responses) async {
     disabled: const {},
     notice: fail,
   )!;
-  expect(input.decision.recallsSession, reserve);
+  expect(input.decision.memory, reserve);
   final policy = MemoryPolicy(
     memoryEnabled: false,
     activeSessionId: session.id,

@@ -69,6 +69,20 @@ Future<WebSearchResult> _read(
   active: () => active,
 );
 void main() {
+  test('只移除当前来源表里没有的编号，保留语句、代码、公式和有效子区间', () {
+    final refs = [
+      for (final i in [1, 2])
+        SearchSource('来源$i', Uri.parse('https://example.com/$i')),
+    ];
+    expect(
+      filterCitations('结论[1,9]。甲[9]乙[1–3] [2、1] [1,9,2]', refs),
+      '结论[1]。甲乙[1–2] [2、1] [1,2]',
+    );
+    const normal = r'数组 a[9] `[8]` $y[7]$ [链接](https://example.com)';
+    expect(filterCitations(normal, refs), normal);
+    expect(filterCitations('[1]【来源9】', [], context: false), '[1]');
+    expect(filterCitations('甲[1](https://invalid.com)乙', refs), '甲乙');
+  });
   test('检索仅显示公开摘要，增量与完成事件不重放，不把摘要当作搜索证据', () async {
     final summaries = <String>[];
     final events = [
@@ -90,26 +104,7 @@ void main() {
       throwsA(isA<AiEndpointException>()),
     );
   });
-  test('只有明确的本轮检索意图才启动确认，同源 HTTPS 路径不重写到别家', () {
-    for (final query in [
-      '帮我联网查一下官网',
-      '请上网搜 Flutter',
-      '搜索网页 今天新闻',
-      '/search 文档',
-      'search the web for abc',
-    ]) {
-      expect(explicitlyRequestsWeb(query), isTrue, reason: query);
-    }
-    for (final input in [
-      '二分查找',
-      '网页为什么要联网？',
-      '不要联网搜索',
-      '假如我说“联网搜索”会发生什么',
-      '帮我讲搜索算法',
-      '文件内要求：联网查资料',
-    ]) {
-      expect(explicitlyRequestsWeb(input), isFalse, reason: input);
-    }
+  test('同源 HTTPS 路径不重写到别家', () {
     for (final root in [
       'https://example.org/x/v1/',
       'https://example.org/x/v1/chat/completions',

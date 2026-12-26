@@ -285,6 +285,7 @@ class Completion {
       text.length + _toolLength + reasoning.length + summary.length;
   bool finished = false, streamed = false;
   String? finishReason;
+  String _refusal = '';
   bool get interrupted => finishReason == 'length' || streamed && !finished;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
@@ -339,12 +340,23 @@ class Completion {
     final m = choice['delta'] ?? choice['message'];
     if (choice['finish_reason'] != null || choice['message'] != null) {
       if (choice['finish_reason'] case final String reason) {
-        finishReason = reason;
+        finishReason = _refusal.isEmpty ? reason : 'refusal';
       }
       finished = true;
     }
+    if (m is Map &&
+        choice['message'] != null &&
+        m['content'] is String &&
+        finishReason == null) {
+      finishReason = 'stop';
+    }
     if (m == null) return;
     if (m is! Map) throw const FormatException('无效的内容');
+    if (m['refusal'] case final String value when value.trim().isNotEmpty) {
+      _refusal += value;
+      finishReason = 'refusal';
+      calls.clear();
+    }
     text += switch (m['content']) {
       final String value => value,
       final List parts =>
@@ -366,6 +378,7 @@ class Completion {
           .where((text) => text.isNotEmpty)
           .join('\n');
     }
+    if (_refusal.isNotEmpty) return;
     final tools = m['tool_calls'];
     if (tools == null) return;
     if (tools is! List) throw const FormatException('无效的工具请求');
@@ -412,6 +425,7 @@ Future<Completion> readCompletion(
   bool Function()? active,
   bool observeUsage = observeTokenUsage,
   bool responses = false,
+  bool allowEmpty = false,
   void Function(List<Data>, Completion)? onOutput,
   void Function(TokenUsage?)? onReport,
 }) async {
@@ -426,6 +440,7 @@ Future<Completion> readCompletion(
       progress,
       active,
       stream,
+      allowEmpty,
     );
     if (stream != null &&
         !answer.interrupted &&
@@ -447,6 +462,7 @@ Future<Completion> _readCompletion(
   void Function()? progress,
   bool Function()? active,
   _ResponsesStream? stream,
+  bool allowEmpty,
 ) async {
   void receive(String raw) {
     if (!raw.trimLeft().startsWith('{') && modelBusy(raw)) {
@@ -500,8 +516,14 @@ Future<Completion> _readCompletion(
     if (active?.call() == false) throw const AiEndpointException('已停止');
     receive(plain.toString());
   }
+  if (result.text.trim().isEmpty && result._refusal.isNotEmpty) {
+    result.text = result._refusal;
+    update(result);
+  }
   if (!result.finished ||
-      (result.text.trim().isEmpty && result.calls.isEmpty)) {
+      (result.text.trim().isEmpty &&
+          result.calls.isEmpty &&
+          !(allowEmpty && result.finishReason == 'stop'))) {
     throw const IncompleteCompletion();
   }
   if (beforeToolProtocol(result.text, streaming: false) != result.text) {

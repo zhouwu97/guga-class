@@ -2038,7 +2038,7 @@ void _turnLifecycleTests() {
   test('压缩旧会话后保留场景，分支、清空与撤销不跨越摘要边界', () async {
     final original = ChatSession('w')
       ..messages = [
-        {'role': 'user', 'content': '请你扮演出场人物。'},
+        {'role': 'user', 'content': '请你扮演出场人物。', 'scene': 'enter'},
         {'role': 'assistant', 'content': '已经进入情境。'},
         for (var i = 0; i < 5; i++) ...[
           {'role': 'user', 'content': '第 $i 次对话。'},
@@ -2057,25 +2057,17 @@ void _turnLifecycleTests() {
     final restored = ChatSession.read(original.toJson());
     expect(restored.accessFrom, 0);
     expect(restored.compactedTo, 8);
-    expect(summaryRows(client, turn, 2048), original.messages.take(8));
-    expect(ConversationScene.resolve(restored, '下一页').story, isTrue);
-    expect(
-      ConversationScene.resolve(restored.forkBefore(8), '往后看').story,
-      isTrue,
-    );
-    expect(
-      ConversationScene.resolve(restored.forkBefore(4), '往后看').story,
-      isFalse,
-    );
-    expect(ConversationScene.resolve(restored, '退出角色扮演').story, isFalse);
+    expect(restored.storySummary, isTrue);
+    expect(restored.forkBefore(8).storySummary, isTrue);
+    expect(restored.forkBefore(4).storySummary, isFalse);
     restored.reset();
-    expect(ConversationScene.resolve(restored, '下一页').story, isFalse);
+    expect(restored.storySummary, isFalse);
     turn.stop();
     expect(turn.finish(success: true), isFalse);
     expect(original.compactedTo, 0);
     expect(original.summary, isEmpty);
     original.messages.clear();
-    expect(ConversationScene.resolve(original, '下一页').story, isFalse);
+    expect(original.legacySceneFrom(), isNull);
   });
 
   test('自动压缩延续旧摘要，图片只留占位，伪造应用标记和隐藏思考不进入指令', () async {

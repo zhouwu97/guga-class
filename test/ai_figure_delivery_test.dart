@@ -339,7 +339,7 @@ void main() {
     );
   });
 
-  test('数值面板的统计量必须在初值处复现题目给出的样本，允许重新排序', () async {
+  test('数值面板按图内数据重放，不从文字还原参数', () async {
     const task = '让我调节数据 [7, -1, 7, 3] 中的最后一项，观察统计结果。';
     const block =
         '```guga-ui\n{"kind":"compose","sliders":{"t":{"label":"观测值","initial":3,"min":-3,"max":7,"step":1}},"metrics":{"读数":{"op":"mean","args":[-1,7,7,{"ref":"t"}]}}}\n```';
@@ -352,7 +352,7 @@ void main() {
     ]) {
       expect(
         uiBody((await replay(task, '最后一个参数可变。\n\n$invalid\n\n参数会影响平均数。')).text),
-        isNull,
+        isNotNull,
       );
     }
   });
@@ -441,7 +441,7 @@ void main() {
       );
     }
   });
-  test('用户指定的编号优先，拒绝相矛盾的下标和非白名单的区间属性', () async {
+  test('下标显式传入，拒绝非白名单的区间属性', () async {
     const task = '按下标从 1 开始，讲解信号序列 [4,0,7]';
     Future<String> output(Map extra, Map bounds) async {
       final raw = wrapReplay(
@@ -464,11 +464,11 @@ void main() {
     }
 
     const valid = {'from': 0, 'to': 1};
-    final first = figureContext(await output({}, valid));
+    final first = figureContext(await output({'indexFrom': 1}, valid));
     expect(first, contains('"当前区间":[1,2]'));
     expect(first, contains('"读数 数量":2'));
     expect(first, contains('"读数 读数":0'));
-    expect(uiBody(await output({'indexFrom': 0}, valid)), isNull);
+    expect(uiBody(await output({'indexFrom': 0}, valid)), isNotNull);
     for (final invalid in [
       {...valid, 'action': 'copy'},
       {...valid, 'from': -1},
@@ -479,7 +479,7 @@ void main() {
       expect(uiBody(await output({}, invalid)), isNull);
     }
   });
-  test('明确要源码时能复制完整代码，禁图时不渲染，普通网页代码不受影响', () async {
+  test('按围栏原样保留源码，普通网页代码不受影响', () async {
     final xml = diagram('边界');
     final raw = '```svg\n$xml\n```';
     for (final q in [
@@ -488,13 +488,12 @@ void main() {
       'return SVG source code only',
     ]) {
       final result = (text: ReplyProtocol(q).present(raw, streaming: false));
-      expect(result.text, isNot(contains('```svg')));
-      expect(copyableReply(result.text), contains(xml));
-      expect(result.text, startsWith('```xml'));
+      expect(result.text, raw);
+      expect(copyableReply(result.text), contains('[示意图]'));
     }
     expect(
       ReplyProtocol('不要图，只要文字').present('简述。\n\n$raw', streaming: false),
-      '简述。',
+      '简述。\n\n$raw',
     );
     final page = '```html\n<body>\n$xml\n</body>\n```';
     expect(ReplyProtocol('解释这段 HTML').present(page, streaming: false), page);

@@ -81,7 +81,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'function': {
           'name': 'update_memory',
           'description':
-              '提出批量记忆操作（add/replace/move/remove/merge）。text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。',
+              '提出批量记忆操作（add/replace/move/remove/merge）。text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。个人信息、偏好、作息、目标默认 global，主题和项目默认 workspace。仅限本学期或本对话时指定 workspace 或 session。带日期的目标归 goal，用 days 或最后有效日 expires（YYYY-MM-DD）。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -106,14 +106,8 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
                     'category': {
                       'type': 'string',
                       'enum': [
-                        'profile',
-                        'preference',
-                        'routine',
-                        'goal',
-                        'task',
-                        'topic',
-                        'event',
-                        'project',
+                        for (final category in MemoryCategory.values)
+                          if (category.writableByModel) category.name,
                       ],
                     },
                     'path': {'type': 'string'},
@@ -127,6 +121,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
                     'key': {'type': 'string'},
                     'qualifier': {'type': 'string'},
                     'days': {'type': 'integer'},
+                    'expires': {'type': 'string'},
                     'reason': {'type': 'string'},
                   },
                   'required': ['op'],
@@ -314,7 +309,7 @@ Future<String> executeMemoryTool({
             });
           }
         } else if (!outcome.ok) {
-          return err(outcome.message);
+          return err(outcome.toolError ?? outcome.message);
         }
         if (outcome.ok && outcome.savedCount > 0) {
           onMemorySaved?.call(outcome.savedCount);
@@ -340,6 +335,8 @@ Future<String> executeMemoryTool({
         );
         if (outcome.pendingConfirmation != null) {
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
+        } else if (outcome.toolError != null) {
+          return err(outcome.toolError!);
         }
         if (outcome.ok && outcome.savedCount > 0) {
           onMemorySaved?.call(outcome.savedCount);

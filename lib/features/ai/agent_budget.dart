@@ -47,6 +47,8 @@ class TaskLimits {
 }
 
 /// 每次发送创建一个预算。兼容重试、辅助请求及从安全断点继续时沿用同一账本。
+enum ContinuationReason { truncated, empty }
+
 class AgentBudget {
   AgentBudget({
     this.observeUsage = observeTokenUsage,
@@ -69,9 +71,11 @@ class AgentBudget {
 
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
-  int _repairs = 0, _compatibility = 0, _supplements = 0;
+  int _repairs = 0, _compatibility = 0, _truncated = 0, _empty = 0;
   int get repairRequests => _repairs;
-  bool get reportSupplemented => _supplements != 0;
+  bool canContinue(ContinuationReason reason) =>
+      remainingModels > 0 &&
+      (reason == ContinuationReason.truncated ? _truncated : _empty) < 2;
   int _input = 0,
       _output = 0,
       _reportedIn = 0,
@@ -222,20 +226,21 @@ class AgentBudget {
     int input = 4096,
     int output = 4096,
     bool repair = false,
-    bool supplement = false,
+    ContinuationReason? continuation,
     bool compatibility = false,
     bool deferObservation = false,
   }) {
     if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
-    if (supplement && reportSupplemented) {
-      throw const AiEndpointException('本轮已发起报告补充');
+    if (continuation != null && !canContinue(continuation)) {
+      throw const AiEndpointException('本轮续写次数已用完');
     }
     if (allocation(input, output) < output) {
       throw const AiEndpointException('本轮模型预算不足');
     }
     _models++;
     if (repair) _repairs++;
-    if (supplement) _supplements++;
+    if (continuation == ContinuationReason.truncated) _truncated++;
+    if (continuation == ContinuationReason.empty) _empty++;
     if (compatibility) _compatibility++;
     _input += input;
     _output += output;
@@ -319,7 +324,8 @@ class AgentBudget {
   Map<String, int> get counts => {
     'modelRequests': _models,
     if (_repairs > 0) 'repairRequests': _repairs,
-    if (reportSupplemented) 'reportSupplements': _supplements,
+    if (_truncated > 0) 'truncatedContinuations': _truncated,
+    if (_empty > 0) 'emptyContinuations': _empty,
     if (_compatibility > 0) 'compatibilityRetries': _compatibility,
     'searchRequests': _searches,
     'pageRequests': _pages,
@@ -352,7 +358,8 @@ class AgentBudget {
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
       .._repairs = read('repairRequests')
-      .._supplements = read('reportSupplements')
+      .._truncated = read('truncatedContinuations') + read('reportSupplements')
+      .._empty = read('emptyContinuations') + read('reportSupplements')
       .._compatibility = read('compatibilityRetries')
       .._searches = read('searchRequests')
       .._pages = read('pageRequests')

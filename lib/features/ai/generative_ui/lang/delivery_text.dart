@@ -5,16 +5,6 @@ import 'reply_blocks.dart';
 
 const failedFigureHint = '与这张图相关的操作暂时不可用，请参考文字说明或请助手分步讲解。';
 
-/// 回执独立于模型正文。普通代码围栏若仍开着，把回执放在正文前，保留代码原样。
-String withDisclosure(String body, String? note) {
-  if (note == null) return body;
-  if (body.trim().isEmpty) return note;
-  if (replyBlocks(body, streaming: true).lastOrNull?.incomplete == true) {
-    return '$note\n\n$body';
-  }
-  return '${body.trimRight()}\n\n$note';
-}
-
 /// 不含可执行源码的最终占位。复制、存档和重开都能保留原因。
 String failedFigure({String? alternative}) =>
     '```guga-failure\n图解暂时无法显示\n${alternative ?? failedFigureHint}\n```';

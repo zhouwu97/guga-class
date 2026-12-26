@@ -66,44 +66,16 @@ void main() {
     expect(profiles.endpoint, isNull);
   });
 
-  test('8 个内置技能元数据完整且路由规则覆盖典型输入', () {
+  test('内置技能按斜线命令显选，示例只是草稿', () {
     expect(AiSkill.values.length, 8);
-    final cases = <String, AiSkill>{
-      '你好，介绍一下你自己': AiSkill.free,
-      '帮我识别这张课表截图': AiSkill.scan,
-      '明天的高数停课了': AiSkill.adjust,
-      '周三的英语换教室到三教201': AiSkill.adjust,
-      '今天有什么课': AiSkill.agenda,
-      '明天上午安排是什么': AiSkill.agenda,
-      '下周哪天有空': AiSkill.freeTime,
-      '近期考试时间': AiSkill.exams,
-      '把高数考试改到下周五': AiSkill.exams,
-      '帮我安排期末复习计划': AiSkill.study,
-      '统计一下这学期各门课的课时': AiSkill.stats,
-      '帮我看看总课时统计': AiSkill.stats,
-    };
-    for (final MapEntry(key: input, value: expected) in cases.entries) {
-      expect(AiSkill.route(input), expected, reason: input);
-    }
-    expect(AiSkill.fromMessage('今天有什么课\n[通知.txt]调课'), AiSkill.agenda);
-    expect(AiSkill.route('/自由对话 调课'), AiSkill.free);
-    expect(AiSkill.route('帮我导入考试', image: true), AiSkill.scan);
-    expect(AiSkill.route('识别期末考试安排', image: true), AiSkill.scan);
-    expect(
-      AiSkill.fromMessage([
-        {'type': 'image_url'},
-      ]),
-      AiSkill.scan,
-    );
     for (final skill in AiSkill.values) {
       expect(skill.title, isNotEmpty);
       expect(skill.summary, isNotEmpty);
-      expect(skill.maxSteps, skill == AiSkill.study ? 6 : 5);
       expect(skill.readOnly, !skill.needsConfirm);
       expect(AiSkill.byName(skill.name), skill);
-      expect(AiSkill.route('/${skill.title} 明天'), skill);
+      expect(AiSkill.command('/${skill.title} 明天'), skill);
       if (skill.example.isNotEmpty) {
-        expect(AiSkill.route(skill.example), skill);
+        expect(AiSkill.command(skill.example), isNull);
       }
       expect(
         toolsFor(skill).map((t) => t['function']['name']),
@@ -116,24 +88,9 @@ void main() {
     }
   });
 
-  test('禁用的技能自动回退到自由对话，兜底技能不可禁用', () {
+  test('只接受可禁用的技能标识', () {
     final parsed = AiSkill.parseDisabled(['free', 'stats', 'unknown', 123]);
     expect(parsed, {AiSkill.stats});
-    expect(AiSkill.route('统计这学期课时', disabled: parsed), AiSkill.free);
-    expect(
-      AiSkill.fromMessage('明天有空吗', disabled: {AiSkill.freeTime}),
-      AiSkill.free,
-    );
-    expect(
-      AiSkill.fromMessage(
-        [
-          {'type': 'image_url'},
-        ],
-        disabled: {AiSkill.scan},
-      ),
-      AiSkill.free,
-    );
-    expect(AiSkill.route('明天停课', disabled: {AiSkill.stats}), AiSkill.adjust);
   });
 
   test('权限校验：只读技能与跨类技能拒绝越权提案', () {
