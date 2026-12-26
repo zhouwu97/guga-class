@@ -4,11 +4,17 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/answer_sources.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
+import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/reasoning_replay.dart';
+import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/responses.dart';
+import 'package:guga_schedule/features/ai/responses_replay.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -85,12 +91,12 @@ void main() {
     addTearDown(run.finish);
     allowed = true;
   });
-  Future<Completion> send() => runAgent(
+  Future<Completion> send([String prompt = '帮我核算五加九']) => runAgent(
     client,
     e,
     LocalTerm.create('测试'),
     [
-      {'role': 'user', 'content': '帮我核算五加九'},
+      {'role': 'user', 'content': prompt},
     ],
     budget: 32000,
     run: run,
@@ -306,6 +312,60 @@ void main() {
 
   void remembered() =>
       run.adapter = ModelAdapter(e, saved: {'responses': true});
+
+  for (final mode in ['原文', '图解补丁', '写入回执']) {
+    test('交付后按正文核对密文来源 · $mode', () async {
+      remembered();
+      const prompt = '调整图解';
+      const original = '<card><text>甲</text><metric value={2}/></card>\n';
+      const patch = '```guga-patch\n[["甲","乙"]]\n```';
+      const note = '课表没有改动。';
+      final raw = mode == '图解补丁' ? patch : '说明文字';
+      reply(done([thought, message(raw)]));
+      final answer = await send(prompt);
+      final native = ResponsesReplay.take(answer)!;
+      final delivery = AgentReply(run: run, active: () => true, publish: (_) {})
+        ..configure(question: prompt);
+      addTearDown(delivery.close);
+      if (mode == '图解补丁') {
+        delivery.edit = FigureEditTarget(original, () => true)..sent = true;
+      }
+      if (mode == '写入回执') delivery.disclosure = note;
+      final finalText = answer.text;
+      delivery.assemble(answer);
+      final body = await delivery.finalize(
+        answer,
+        question: prompt,
+        budget: 32000,
+        repair: (_) async => fail('不应另行送修'),
+      );
+      expect(finalText, raw);
+      expect(server.paths, ['/v1/responses']);
+      if (mode == '图解补丁') {
+        expect(body, contains('<text>乙</text>'));
+        expect(body, isNot(contains('guga-patch')));
+      } else {
+        expect(body, mode == '写入回执' ? '$raw\n\n$note' : raw);
+      }
+      final row = <String, dynamic>{'role': 'assistant', 'content': body};
+      ReasoningReplay.save(
+        run.adapter,
+        {'role': 'user', 'content': prompt},
+        row,
+        native.text,
+        AnswerSources(),
+        credentials: const {},
+        protected: SearchPrivacy(),
+        term: LocalTerm.create('测试'),
+        sessionId: 'test',
+        finalText: finalText,
+      );
+      expect(row.containsKey('replay'), mode == '原文');
+      expect(row['content'], body);
+      if (mode != '原文') expect(jsonEncode(row), isNot(contains('SECRET-BLOB')));
+    });
+  }
+
   test('拒绝摘要只撤掉 summary，保留工具和 effort', () async {
     remembered();
     reply({
@@ -440,6 +500,8 @@ void main() {
         e,
         '修图',
         () => true,
+        budget: run.budget,
+        singleRequest: true,
         privacy: RepairPrivacy(
           endpoint: e,
           adapter: run.adapter,
@@ -455,6 +517,10 @@ void main() {
       ),
       '修好',
     );
+    expect(run.budget.counts['modelRequests'], 1);
+    expect(run.budget.counts['repairRequests'], 1);
+    expect(run.budget.counts['inputTokens'], 110);
+    expect(run.budget.counts['outputTokens'], 20);
     expect(server.paths, List.filled(5, '/v1/responses'));
     expect(server.bodies.first['input'].single['content'].last, {
       'type': 'input_image',
@@ -706,6 +772,30 @@ void main() {
       ),
       throwsA(isA<AiEndpointException>()),
     );
+  });
+
+  test('后台整理截断时不采用结果，已报用量仍结算一次', () async {
+    remembered();
+    reply({
+      ...done([message('[')]),
+      'status': 'incomplete',
+      'incomplete_details': {'reason': 'max_output_tokens'},
+    });
+    await expectLater(
+      askAiEndpoint(
+        client,
+        e,
+        '整理',
+        adapter: run.adapter,
+        budget: run.budget,
+        requireComplete: true,
+      ),
+      throwsA(isA<AiEndpointException>()),
+    );
+    expect(server.paths, ['/v1/responses']);
+    expect(run.budget.counts['modelRequests'], 1);
+    expect(run.budget.counts['inputTokens'], 110);
+    expect(run.budget.counts['outputTokens'], 20);
   });
 
   test('仅有进度时完成后交付末段，工具轮不把进度当正文', () async {

@@ -225,10 +225,13 @@ Future<String> askAiEndpoint(
           } on FormatException {
             data = null;
           }
-          if ((limits.observeUsage || summarizing) && data is Map) {
+          // 摘要和后台整理可能收到已计费的截断或拒答，先结算再决定是否采用。
+          final settleBeforeValidation =
+              summarizing || wire.responses && requireComplete;
+          if ((limits.observeUsage || settleBeforeValidation) && data is Map) {
             final usage = TokenUsage.parse(data['usage']);
             if (limits.observeUsage) limits.observe(usage);
-            if (summarizing && usage != null) {
+            if (settleBeforeValidation && usage != null) {
               // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
               if (status == 200 && usage.complete) {
                 limits.usage(usage.input!, usage.output!);
@@ -251,7 +254,7 @@ Future<String> askAiEndpoint(
                 summarizing ? '摘要未完整生成，已保留上下文' : 'AI 服务没有返回完整文字',
               );
             }
-            if (!summarizing &&
+            if (!settleBeforeValidation &&
                 answer.chatInputTokens != null &&
                 answer.chatOutputTokens != null) {
               limits.usage(answer.chatInputTokens!, answer.chatOutputTokens!);

@@ -1023,7 +1023,8 @@ class _AssistantState extends State<AssistantPage>
           endpoint: e,
           policy: policy,
           currentPolicy: current,
-          adapter: adapter,
+          // 重启补审或接着处理下一批时没有前台运行对象，仍沿用同一接口的已确认协议。
+          adapter: adapter ?? profiles.adapterFor(e),
           budget: remaining,
           canCommit: () => _reviewIdle,
           waitForIdle: _awaitDelivery,
