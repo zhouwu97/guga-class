@@ -70,8 +70,8 @@ onClick={()=>(x=1,k=0)} 从左到右赋值。
 SVG 文字用 <text>，填充用 fill，描边用 stroke。数据用上述颜色名，仅 SVG 另支持 currentColor、hex、rgba() 和 none。arrow 的 from/to 与 label 的 at 用 [x,y]。''',
   r'''plane points 用 {A:[x,y],B:[x,y]}。segments、vectors、lengths 用点名对数组，长度自动算。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 在 B 标小角。''':
       r'''plane 的 points 用 {A:[x,y],B:[x,y],…}。segments、vectors、lengths 是点名对数组，polygons 是点名数组的数组，circles 为 [[圆心名,半径]]，angles 为 [["A","B","C"]]，在 B 标小角。长度自动计算。''',
-  r'''数据色固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
-plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 同样用这些颜色名。''':
+  r'''数据色含义固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
+plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 用这些颜色名。''':
       r'''数据色含义固定：blue、purple 为两个来源或左右边界，green 结果，orange 当前焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果必须标色。plot 的 marks 项与 guides 值可加颜色，如 [1,1,"P","green"]、[2,"orange"]；plane 的 segments、vectors、lengths 及 network 的 edges 项末尾可加颜色，plane 的 tones 用 {A:"green"}。SVG 图元和 text 的 color 也用这些名字。''',
   r'''plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。''':
       r'''plot 的 x、y 是递增范围，默认 [-5,5]。curves 数组每项用单参箭头函数、{fn:函数} 或 {points:[[x,y],…]} 轨迹，后两种可加 color 和 fill:true 填至零线。断点用 null。marks 用 [[x,y,"短标签"]]，guides 用 {x:[值],y:[值]}。范围外的标注点和参考线不画。标签自动避让，过密时用引线、缩短或只留点。''',

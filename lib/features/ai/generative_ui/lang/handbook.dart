@@ -78,8 +78,8 @@ slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"
 plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。
 plane points 用 {A:[x,y],B:[x,y]}。segments、vectors、lengths 用点名对数组，长度自动算。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 在 B 标小角。
 tiles 的 values 是等长行组成的二维数组，matrix 加括号，index 标下标。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。下标从 0 起，网格按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 未算出或已排除，tones 用 {下标:"颜色"}。单行 tiles 加 arcs 画 from 到 result 的递推弧线，边界不连线。
-数据色固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
-plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 同样用这些颜色名。
+数据色含义固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
+plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 用这些颜色名。
 SVG viewBox="0 0 340 180"，向右向下递增。样式用 camelCase，子图元继承 g 样式。
 文字用 <text>，fill 填充，stroke 描边。仅 SVG 另支持 currentColor、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
 每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';
