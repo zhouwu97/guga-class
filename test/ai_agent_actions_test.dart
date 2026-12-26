@@ -632,6 +632,38 @@ void main() {
       expect(run.state.processSteps.map((s) => s.count), ['6 份', '40 项']);
     }, skip: !aiBuiltinEnabled);
 
+    test('同名同参同结果第二次才提醒，仍执行，换页和数据变化不提醒', () async {
+      final from = calendarDate(_term().start.add(const Duration(days: 14)));
+      final to = calendarDate(_term().start.add(const Duration(days: 18)));
+      final (_, run, _, model) = await play((m) {
+        m
+          ..tool('get_schedule', {'from': from, 'to': to})
+          ..tool('get_schedule', {'to': to, 'from': from})
+          ..tool('change_schedule', _move)
+          ..tool('get_schedule', {'from': from, 'to': to})
+          ..tool('get_schedule', {'from': to, 'to': to})
+          ..reply('已核对。');
+      });
+      final rows = [
+        for (final row in model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool') jsonDecode(row['content']),
+      ];
+      expect(rows, hasLength(5));
+      expect(rows.first, isA<List>());
+      expect(rows.first, isNotEmpty);
+      expect(rows[1], isA<Map>());
+      expect(rows[1]['result'], rows.first);
+      expect(rows[1]['reminder'], contains('相同'));
+      expect(rows[1]['reminder'], isNot(contains(from)));
+      expect(rows[3], isA<List>());
+      expect(rows[3], isNot(equals(rows.first)));
+      expect(rows[4], isA<List>());
+      expect(
+        run.state.processSteps.where((s) => s.status == StepStatus.done),
+        hasLength(5),
+      );
+    }, skip: !aiBuiltinEnabled);
+
     test('写错一次，看到原因后改正，确认后核对冲突再收尾', () async {
       final (answer, run, host, model) = await play((m) {
         m

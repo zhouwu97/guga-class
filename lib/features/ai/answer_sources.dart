@@ -186,6 +186,10 @@ class AnswerSources {
     );
   }
 
+  void repeatedResult(String original, String sent) {
+    if (_results[original] case final refs?) _results[sent] = refs;
+  }
+
   // 发送前绑定实际入窗的依据。仅接触过的历史记忆仍参与撤权核验。
   void Function() prepare(
     List<Data> prompt, {

@@ -224,6 +224,7 @@ class AgentRuntime {
     this.stepLimit,
     this.unfinished,
     this.onRefused,
+    this.onReminder,
     this.onStuck,
     this.patience,
     this.budget,
@@ -253,6 +254,9 @@ class AgentRuntime {
   /// 请求没能执行就被拦下时调用。
   final void Function(String name, String error)? onRefused;
 
+  /// 结果加提醒后仍按原结果登记外发来源。
+  final void Function(String original, String sent)? onReminder;
+
   /// 连续两轮工具都没有结果时调用。调用方撤下工具，下一次请求只接受答案。
   final void Function()? onStuck;
 
@@ -275,6 +279,7 @@ class AgentRuntime {
   }) async {
     final history = [...messages];
     final limits = run?.budget ?? budget ?? AgentBudget();
+    final observations = <String, String>{};
     final mutations = <String>{};
     final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
@@ -368,6 +373,21 @@ class AgentRuntime {
               run?.toolResult(data, label: tool.processLabel?.call(args));
               hasObservation = true;
               onTool(label);
+            }
+            // 先实际查询，再与同一组参数上次的结果比较。写操作仍走前面的防重保护。
+            if (!unsafe && tool.source != ToolSource.progress) {
+              final key = jsonEncode([tool.name, canonical(args)]);
+              final same = observations[key] == value;
+              observations[key] = value;
+              if (same) {
+                final sent = jsonEncode({
+                  if (data is Data) ...data else 'result': data,
+                  'reminder': '结果与上次相同，请换个办法或用已有资料回答。',
+                });
+                replayable = false;
+                onReminder?.call(value, sent);
+                return sent;
+              }
             }
             return value;
           } on TimeoutException {

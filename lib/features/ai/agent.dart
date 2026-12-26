@@ -1540,6 +1540,7 @@ Future<Completion> runAgent(
         ? _actingSteps
         : plan.steps,
     onStuck: () => stuck = true,
+    onReminder: answerSources?.repeatedResult,
     patience: () => acted ? 3 : 2,
     budget: limits,
     toolResult: (success) {
