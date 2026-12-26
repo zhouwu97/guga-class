@@ -20,6 +20,8 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
           d.network(node.props);
       }
       d._verify();
+      final note = node.scatterNotice;
+      if (note != null) log.warnings.add(note);
       final width = math.min(
         constraints.maxWidth,
         math.min(520.0, d.viewBox.width),
@@ -33,10 +35,11 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
         child: Semantics(
           image: true,
           label: d.labels.map((l) => l.text).join('，'),
-          child: d.scatter.isEmpty
+          child: d.scatter.isEmpty && note == null
               ? CustomPaint(size: Size(width, height), painter: d)
               : _ScatterView(
                   painter: d,
+                  note: note,
                   size: Size(width, height),
                   key: ObjectKey(node),
                 ),

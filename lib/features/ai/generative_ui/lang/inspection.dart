@@ -172,12 +172,13 @@ GugaInspection inspectGuga(
   final editChanges = editSource == null ? const <String>[] : <String>[];
   final editLosses = editSource == null ? const <String>[] : <String>[];
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
-  final omissions = <String>{};
+  final frameWarnings = <String>{};
   void collectIssues(GugaResult result) {
     for (final n in result.allNodes) {
-      if (n.type != '#omitted') continue;
-      final message = '${n.text}（${n.props['reason']}）';
-      if (omissions.add(message)) warnings.add(message);
+      final message = n.type == '#omitted'
+          ? '${n.text}（${n.props['reason']}）'
+          : n.scatterNotice;
+      if (message != null && frameWarnings.add(message)) warnings.add(message);
     }
   }
 

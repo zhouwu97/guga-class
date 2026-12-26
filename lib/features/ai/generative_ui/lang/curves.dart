@@ -143,6 +143,7 @@ extension _Curves on _Runtime {
     if (visible.isNotEmpty) fit?.draw(path);
     return {
       'scatter': visible,
+      'outside': points.length - visible.length,
       'paths': path.paths,
       if (spec['color'] != null) 'color': spec['color'],
       if (spec['label'] != null) 'label': spec['label'],

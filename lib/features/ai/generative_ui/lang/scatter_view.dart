@@ -9,9 +9,15 @@ typedef _ScatterGroup = ({
 
 /// 仅在点按时查找。选中态留在视图内，不触发模板求值、拟合或聊天事件。
 class _ScatterView extends StatefulWidget {
-  const _ScatterView({required this.painter, required this.size, super.key});
+  const _ScatterView({
+    required this.painter,
+    required this.size,
+    required this.note,
+    super.key,
+  });
   final GugaFigurePainter painter;
   final Size size;
+  final String? note;
   @override
   State<_ScatterView> createState() => _ScatterViewState();
 }
@@ -36,9 +42,14 @@ class _ScatterViewState extends State<_ScatterView> {
     if (nearest != selected) setState(() => selected = nearest);
   }
 
-  String _number(num value) => value == value.truncate()
-      ? value.truncate().toString()
-      : value.toString();
+  String _number(num value) {
+    final rounded = double.parse(value.toStringAsPrecision(6));
+    if (rounded == 0) return '0';
+    if (rounded.abs() < 1e15 && rounded == rounded.truncate()) {
+      return rounded.truncate().toString();
+    }
+    return rounded.toString();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +66,7 @@ class _ScatterViewState extends State<_ScatterView> {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapUp: _pick,
+            onTapUp: groups.isEmpty ? null : _pick,
             child: Stack(
               children: [
                 RepaintBoundary(
@@ -79,37 +90,50 @@ class _ScatterViewState extends State<_ScatterView> {
             ),
           ),
           const SizedBox(height: 4),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 12,
-            runSpacing: 4,
-            children: [
-              for (final series in groups)
-                Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: '● ',
-                        style: TextStyle(color: series.color),
-                      ),
-                      TextSpan(text: series.label),
-                    ],
+          if (groups.isNotEmpty)
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                for (final series in groups)
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: '● ',
+                          style: TextStyle(color: series.color),
+                        ),
+                        TextSpan(text: series.label),
+                      ],
+                    ),
+                    style: const TextStyle(fontSize: 13),
                   ),
-                  style: const TextStyle(fontSize: 13),
-                ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            values == null
-                ? '点按散点查看坐标'
-                : '${group!.label} · x = ${_number(values[0])}，y = ${_number(values[1])}',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              color: values == null ? IosColors.of(context).secondary : null,
+              ],
             ),
-          ),
+          if (widget.note case final note?) ...[
+            const SizedBox(height: 4),
+            Text(
+              note,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: IosColors.of(context).secondary,
+              ),
+            ),
+          ],
+          if (groups.isNotEmpty) const SizedBox(height: 4),
+          if (groups.isNotEmpty)
+            Text(
+              values == null
+                  ? '点按散点查看坐标'
+                  : '${group!.label} · x = ${_number(values[0])}，y = ${_number(values[1])}',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: values == null ? IosColors.of(context).secondary : null,
+              ),
+            ),
         ],
       ),
     );

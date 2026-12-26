@@ -111,6 +111,21 @@ class GugaNode {
     this.structureDependencies,
   );
 
+  /// 散点先按整组拟合，再裁剪到视区。只计散点，不计曲线采样。
+  String? get scatterNotice {
+    if (type != 'plot') return null;
+    var outside = 0;
+    var trend = false;
+    for (final curve in props['curves'] as List) {
+      if (curve['scatter'] == null) continue;
+      outside += curve['outside'] as int;
+      trend |= (curve['paths'] as List).isNotEmpty;
+    }
+    if (outside == 0) return null;
+    final note = '另有 $outside 个点在坐标范围外';
+    return trend ? '$note，趋势线按全部数据计算' : note;
+  }
+
   /// 追问没有事件闭包，按钮显示和点击回填共用同一份已校验的文字。
   String? get draftQuestion => type == 'button' && props['ask'] == true
       ? (props['label'] as String?) ?? text

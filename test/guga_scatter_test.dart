@@ -56,6 +56,45 @@ void main() {
       );
     }
   });
+  testWidgets('点按保留六位有效数字，图例和诊断说明全组拟合及范围外点数', (t) async {
+    const summary = '另有 3 个点在坐标范围外';
+    for (final trend in [true, false]) {
+      final source =
+          '<plot curves={[{scatter:[[0.1+0.2,1.23456789],[1,2],[8,3]],trend:$trend},{scatter:[[9,3],[8,2]]}]}/>';
+      final note = trend ? '$summary，趋势线按全部数据计算' : summary;
+      expect(inspectGuga(source).warnings, contains(note));
+      final log = GugaLangDiagnostics();
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GugaLangView(source, diagnostics: log)),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(note), findsOneWidget);
+      expect(log.warnings, contains(note));
+      final plot = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is GugaFigurePainter,
+      );
+      final painter = t.widget<CustomPaint>(plot).painter! as GugaFigurePainter;
+      await t.tapAt(
+        t.getTopLeft(plot) +
+            painter.scatter.first.centers.first *
+                (t.getSize(plot).width / painter.viewBox.width),
+      );
+      await t.pumpAndSettle();
+      expect(find.textContaining('x = 0.3，y = 1.23457'), findsOneWidget);
+    }
+    expect(inspectGuga(sample).warnings, isEmpty);
+    const clipped =
+        '<plot curves={[x=>x,{scatter:[[7,1],[9,2]],trend:true}]}/>';
+    await t.pumpWidget(
+      const MaterialApp(home: Scaffold(body: GugaLangView(clipped))),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('另有 2 个点在坐标范围外'), findsOneWidget);
+    expect(find.text('点按散点查看坐标'), findsNothing);
+  });
+
   for (final mode in Brightness.values) {
     testWidgets('散点窄屏大字点按查值、切换和滚动 $mode', (t) async {
       Future<void> pump(String source) async {
