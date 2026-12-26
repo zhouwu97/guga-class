@@ -3369,7 +3369,8 @@ void _availabilityGateTests() {
     await flow.send('结合主办方通知，列出下周的空档。');
     await query(flow);
     await flow.reply(1, '$prose\n\n$card');
-    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    final saved = await stored(flow);
+    expect(saved.messages.last['content'], contains(prose));
     expect(flow.client.requests, hasLength(2));
     expect(find.byTooltip('停止'), findsNothing);
     expect(flow.plans!.plansFor(flow.store.book.active.id), isEmpty);

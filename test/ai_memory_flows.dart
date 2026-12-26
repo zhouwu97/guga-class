@@ -120,7 +120,11 @@ extension on _ChatFlow {
   ))!;
   Future<void> waitForUndo() async {
     await until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
-    // 卡片先变为已撤销，随后页面从同一个 store 刷新缓存。
+    await drainMemoryReads();
+  }
+
+  Future<void> drainMemoryReads() async {
+    // 页面可能仍在用同一个 store 刷新缓存。
     // 等队列中的读取结束，再用独立实例复核磁盘，防止 Windows 清理仍打开的文件。
     var refreshed = false;
     unawaited(
@@ -1154,6 +1158,7 @@ void _memoryFlows() {
       );
     }
     await f.complete(3, '逐句校对。');
+    await f.drainMemoryReads();
     expect(f.client.requests, hasLength(4));
   });
 
@@ -2049,6 +2054,7 @@ void _memoryFlows() {
       'M3B L3 profile=${sys.length - prefix.length} chars related=${f.system(2).length - prefix.length} chars',
     );
     await f.complete(2, '逐段校对。');
+    await f.drainMemoryReads();
   });
 
   testWidgets('M3B S2 总览上限含标题与换行，超限给出准确目录', (t) async {
