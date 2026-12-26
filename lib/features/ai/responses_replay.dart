@@ -10,6 +10,7 @@ final class ResponseCiphers {
   static const segmentLimit = 64 * 1024;
   static const turnLimit = 256 * 1024;
   static const sessionLimit = 512 * 1024;
+  static const _trimTarget = sessionLimit ~/ 2;
 
   final Data blocks = {};
   int _bytes = 0;
@@ -94,7 +95,16 @@ final class ResponseCiphers {
   // 旧档仍可读取内嵌密文。新档只删除密文表，保留已绑定的问答与工具顺序。
   static bool trim(List<Data> messages, int from) {
     var changed = false;
-    var remaining = sessionLimit;
+    var total = 0;
+    int? trimThrough;
+    void dropCiphers(int i, Data replay) {
+      messages[i] = {
+        ...messages[i],
+        'replay': Data.of(replay)..remove('encrypted'),
+      };
+      changed = true;
+    }
+
     for (var i = messages.length - 1; i >= 0; i--) {
       final row = messages[i];
       final replay = row['replay'];
@@ -104,14 +114,22 @@ final class ResponseCiphers {
         changed = true;
       } else if (replay.containsKey('encrypted')) {
         final bytes = size(replay['encrypted']);
-        if (bytes == null || bytes > remaining) {
-          messages[i] = {
-            ...row,
-            'replay': Data.of(replay)..remove('encrypted'),
-          };
-          changed = true;
-        } else {
-          remaining -= bytes;
+        if (bytes == null) {
+          dropCiphers(i, replay);
+          continue;
+        }
+        total += bytes;
+        // 先记下最近 256 KiB 的边界，只有总量超过 512 KiB 才整批释放旧轮。
+        if (total > _trimTarget) trimThrough ??= i;
+      }
+    }
+    if (total > sessionLimit && trimThrough != null) {
+      for (var i = from; i <= trimThrough; i++) {
+        final replay = messages[i]['replay'];
+        if (replay is Data &&
+            replay['responses'] != null &&
+            replay.containsKey('encrypted')) {
+          dropCiphers(i, replay);
         }
       }
     }

@@ -5442,6 +5442,43 @@ void main() {
           hasLength(2),
         );
       });
+      test('会话密文每次越界只断一次前缀，重开后继续逐字节追加', () async {
+        f.savedProfiles = EvalProfiles(f.model.endpoint, window: 128000);
+        final breaks = <int>[];
+        // 每轮 64 KiB。第 9、14 轮保存时越界，下一包才会看到新前缀。
+        for (var turn = 1; turn <= 17; turn++) {
+          respond(
+            't$turn',
+            '回答$turn。',
+            ciphers: ['$secret$turn'.padRight(64 * 1024, 'x')],
+            tokens: 4800,
+          );
+          await send('第$turn 问。');
+          if (turn > 1) {
+            final prior = _rawPrefix(f.model.bytes[turn - 2]);
+            if (!utf8
+                .decode(f.model.bytes.last)
+                .startsWith(utf8.decode(prior))) {
+              breaks.add(turn);
+            }
+          }
+        }
+        expect(breaks, [10, 15]);
+        for (final (turn, first) in [
+          (9, 1),
+          (10, 6),
+          (14, 6),
+          (15, 11),
+          (17, 11),
+        ]) {
+          expect(
+            input(
+              turn - 1,
+            ).where((e) => e['type'] == 'reasoning').map((e) => e['id']),
+            [for (var i = first; i < turn; i++) 'rs_t${i}_0'],
+          );
+        }
+      });
       test('旧内嵌密文存档的累计上限同样生效，保留最近密文与原文', () async {
         respond('old', '回答。', ciphers: medium);
         await send('再说明一下。');
