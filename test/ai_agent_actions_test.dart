@@ -447,8 +447,9 @@ void main() {
     host.saved.add(done);
     final list = jsonDecode(host.actions.listPlans())['plans'] as List;
     expect(list.single['id'], done.id);
-    expect(list.single, isNot(contains('tasks')));
+    expect(list.single['remaining'], 0);
     final detail = jsonDecode(host.actions.listPlans({'plan_id': done.id}));
+    expect(list.single, detail);
     expect(detail['tasks'].map((t) => t['done']), [true, false]);
 
     final result = await host.plan({
@@ -586,6 +587,44 @@ void main() {
       for (final t in model.bodies[i]['tools'] as List? ?? const [])
         t['function']['name'] as String,
     ];
+
+    for (final n in [40, 41]) {
+      test('补1 全部计划合计$n项时列表按总量选择是否直接带任务', () async {
+        final plans = [
+          for (final size in [19, n - 19])
+            StudyPlan.create(
+              workspaceId: 't',
+              title: '复习$size',
+              startDate: '2026-03-01',
+              endDate: '2026-03-09',
+              tasks: [
+                for (var j = 0; j < size; j++)
+                  StudyTask.create(subject: '数学', title: '题$j'),
+              ],
+            ),
+        ];
+        final (_, run, host, m) = await play((m) {
+          m
+            ..tool('get_study_plans', {})
+            ..reply('两份计划。');
+        }, prepare: (h) => h.saved.addAll(plans));
+        expect(m.bodies, hasLength(2));
+        final result = jsonDecode(m.bodies.last['messages'].last['content']);
+        expect(result['total'], 2);
+        expect(run.state.processSteps.single.count, '2 份');
+        for (final (i, p) in plans.indexed) {
+          final row = result['plans'][i];
+          expect(row['task_count'], p.tasks.length);
+          if (n == 40) {
+            expect(row, jsonDecode(host.actions.listPlans({'plan_id': p.id})));
+            expect(row['remaining'], 0);
+          } else {
+            expect(row, isNot(contains('tasks')));
+            expect(row, isNot(contains('remaining')));
+          }
+        }
+      }, skip: !aiBuiltinEnabled);
+    }
 
     test('列出全部计划后用第六份编号取详情，标明未列任务', () async {
       final plans = [

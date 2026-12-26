@@ -202,7 +202,7 @@ class AgentActions {
 
   static final plansSchema = toolSchema(
     listing,
-    '先查所有已保存计划和完成情况，再用 plan_id 读任务。每页最多40项，若有剩余，用 offset 继续读。修改前读全。',
+    '查全部计划和完成情况。合计不超过40项直接返回任务，否则用 plan_id 查看，每页最多40项。remaining 大于0时用 offset 续读，修改前读全。',
     const {
       'plan_id': {'type': 'string', 'description': '简表中的 id'},
       'offset': {'type': 'integer', 'minimum': 0, 'description': '已读任务数'},
@@ -220,11 +220,33 @@ class AgentActions {
       'task_count': p.tasks.length,
       'completed': p.completedCount,
     };
+    const limit = 40;
+    Data detail(StudyPlan plan, int offset) {
+      final page = plan.tasks.skip(offset).take(limit).toList();
+      return {
+        ...brief(plan),
+        'tasks': [
+          for (final t in page)
+            {
+              'date': ?t.date,
+              'start': ?t.start,
+              'subject': t.subject,
+              'title': t.title,
+              'minutes': t.plannedMinutes,
+              'done': t.completed,
+            },
+        ],
+        'remaining': plan.tasks.length - offset - page.length,
+      };
+    }
+
     final id = args['plan_id'];
     if (id == null) {
+      final inline =
+          all.fold<int>(0, (count, p) => count + p.tasks.length) <= limit;
       return jsonEncode({
         'total': all.length,
-        'plans': all.map(brief).toList(),
+        'plans': [for (final p in all) inline ? detail(p, 0) : brief(p)],
       });
     }
     final plan = all.where((p) => p.id == id).firstOrNull;
@@ -233,22 +255,7 @@ class AgentActions {
     if (offset is! int || offset < 0 || offset > plan.tasks.length) {
       return toolError('请按已经读取的任务数填写 offset');
     }
-    final page = plan.tasks.skip(offset).take(40).toList();
-    return jsonEncode({
-      ...brief(plan),
-      'tasks': [
-        for (final t in page)
-          {
-            'date': ?t.date,
-            'start': ?t.start,
-            'subject': t.subject,
-            'title': t.title,
-            'minutes': t.plannedMinutes,
-            'done': t.completed,
-          },
-      ],
-      'remaining': plan.tasks.length - offset - page.length,
-    });
+    return jsonEncode(detail(plan, offset));
   }
 
   static final stepsSchema = toolSchema(
