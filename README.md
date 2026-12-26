@@ -312,6 +312,10 @@ adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga
 | `tool/` | 打包、APK 审计和适配脚本审计工具 |
 | [`docs/`](docs/README.md) | 文档索引、助手使用与架构说明、学校适配维护和历次验收记录 |
 
+## 相关项目
+
+- [沈理校园 SYLUlive](https://github.com/zhouwu97/SYLUlive)：作者参与开发的沈阳理工大学校园综合服务 App，提供课表、成绩、学业、食堂和校园社区。[官网](https://sylulive.online/)
+
 ## 致谢与许可
 
 咕嘎课程表的代码以 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）许可发布，此前已发布的版本仍按 MIT 许可。下列第三方内容沿用各自许可，许可全文随包放在 [assets/licenses](assets/licenses)，App 内「设置 → 第三方许可」可查看。
