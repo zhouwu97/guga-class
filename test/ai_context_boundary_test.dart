@@ -156,6 +156,17 @@ List<int> _throughQuestion(List<int> bytes, Data question) {
   return utf8.encode(raw.substring(0, offset) + user);
 }
 
+// 首包里只有写入工具换了说明，独立核对增加的字节，其他字段继续逐包比较。
+int _writeRuleBytes(Data packet) {
+  const current = '正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。';
+  const previous = '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。';
+  final tool = (packet['tools'] as List).singleWhere(
+    (tool) => tool['function']['name'] == 'update_memory',
+  );
+  expect(tool['function']['description'], endsWith(current));
+  return utf8.encode(current).length - utf8.encode(previous).length;
+}
+
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
 const _previousRequest =
     r'''{"type":"function","function":{"name":"request_context","description":"仅当本轮明确需要且依据不足时申请一次只读查询。basis 逐字引用当轮原话中的关键词或时间，2 至 80 字。history 查问答，figure 查图解源码，唯一才返回原文，多项仅列目录。仅日程带日期 YYYY-MM-DD，默认今天起 7 天，最长 31 天。未获资料说明限制。","parameters":{"type":"object","properties":{"source":{"type":"string","enum":["history","figure"],"description":"history=本会话历史，figure=本会话图解"},"basis":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["source","basis"],"additionalProperties":false}}}''';
@@ -914,6 +925,7 @@ void main() {
               2 +
               utf8.encode(clockHint).length +
               2 * 30 +
+              _writeRuleBytes(packet) +
               layerBytes(packet['messages']),
         );
         stdout.writeln(
@@ -14541,7 +14553,7 @@ void main() {
       expect(system, startsWith(prefix));
       expect(
         f.model.bytes.single.length - utf8.encode(restored).length,
-        layerBytes(packet['messages']),
+        _writeRuleBytes(packet) + layerBytes(packet['messages']),
       );
       final handbook = prefix.split('\n$gugaAnswerStrategy\n').first;
       final tool = (packet['tools'] as List).last;

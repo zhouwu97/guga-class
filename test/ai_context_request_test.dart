@@ -1183,11 +1183,43 @@ var v = <int>{4};
         '沙枣花 Bearer abcdefghijklmno',
         '沙枣花 violetKey',
         '沙枣花${"瓣" * 240}',
-        '沙枣花。考试时间另定。',
         '沙枣花，禁止保存。',
       ]) {
         await expectHidden(old(question, '窗棂纸'));
       }
+      // 不按“考试”字样猜来源。未授权的原话整对排除，撤销考试权限后
+      // 本人明确授权的原话仍是历史，考试工具返回的回答和旧标题均不可读。
+      const question = '沙枣花。考试时间另定。';
+      final s = old(question, '窗棂纸')..title = '窗棂纸';
+      s.messages.last['toolNames'] = ['get_exams'];
+      s.messages.first.remove('historyOrigin');
+      await expectHidden(s);
+      s.messages.first['historyOrigin'] = origin;
+      await disk.save(s);
+      final privacy = SearchPrivacy();
+      final engine = search(
+        history: true,
+        memory: false,
+        archive: disk,
+        disabled: {AiCapability.readExams},
+      );
+      final tools = engine.tools(privacy, () => true);
+      expect(
+        await engine.directory(privacy, () => true),
+        isNot(contains('窗棂纸')),
+      );
+      final result = jsonDecode(await tools.first.execute({'query': '沙枣花'}));
+      final hit = result['candidates'].single;
+      expect(hit['source'], 'history');
+      expect(hit['snippet'], question);
+      expect(hit['title'], question);
+      final read = jsonDecode(await tools.last.execute({'id': hit['id']}));
+      expect(read['data'], {'question': question});
+      expect(
+        jsonDecode(await tools.first.execute({'query': '窗棂纸'}))['candidates'],
+        isEmpty,
+      );
+      await disk.save(s, delete: true);
     });
 
     test('R6 归属不符、来源或时间无效、重置和剧情摘要整对排除', () async {
@@ -1568,9 +1600,11 @@ var v = <int>{4};
 
   test('AG-3a 记忆搜索按工作区隔离，受保护值与只读结果一致', () async {
     for (final workspace in ['here', 'elsewhere']) {
+      String? previous;
       for (int i = 0; i < 5; i++) {
-        await store.upsert(
+        final result = await store.upsert(
           MemoryDraft(
+            replaces: previous,
             category: MemoryCategory.preference,
             scope: MemoryScope.workspace,
             workspaceId: workspace,
@@ -1579,6 +1613,7 @@ var v = <int>{4};
           ),
           sessionId: 'this',
         );
+        previous = result.saved!.id;
       }
     }
     final before = jsonEncode(

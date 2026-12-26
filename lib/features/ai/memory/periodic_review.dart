@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../../../ai_endpoint.dart';
 import '../agent_budget.dart';
+import '../generative_ui/lang/reply_blocks.dart';
 import '../model_adapter.dart';
 import '../security/memory_policy.dart';
 import '../session.dart';
@@ -109,6 +110,8 @@ class PeriodicMemoryReviewer {
     return answer != null &&
         answer['role'] == 'assistant' &&
         answer['failed'] != true &&
+        answer['error'] == null &&
+        answer['status'] != pendingOperationStatus &&
         answer['story'] != true &&
         answer['pendingMemory'] != true &&
         answer['stopped'] != true &&
@@ -296,7 +299,17 @@ class PeriodicMemoryReviewer {
             policy.hasCredential(text)) {
           return null;
         }
-        return String.fromCharCodes(text.runes.take(200));
+        // 只取普通叙述。图解、业务卡和未闭合的围栏都不能成为相邻上下文。
+        final plain = StringBuffer();
+        var from = 0;
+        for (final block in replyBlocks(text)) {
+          plain.writeln(text.substring(from, block.start));
+          from = block.end;
+        }
+        plain.write(text.substring(from));
+        final prose = plain.toString().trim();
+        if (prose.isEmpty) return null;
+        return String.fromCharCodes(prose.runes.take(200));
       }
 
       bool sourceCurrent() =>
