@@ -749,7 +749,16 @@ class ChatTurn {
       end,
       summary,
       pairs: pairs,
-      story: current.story,
+      story:
+          from == null && view.storySummary ||
+          view.messages
+              .getRange(begin, end)
+              .any(
+                (row) =>
+                    row['story'] == true ||
+                    row['scene'] == 'enter' ||
+                    row['scene'] == 'story',
+              ),
       tools: executed,
       sources: dependencies,
       fromOriginals: !identical(view, target),

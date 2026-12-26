@@ -96,7 +96,7 @@ void main() {
       bounds(loaded, 2, 2);
       expect(loaded.storySummary, isTrue);
       expect(loaded.summary, contains('摘要'));
-      expect(jsonEncode(loaded.context), isNot(contains('摘要')));
+      expect(jsonEncode(loaded.context), contains('摘要'));
       expect(jsonEncode(loaded.context), isNot(contains('重置前')));
       expect(loaded.inHistory(0), isFalse);
       await storage.save(loaded);
@@ -245,6 +245,41 @@ void main() {
         expect(fork.provider, k < 6 ? null : _origin);
         expect(fork.contextFrom(0), hasLength(k > 6 ? k - 6 : 0));
         bounds(fork, k.clamp(0, 2), k.clamp(0, 6));
+      }
+    }
+  });
+
+  test('旧剧情在本会话从开场接续，退出后隔离，两者均不供整理和回查', () {
+    final policy = MemoryPolicy(
+      builtinEnabled: true,
+      providerUrl: _endpoint.url,
+      activeWorkspaceId: term.id,
+      activeSessionId: s.id,
+    );
+    pair(s, '场景之前');
+    pair(s, '营地开场');
+    s.messages[2]['scene'] = 'enter';
+    s.messages[3]['story'] = true;
+    pair(s, '营地续篇');
+    s.messages[4]['scene'] = 'story';
+    s.messages[5]['story'] = true;
+    for (final exited in [false, true]) {
+      if (exited) {
+        pair(s, '退出之后');
+        s.messages[6]['scene'] = 'exit';
+      }
+      final old = ChatSession.read(s.toJson());
+      final sent = jsonEncode(old.context);
+      expect(sent, isNot(contains('场景之前')));
+      expect(sent, exited ? isNot(contains('营地')) : contains('营地开场'));
+      if (exited) expect(sent, contains('退出之后'));
+      for (final i in [2, 4]) {
+        expect(old.canRecallPair(i), isFalse);
+        expect(
+          PeriodicMemoryReviewer.original(old.messages[i], policy),
+          isNull,
+        );
+        expect(old.legacySceneFrom(forRecall: true), greaterThan(i));
       }
     }
   });

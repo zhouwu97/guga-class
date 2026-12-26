@@ -674,7 +674,7 @@ void main() {
     ]);
     final next = ConversationScene.resolve(reloaded, '下一步');
     expect(next.story, isFalse);
-    expect(next.from, 6);
+    expect(next.from, 4);
   });
 
   test('旧会话首次演绎后的连续标记不恢复更早历史，主动退出并检索后仍留在现实环境', () {
@@ -689,7 +689,7 @@ void main() {
       ];
     final state = ConversationScene.resolve(s, '还有多远？');
     expect(state.story, isFalse);
-    expect(state.from, 6);
+    expect(state.from, 4);
     s.messages.addAll([
       {
         'role': 'user',
