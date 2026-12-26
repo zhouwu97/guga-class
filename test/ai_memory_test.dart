@@ -22,6 +22,16 @@ import 'fixtures/ai_layers.dart';
 
 class _LocalHttp extends HttpOverrides {}
 
+class _BeforeConsent extends HttpOverrides {
+  int clients = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    clients++;
+    throw StateError('说明和授权完成前不应打开网络连接');
+  }
+}
+
 class _RecordingChat extends ChatStorage {
   final List<ChatSession> saved = [];
   final List<ChatSession> sessions = [];
@@ -556,6 +566,49 @@ void main() {
   }
 
   if (aiBuiltinEnabled) {
+    for (final host in ['example.org', 'eu.api.openai.com']) {
+      testWidgets('首次说明和接口授权完成前零请求 $host', (t) async {
+        final network = _BeforeConsent();
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = network;
+        addTearDown(() => HttpOverrides.global = previous);
+        FlutterSecureStorage.setMockInitialValues({
+          'ai.profiles': jsonEncode([
+            {'url': 'https://$host/v1', 'key': 'local', 'model': 'test'},
+          ]),
+        });
+        final chat = _RecordingChat();
+        chat.storedPrefs.addAll({
+          'pet': 'off',
+          'memory_guide_seen': true,
+          'auto_memory': true,
+          'reference_chats': true,
+          'periodic_review_turns': 1,
+        });
+        await t.pumpWidget(
+          MaterialApp(
+            home: AssistantPage(
+              _MemoryStore(),
+              storage: chat,
+              memoryStore: _InMemoryMemories(),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField).first, '讲讲树木的年轮');
+        await t.pump();
+        await t.tap(find.byTooltip('发送'));
+        await t.pumpAndSettle();
+        expect(find.text('记忆与隐私'), findsOneWidget);
+        expect(network.clients, 0);
+        await t.tap(find.text('知道了'));
+        await t.pumpAndSettle();
+        expect(find.text('本次允许'), findsOneWidget);
+        expect(network.clients, 0);
+        await t.pumpWidget(const SizedBox());
+      });
+    }
+
     test('runAgent 按需注入召回记忆段与协议，临时对话传空串则不注入', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final client = HttpOverrides.runWithHttpOverrides(

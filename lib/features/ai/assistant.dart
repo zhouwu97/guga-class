@@ -3161,8 +3161,16 @@ class _AssistantState extends State<AssistantPage>
       owner.recovery = TaskRecovery(storage, turn, e, prepared.question, term)
         ..install();
     }
+    // 普通对话也可能达到预写阈值。预写另发一包，不能沿用「本次允许」，
+    // 也不能在跳过首次说明的轮次中启动或采用旧候选。
+    final summaries =
+        memoryReviewSeen &&
+            consents.decisionFor(e.url) == ProviderConsentDecision.allowAlways
+        ? _summaries
+        : null;
+    if (summaries == null) _summaries.cancel();
     final dispatch = ChatDispatch(
-      precompute: _summaries,
+      precompute: summaries,
       turn: turn,
       input: prepared,
       settings: requestSettings,
@@ -3368,6 +3376,7 @@ class _AssistantState extends State<AssistantPage>
         if (ok &&
             saved &&
             message != null &&
+            summaries != null &&
             autoCompact &&
             reviewing() &&
             (WidgetsBinding.instance.lifecycleState ==
@@ -3375,12 +3384,13 @@ class _AssistantState extends State<AssistantPage>
                 WidgetsBinding.instance.lifecycleState ==
                     AppLifecycleState.inactive)) {
           final threshold = autoCompactThreshold;
-          precompute = _summaries.schedule(
+          precompute = summaries.schedule(
             dispatch,
             // 切标签、系统失焦和只读浏览设置都不改变摘要授权。
             // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
             currentPolicy: () =>
                 mounted &&
+                    memoryReviewSeen &&
                     autoCompact &&
                     threshold == autoCompactThreshold &&
                     !incognito &&
