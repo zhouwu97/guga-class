@@ -648,6 +648,34 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
+  for (final mode in Brightness.values) {
+    testWidgets('A5 $mode 窄屏长清单仅在实时回复中显示进行中', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 640);
+      addTearDown(t.view.reset);
+      const title = '核对各组读数的差异并逐一列出需要复查的实验记录';
+      const view = AgentRunView(
+        tasks: [TaskStep(title, TaskStatus.doing)],
+        processSteps: [ProcessStep('calculate', '计算')],
+      );
+      await t.pumpWidget(_page(view, live: true, mode: mode, scale: 1.6));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.bySemanticsLabel('$title，进行中'), findsOneWidget);
+
+      // 旧档可能在最后一次更新后直接结束，没有补发完成清单。
+      await t.pumpWidget(_page(view, mode: mode, scale: 1.6));
+      await t.tap(find.byKey(_saved));
+      await t.pump();
+      expect(find.textContaining(title), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.bySemanticsLabel('$title，进行中'), findsNothing);
+      await t.tap(find.byKey(_saved));
+      await t.pumpAndSettle();
+      expect(find.textContaining(title), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('等待确认、失败与语义按钮，窄屏大字时保留行尾状态', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 640);

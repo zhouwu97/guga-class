@@ -722,10 +722,13 @@ class ChatTurn {
       reason: run.budget.stopReason,
       localFigures: reply.localFigures,
       partial: interruptedReply(reply.visible.trim()).text,
-      process: run.state.processSteps.every((s) => s.thought)
+      process:
+          run.state.tasks.isEmpty &&
+              run.state.processSteps.every((s) => s.thought)
           ? null
           : {
               ...run.state.processRecord(interrupted: true),
+              'stopped': true,
               'toolSteps': run.state.toolSteps,
               'webSources': run.state.sources,
               'runMetrics': run.metrics,

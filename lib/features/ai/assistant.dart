@@ -4220,8 +4220,12 @@ class _AssistantState extends State<AssistantPage>
   }
 
   Widget _savedProcess(Data m, String? userSkills) {
-    final steps = ProcessStep.read(m);
-    if (steps.isNotEmpty) {
+    final tasks = AgentActions.readSteps(m['taskSteps']) ?? const <TaskStep>[];
+    // 只列了清单时没有过程行，避免旧档兼容逻辑把更新清单又列成一次查询。
+    final steps = tasks.isNotEmpty && m['processSteps'] == null
+        ? <ProcessStep>[]
+        : ProcessStep.read(m);
+    if (steps.isNotEmpty || tasks.isNotEmpty) {
       // 离开会话会撤销确认卡，重开存档时只更新显示，保留回查限制。
       if (m['pendingMemory'] == true && !_unresolved.containsKey(m)) {
         for (final (i, step) in steps.indexed) {
@@ -4238,7 +4242,7 @@ class _AssistantState extends State<AssistantPage>
         AgentRunView(
           metrics: metrics,
           processSteps: steps,
-          tasks: AgentActions.readSteps(m['taskSteps']) ?? const [],
+          tasks: tasks,
           thinkingMs: m['thinkingMs'] is int
               ? m['thinkingMs']
               : metrics['firstTextMs'] ?? 0,
@@ -4254,6 +4258,7 @@ class _AssistantState extends State<AssistantPage>
         key: ObjectKey(m),
         open: _processOpen[m],
         onChanged: (open) => _processOpen[m] = open,
+        interrupted: m['failed'] == true || m['stopped'] == true,
         notice: m['insufficientEvidence'] == true
             ? '联网证据不足'
             : m['failed'] == true

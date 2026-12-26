@@ -543,7 +543,6 @@ Future<Completion> runAgent(
           return result;
         }),
       AgentTool(AgentActions.stepsSchema, '更新任务清单', (args) {
-        acted = true;
         final steps = AgentActions.readSteps(args['steps']);
         if (steps == null) return toolError('清单应有 1 到 12 步，每步写 title 和 status');
         run?.showTasks(steps);

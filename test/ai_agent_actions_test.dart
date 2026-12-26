@@ -940,6 +940,40 @@ void main() {
       }
     }, skip: !aiBuiltinEnabled);
 
+    for (final valid in [true, false]) {
+      test('A5 ${valid ? "有效" : "无效"}清单沿用普通步数和收尾限制', () async {
+        final (_, run, host, model) = await play((m) {
+          m.tool('plan_steps', {
+            'steps': [
+              if (valid) {'title': '计算平均值', 'status': 'doing'},
+            ],
+          });
+          if (valid) {
+            for (var i = 2; i < AiSkill.free.maxSteps; i++) {
+              m.tool('describe_numbers', {
+                'values': [i, i + 1],
+              });
+            }
+          } else {
+            // 连续两次参数不合格后就应收尾，不借动手任务多试一轮。
+            m.tool('plan_steps', {
+              'steps': [
+                {'title': '', 'status': 'todo'},
+              ],
+            });
+          }
+          m.reply('已结束。');
+        }, text: '分别计算几组数字的平均值');
+        expect(offered(model, 0), contains('plan_steps'));
+        expect(run.view.tasks, hasLength(valid ? 1 : 0));
+        expect(host.asked, isEmpty);
+        expect(host.plans, isEmpty);
+        expect(model.bodies, hasLength(valid ? AiSkill.free.maxSteps : 3));
+        expect(run.metrics['stepLimit'], AiSkill.free.maxSteps);
+        expect(offered(model, model.bodies.length - 1), isEmpty);
+      });
+    }
+
     test('清单和查询同一批发出，不多一次请求，只显示不占步骤', () async {
       final (_, run, _, model) = await play((m) {
         m.replies.add(

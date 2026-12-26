@@ -925,6 +925,50 @@ void main() {
     await f.finish(0, '结束后台回复');
   });
 
+  for (final stop in [true, false]) {
+    testWidgets('A5 只列清单后${stop ? "主动停止" : "回复失败并重开"}，未完项不再转圈', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      const q = '讲讲植物的分类';
+      const title = '归纳每一种植物的典型特征并列出容易混淆的地方';
+      final answer = f.model.replies.first;
+      f.model.replies.clear();
+      f.model
+        ..tool('plan_steps', {
+          'steps': [
+            {'title': '选择类别', 'status': 'done'},
+            {'title': title, 'status': 'doing'},
+            {'title': '补充例子', 'status': 'todo'},
+          ],
+        })
+        ..replies.add(answer);
+      await f.send(q);
+      await f.until(() => f.model.bytes.length == 2);
+      await f.until(() => find.text(title).evaluate().isNotEmpty);
+      expect(find.textContaining('停止时未完成'), findsNothing);
+      if (stop) await f.tap(find.byTooltip('停止'));
+      await f.finish(0, stop ? '不应显示迟到的回答' : '');
+      if (!stop) {
+        final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+        expect(saved.messages.last['failed'], isTrue);
+        await f.fresh();
+        await f.select(saved.title);
+      }
+
+      final header = find.byKey(const ValueKey('saved-progress'));
+      expect(header, findsOneWidget);
+      await f.tap(header);
+      expect(find.textContaining(title), findsOneWidget);
+      expect(find.textContaining('停止时未完成'), findsOneWidget);
+      expect(find.text('选择类别'), findsOneWidget);
+      expect(find.text('补充例子'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('迟到的回答'), findsNothing);
+      expect(f.model.bytes, hasLength(2));
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('切走重读保留已接收的正文，切回能继续显示和停止', (t) async {
     final f = _Flow(t);
     await f.start();

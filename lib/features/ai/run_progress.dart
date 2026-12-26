@@ -28,12 +28,14 @@ class RunProgress extends StatefulWidget {
     this.onChanged,
     this.details,
     this.notice,
+    this.interrupted = false,
   });
   final bool? open;
   final ValueChanged<bool>? onChanged;
   final AgentRunView progress;
   final WidgetBuilder? details;
   final String? notice;
+  final bool interrupted;
 
   @override
   State<RunProgress> createState() => _RunProgressState();
@@ -51,10 +53,11 @@ class _RunProgressState extends State<RunProgress> {
     final still = MediaQuery.disableAnimationsOf(context);
     final live = widget.details == null;
     final steps = v.processSteps;
+    final expandable = steps.isNotEmpty || (!live && v.tasks.isNotEmpty);
     final waiting =
         v.awaitingApproval || steps.any((s) => s.status == StepStatus.waiting);
     final expanded =
-        steps.isNotEmpty && (_open ?? (waiting || (live && v.body.isEmpty)));
+        expandable && (_open ?? (waiting || (live && v.body.isEmpty)));
     final failures = steps.where((s) => s.status == StepStatus.failed).length;
     final verbs = {
       for (final s in steps)
@@ -73,6 +76,7 @@ class _RunProgressState extends State<RunProgress> {
             ?widget.notice,
             if (thought) '思考 ${(v.thinkingMs / 1000).round()} 秒',
             if (verbs.isNotEmpty) verbs.take(3).join('、'),
+            if (steps.isEmpty && v.tasks.isNotEmpty) '任务清单',
           ].join(' · ');
     final total = countSteps ? ' 等 ${steps.length} 步' : '';
     // 用户没让做就直说，不标成红色的失败。
@@ -90,7 +94,7 @@ class _RunProgressState extends State<RunProgress> {
       key: ValueKey(live ? 'agent-progress' : 'saved-progress'),
       label: '$label$total$suffix',
       expanded: expanded,
-      tap: steps.isEmpty
+      tap: !expandable
           ? null
           : () {
               setState(() => _open = !expanded);
@@ -102,7 +106,7 @@ class _RunProgressState extends State<RunProgress> {
             SizedBox.square(
               dimension: 20,
               child: Icon(
-                waiting || widget.notice != null
+                waiting || widget.notice != null || widget.interrupted
                     ? Icons.error_outline
                     : Icons.check_circle_outline_rounded,
                 size: 16,
@@ -143,7 +147,7 @@ class _RunProgressState extends State<RunProgress> {
                 color: failures > 0 ? _failure : p.sub,
               ),
             ),
-          if (steps.isNotEmpty)
+          if (expandable)
             Icon(
               expanded
                   ? Icons.keyboard_arrow_up_rounded
@@ -158,7 +162,15 @@ class _RunProgressState extends State<RunProgress> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (live) header else Tooltip(message: '查看过程', child: header),
-        if (v.tasks.isNotEmpty && (live || expanded)) _TaskList(v.tasks),
+        if (v.tasks.isNotEmpty && (live || expanded))
+          _TaskList(
+            v.tasks,
+            unfinished: live
+                ? null
+                : widget.interrupted
+                ? '停止时未完成'
+                : '未标记完成',
+          ),
         if (expanded) ...[
           const SizedBox(height: 2),
           for (final (i, step) in steps.indexed) _row(i, step, v),
@@ -233,10 +245,18 @@ Widget _button({
   ),
 );
 
-/// 多步任务的清单：做完打勾，正在做的转圈，其余空心。
+/// 只在实时回复中显示进行中。回放沿用原清单，不替模型判定任务已完成。
 class _TaskList extends StatelessWidget {
-  const _TaskList(this.tasks);
+  const _TaskList(this.tasks, {required this.unfinished});
   final List<TaskStep> tasks;
+  final String? unfinished;
+
+  String _status(TaskStatus status) => switch (status) {
+    TaskStatus.todo => '未开始',
+    TaskStatus.doing => unfinished ?? '进行中',
+    TaskStatus.done => '已完成',
+    TaskStatus.skipped => '已跳过',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -254,8 +274,7 @@ class _TaskList extends StatelessWidget {
         children: [
           for (final task in tasks)
             Semantics(
-              label:
-                  '${task.title}，${const {TaskStatus.todo: '未开始', TaskStatus.doing: '进行中', TaskStatus.done: '已完成', TaskStatus.skipped: '已跳过'}[task.status]}',
+              label: '${task.title}，${_status(task.status)}',
               excludeSemantics: true,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
@@ -270,7 +289,7 @@ class _TaskList extends StatelessWidget {
                           size: 18,
                           color: p.accent,
                         ),
-                        TaskStatus.doing => Padding(
+                        TaskStatus.doing when unfinished == null => Padding(
                           padding: const EdgeInsets.all(3),
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
@@ -284,7 +303,7 @@ class _TaskList extends StatelessWidget {
                           size: 18,
                           color: p.sub,
                         ),
-                        TaskStatus.todo => Icon(
+                        TaskStatus.todo || TaskStatus.doing => Icon(
                           Icons.radio_button_unchecked_rounded,
                           size: 18,
                           color: p.sub,
@@ -294,7 +313,9 @@ class _TaskList extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        task.title,
+                        task.status == TaskStatus.doing && unfinished != null
+                            ? '${task.title} · $unfinished'
+                            : task.title,
                         style: TextStyle(
                           fontSize: 14,
                           height: 1.4,
