@@ -8,7 +8,7 @@
 2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。普通无图问答之间可以承接同会话的控件读数，图源取回和追溯边界见[图解历史](#图解历史)。
 3. [TurnAnswer.finish](../lib/features/ai/turn_answer.dart) 依次检查身份、按权限召回记忆、经 `_complete` 调用 [runAgent](../lib/features/ai/agent.dart)。`model` 拼接提示，[AgentRuntime](../lib/features/ai/agent_runtime.dart) 调度工具。`validate` 拦截未授权操作。流式更新交给 `AgentReply.update` 和 `AgentRun.present`。
 4. 每轮工具执行前，`AgentReply.nextRound` 保存清除内部协议的正文。`assemble` 合并末段后，`_checkEvidence` 核对整条回答的联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 将完整正文写入 `content`，将工具完成时的正文偏移、标签以及该次公开检索词和来源编号写入可选的 `toolSteps`。核对修订后的围栏长度后更新偏移。[Answer](../lib/features/ai/answer.dart) 按原文偏移分段，段末胶囊只合并当时已有的 `webSources` 编号，复制时保留原文编号并附标题和网址。运行时在段间显示步骤，完成后 [ReplyProcess](../lib/features/ai/search_view.dart) 用一行展示搜索次数和去重来源数，过程与来源分别展开。无步骤的旧消息沿用原有回放方式。页面接收消息、登记待确认项、解析提案并按会话策略持久化。回答交付并保存后登记未整理的用户发言。
-5. 单次检索有独立结果类型。自动模式下，`TurnInput.directSearch` 只接受明确、单一的公开检索意图。默认按需自动检索和读页，设置禁网或当轮拒绝时不开启。单次检索和工具检索共用发送前隐私检查。当前模型接口无需额外授权，外部检索服务 Tavily 仅首次启用时告知，按接收方记录在安全存储。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、角色扮演、禁用工具、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
+5. 单次检索有独立结果类型。单搜按钮和 `/search` 走单次检索。每次联网通过当轮说明提醒先检索，并优先遵守用户本轮的离线要求。禁止联网由设置强制。单次检索和工具检索共用发送前隐私检查。当前模型接口无需额外授权，外部检索服务 Tavily 仅首次启用时告知，按接收方记录在安全存储。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
 
 商店版保留外部回复的粘贴预览与确认。内置模型、联网、工具、记忆和图解体验由发行版能力控制。未配置接口时预览已有文字不发模型请求。
 
@@ -45,7 +45,7 @@
 
 [ChatTurn.start](../lib/features/ai/chat_turn.dart) 从 [AiProfiles](../lib/ai_settings.dart) 取得本轮 [ModelAdapter](../lib/features/ai/model_adapter.dart)。聊天、压缩、修图与定期记忆审查共用它。配置中的思考强度和既有型号规则只提供初值。只有本次发送过的字段才能记为被接受。明确的 400 或 422 拒绝会移除对应的 `reasoning_effort`、`thinking` 或 `stream_options`，可选的 `max_tokens` 同理。鉴权、限流和超时均不推断支持情况。用户主动测试连接时按原配置复核思考参数，可以纠正旧观测。接受只表示请求成功，无法确定上游是否真的执行了该强度。
 
-每次写出请求时，适配器将实际思考字段或未发送的原因写入 `run.activity`。联网 Responses 记录自己的 `reasoning.effort`，不把两种协议的兼容性混用。过程面板和存档沿用同一活动列表。`parameterRecords`、各档次数、`withThinking`、`withoutEffort` 及 `effortFallbacks`、`streamFallbacks`、`outputFallbacks`、`toolFallbacks`、`contextFallbacks` 在运行指标中分列。计入下一次实际请求时才增加 `compatibilityRetries`。拒绝后保留先前的费用与 Token 预留，收到拆分用量时只结算当前请求。强制联网、附件工具或费用限制不能靠取消限制重试。正式修图仍只准发送一次，隐私检查根据原配置和已观测的省略字段独立构造允许的信封。
+每次写出请求时，适配器将实际思考字段或未发送的原因写入 `run.activity`。联网 Responses 记录自己的 `reasoning.effort`，不把两种协议的兼容性混用。过程面板和存档沿用同一活动列表。`parameterRecords`、各档次数、`withThinking`、`withoutEffort` 及 `effortFallbacks`、`streamFallbacks`、`outputFallbacks`、`toolFallbacks`、`contextFallbacks` 在运行指标中分列。计入下一次实际请求时才增加 `compatibilityRetries`。拒绝后保留先前的费用与 Token 预留，收到拆分用量时只结算当前请求。单次搜索、附件工具或费用限制不能靠取消限制重试。正式修图仍只准发送一次，隐私检查根据原配置和已观测的省略字段独立构造允许的信封。
 
 有的接口在思考模式下带 `tools` 时，要求每条历史 assistant 消息都带 `reasoning_content`，缺一条就返回 400。`ModelAdapter.reasoningHistory` 决定写法，`AgentContext` 只在出站和估算长度时转换，不改历史原行。
 
@@ -111,7 +111,7 @@
 
 当前聊天传输使用 Chat Completions。按实际端点标注[隐式缓存](https://developers.openai.com/api/docs/guides/prompt-caching)、[兼容接口不支持](https://platform.claude.com/docs/en/api/openai-sdk)或中转能力待核实。不会给未知网关附加原生 Messages 或 Responses 专属参数。前缀对比只用于定位本地变化，实际命中依据接口返回的用量统计，缺失用量单列。
 
-**M4 可选参考**。编译开关 `GUGA_HYBRID_SKILLS` 默认关闭，A 沿用完整手册和原调度。开启 B 后，允许原生工具的普通对话使用精简 L1，保留常用属性、绑定、五个基础图例和可选目录。模型可直接作答，也可一次调用 [load_skills](../lib/features/ai/prompt_skills.dart)，用 `ids` 选择 `visual-detail`（完整属性表及图标）、`visual-examples`（结构示例）或两者。宿主按固定顺序合并去重，工具、读写和确认范围仍由本轮授权决定。禁用工具或接口拒绝工具时沿用原有手册选窗及文本查询规则，文件和强制联网仍遵守各自限制。
+**M4 可选参考**。编译开关 `GUGA_HYBRID_SKILLS` 默认关闭，A 沿用完整手册和原调度。开启 B 后，允许原生工具的普通对话使用精简 L1，保留常用属性、绑定、五个基础图例和可选目录。模型可直接作答，也可一次调用 [load_skills](../lib/features/ai/prompt_skills.dart)，用 `ids` 选择 `visual-detail`（完整属性表及图标）、`visual-examples`（结构示例）或两者。宿主按固定顺序合并去重，工具、读写和确认范围仍由本轮授权决定。禁用工具或接口拒绝工具时沿用原有手册选窗及文本查询规则，文件仍遵守附件授权范围。选择每次联网也可加载技能。
 
 同任务最多尝试一批，计一次工具调用，原生调用 ID 逐个配对。内置正文只放在当前任务的工具结果里，重试沿用已有记录，不写入聊天历史、断点或修图请求。内置参考本身不阻止修图，其正文不提供给记忆整理。参数错误或装不下时返回短提示，继续用常驻说明回答。B 和开放了自定义参考加载的 A 在请求余额降到一次时关闭工具并要求交付，传输重试也遵守此限制。其余 A 沿用原调度，重试可能耗尽回答机会。
 

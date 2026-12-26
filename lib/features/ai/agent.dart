@@ -608,7 +608,7 @@ Future<Completion> runAgent(
   limits.reserveAnswer = reserve;
 
   // offered 只收当前授权项。次数在批内逐项检查，耗尽时仍保留工具声明。
-  bool canOffer(String name, bool preferSearch) {
+  bool canOffer(String name) {
     final tool = byName[name];
     if (tool == null ||
         blocked(name) != null ||
@@ -625,9 +625,7 @@ Future<Completion> runAgent(
                 limits.remainingModels <= 2),
       // 参考是一次性装载的目录，批次结束后不再开放，恢复时同样如此。
       PromptSkills.name =>
-        !preferSearch &&
-            !limits.attempted(name) &&
-            references?.available == true,
+        !limits.attempted(name) && references?.available == true,
       ContextSearch.search || ContextSearch.read => canLookUp(),
       ContextRequestTool.name => contextTool?.available == true,
       AgentActions.change || AgentActions.plan => canAct(name),
@@ -758,7 +756,6 @@ Future<Completion> runAgent(
     var transportReplan = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
-      final preferSearch = web?.preferSearch == true;
       final loaded = references?.users ?? const <UserSkill>[];
       if (loaded.any((s) => s.external)) imported = true;
       final lastRequest = limits.remainingModels <= 1;
@@ -788,7 +785,7 @@ Future<Completion> runAgent(
       offered = {
         if (!none)
           for (final s in schemas)
-            if (canOffer(s['function']['name'], preferSearch))
+            if (canOffer(s['function']['name']))
               s['function']['name'] as String,
       };
       final searchAllowed = offered.contains('web_search') && !remoteRequested;
