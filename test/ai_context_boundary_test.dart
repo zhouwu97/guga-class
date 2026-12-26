@@ -4351,6 +4351,28 @@ void main() {
         return f.model.bodies.last['messages'] as List;
       }
 
+      test('补3 同会话重新生成末问保留原始前缀，原问不符则整批舍弃', () async {
+        await next('甲的做法');
+        f.term.starts[0] = '06:19';
+        await next('乙的做法');
+        f.term.starts[0] = '06:27';
+        await next('丙的做法');
+        final original = f.session;
+        expect(original.stateUpdates.map((u) => u.index), [0, 2, 4]);
+        final prefix = _rawPrefix(f.model.bytes.last);
+        expect(original.forkBefore(4).stateUpdates, isEmpty);
+        f.session = original.forkBefore(4, inPlace: true);
+        expect(f.session.stateUpdates.map((u) => u.index), [0, 2]);
+        await next('丙的做法');
+        expect(f.model.bytes.last.take(prefix.length), prefix);
+        final saved = await f.disk(f.session);
+        saved.messages[2]['content'] = '已改';
+        expect(saved.forkBefore(4, inPlace: true).stateUpdates, isEmpty);
+        saved.messages[2]['content'] = '乙的做法';
+        saved.messages[3]['role'] = 'user';
+        expect(saved.forkBefore(4, inPlace: true).stateUpdates, isEmpty);
+      });
+
       test('短问答遇到多次变化的作息撑满窗口，整批换基线并精确计费', () async {
         f.savedProfiles = EvalProfiles(f.model.endpoint, window: 12000);
         var reset = false;

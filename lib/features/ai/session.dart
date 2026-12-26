@@ -539,7 +539,7 @@ class ChatSession {
   /// [inPlace] 为真时保留会话编号、标题与置顶，保存后替换这条消息及后续对话。
   ChatSession forkBefore(int index, {bool inPlace = false}) {
     RangeError.checkValueInInterval(index, 0, messages.length, 'index');
-    return (inPlace ? ChatSession._replacing(this) : ChatSession(term))
+    final target = (inPlace ? ChatSession._replacing(this) : ChatSession(term))
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < compactedTo ? '' : summary
       ..summarySources = index < compactedTo ? const {} : summarySources
@@ -550,6 +550,17 @@ class ChatSession {
       .._compactedTo = min(index, compactedTo)
       ..provider = index < compactedTo ? null : provider
       ..reviewedMessages = index;
+    if (inPlace && stateUpdates.isNotEmpty) {
+      // 只保留切点之前的完整问答，沿用读档的顺序、原问绑定与整批核对。
+      final retained = stateUpdates.where((u) => u.index + 1 < index).toList();
+      if (retained.isNotEmpty) {
+        target.stateUpdates = StateUpdate.read(
+          target,
+          StateUpdate.encode(retained),
+        );
+      }
+    }
+    return target;
   }
 
   static bool inConversation(Data m) =>

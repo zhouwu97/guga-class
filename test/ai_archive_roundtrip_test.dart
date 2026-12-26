@@ -109,7 +109,11 @@ void main() {
       expect(copy.toJson(), isNot(contains('stateUpdates')));
       expect(copy.messages, isNotEmpty);
     }
-    expect(saved.forkBefore(2, inPlace: true).stateUpdates, isEmpty);
+    final replaced = saved.forkBefore(2, inPlace: true);
+    expect(replaced.stateUpdates.single.index, 0);
+    expect(replaced.stateUpdates.single.related, {memory: 1});
+    expect(replaced.stateUpdates.single.matches(replaced), isTrue);
+    expect(saved.forkBefore(1, inPlace: true).stateUpdates, isEmpty);
     expect(saved.forkBefore(2).stateUpdates, isEmpty);
     saved.compact(2, '摘要');
     expect(saved.stateUpdates, isEmpty);
