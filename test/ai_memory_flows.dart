@@ -388,8 +388,11 @@ void _memoryFlows() {
     await f.ask(1, '简述文艺复兴的影响');
     final system = f.system(1);
     _expectScoped(system, '化学', preference);
-    expect(system, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
-    expect(gugaAnswerStrategy, contains('带范围标注的偏好只在问题属于该范围时遵循，其余情况忽略。'));
+    expect(
+      system,
+      startsWith('$gugaHandbookWithoutExamples\n$gugaAnswerStrategy\n'),
+    );
+    expect(system, contains('偏好只在适用范围内使用'));
     const reply = '文艺复兴推动了人文主义的发展，也改变了艺术表达。';
     await f.complete(1, reply);
     expect(f.chat!.saved!.messages.last['content'], reply);
@@ -1133,7 +1136,7 @@ void _memoryFlows() {
     );
     await f.ask(3, question);
     expect(f.system(3), contains('访谈录音'));
-    final prefix = '$gugaHandbook\n$gugaAnswerStrategy';
+    final prefix = '$gugaHandbookWithoutExamples\n$gugaAnswerStrategy';
     for (int i = 0; i < 4; i++) {
       expect(f.system(i), startsWith(prefix));
       final rows = f.client.requests[i].body['messages'] as List;
@@ -1499,10 +1502,7 @@ void _memoryFlows() {
     final f = await _memoryFlow(t, options: reviewPref, requests: 4);
     await f.ask(0, spoken);
     await f.complete(0, '我会记住。');
-    expect(
-      f.chat!.saved!.messages.last['content'],
-      contains('（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）'),
-    );
+    expect(f.chat!.saved!.messages.last['content'], '我会记住。');
     expect(find.textContaining('已记住 · $summary'), findsNothing);
     await f.flush(20);
     await t.pump(const Duration(minutes: 2));
@@ -2014,7 +2014,7 @@ void _memoryFlows() {
     ];
     await t.runAsync(() => f.reopen().commitImported(items));
     await f.ask(0, '介绍一下北极光。');
-    final prefix = '$gugaHandbook\n$gugaAnswerStrategy';
+    final prefix = '$gugaHandbookWithoutExamples\n$gugaAnswerStrategy';
     final sys = f.system(0);
     expect(sys, startsWith(prefix));
     expect(sys, contains(background));

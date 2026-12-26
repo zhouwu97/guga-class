@@ -97,7 +97,7 @@ void _reportTests() {
     );
     expect(result.text, '先试点。理由是返工成本更低。');
     expect(stream.last, result.text);
-    expect(client.requests.map((r) => r.body['max_tokens']), [9000, 808]);
+    expect(client.requests.map((r) => r.body['max_tokens']), [8000, 808]);
     expect(run.metrics['reportedTokens'], 18702);
     final request = client.requests.last.body;
     expect(request['tools'], client.requests.first.body['tools']);
