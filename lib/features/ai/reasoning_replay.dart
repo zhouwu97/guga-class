@@ -21,7 +21,15 @@ final class ReasoningReplay {
 
   static bool sanitize(Data row) {
     if (!row.containsKey('replay')) return false;
-    final value = row['replay'];
+    var value = row['replay'];
+    var stripped = false;
+    if (value is Data &&
+        value['responses'] != null &&
+        value.containsKey('encrypted') &&
+        ResponseCiphers.size(value['encrypted']) == null) {
+      value = row['replay'] = Data.of(value)..remove('encrypted');
+      stripped = true;
+    }
     if (row['role'] == 'assistant' &&
         value is Map &&
         _shape(value) &&
@@ -29,10 +37,65 @@ final class ReasoningReplay {
         _valid(value['text']) &&
         _answerAllowed(row) &&
         revisions(row) != null) {
-      return false;
+      return stripped;
     }
     row.remove('replay');
     return true;
+  }
+
+  // 旧版把密文写在布局里。先验证原问答、工具轨迹和会话绑定，再拆分，
+  // 不能借迁移给编辑过或挪动过的记录重新签发绑定。
+  static bool migrateResponses(ChatSession session) {
+    var changed = false;
+    for (var i = session.historyFrom; i < session.messages.length; i++) {
+      final a = session.messages[i];
+      final old = a['replay'];
+      if (old is! Data ||
+          old['responses'] == null ||
+          old['encrypted'] != null) {
+        continue;
+      }
+      final trace = old['trace'] as Data?;
+      if (!old['text'].contains('encrypted_content') &&
+          trace?['events'].contains('encrypted_content') != true) {
+        continue;
+      }
+      changed = true;
+      final q = i > 0 ? session.messages[i - 1] : <String, dynamic>{};
+      String binding(Data row, Data saved) =>
+          _ToolReplay._binding(session.term, session.id, q, row, saved);
+      if (q['role'] != 'user' ||
+          old['responses'] != binding(a, const {}) ||
+          trace != null && trace['binding'] != binding(a, trace)) {
+        a.remove('replay');
+        continue;
+      }
+      final ciphers = ResponseCiphers();
+      final replay = Data.of(old);
+      try {
+        if (trace != null) {
+          final events = jsonDecode(trace['events']);
+          if (events is! List) throw const FormatException();
+          for (final event in events.whereType<Data>()) {
+            if (event['reasoning_content'] case final String layout) {
+              event['reasoning_content'] = ciphers.detachLegacy(layout);
+            }
+          }
+          replay['trace'] = {...trace, 'events': jsonEncode(events)};
+        }
+        replay['text'] = ciphers.detachLegacy(old['text']);
+      } on FormatException {
+        a.remove('replay');
+        continue;
+      }
+      a['replay'] = replay;
+      if (ciphers.blocks.isNotEmpty) replay['encrypted'] = ciphers.blocks;
+      replay['responses'] = binding(a, const {});
+      if (replay['trace'] case final Data saved) {
+        saved['binding'] = binding(a, saved);
+      }
+    }
+    return changed;
   }
 
   static bool _shape(Map value) {
@@ -43,7 +106,16 @@ final class ReasoningReplay {
     }
     final native = value.containsKey('responses');
     if (native && !validSourceId(value['responses'])) return false;
-    final size = value.length - (calendar == null ? 0 : 1) - (native ? 1 : 0);
+    final encrypted = value.containsKey('encrypted');
+    if (encrypted &&
+        (!native || ResponseCiphers.size(value['encrypted']) == null)) {
+      return false;
+    }
+    final size =
+        value.length -
+        (calendar == null ? 0 : 1) -
+        (native ? 1 : 0) -
+        (encrypted ? 1 : 0);
     return size == 2 || size == 3 && _ToolReplay.validEnvelope(value['trace']);
   }
 
@@ -132,6 +204,7 @@ final class ReasoningReplay {
     String? calendarSource,
     bool receivedCalendar = false,
     List<Data> tools = const [],
+    Data? encrypted,
     String? finalText,
     LocalTerm? term,
     String? sessionId,
@@ -163,7 +236,12 @@ final class ReasoningReplay {
             tools.isEmpty &&
                 (answer['toolNames']?.isNotEmpty == true ||
                     answer['content'] != finalText ||
-                    ResponsesReplay.unpack(text, answer['content'], const []) ==
+                    ResponsesReplay.unpack(
+                          text,
+                          answer['content'],
+                          const [],
+                          encrypted: encrypted,
+                        ) ==
                         null))) {
       return;
     }
@@ -176,6 +254,8 @@ final class ReasoningReplay {
     final replay = answer['replay'] = <String, dynamic>{
       'model': adapter.id,
       'text': text,
+      if (native && encrypted != null && encrypted.isNotEmpty)
+        'encrypted': encrypted,
       if (calendarSource != null) 'calendar': calendarSource,
     };
     if (native) {
@@ -320,7 +400,7 @@ final class ReasoningReplay {
     _pending.add((
       row: row,
       adapter: adapter,
-      text: text,
+      text: adapter.usesResponses ? ResponsesReplay.project(text, value) : text,
       refs: refs,
       question: question,
       answer: answer,
@@ -350,9 +430,17 @@ final class ReasoningReplay {
         cost += estimateTokens(saved['events']);
       }
       cost += estimateTokens(item.text);
+      if (item.adapter.usesResponses) {
+        cost += ResponsesReplay.turnExtra(item.answer['replay']);
+      }
       if (cost > limit) {
         start = i + 1;
         cost = traces = 0;
+      }
+    }
+    for (final item in _pending.take(start)) {
+      if (item.adapter.usesResponses) {
+        ResponsesReplay.retire(item.adapter, item.answer['replay']);
       }
     }
     for (final (
@@ -431,7 +519,12 @@ final class ReasoningReplay {
           continue;
         }
         _responseCurrent[row] = current;
-        ResponsesReplay.authorize(adapter, replay, trace?.events ?? const []);
+        ResponsesReplay.authorize(
+          adapter,
+          replay,
+          text,
+          trace?.events ?? const [],
+        );
       }
       row['reasoning_content'] = text;
       if (answer['replay']['calendar'] != null) _calendar[row] = true;

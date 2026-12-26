@@ -264,6 +264,8 @@ class Completion {
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
   // 两种协议都用完整的输入输出拆分结算预算。部分报告仅用于观测。
   int? contextUsage, chatInputTokens, chatOutputTokens;
+  // 回放预算也需要思考用量，独立于可选的用量观测。
+  int? reasoningTokens;
   TokenUsage? reportedUsage;
   int? get usage => switch (reportedUsage) {
     TokenUsage(total: final int n) => n,
@@ -297,6 +299,11 @@ class Completion {
       }
     }
     if (event['usage'] case final Map raw) {
+      if (raw['output_tokens_details'] case {'reasoning_tokens': final int n}
+          when n >= 0 &&
+              (raw['output_tokens'] is! int || n <= raw['output_tokens'])) {
+        reasoningTokens = n;
+      }
       // 自动压缩沿用原读数，优先显式总量，否则沿用首次完整拆分的和。
       if (raw['total_tokens'] case final int n when n >= 0) contextUsage = n;
       if (raw case {

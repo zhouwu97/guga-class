@@ -484,6 +484,31 @@ void main() {
       '{"model":"test","max_tokens":200,"reasoning_effort":"low","messages":[{"role":"user","content":"原文"}]}',
     );
   });
+  test('工具步密文只按整包思考用量计一次，缺报按两段长度估算', () {
+    remembered();
+    int cost(int? tokens) {
+      final wire = ResponseWire(e, run.adapter!, conversation: true);
+      final answer = Completion(observeUsage: false)
+        ..add({
+          'usage': {
+            'input_tokens': 100,
+            'output_tokens': 670,
+            if (tokens != null)
+              'output_tokens_details': {'reasoning_tokens': tokens},
+          },
+        });
+      wire.remember('{"messages":[]}', [
+        for (final length in [8268, 3852])
+          {...thought, 'encrypted_content': 'a' * length},
+        call(1),
+      ], answer);
+      return wire.extraTokens;
+    }
+
+    expect(cost(637), 637);
+    expect(cost(0), 0);
+    expect(cost(null), inInclusiveRange(550, 750));
+  });
   test('模型和地址隔离，来源修改后密文不会恢复', () {
     remembered();
     final wire = ResponseWire(e, run.adapter!, conversation: true);

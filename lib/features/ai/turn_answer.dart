@@ -873,7 +873,7 @@ class TurnAnswer {
       }
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
-    ResponsesReplay.prune(_session.messages);
+    ResponsesReplay.prune(_session.messages, turn.run.adapter);
     ReasoningReplay.save(
       turn.run.adapter,
       _session.messages[_session.messages.length - 2],
@@ -884,6 +884,7 @@ class TurnAnswer {
                 : native?.text ?? '')
           : answer.reasoning,
       turn.sources,
+      encrypted: native?.encrypted,
       calendarSource: updates?.calendarSource,
       receivedCalendar: updates?.includesCalendar == true,
       tools:

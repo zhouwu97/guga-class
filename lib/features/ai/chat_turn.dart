@@ -21,6 +21,7 @@ import 'history_window.dart' show shortPairs;
 import 'model_adapter.dart';
 import 'notice_review.dart';
 import 'reasoning_replay.dart';
+import 'responses_replay.dart';
 import 'research.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
@@ -358,7 +359,12 @@ class ChatTurn {
     var weight = tokenWeight(jsonEncode([task])) + fixed;
     final costs = <int>[];
     final textCosts = <int>[];
-    int wireCost(Data row) => tokenWeight(jsonEncode(row)) + 1;
+    int wireCost(Data row) =>
+        tokenWeight(jsonEncode(row)) +
+        1 +
+        (adapter.usesResponses
+            ? 4 * ResponsesReplay.rowExtra(adapter, row)
+            : 0);
     if (replay) ReasoningReplay.beginProjection(sharedHistory.history);
     final indices = <int?>[];
     var hasSummary = false;

@@ -113,8 +113,8 @@ class ResponseWire {
     return false;
   }
 
-  ({Completion answer, String text})? _finalOutput;
-  final _steps = <int, ({String prefix, List<Data> output})>{};
+  ({Completion answer, List<Data> output, int tokens})? _finalOutput;
+  final _steps = <int, ({String prefix, List<Data> output, int tokens})>{};
   int _extra = 0;
   int get extraTokens => _extra;
 
@@ -185,12 +185,16 @@ class ResponseWire {
           items.add(ResponsesReplay.call(call));
       }
     }
+    final ciphers = ResponseCiphers.values(items);
+    final tokens = ciphers.isEmpty
+        ? 0
+        : answer?.reasoningTokens ?? ResponseCiphers.estimate(ciphers);
     if (calls.isEmpty) {
       if (answer != null &&
           !_discarded &&
           answer.text == text.toString() &&
           (_steps.isNotEmpty || items.any((i) => i['type'] == 'reasoning'))) {
-        _finalOutput = (answer: answer, text: ResponsesReplay.pack(items));
+        _finalOutput = (answer: answer, output: items, tokens: tokens);
       }
       return;
     }
@@ -199,14 +203,20 @@ class ResponseWire {
       'content': text.toString(),
       'tool_calls': calls,
     };
-    final extra = estimateTokens(
-      jsonEncode(items.where((i) => i['type'] != 'function_call').toList()),
-    );
-    if (_extra + extra > 65536) return;
+    final progress = items
+        .where((item) => item['phase'] == 'commentary')
+        .toList();
+    final extra = progress.isEmpty ? 0 : estimateTokens(jsonEncode(progress));
+    if (_extra + tokens + extra > 65536) {
+      items.removeWhere((item) => item['type'] == 'reasoning');
+    } else {
+      _extra += tokens;
+    }
     _extra += extra;
     _steps[rows.length] = (
       prefix: _digest([...rows, assistant]),
       output: items,
+      tokens: tokens,
     );
   }
 
@@ -218,24 +228,41 @@ class ResponseWire {
     final last = _finalOutput;
     if (last == null || !identical(answer, last.answer)) return;
     final steps = _steps.values.iterator;
+    final ciphers = ResponseCiphers();
     for (final row in history) {
       if (row['role'] != 'assistant') continue;
       if (row['tool_calls'] is! List || !steps.moveNext()) {
         return;
       }
       final items = steps.current.output;
-      final layout = ResponsesReplay.pack(items);
+      final ref = ciphers.add(
+        ResponseCiphers.values(items),
+        steps.current.tokens,
+      );
+      final layout = ResponsesReplay.pack(items, ref);
       final restored = ResponsesReplay.unpack(
         layout,
         row['content'],
         row['tool_calls'],
+        encrypted: ciphers.blocks,
       );
-      if (jsonEncode(restored) != jsonEncode(items)) {
+      final expected = ref == null
+          ? items.where((i) => i['type'] != 'reasoning').toList()
+          : items;
+      if (jsonEncode(restored) != jsonEncode(expected)) {
         return;
       }
       row['reasoning_content'] = layout;
     }
-    if (!steps.moveNext()) ResponsesReplay.stage(answer, last.text, history);
+    if (steps.moveNext()) return;
+    final ref = ciphers.add(ResponseCiphers.values(last.output), last.tokens);
+    if (history.isEmpty && ref == null) return;
+    ResponsesReplay.stage(
+      answer,
+      ResponsesReplay.pack(last.output, ref),
+      history,
+      ciphers.blocks,
+    );
   }
 
   final _sentReplays = <Data>{};
@@ -267,6 +294,7 @@ class ResponseWire {
           layout,
           content,
           row['tool_calls'] ?? const [],
+          encrypted: replay['encrypted'],
         );
         if (items != null) {
           if (_discarded) {

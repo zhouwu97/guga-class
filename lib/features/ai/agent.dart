@@ -296,6 +296,7 @@ Future<Completion> runAgent(
       ? research
       : null;
   final adapter = run?.modelFor(e) ?? ModelAdapter(e);
+  context.replayAdapter = adapter;
   final wire = ResponseWire(e, adapter, conversation: true);
   final feedback = adapter.feedbackWindow;
   var capacity = feedback > 0 && feedback < budget ? feedback : budget;

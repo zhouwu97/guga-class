@@ -4985,24 +4985,35 @@ void main() {
         String text, {
         bool tool = false,
         bool thought = true,
+        List<String>? ciphers,
+        int? tokens,
+        String callPrefix = 'num',
+        int offset = 0,
       }) {
         f.model.replies.add(
           (res) => res.write(
             jsonEncode({
               'status': 'completed',
+              if (tokens != null)
+                'usage': {
+                  'input_tokens': 800,
+                  'output_tokens': tokens + 20,
+                  'output_tokens_details': {'reasoning_tokens': tokens},
+                },
               'output': [
                 if (thought)
-                  {
-                    'type': 'reasoning',
-                    'id': 'rs_$id',
-                    'encrypted_content': '$secret$id',
-                    'summary': [
-                      {'type': 'summary_text', 'text': '核对公开信息'},
-                    ],
-                    'content': [
-                      {'type': 'reasoning_text', 'text': 'RAW_CANARY'},
-                    ],
-                  },
+                  for (final (i, cipher) in (ciphers ?? ['$secret$id']).indexed)
+                    {
+                      'type': 'reasoning',
+                      'id': 'rs_${id}_$i',
+                      'encrypted_content': cipher,
+                      'summary': [
+                        {'type': 'summary_text', 'text': '核对公开信息'},
+                      ],
+                      'content': [
+                        {'type': 'reasoning_text', 'text': 'RAW_CANARY'},
+                      ],
+                    },
                 {
                   'type': 'message',
                   'role': 'assistant',
@@ -5015,9 +5026,9 @@ void main() {
                   for (final number in [3, 5])
                     {
                       'type': 'function_call',
-                      'call_id': 'num_$number',
+                      'call_id': '${callPrefix}_$number',
                       'name': 'describe_numbers',
-                      'arguments': '{ "values" : [$number, 7] }',
+                      'arguments': '{ "values" : [${number + offset}, 7] }',
                     },
               ],
             }),
@@ -5270,10 +5281,266 @@ void main() {
           expect(utf8.decode(bytes), contains('记好了。'));
         }
       });
-      test('超过已有单段上限整段丢弃', () async {
-        respond('z' * 8200, '答案。');
-        await send('这是什么？');
-        expect(f.session.messages.last['replay'], isNull);
+      final medium = ['${secret}m'.padRight(7588, 'm')];
+      final high = [
+        '${secret}a'.padRight(8268, 'a'),
+        '${secret}b'.padRight(3852, 'b'),
+      ];
+      test('跨轮窗口和费用按每次输出计一次思考用量，未上报时按密文长度估算', () async {
+        Future<int> cost(int? tokens) async {
+          f.session = ChatSession(f.term.id);
+          respond('step', '计算中。', tool: true, ciphers: high, tokens: tokens);
+          respond('last', '已完成。', ciphers: medium, tokens: tokens);
+          await send('比较两组数据。');
+          f.model.reply('好的。');
+          await send('继续');
+          expect(
+            input(
+              f.model.bytes.length - 1,
+            ).where((e) => e['type'] == 'reasoning'),
+            hasLength(3),
+          );
+          return f.turn.run.budget.snapshot['input'] as int;
+        }
+
+        final baseline = await cost(0);
+        expect(await cost(637) - baseline, 2 * 637);
+        expect(await cost(null) - baseline, 498 + 130 + 441);
+      });
+      test('实测密文量级三轮含并行工具，重开后逐字节追加', () async {
+        f.savedProfiles = EvalProfiles(f.model.endpoint, window: 12000);
+        respond('one', '第一组有四粒。', ciphers: medium, tokens: 470);
+        await send('第一组有几粒？');
+        respond('step', '我来计算。', tool: true, ciphers: high, tokens: 637);
+        respond('two', '平均数分别为五和六。', ciphers: high, tokens: 637);
+        await send('统计三和七、五和七的平均数。');
+        f.model.reply('已核对。');
+        await send('再看一遍');
+        expect(f.model.bytes, hasLength(4));
+        for (var i = 1; i < 4; i++) {
+          final prior = _rawPrefix(f.model.bytes[i - 1]);
+          expect(
+            utf8.decode(f.model.bytes[i]).startsWith(utf8.decode(prior)),
+            true,
+            reason: '第 ${i + 1} 包',
+          );
+        }
+        expect(
+          input(3)
+              .where((e) => e['type'] == 'reasoning')
+              .map((e) => e['encrypted_content'].length),
+          [7588, 8268, 3852, 8268, 3852],
+        );
+        expect(
+          input(3).where((e) => e['type'] == 'function_call_output'),
+          hasLength(2),
+        );
+        expect(jsonEncode(input(3)).contains('"tokens"'), false);
+      });
+      for (final bytes in [65536, 65537]) {
+        test('布局密文 $bytes 字节，超限仅去思考并保持工具和正文顺序', () async {
+          final cipher = secret.padRight(bytes, 'x');
+          respond('step', '核算中。', tool: true, ciphers: [cipher], tokens: 637);
+          respond('last', '均值为五和六。', thought: false);
+          await send('计算两组均值。');
+          f.model.reply('好的。');
+          await send('继续');
+          final rows = input(2);
+          expect(jsonEncode(rows).contains(secret), bytes == 65536);
+          final start = rows.indexWhere((e) => e['phase'] == 'commentary');
+          expect(start, isNonNegative);
+          expect(rows.skip(start).take(6).map((e) => e['type']), [
+            'message',
+            'function_call',
+            'function_call',
+            'function_call_output',
+            'function_call_output',
+            'message',
+          ]);
+          expect(rows[start + 5]['content'], '均值为五和六。');
+        });
+      }
+      test('一轮密文超过 256 KiB，保留前四步和全部工具往返', () async {
+        for (var i = 0; i < 4; i++) {
+          respond(
+            's$i',
+            '第$i步。',
+            tool: true,
+            ciphers: ['$secret$i'.padRight(65536, 'x')],
+            tokens: 400,
+            callPrefix: 'n$i',
+            offset: i * 10,
+          );
+        }
+        respond('end', '已完成。', ciphers: medium, tokens: 470);
+        await send('请分步骤详细分析比较四组均值，逐组计算并核对结果。');
+        f.model.reply('好的。');
+        await send('继续');
+        final rows = input(5);
+        expect(
+          rows.where((e) => e['type'] == 'function_call_output'),
+          hasLength(8),
+        );
+        expect(
+          rows.where((e) => e['type'] == 'reasoning').map((e) => e['id']),
+          [for (var i = 0; i < 4; i++) 'rs_s${i}_0'],
+        );
+      });
+      test('相同布局的另一轮不能补回已裁掉的密文', () async {
+        for (var i = 0; i < 2; i++) {
+          respond(
+            'step',
+            '核算中。',
+            tool: true,
+            callPrefix: 'step$i',
+            ciphers: high,
+            tokens: 637,
+          );
+          respond('end', '已完成。', ciphers: medium, tokens: 470);
+          await send('计算第$i组。');
+        }
+        f.session.messages[1]['replay'].remove('encrypted');
+        f.model.reply('好的。');
+        await send('继续');
+        expect(input(4).where((item) => item['type'] == 'reasoning').length, 3);
+        expect(
+          input(4).where((item) => item['type'] == 'function_call_output'),
+          hasLength(4),
+        );
+      });
+      test('读回存档的密文单段过大也只丢密文，不丢原生工具组', () async {
+        respond('tool', '核算中。', tool: true, ciphers: high, tokens: 637);
+        respond('end', '已完成。', thought: false);
+        await send('请计算两组均值。');
+        final replay = f.session.messages.last['replay'] as Data;
+        final block = (replay['encrypted'] as Data).values.single as List;
+        block[1] = ['过' * 22000];
+        f.session = ChatSession.read(f.session.toJson());
+        f.model.reply('好的。');
+        await send('继续');
+        expect(input(2).where((e) => e['type'] == 'reasoning'), isEmpty);
+        expect(
+          input(2).where((e) => e['type'] == 'function_call_output'),
+          hasLength(2),
+        );
+      });
+      test('超出工具批次的密文随旧批次释放，最近工具仍按原顺序发送', () async {
+        for (var i = 0; i < 9; i++) {
+          respond('step$i', '核算中。', tool: true, callPrefix: 'n$i');
+          respond('last$i', '结果已核对。');
+          await send('计算第$i组均值。');
+        }
+        f.model.reply('好的。');
+        await send('继续核对。');
+        expect(
+          jsonEncode(f.session.messages.take(16).toList()).contains(secret),
+          false,
+        );
+        expect(jsonEncode(input(18)), contains('${secret}step8'));
+        expect(
+          input(18).where((m) => m['type'] == 'function_call_output'),
+          hasLength(2),
+        );
+      });
+      test('旧内嵌密文存档的累计上限同样生效，保留最近密文与原文', () async {
+        respond('old', '回答。', ciphers: medium);
+        await send('再说明一下。');
+        final question = f.session.messages.first;
+        final answer = f.session.messages.last;
+        final replay = answer['replay'] as Data;
+        final parts = jsonDecode(replay['text']) as List;
+        (parts.first as Map)
+          ..remove('ref')
+          ..['encrypted_content'] = medium.single;
+        replay
+          ..remove('encrypted')
+          ..['text'] = jsonEncode(parts);
+        replay['responses'] = StateUpdate.digest([
+          f.term.id,
+          f.session.id,
+          question['sentAt'],
+          question['content'],
+          answer['runId'],
+          answer['content'],
+          answer['toolNames'],
+          replay['model'],
+          replay['text'],
+          replay['calendar'],
+          <String, int>{},
+          null,
+          null,
+        ]);
+        final raw = f.session.toJson();
+        final original = jsonEncode(f.session.messages);
+        raw['messages'] = [
+          for (var i = 0; i < 90; i++) ...(jsonDecode(original) as List),
+        ];
+        f.session = ChatSession.read(raw);
+        final kept = f.session.messages
+            .where((m) => jsonEncode(m).contains(secret))
+            .length;
+        expect(kept, inInclusiveRange(1, 512 * 1024 ~/ 7588));
+        expect(jsonEncode(f.session.messages.last).contains(secret), true);
+        expect(f.session.messages[1]['content'], '回答。');
+      });
+      test('200 轮实测量级密文的加密会话冷读、压缩和重置', () async {
+        respond('high', '回答。', ciphers: high, tokens: 637);
+        await send('请说明。');
+        final pair = jsonEncode(f.session.messages);
+        expect(pair.contains(secret), true);
+        for (var i = 1; i < 200; i++) {
+          f.session.messages.addAll((jsonDecode(pair) as List).cast<Data>());
+        }
+        final file = File('${f.storage.root!.path}/${f.session.id}.json');
+        // 独立写入器绕过新写入上限，确保磁盘上确有 200 轮双段密文。
+        await c1.Archive(
+          await f.key(),
+        ).save(file, c1.ChatSession.read(f.session.toJson()));
+        expect(await file.length(), greaterThan(200 * 12120));
+        final cold = ChatStorage(root: f.storage.root, keyProvider: f.key);
+        final clock = Stopwatch()..start();
+        final opened = (await cold.list(
+          f.term.id,
+        )).singleWhere((s) => s.id == f.session.id);
+        clock.stop();
+        final kept = opened.messages
+            .where((m) => jsonEncode(m).contains(secret))
+            .length;
+        // ignore: avoid_print
+        print(
+          '200 轮加密会话冷读 ${clock.elapsedMilliseconds} ms，文件 ${await file.length()} 字节，保留 $kept 轮密文',
+        );
+        expect(clock.elapsedMilliseconds, lessThan(1500));
+        expect(opened.messages, hasLength(400));
+        expect(kept, inInclusiveRange(1, 512 * 1024 ~/ 12120));
+        expect(jsonEncode(opened.context).contains(secret), false);
+        expect((await file.readAsString()).contains(secret), false);
+        await cold.save(opened);
+        final savedBytes = await file.length();
+        expect(savedBytes, lessThan(200 * 12120));
+        final search = Stopwatch()..start();
+        final reference = await cold.newestEncrypted().firstWhere(
+          (s) => s.id == opened.id,
+        );
+        search.stop();
+        // ignore: avoid_print
+        print(
+          '限额后文件 $savedBytes 字节，200 轮参考聊天冷读 ${search.elapsedMilliseconds} ms',
+        );
+        expect(search.elapsedMilliseconds, lessThan(1500));
+        expect(jsonEncode(reference.toJson()).contains(secret), false);
+        expect(jsonEncode(opened.messages.last).contains(secret), true);
+        final checkpoint = ChatCheckpoint(opened);
+        opened.compact(398, '前面已归档。');
+        expect(
+          jsonEncode(opened.messages.take(398).toList()).contains(secret),
+          false,
+        );
+        expect(jsonEncode(opened.messages.last).contains(secret), true);
+        checkpoint.rollback();
+        expect(jsonEncode(opened.messages[397]).contains(secret), true);
+        opened.reset();
+        expect(jsonEncode(opened.messages).contains(secret), false);
       });
     });
     group('B3 逐轮记忆', () {
