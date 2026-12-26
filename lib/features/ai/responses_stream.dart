@@ -82,12 +82,13 @@ class _ResponsesStream {
     if (position is! int || position < 0 || position > parts.length) {
       throw const FormatException('回复片段序号异常');
     }
-    if (position == parts.length) parts.add({'type': partType, 'text': ''});
+    final valueKey = partType == 'refusal' ? 'refusal' : 'text';
+    if (position == parts.length) parts.add({'type': partType, valueKey: ''});
     final part = parts[position] as Map;
     if (event['delta'] case final String delta) {
-      part['text'] = (part['text'] ?? '') + delta;
-    } else if (event['text'] case final String text) {
-      part['text'] = text;
+      part[valueKey] = (part[valueKey] ?? '') + delta;
+    } else if (event[valueKey] case final String text) {
+      part[valueKey] = text;
     }
   }
 
@@ -141,6 +142,8 @@ class _ResponsesStream {
         if (raw['item'] case final Data item) _item(index, item);
       case 'response.output_text.delta' || 'response.output_text.done':
         _fragment(index, raw, 'message', 'content', 'output_text');
+      case 'response.refusal.delta' || 'response.refusal.done':
+        _fragment(index, raw, 'message', 'content', 'refusal');
       case 'response.reasoning_summary_part.done':
         if (raw['part'] case {
           'type': 'summary_text',
@@ -189,6 +192,7 @@ class _ResponsesStream {
     if (delta is String) progress += delta.length;
     final text = StringBuffer(), summary = <String>[], updates = <String>[];
     String? lastComment;
+    var refused = false;
     result.calls.clear();
     for (final i in _items.keys.toList()..sort()) {
       final item = _items[i]!;
@@ -196,8 +200,9 @@ class _ResponsesStream {
         case 'message':
           final message = StringBuffer();
           for (final part in (item['content'] as List? ?? const [])) {
-            if (part case {'type': 'refusal'}) {
-              throw const AiEndpointException('模型拒绝了请求，请调整问题后重试');
+            if (part case {'type': 'refusal', 'refusal': final String value}) {
+              refused = true;
+              message.write(value);
             }
             if (part case {'type': 'output_text', 'text': final String value}) {
               message.write(value);
@@ -242,6 +247,10 @@ class _ResponsesStream {
             'function': {'name': name ?? '', 'arguments': args},
           };
       }
+    }
+    if (refused) {
+      result.calls.clear();
+      result.finishReason = 'refusal';
     }
     result.text = text.toString();
     result.summary = summary.join('\n');

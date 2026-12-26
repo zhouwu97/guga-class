@@ -242,7 +242,8 @@ Future<String> askAiEndpoint(
           if (wire.responses) {
             if (status != 200) throw completionProblem(status, body);
             final answer = readResponseObject(data);
-            if (answer.calls.isNotEmpty ||
+            if (answer.finishReason == 'refusal' ||
+                answer.calls.isNotEmpty ||
                 answer.interrupted ||
                 answer.text.trim().isEmpty) {
               throw AiEndpointException(

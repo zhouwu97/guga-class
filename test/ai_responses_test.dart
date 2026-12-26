@@ -741,4 +741,32 @@ void main() {
     expect(result.publicReasoning, '核对数字');
     expect(run.state.reasoning, isNot(contains('PRIVATE')));
   });
+
+  test('拒答增量和完成事件逐字显示，完成快照不重复', () async {
+    final updates = <String>[];
+    final answer = await parse([
+      {'type': 'response.refusal.delta', 'delta': '无法'},
+      {'type': 'response.refusal.delta', 'delta': '处理'},
+      {'type': 'response.refusal.done', 'refusal': '无法处理。'},
+      {'type': 'response.completed', 'response': done([])},
+    ], update: (c) => updates.add(c.text));
+    expect(updates, ['无法', '无法处理', '无法处理。', '无法处理。']);
+    expect(answer.text, '无法处理。');
+  });
+  test('整包拒答原话交付一次，禁止再次发问', () async {
+    remembered();
+    reply(
+      done([
+        {
+          'type': 'message',
+          'role': 'assistant',
+          'content': [
+            {'type': 'refusal', 'refusal': '这件事我无法帮忙。'},
+          ],
+        },
+      ]),
+    );
+    expect((await send()).text, '这件事我无法帮忙。');
+    expect(server.paths, ['/v1/responses']);
+  });
 }

@@ -493,6 +493,7 @@ class AgentRuntime {
       if (answer.calls.isEmpty &&
           query == null &&
           !returned &&
+          answer.finishReason != 'refusal' &&
           !answer.interrupted) {
         // 有余量时退回一次。只剩最后一步就仅纠正正文，应用仍注明没有写入。
         final note =
