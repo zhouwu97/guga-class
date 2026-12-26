@@ -738,7 +738,9 @@ class TurnAnswer {
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
     ResponsesReplay.prune(_session.messages, turn.run.adapter);
-    if (answer.interrupted || turn.run.budget.attempted('ask_user')) {
+    if (answer.interrupted ||
+        turn.run.budget.attempted('ask_user') ||
+        turn.run.budget.questionErrors > 0) {
       return message;
     }
     ReasoningReplay.save(

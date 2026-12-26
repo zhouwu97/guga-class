@@ -6,6 +6,7 @@ import 'package:langchain/langchain.dart' as lc;
 import '../../ai_endpoint.dart';
 import 'agent_run.dart';
 import 'agent_budget.dart';
+import 'ask_user.dart';
 import 'completion.dart';
 import 'host_message.dart';
 import 'session.dart' show Data;
@@ -109,6 +110,7 @@ class AgentTool {
       switch (name) {
         'web_search' => budget.searchesExhausted,
         'fetch_url' => budget.pagesExhausted,
+        'ask_user' => budget.questionsClosed,
         _ => source == ToolSource.remote && budget.mcpExhausted,
       };
 
@@ -516,23 +518,51 @@ class AgentRuntime {
           (fallback ? !tool.textFallback : offered?.call(name) == false)) {
         return reject('当前未授权该工具。请仅使用允许的工具或直接回答。');
       }
-      try {
-        if (raw is String && raw.length > 32768) return reject('参数过长');
-        final args = raw is String ? jsonDecode(raw) : raw;
-        if (args is Data) {
-          // 调用编号取自协议层，参数中的同名字段没有覆盖权。
-          return lc.AgentAction(
-            id: id,
-            tool: name,
-            toolInput: tool.source == ToolSource.question
-                ? {'id': id, 'args': args}
-                : args,
-          );
-        }
-      } on FormatException {
-        // 与非对象参数共用可恢复的错误。
+      final question = tool.source == ToolSource.question;
+      if (question && tool.exhausted(limits)) {
+        // 由执行入口统一返回次数用尽，不再解析参数或提示改正。
+        return lc.AgentAction(
+          id: id,
+          tool: name,
+          toolInput: const <String, dynamic>{},
+        );
       }
-      return reject('工具参数应为合法 JSON 对象');
+      lc.AgentAction invalid(String reason) {
+        if (!question) return reject(reason);
+        limits.invalidQuestion();
+        // 首次校验不消耗普通工具连续失败的耐心，第二次直接进入收尾轮。
+        hasObservation = true;
+        if (limits.questionsClosed) {
+          onStuck?.call();
+          return reject('$reason。本轮不再提问，请用已有资料回答。');
+        }
+        return reject('$reason。可以修正后单独提问一次。');
+      }
+
+      if (raw is String && raw.length > 32768) return invalid('参数过长');
+      final Object? args;
+      try {
+        args = raw is String ? jsonDecode(raw) : raw;
+      } on FormatException {
+        // 不将解码器报错中的原始参数片段发回。
+        return invalid('工具参数应为合法 JSON 对象');
+      }
+      if (question) {
+        final AskRequest request;
+        try {
+          request = AskRequest.parse(args);
+        } on FormatException catch (error) {
+          return invalid(error.message);
+        }
+        // 只有校验通过才到 bind 计次，调用编号始终取自协议层。
+        return lc.AgentAction(
+          id: id,
+          tool: name,
+          toolInput: {'id': id, 'request': request},
+        );
+      }
+      if (args is! Data) return reject('工具参数应为合法 JSON 对象');
+      return lc.AgentAction(id: id, tool: name, toolInput: args);
     }
 
     Future<List<lc.BaseAgentAction>> plan(

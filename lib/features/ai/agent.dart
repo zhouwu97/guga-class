@@ -522,12 +522,7 @@ Future<Completion> runAgent(
     if (!noTools) ...calculationsFor(onLookup),
     if (native && askUser != null)
       AgentTool(askUserSchema, '询问你', (call) async {
-        final AskRequest request;
-        try {
-          request = AskRequest.parse(call['args']);
-        } on FormatException {
-          return jsonEncode({'error': '提问参数无效，请根据已有资料继续。'});
-        }
+        final request = call['request'] as AskRequest;
         final result = await askUser(call['id'], request);
         if (!identical(result.request, request)) {
           throw const AiEndpointException('提问已失效');

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/ask_user.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
@@ -94,6 +95,91 @@ void main() {
     }
     expect(web.canSend('未选地点'), isFalse);
     expect(web.canSend('不可外发教室'), isFalse);
+  });
+  for (final responses in [false, true]) {
+    test('提问参数可改一次，给出具体原因，只有有效卡片占用次数 responses=$responses', () async {
+      if (responses) {
+        server.responses = true;
+        run.adapter = ModelAdapter(server.endpoint, saved: {'responses': true});
+      }
+      server
+        ..tool('ask_user', {
+          'questions': [
+            {
+              'id': 'day',
+              'question': '周几？',
+              'options': ['周三', '周三'],
+            },
+          ],
+        })
+        ..batch('ask_user', 1, (_) => args)
+        ..reply('好');
+      var cards = 0;
+      await send((id, q) async {
+        cards++;
+        expect(id, 'ask_user-0');
+        expect(q.questions.single.id, 'day');
+        return q.submit(const [AskAnswer('day', custom: '周五')]);
+      });
+      expect(cards, 1);
+      expect(run.budget.attempts('ask_user'), 1);
+      final rows = results();
+      expect(rows.map((r) => r['tool_call_id']), ['call-1', 'ask_user-0']);
+      expect(
+        jsonDecode(rows.first['content'])['error'],
+        contains('同一道题的选项不能重复'),
+      );
+      expect(jsonDecode(rows.last['content'])['status'], 'answered');
+      expect(server.bytes, hasLength(3));
+      expect(server.bodies.first['tools'], server.bodies.last['tools']);
+    });
+  }
+  test('两次无效只按已有资料收尾，断点保留校验次数而非答卷', () async {
+    server
+      ..tool('ask_user', {'questions': []})
+      ..batch(
+        'ask_user',
+        1,
+        (_) => {
+          'questions': [
+            {'id': 'day', 'question': '长' * 121},
+          ],
+        },
+      )
+      ..reply('好');
+    await send((_, _) => fail('两次校验均失败，不能开卡'));
+    final rows = results();
+    expect(rows.map((r) => r['tool_call_id']), ['call-1', 'ask_user-0']);
+    expect(
+      jsonDecode(rows.first['content'])['error'],
+      contains('一次只能问 1 至 3 题'),
+    );
+    expect(
+      jsonDecode(rows.last['content'])['error'],
+      allOf(contains('请填写 1 至 120 个字'), contains('已有资料')),
+    );
+    expect(server.bodies.last['tool_choice'], 'none');
+    expect(server.bytes, hasLength(3));
+    expect(run.budget.attempted('ask_user'), isFalse);
+    final snapshot = run.budget.snapshot;
+    expect(jsonEncode(snapshot), isNot(contains('长长')));
+    final restored = AgentBudget.restore(snapshot, const TaskLimits());
+    expect(restored.questionErrors, 2);
+    expect(restored.attempted('ask_user'), isFalse);
+  });
+  test('提问参数不是对象也只能修正一次，原始参数不出现在错误结果中', () async {
+    server
+      ..tool('ask_user', ['错误内容'])
+      ..batch('ask_user', 1, (_) => {'unexpected': '错误内容'})
+      ..reply('好');
+    await send((_, _) => fail('无效参数不能开卡'));
+    expect(results(), hasLength(2));
+    for (final row in results()) {
+      expect(jsonDecode(row['content'])['error'], contains('问题或答案字段无效'));
+      expect(row['content'], isNot(contains('错误内容')));
+    }
+    expect(server.bodies.last['tool_choice'], 'none');
+    expect(run.budget.attempted('ask_user'), isFalse);
   });
   for (final status in AskStatus.values) {
     test('$status 是一次有效观察，工具编号不变、固定声明、不重放', () async {

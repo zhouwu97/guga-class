@@ -83,6 +83,14 @@ class AgentBudget {
       _reportedTotal = 0;
   int? _reservedInput, _reservedOutput;
   final _tools = <String, int>{};
+  // 校验失败只占用修正机会，不算已向用户提过问，也不扣工具总数。
+  int _questionErrors = 0;
+  int get questionErrors => _questionErrors;
+  bool get questionsClosed => _questionErrors >= 2;
+  void invalidQuestion() {
+    if (!questionsClosed) _questionErrors++;
+  }
+
   final _stopped = Completer<void>();
   Future<void> get whenCancelled => _stopped.future;
   bool get _cancelled => _stopped.isCompleted;
@@ -343,6 +351,7 @@ class AgentBudget {
     ...counts,
     'spentMs': elapsed.inMilliseconds,
     'tools': {..._tools},
+    if (_questionErrors > 0) 'questionErrors': _questionErrors,
     'input': _input,
     'output': _output,
   };
@@ -357,6 +366,7 @@ class AgentBudget {
 
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
+      .._questionErrors = read('questionErrors')
       .._repairs = read('repairRequests')
       .._truncated = read('truncatedContinuations') + read('reportSupplements')
       .._empty = read('emptyContinuations') + read('reportSupplements')
