@@ -21,33 +21,41 @@ const memoryPrivacyNote =
     '只有始终允许的接口可以整理。每轮可收到记忆总览，开启参考聊天记录后，还能按需查阅同一接口、当前课表下的历史问答与图解。本次允许只对当前轮有效。\n\n'
     '可在侧栏「记忆」的设置里关闭、重置授权，点开条目可查看原话或删除。删除本机记忆不会删除聊天记录或服务商留存的数据。';
 
-Future<bool?> showMemoryPrivacy(
+Future<ProviderConsentDecision?> showMemoryPrivacy(
   BuildContext context, {
   String? host,
   bool bothEnabled = false,
-}) => showIosDialog<bool>(
+}) => showIosDialog<ProviderConsentDecision>(
   context: context,
   builder: (ctx) => CupertinoAlertDialog(
     title: const Text('记忆与隐私'),
     content: Text(
-      [
-        if (host != null) ...[
-          bothEnabled ? '自动记忆和参考聊天记录已开启。' : '要开启自动记忆和参考聊天记录吗？',
-          '当前接口为 $host，发送前会核对授权。',
-        ],
-        memoryPrivacyNote,
-      ].join('\n'),
+      host == null
+          ? memoryPrivacyNote
+          : '$host 可接收记忆并查阅本课表旧聊。'
+                '始终允许会${bothEnabled ? '' : '开启两项功能并'}自动整理最近对话，另用额度。可在「记忆」关闭或删除。',
     ),
     actions: [
       if (host != null) ...[
         CupertinoDialogAction(
           isDefaultAction: true,
-          onPressed: () => Navigator.pop(ctx, true),
-          child: Text(bothEnabled ? '知道了' : '开启两项功能'),
+          onPressed: () =>
+              Navigator.pop(ctx, ProviderConsentDecision.allowAlways),
+          child: const Text('始终允许'),
         ),
         CupertinoDialogAction(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: Text(bothEnabled ? '关闭两项功能' : '保留当前设置'),
+          onPressed: () =>
+              Navigator.pop(ctx, ProviderConsentDecision.allowOnce),
+          child: const Text('仅本次'),
+        ),
+        if (!bothEnabled)
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, ProviderConsentDecision.unset),
+            child: const Text('保留当前设置'),
+          ),
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(ctx, ProviderConsentDecision.deny),
+          child: const Text('不使用记忆'),
         ),
       ] else
         CupertinoDialogAction(

@@ -2990,22 +2990,31 @@ class _AssistantState extends State<AssistantPage>
         !incognito &&
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
-      if (!memoryReviewSeen) {
+      final firstUse = !memoryReviewSeen;
+      if (firstUse) {
         if (!mounted || !active()) return;
         final both = autoMemory && referenceChats;
         _dismissMemoryGuide();
         final choice = await showMemoryPrivacy(
           context,
-          host: Uri.parse(e.url).authority,
+          host: Uri.parse(e.url).host,
           bothEnabled: both,
         );
         if (choice == null || !active()) return;
         setState(() {
           memoryReviewSeen = true;
           memoryGuideSeen = true;
-          if (choice || both) {
-            autoMemory = choice;
-            referenceChats = choice;
+          if (choice == ProviderConsentDecision.allowAlways ||
+              choice == ProviderConsentDecision.deny) {
+            autoMemory = choice == ProviderConsentDecision.allowAlways;
+            referenceChats = autoMemory;
+          }
+          if (choice != ProviderConsentDecision.unset) {
+            // 升级前持久化的允许不能在单次许可消费后再次生效。
+            if (choice == ProviderConsentDecision.allowOnce) {
+              providerConsents.record(e.url, ProviderConsentDecision.unset);
+            }
+            providerConsents.record(e.url, choice);
           }
         });
         await savePrefs();
@@ -3013,9 +3022,10 @@ class _AssistantState extends State<AssistantPage>
         unawaited(_recoverReviews());
       }
       final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
-      if (prePolicy
-          .evaluate(MemoryOperation.autoRecall)
-          .requiresProviderConsent) {
+      if (!firstUse &&
+          prePolicy
+              .evaluate(MemoryOperation.autoRecall)
+              .requiresProviderConsent) {
         final loadedMemories = await memory!.load();
         if (!active()) return;
         final hasVisible = loadedMemories.any(

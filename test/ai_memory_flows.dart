@@ -192,26 +192,28 @@ void _memoryFlows() {
       for (final word in ['最近', 'example.org', '额度', '删除', '关闭']) {
         expect(find.textContaining(word), findsWidgets);
       }
-      await flow.tap(enable ? '开启两项功能' : '保留当前设置');
+      await flow.tap(enable ? '始终允许' : '保留当前设置');
       expect(prefs['memory_review_seen'], isTrue);
       expect(prefs['auto_memory'], enable);
       expect(prefs['reference_chats'], enable);
-      if (enable) {
-        await flow.until(() => find.text('不允许，继续无记忆对话').evaluate().isNotEmpty);
-        expect(flow.client.requests, isEmpty);
-        await flow.tap('不允许，继续无记忆对话');
-      }
+      expect(find.text('允许向此服务商发送长期记忆？'), findsNothing);
       await flow.until(() => flow.client.requests.length == 1);
       expect(
+        prefs['provider_consents']['chatMemory']?['https://example.org'],
+        enable ? 'allowAlways' : isNull,
+      );
+      expect(
         jsonEncode(flow.client.requests.single.body),
-        isNot(contains('list_memory_paths')),
+        enable
+            ? contains('list_memory_paths')
+            : isNot(contains('list_memory_paths')),
       );
       await flow.complete(0, '光线可以反射。');
       await t.pumpWidget(const SizedBox());
       await flow.mount();
       await t.pumpAndSettle();
       await flow.ask(1, '给个例子');
-      expect(find.text('开启两项功能'), findsNothing);
+      expect(find.text('记忆与隐私'), findsNothing);
       await flow.complete(1, '镜子。');
       expect(flow.client.reviews, isEmpty);
     });
@@ -229,13 +231,43 @@ void _memoryFlows() {
     await flow.send('我平时喜欢先看示例');
     await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
     expect(flow.client.requests, isEmpty);
-    await flow.tap('知道了');
-    await flow.until(() => find.text('本次允许').evaluate().isNotEmpty);
-    await flow.tap('本次允许');
+    expect(find.text('仅本次'), findsOneWidget);
+    await flow.tap('仅本次');
+    expect(find.text('允许向此服务商发送长期记忆？'), findsNothing);
     await flow.until(() => flow.client.requests.isNotEmpty);
     await flow.complete(0, '举个例子。');
     await t.pump(const Duration(minutes: 5));
     await flow.flush(4);
+    expect(flow.client.reviews, isEmpty);
+  });
+
+  testWidgets('整理引导 不使用记忆关闭两项，已有许可也不能给本轮发记忆', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 680);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final flow = await _memoryFlow(
+      t,
+      options: {'memory_review_seen': false, 'reference_chats': true},
+    );
+    await flow.send('我习惯分段阅读');
+    await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
+    expect(find.text('不使用记忆'), findsOneWidget);
+    await flow.tap('不使用记忆');
+    await flow.until(() => flow.client.requests.length == 1);
+    final prefs = (flow.chat! as _MemoryChat).preferences;
+    expect(prefs['auto_memory'], isFalse);
+    expect(prefs['reference_chats'], isFalse);
+    expect(prefs['memory_review_seen'], isTrue);
+    expect(
+      prefs['provider_consents']['chatMemory']['https://example.org'],
+      'deny',
+    );
+    expect(
+      jsonEncode(flow.client.requests.single.body),
+      isNot(contains('list_memory_paths')),
+    );
+    await flow.complete(0, '收到。');
     expect(flow.client.reviews, isEmpty);
   });
 
