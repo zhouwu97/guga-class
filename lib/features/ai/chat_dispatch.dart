@@ -94,7 +94,10 @@ class ChatDispatch {
         policy.activeSessionId != session.id ||
         policy.activeWorkspaceId != term.id ||
         policy.providerUrl != endpoint.url) {
-      throw const AiEndpointException('本轮请求已失效');
+      throw const AiEndpointException(
+        '本轮请求已失效',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 
@@ -747,12 +750,17 @@ class ChatDispatch {
       failed['applicationNote'] = note;
     }
     failed.addAll(turn.sources.fields(kept.text));
-    // 授权或接口拒绝时，先前展示的工具前言、被拒提案都不能作为中断正文回放。
-    if (partial.isNotEmpty && error is! AiEndpointException ||
-        error is TimeoutException ||
-        error is SocketException ||
-        error is HttpException ||
-        error is IncompleteCompletion) {
+    // 仅常规运行时中断保留可见正文；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
+    final keepInterrupted = switch (error) {
+      AiEndpointException(:final kind) =>
+        kind == AiErrorKind.interrupted && partial.isNotEmpty,
+      TimeoutException() ||
+      SocketException() ||
+      HttpException() ||
+      IncompleteCompletion() => true,
+      _ => partial.isNotEmpty,
+    };
+    if (keepInterrupted) {
       failed.addAll(turn.interruption(kept.text));
     }
     failed['uiLanguage'] = 'v2';

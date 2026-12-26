@@ -450,7 +450,9 @@ class AgentResearch {
         ];
 
   void _checkActive() {
-    if (!_isActive()) throw const AiEndpointException('已停止');
+    if (!_isActive()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
   }
 
   List<Data> _list() => [

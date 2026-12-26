@@ -110,6 +110,9 @@ AiEndpointException completionProblem(int status, Object payload) {
     },
     statusCode: status,
     busy: busy,
+    kind: status == 429 || status >= 500 || status == 200 || busy
+        ? AiErrorKind.interrupted
+        : AiErrorKind.rejected,
     modelMissing:
         status == 404 ||
         RegExp(
@@ -484,7 +487,10 @@ Future<Completion> _readCompletion(
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
     if (result.finishReason == 'length') {
-      throw const AiEndpointException('输出达到限制，请缩短请求');
+      throw const AiEndpointException(
+        '输出达到限制，请缩短请求',
+        kind: AiErrorKind.interrupted,
+      );
     }
   }
 
@@ -492,7 +498,9 @@ Future<Completion> _readCompletion(
   final lines = bytes.transform(utf8.decoder).transform(const LineSplitter());
   await for (final line
       in progress == null ? lines.timeout(idleTimeout) : lines) {
-    if (active?.call() == false) throw const AiEndpointException('已停止');
+    if (active?.call() == false) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (!line.startsWith('data:')) {
       if (!result.streamed &&
           line.isNotEmpty &&
@@ -513,7 +521,9 @@ Future<Completion> _readCompletion(
     if (stream != null && result.finished) break;
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
-    if (active?.call() == false) throw const AiEndpointException('已停止');
+    if (active?.call() == false) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     receive(plain.toString());
   }
   if (result.text.trim().isEmpty && result._refusal.isNotEmpty) {

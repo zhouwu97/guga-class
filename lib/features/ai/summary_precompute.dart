@@ -287,7 +287,10 @@ class SummaryPrecompute {
       );
       void check() {
         if (!worker.active() || !guard()) {
-          throw const AiEndpointException('后台整理已失效');
+          throw const AiEndpointException(
+            '后台整理已失效',
+            kind: AiErrorKind.unauthorized,
+          );
         }
       }
 
@@ -322,7 +325,10 @@ class SummaryPrecompute {
             }
           }
           if (!ids.every(versions.containsKey)) {
-            throw const AiEndpointException('后台整理已失效');
+            throw const AiEndpointException(
+              '后台整理已失效',
+              kind: AiErrorKind.unauthorized,
+            );
           }
         },
         onPrepared: (value) {

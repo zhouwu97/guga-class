@@ -139,7 +139,14 @@ class ModelExchange {
     final hint = seconds == null || seconds > 365 * Duration.secondsPerDay
         ? '接口要求等待超过一年，请检查服务状态'
         : '请在约 ${_waitTime(seconds)}后重试';
-    throw AiEndpointException('$reason，$hint', statusCode: status, busy: busy);
+    throw AiEndpointException(
+      '$reason，$hint',
+      statusCode: status,
+      busy: busy,
+      kind: status == 429 || status >= 500 || status == 200 || busy
+          ? AiErrorKind.interrupted
+          : AiErrorKind.rejected,
+    );
   }
 
   static String _waitTime(int seconds) {
@@ -176,7 +183,9 @@ class ModelExchange {
           rethrow;
         }
         await _pause(_backoff[_retries++]);
-        if (!canRetry()) throw const AiEndpointException('已停止');
+        if (!canRetry()) {
+          throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+        }
         continue;
       }
       try {
@@ -225,7 +234,9 @@ class ModelExchange {
         final delay = requested ?? _backoff[_retries];
         _retries++;
         await _pause(delay, server: requested != null);
-        if (!canRetry()) throw const AiEndpointException('已停止');
+        if (!canRetry()) {
+          throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+        }
         // 剩最后一次请求时，调用方可在同一重试额度内重建只交付答案的信封。
         if (replanRetry?.call() == true) return null;
         retry = true;
@@ -289,7 +300,10 @@ class ModelExchange {
       if (hasDraft?.call() != true &&
           error.message.toLowerCase().contains('timed out')) {
         budget.cancel(reason: '模型连接超时，已停止后续请求');
-        throw AiEndpointException(budget.stopReason!);
+        throw AiEndpointException(
+          budget.stopReason!,
+          kind: AiErrorKind.interrupted,
+        );
       }
       rethrow;
     } finally {
@@ -311,7 +325,9 @@ class ModelExchange {
       _timer?.cancel();
       budget.interruptDraft = null;
       if (_stream case final stream? when !stream.isClosed) {
-        stream.addError(const AiEndpointException('已停止'));
+        stream.addError(
+          const AiEndpointException('已停止', kind: AiErrorKind.interrupted),
+        );
       }
     }
   }

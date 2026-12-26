@@ -154,14 +154,20 @@ class TurnAnswer {
     if (turn.reply.historyCurrent?.call() == false ||
         updates?.current == false) {
       turn.run.present('');
-      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+      throw const AiEndpointException(
+        '本次授权或历史资料已变化，请重新发送',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     if (!turn.active() ||
         term.id != _session.term ||
         policy.activeWorkspaceId != term.id ||
         policy.activeSessionId != _session.id ||
         policy.providerUrl != endpoint.url) {
-      throw const AiEndpointException('本轮请求已失效');
+      throw const AiEndpointException(
+        '本轮请求已失效',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 

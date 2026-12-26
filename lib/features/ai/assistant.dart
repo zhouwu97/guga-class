@@ -3593,7 +3593,10 @@ class _AssistantState extends State<AssistantPage>
           if (queued != null) {
             if (!_queue.sent(queued, target.messages.last)) {
               budget.cancel();
-              throw const AiEndpointException('待发消息已变化');
+              throw const AiEndpointException(
+                '待发消息已变化',
+                kind: AiErrorKind.unauthorized,
+              );
             }
             turn.keepInterrupted = true;
             unawaited(_saveInterrupted(owner));

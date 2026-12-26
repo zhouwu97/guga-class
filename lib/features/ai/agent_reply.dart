@@ -250,10 +250,15 @@ class AgentReply {
   }
 
   void _checkCurrent() {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (historyCurrent?.call() == false) {
       run.present('');
-      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+      throw const AiEndpointException(
+        '本次授权或历史资料已变化，请重新发送',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 

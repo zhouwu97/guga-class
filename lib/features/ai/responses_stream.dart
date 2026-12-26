@@ -15,6 +15,7 @@ class ResponsesFailure extends AiEndpointException {
         statusCode: problem.statusCode,
         busy: problem.busy,
         modelMissing: problem.modelMissing,
+        kind: problem.kind,
       );
 
   /// 两种错误帧只信任结构化类型和编号。回显正文既不能成为重试依据，也不进提示。
@@ -107,6 +108,7 @@ class ResponsesFailure extends AiEndpointException {
         limited ? '请求过于频繁，请稍后再试' : '模型服务中断了回答，请重试',
         statusCode: 200,
         busy: true,
+        kind: AiErrorKind.interrupted,
       ),
       null,
       null,

@@ -479,7 +479,10 @@ class TurnInput {
     final rows = session.messages;
     if (retry != null) {
       if (rows.lastOrNull != retry || rows.length - session.historyFrom < 2) {
-        throw const AiEndpointException('这条消息已经改变，请重新选择');
+        throw const AiEndpointException(
+          '这条消息已经改变，请重新选择',
+          kind: AiErrorKind.unauthorized,
+        );
       }
       rows.removeRange(rows.length - 2, rows.length);
     }

@@ -452,7 +452,10 @@ class PeriodicMemoryReviewer {
               ),
               beforeSend: () {
                 if (!unchanged() || !sourceCurrent()) {
-                  throw const AiEndpointException('已停止');
+                  throw const AiEndpointException(
+                    '已停止',
+                    kind: AiErrorKind.interrupted,
+                  );
                 }
                 beforeSend?.call();
               },
