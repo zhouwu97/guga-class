@@ -40,8 +40,12 @@ bool _hasSibling(List<_Block> body, Map<int, _Issue> issues) {
       case _Text():
         return true;
       case _Element():
-        if (!issues.containsKey(b.at) &&
-            (!_containers.contains(b.type) || _hasSibling(b.body, issues))) {
+        if (issues.containsKey(b.at)) continue;
+        // 父标签本身不能算作出错子节点的兄弟。裸标签在复制时只解析，
+        // 也要排除整棵子树都无法识别的普通标记。
+        if (b.body.isEmpty
+            ? !_containers.contains(b.type)
+            : _hasSibling(b.body, issues)) {
           return true;
         }
       case _Each():

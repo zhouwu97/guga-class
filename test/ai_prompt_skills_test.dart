@@ -783,6 +783,10 @@ void main() {
     expect(messages(2).last['content'], contains('只交付最终回答'));
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.budget.counts['modelRequests'], 9);
-    expect(run.diagnostics!.skillLoadedBytes, 6880);
+    // 旧参考正文 6880 字节，按钮属性表仅新增一个 ask。
+    expect(
+      run.diagnostics!.skillLoadedBytes,
+      6880 + utf8.encode(' ask').length,
+    );
   });
 }

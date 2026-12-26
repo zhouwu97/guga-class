@@ -40,6 +40,20 @@ void main() {
     expect(next.nodes.single.children.last.text, '末尾');
     expect(next.nodes.single.children[2].type, '#omitted');
   });
+  test('父节点不能冒充兄弟', () {
+    expect(
+      () => GugaParser().parse('<table><part>说明</part></table>'),
+      throwsA(isA<GugaLangException>()),
+    );
+  });
+  test('非布局父节点不能吞掉子节点提示', () {
+    for (final bad in ['<part/>', '<text>{a.unknown()}</text>']) {
+      final r = inspectGuga(
+        '{@const a=[1]}<text>正常</text><metric value={7}>$bad</metric>',
+      );
+      expect(r.failed, isTrue, reason: bad);
+    }
+  });
   test('纯文本容器可独立保留，动态成员错误等待标签闭合', () {
     for (final s in ['<card>说明</card><untitled/>', '<card>说明<other/></card>']) {
       expect(inspectGuga(s).failed, isFalse);

@@ -341,8 +341,14 @@ class _Runtime {
     final children = _Scope(scope);
     final inSvg = _inSvg;
     _inSvg = inSvg || tag.type == 'svg';
+    final before = _omissions.length;
     _expand(tag.body, children, structure, out, path);
     _inSvg = inSvg;
+    // 只有布局容器能保证在子节点原位显示提示，数据组件可能忽略子树。
+    if (_omissions.length > before && !_containers.contains(tag.type)) {
+      final issue = _omissions[before].$2;
+      fail(issue.at, issue.reason);
+    }
     for (final entry in children.values.entries) {
       tick(tag.at);
       scope.values.putIfAbsent(entry.key, () => entry.value);
