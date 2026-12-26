@@ -1007,26 +1007,44 @@ void main() {
   });
 
   for (final responses in [false, true]) {
-    testWidgets('后台流式超时保存问题和已接收的正文 responses=$responses', (t) async {
-      final f = _Flow(t);
-      await f.start(responses: responses);
-      await f.stream('收到的正文');
-      await f.fresh();
-      ErrorLog.instance.clear();
-      await t.pump(const Duration(seconds: 181));
-      await f.flush();
-      // 总时限到期仍可交付已有正文。后台任务与前台采用同一规则。
-      await f.until(() => f.http.clients.single.closed);
-      expect(ErrorLog.instance.entries, isEmpty);
-      expect(f.model.bytes, hasLength(1));
-      await f.finish(0, '迟到的尾句');
-      final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
-      expect(row.messages.first['content'], '谈谈星空');
-      expect(row.messages.last['content'], '收到的正文');
-      expect(row.messages.last['activities'].join(), contains('已保留收到的正文'));
-      expect(row.messages.last['failed'], isNot(true));
-      expect(find.textContaining('超时'), findsNothing);
-    });
+    for (final resuming in [false, true]) {
+      testWidgets('后台流式超时保存问题和已接收的正文 responses=$responses 续写中=$resuming', (
+        t,
+      ) async {
+        final f = _Flow(t);
+        await f.start(responses: responses);
+        await f.stream('收到的正文');
+        await f.fresh();
+        ErrorLog.instance.clear();
+        if (resuming) {
+          await t.pump(const Duration(seconds: 61));
+          await f.until(() => f.model.bytes.length == 2);
+          await t.pump(const Duration(seconds: 120));
+        } else {
+          await t.pump(const Duration(seconds: 181));
+        }
+        await f.until(() => f.http.clients.single.closed);
+        await f.flush();
+        expect(ErrorLog.instance.entries, isEmpty);
+        expect(f.http.clients.single.closed, isTrue);
+        final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
+        expect(row.messages.first['content'], '谈谈星空');
+        expect(row.messages.last['content'], '收到的正文');
+        expect(row.messages.last['activities'], contains('回复中断，已保留收到的正文'));
+        expect(row.messages.last['failed'], isNot(isTrue));
+        expect(find.textContaining('超时'), findsNothing);
+        expect(find.textContaining('已保留收到的正文'), findsNothing);
+        for (final answer in f.answers) {
+          answer.complete('迟到片段');
+        }
+        await f.flush();
+        expect(f.model.bytes, hasLength(resuming ? 2 : 1));
+        expect(
+          (await f.read()).singleWhere((s) => s.id == row.id).messages,
+          row.messages,
+        );
+      });
+    }
   }
 
   testWidgets('后台课表提案不进入待应用列表，切回点按过期提示不改课表', (t) async {
