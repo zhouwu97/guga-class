@@ -104,52 +104,71 @@ class WebSearchResult {
       excerpts[source.uri] ??
       (sources.map((s) => s.uri).toSet().length == 1 ? text : '');
 
-  /// 只判断引用是否能追溯到本轮实际结果，不声称这些网页已经证明正文。
-  /// 代码中的索引不算脚注，外链仍须和实际收到的完整 URL 一致。
-  bool referencesMatch() {
-    final allowed = sources.map((s) => s.uri).toSet();
-    bool known(String raw) {
-      final uri = Uri.tryParse(raw);
-      return uri != null && uri.scheme == 'https' && allowed.contains(uri);
-    }
-
-    for (final link in RegExp(r'''\]\(\s*<?([^\s)>"']+)''').allMatches(text)) {
-      if (!known(link[1]!)) return false;
-    }
-    for (final match in RegExp(
-      r'''https?://[^\s\u3000<>"'\[\]()（）。，、；！？”]+''',
-      caseSensitive: false,
-    ).allMatches(text)) {
-      final raw = match[0]!;
-      if (!known(raw) && !known(raw.replaceFirst(RegExp(r'[.,;!]+$'), ''))) {
-        return false;
-      }
-    }
-    for (final id in citationNumbers(text)) {
-      if (id < 1 || id > sources.length) return false;
-    }
-    return true;
-  }
-
   /// 独立的搜索片段以网址关联，连续搜索时用当前会话的来源编号。
   final Map<Uri, String> excerpts;
 }
 
 /// 交付核对和段落来源共用同一语法，保留原文位置，跳过代码。
 final _citations = RegExp(
-  r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60|'
-  r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]'
-  r'(?:\((https://[^\s)]+)\))?',
+  r'^[ \t]*(\x60{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))|'
+  r'\x60[^\x60\n]*\x60|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|'
+  r'(?<![a-zA-Z0-9_\\])[\[【]\s*((?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]'
+  r'(?:\((https?://[^\s)]+)\))?(?!\()',
   caseSensitive: false,
+  multiLine: true,
 );
+
+/// 逐段使用当时的来源表。跳过代码、公式和下标，不按输入数字的大小展开区间。
+String filterCitations(
+  String text,
+  List<SearchSource> sources, {
+  bool context = true,
+}) {
+  return text.replaceAllMapped(_citations, (m) {
+    final numbers = m[3];
+    if (numbers == null || !context && m[2] == null) return m[0]!;
+    final link = m[4];
+    bool valid(int id) =>
+        id > 0 &&
+        id <= sources.length &&
+        (link == null || sources[id - 1].uri.toString() == link);
+    final out = StringBuffer();
+    var offset = 0;
+    for (final part in RegExp(
+      r'(\d+)(?:\s*([–-])\s*(\d+))?',
+    ).allMatches(numbers)) {
+      final first = int.tryParse(part[1]!) ?? -1;
+      final last = int.tryParse(part[3] ?? part[1]!) ?? -1;
+      final retained = [
+        for (var i = 1; i <= sources.length; i++)
+          if (first >= 0 && first <= i && i <= last && valid(i)) i,
+      ];
+      if (retained.isNotEmpty) {
+        if (out.isNotEmpty) out.write(numbers.substring(offset, part.start));
+        if (retained.first == first && retained.last == last) {
+          out.write(part[0]!);
+        } else {
+          out.write(retained.first);
+          if (retained.length > 1) {
+            out
+              ..write(part[2])
+              ..write(retained.last);
+          }
+        }
+      }
+      offset = part.end;
+    }
+    return out.isEmpty ? '' : m[0]!.replaceFirst(numbers, out.toString());
+  });
+}
 
 Iterable<({int start, int end, Set<int> ids, String? url})> citationsIn(
   String text,
 ) sync* {
   for (final m in _citations.allMatches(text)) {
-    if (m[1] == null) continue;
+    if (m[3] == null) continue;
     final ids = <int>{};
-    for (final n in RegExp(r'(\d+)(?:\s*[–-]\s*(\d+))?').allMatches(m[1]!)) {
+    for (final n in RegExp(r'(\d+)(?:\s*[–-]\s*(\d+))?').allMatches(m[3]!)) {
       // 超长数字视为无效，范围只在真实来源的数量上限内展开。
       final first = int.tryParse(n[1]!) ?? 0;
       ids.add(first);
@@ -163,7 +182,7 @@ Iterable<({int start, int end, Set<int> ids, String? url})> citationsIn(
         ids.add(last);
       }
     }
-    yield (start: m.start, end: m.end, ids: ids, url: m[2]);
+    yield (start: m.start, end: m.end, ids: ids, url: m[4]);
   }
 }
 

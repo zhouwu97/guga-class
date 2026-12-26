@@ -387,7 +387,10 @@ class AgentRuntime {
               _checkActive();
               beforeTool?.call();
               final timeout = error is TimeoutException;
-              if (unsafe) uncertain.add(tool.name);
+              if (unsafe) {
+                uncertain.add(tool.name);
+                onRefused?.call(tool.name, 'unknown');
+              }
               run?.toolError(timeout ? 'timeout' : 'failed');
               run?.activity('$action未完成');
               // 外发的只有固定说明，异常消息可能含有本机记录或地址。

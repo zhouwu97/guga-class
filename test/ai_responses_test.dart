@@ -345,7 +345,8 @@ void main() {
         expect(body, contains('<text>乙</text>'));
         expect(body, isNot(contains('guga-patch')));
       } else {
-        expect(body, mode == '写入回执' ? '$raw\n\n$note' : raw);
+        expect(body, raw);
+        if (mode == '写入回执') expect(delivery.disclosure, note);
       }
       final row = <String, dynamic>{'role': 'assistant', 'content': body};
       ReasoningReplay.save(
@@ -360,9 +361,11 @@ void main() {
         sessionId: 'test',
         finalText: finalText,
       );
-      expect(row.containsKey('replay'), mode == '原文');
+      expect(row.containsKey('replay'), mode != '图解补丁');
       expect(row['content'], body);
-      if (mode != '原文') expect(jsonEncode(row), isNot(contains('SECRET-BLOB')));
+      if (mode == '图解补丁') {
+        expect(jsonEncode(row), isNot(contains('SECRET-BLOB')));
+      }
     });
   }
 

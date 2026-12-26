@@ -81,6 +81,19 @@ String copyableReply(
   String text, {
   UiLanguage? uiLanguage = UiLanguage.v2,
   List sources = const [],
+  String? applicationNote,
+}) {
+  final body = _copyBody(text, uiLanguage: uiLanguage, sources: sources);
+  return [
+    if (body.isNotEmpty) body,
+    if (applicationNote != null) '应用说明：$applicationNote',
+  ].join('\n\n');
+}
+
+String _copyBody(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+  List sources = const [],
 }) {
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
@@ -124,7 +137,7 @@ String copyableReply(
         '[${i + 1}] ${source.title}\n${source.uri}',
   ];
   return [
-    out.toString().trim(),
+    out.toString(),
     if (refs.isNotEmpty) '来源\n${refs.join('\n')}',
   ].join('\n\n');
 }

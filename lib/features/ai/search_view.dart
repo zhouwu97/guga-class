@@ -263,16 +263,7 @@ class SearchReply extends StatelessWidget {
       records.add(row);
       if (sources.length == 16) break;
     }
-    final body = text
-        .replaceAllMapped(
-          RegExp(r'\[([^\]\n]{1,300})\]\((https://[^\s)]+)\)'),
-          (m) {
-            final i = sources.indexWhere((s) => s.uri.toString() == m[2]);
-            return i < 0 ? m[1]! : '[${i + 1}]';
-          },
-        )
-        .replaceAllMapped(RegExp(r'[（(](\[\d+\])[）)]'), (m) => m[1]!)
-        .replaceAll('**', '');
+    final body = text;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

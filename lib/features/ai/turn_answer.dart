@@ -19,28 +19,23 @@ import 'context_search.dart';
 import 'files/library_store.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
-import 'memory/memory_filter.dart';
 import 'memory/memory_model.dart';
-import 'memory/periodic_review.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
-import 'reply_protocol.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'state_projection.dart';
 import 'model_adapter.dart';
-import 'skills.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
 import 'user_skills.dart';
-import 'web_search.dart';
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
@@ -402,6 +397,9 @@ class TurnAnswer {
         onMemorySaved: (n) => _savedCount += n,
         onTool: (_) {},
         onToolRound: reply.nextRound,
+        previousNote: _session.messages.length >= 2
+            ? _session.messages[_session.messages.length - 2]['applicationNote']
+            : null,
         onDisclosure: (note) => reply.disclosure = note,
         onLookup: reply.verifiedLookup,
         previousLookup: history.lookup,
@@ -412,34 +410,6 @@ class TurnAnswer {
     );
     if (candidate?.sent == true) reply.edit = candidate;
     return answer;
-  }
-
-  void _checkEvidence(Completion answer, String previous) {
-    final review = turn.review;
-    final refs = turn.research?.sources ?? const <SearchSource>[];
-    final badCitation =
-        _researched && !WebSearchResult(answer.text, refs).referencesMatch();
-    _insufficient =
-        review.missing || (_attempted && !_researched) || badCitation;
-    if (!_insufficient && !review.needsReview) return;
-    // 末段不可信时只保留经独立复核的前文。通知仍须专门核验，不带回业务卡。
-    answer.text = [
-      if (previous.isNotEmpty &&
-          !review.needsReview &&
-          WebSearchResult(previous, refs).referencesMatch())
-        ReplyProtocol(question).present(previous, streaming: false),
-      if (badCitation)
-        '这段回答的引用与本轮检索结果不符，已保留实际取得的来源供核对。'
-      else if (review.needsReview)
-        review.summary(refs)
-      else
-        '本轮未取得联网证据，不能据此给出联网结论。',
-      if (decision.guidance.isNotEmpty)
-        if (_insufficient || !decision.guidance.contains(AiSkill.study))
-          turn.availability.localReport
-        else
-          turn.availability.preview(answer.text),
-    ].join('\n\n');
   }
 
   // 自动审查继续看 excludeFromReview。主动回查还需知道输入本身是否已被排除。
@@ -486,17 +456,23 @@ class TurnAnswer {
       'uiLanguage': 'v2',
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
+      if (turn.reply.disclosure case final note?) 'applicationNote': note,
+      if (content.trim().isEmpty &&
+          proposed.isEmpty &&
+          _savedCount == 0 &&
+          turn.reply.disclosure == null)
+        'error': '未收到可交付的正文',
       if (exclude || hasAttachments) 'excludeFromReview': true,
       if (_remote) 'externalTool': true,
       if (_researched) ...{
         'agentSearch': true,
         'webSources': turn.research!.records(content),
-        if (_insufficient || turn.review.needsReview)
-          'planSources': [
-            if (!_insufficient)
-              for (final source in turn.research!.sources)
-                if (turn.review.accepts(source.uri)) source.uri.toString(),
-          ],
+        'planSources': [
+          if (!_insufficient)
+            for (final record in turn.research!.records(content))
+              if (record['evidence'] != null && record['claim'] != null)
+                record['url'],
+        ],
       } else if (_attempted)
         'webQuery': true,
       if (decision.startsTopic && decision.openConversation ||
@@ -593,7 +569,7 @@ class TurnAnswer {
         external: external,
       );
     }
-    _checkEvidence(answer, previous);
+    _insufficient = _attempted && !_researched;
     if (answer.interrupted) {
       final reason = answer.finishReason == 'length' ? '输出达到限制' : '回复中断';
       turn.run.activity('$reason，已保留收到的正文');
@@ -613,7 +589,7 @@ class TurnAnswer {
       if (hasAttachments) RepairSource.attachment,
       if (contextualInput || _search?.usedArchive == true) RepairSource.context,
       if (_remote) RepairSource.remote,
-      if (_attempted || turn.review.needsReview) RepairSource.search,
+      if (_attempted) RepairSource.search,
       if (hadMemory) RepairSource.memoryProtocol,
     };
     final audit = GugaReplyAudit();
@@ -737,34 +713,15 @@ class TurnAnswer {
         notice('记忆未更新，原话或授权已变化');
       }
     }
-    final original = PeriodicMemoryReviewer.original(
-      _session.messages.last,
-      policy,
+    final memoryWrite = turn.run.state.toolNames.any(
+      (name) => name == 'update_memory' || name == 'forget_memory',
     );
-    final queued =
-        canReview &&
-        original != null &&
-        original.trim().isNotEmpty &&
-        !containsSensitiveMemory(original) &&
-        !policy.hasCredential(original) &&
-        !turn.run.state.tools.contains(contextRequestLabel);
-    var body = content;
-    if (body.trim().isEmpty) {
-      body = queued && hadMemory && _savedCount == 0
-          ? pendingReviewNote
-          : emptyReplyFallback(
-              savedCount: _savedCount,
-              pendingConfirmations: proposed.length,
-              hadMemoryPayload: hadMemory,
-            );
-    } else if (_savedCount == 0 &&
-        proposed.isEmpty &&
-        !body.endsWith(unsavedMemoryNote) &&
-        !body.endsWith(pendingReviewNote) &&
-        promisesFutureMemory(body)) {
-      body = '$body\n${queued ? pendingReviewNote : unsavedMemoryNote}';
+    if (memoryWrite && _savedCount == 0 && proposed.isEmpty) {
+      turn.reply.disclosure = ActionReceipts.withMemoryFailure(
+        turn.reply.disclosure,
+      );
     }
-    final message = _record(body, hadMemory: hadMemory);
+    final message = _record(content, hadMemory: hadMemory);
     if (audit.delivered.isNotEmpty) {
       if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
         message['privateFigures'] = true;

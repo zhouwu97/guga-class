@@ -737,6 +737,15 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (!session.messages.contains(message)) return;
+      if (failure != null &&
+          (message['toolNames'] as List? ?? const []).any(
+            (e) => e == 'update_memory' || e == 'forget_memory',
+          )) {
+        message['applicationNote'] = ActionReceipts.withMemoryFailure(
+          message['applicationNote'] as String?,
+        );
+        changed = true;
+      }
       final i = _approvalRows[action];
       final steps = ProcessStep.read(message);
       if (i != null && i < steps.length && steps[i].waitingMemory) {
@@ -4915,6 +4924,11 @@ class _AssistantState extends State<AssistantPage>
           ),
           const SizedBox(height: 6),
         ],
+        if (stopped.process?['applicationNote'] case final String note)
+          Text(
+            '应用说明：$note',
+            style: TextStyle(fontSize: 13, color: ios.secondary),
+          ),
         if (stopped.reason case final reason?)
           Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
@@ -4934,6 +4948,8 @@ class _AssistantState extends State<AssistantPage>
                             partial,
                             uiLanguage: stopped.uiLanguage,
                             sources: stopped.sources,
+                            applicationNote:
+                                stopped.process?['applicationNote'] as String?,
                           )
                         : partial,
                   ),
@@ -5210,6 +5226,8 @@ class _AssistantState extends State<AssistantPage>
                 padding: const EdgeInsets.only(left: 21),
                 child: Text('$item', style: small.copyWith(fontSize: 12)),
               ),
+          if (m['applicationNote'] case final String note)
+            Text('应用说明：$note', style: small),
           if (m['error'] != null)
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
@@ -5223,6 +5241,7 @@ class _AssistantState extends State<AssistantPage>
                     text: aiBuiltinEnabled
                         ? copyableReply(
                             visibleReply(text),
+                            applicationNote: m['applicationNote'] as String?,
                             uiLanguage: language,
                             sources: m['webSources'] is List
                                 ? m['webSources'] as List

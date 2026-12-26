@@ -10,7 +10,6 @@ import 'turn_decision.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lookup_anchor.dart';
-import 'generative_ui/lang/delivery_text.dart' show withDisclosure;
 import 'generative_ui/lang/repair.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
@@ -24,7 +23,7 @@ class AgentReply {
   final AgentRun run;
   final bool Function() active;
   final void Function(AgentRunView view) publish;
-  bool Function(String)? withhold;
+  String Function(String)? project;
   String? disclosure;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
@@ -62,11 +61,7 @@ class AgentReply {
   String get saying {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
-    final text = _joined || tail.trim().isEmpty
-        ? _round
-        : withhold?.call(tail) == true
-        ? ''
-        : tail;
+    final text = _joined || tail.trim().isEmpty ? _round : tail;
     // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
     if (head == _saidOf) return _said;
@@ -83,11 +78,7 @@ class AgentReply {
   Timer? _ticker, _clock;
   Completion? _partial;
   String _prefix = '';
-  String _join(String text) => _prefix.isEmpty
-      ? text
-      : text.trim().isEmpty
-      ? _prefix
-      : '$_prefix\n\n${text.trimLeft()}';
+  String _join(String text) => _prefix + text;
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;
@@ -157,7 +148,7 @@ class AgentReply {
   String _presentation(void Function() onPatch) {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
-    var text = _join(withhold?.call(tail) == true ? '' : tail);
+    var text = _join(project?.call(tail) ?? tail);
     if ((edit ?? pendingEdit?.call())?.sent == true) {
       // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
       final start = text.lastIndexOf('\n') + 1;
@@ -209,12 +200,11 @@ class AgentReply {
         : stripGugaUiDecisionMarker(
             _prose(_shown(answer.text, streaming: false)),
           );
-    final part = withoutMemoryPayload(raw).trim();
-    _memoryProtocol |= part != raw.trim();
-    if (withhold?.call(part) != true) {
-      _prefix = _join(part).trim();
-      if (part.isNotEmpty) _round = part;
-    }
+    final prose = withoutMemoryPayload(raw);
+    _memoryProtocol |= prose != raw;
+    final part = project?.call(prose) ?? prose;
+    _prefix = _join(part);
+    if (part.isNotEmpty) _round = part;
     _partial = null;
     refresh();
   }
@@ -225,7 +215,7 @@ class AgentReply {
     final part = _shown(answer.text, streaming: false);
     if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
-    answer.text = _join(part);
+    answer.text = _join(project?.call(part) ?? part);
     _prefix = '';
     return previous;
   }
@@ -306,7 +296,7 @@ class AgentReply {
       },
     );
     _checkCurrent();
-    final delivered = withDisclosure(checked, disclosure);
+    final delivered = checked;
     run.alignSteps(body, delivered);
     run.present(delivered);
     return delivered;

@@ -27,7 +27,7 @@ import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
-import 'generative_ui/lang/delivery_text.dart' show withDisclosure;
+
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
 import 'memory/memory_service.dart';
@@ -152,7 +152,8 @@ Future<Completion> runAgent(
   AgentBudget? budgetOverride,
   AgentResearch? research,
   void Function(Completion)? onToolRound,
-  void Function(String)? onDisclosure,
+  void Function(String?)? onDisclosure,
+  Object? previousNote,
   void Function(LookupAnchor)? onLookup,
   LookupAnchor? previousLookup,
   LessonTopic? previousTopic,
@@ -451,7 +452,8 @@ Future<Completion> runAgent(
       final result = canAct(name)
           ? await submit(args)
           : toolError('本轮不能做这个操作，请说明原因并让用户另行提出');
-      actions!.settle(name, result);
+      receipts.settle(name, result);
+      onDisclosure?.call(receipts.disclosure);
       if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
       return result;
     });
@@ -871,9 +873,11 @@ Future<Completion> runAgent(
       context.selectWindow(capacity, schemas);
       context.assemble(
         history,
-        restricted: inactive.isEmpty
-            ? ''
-            : '本步禁止调用：${inactive.join('、')}。即使清单中仍列出也不可使用。',
+        restricted: [
+          if (ActionReceipts.previous(previousNote) case final note?) note,
+          if (inactive.isNotEmpty)
+            '本步禁止调用：${inactive.join('、')}。即使清单中仍列出也不可使用。',
+        ].join('\n'),
         canSearch: offered.contains(ContextSearch.search),
         layer:
             first ||
@@ -1359,7 +1363,7 @@ Future<Completion> runAgent(
                       ),
                   );
                 }
-              } else if (!forceWeb && receipts.settled) {
+              } else if (!forceWeb) {
                 // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
@@ -1708,7 +1712,14 @@ Future<Completion> runAgent(
     validate: validate,
     onRefused: (name, error) {
       // 拦截也要说明实际结果。只有进入执行器的写入才延长动手步数。
-      if (AgentActions.writes(name)) receipts.settle(name, toolError(error));
+      if (AgentActions.writes(name)) {
+        if (error == 'unknown') {
+          receipts.uncertain();
+        } else {
+          receipts.settle(name, toolError(error));
+        }
+        onDisclosure?.call(receipts.disclosure);
+      }
     },
     run: run,
   );
@@ -1722,14 +1733,6 @@ Future<Completion> runAgent(
   for (final action in pending) {
     if (!action.automatic) run?.requestApproval('memory');
     onPendingMemoryConfirmation?.call(action);
-  }
-  if (receipts.disclosure case final note?) {
-    // 聊天页先处理模型正文，应用回执不能作为围栏内容参与清理和送修。
-    if (onDisclosure != null) {
-      onDisclosure(note);
-    } else {
-      answer.text = withDisclosure(answer.text, note);
-    }
   }
   return answer;
 }

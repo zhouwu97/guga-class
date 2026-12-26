@@ -551,6 +551,8 @@ void main() {
       AgentBudget? budget,
       Future<void> Function()? wait,
       void Function(Completion)? update,
+      void Function(String?)? onDisclosure,
+      String? previousNote,
       void Function(_Host)? prepare,
     }) async {
       final host = _Host(reply)..wait = wait;
@@ -573,6 +575,8 @@ void main() {
             {'role': 'user', 'content': text},
           ],
           update: update ?? (_) {},
+          onDisclosure: onDisclosure,
+          previousNote: previousNote,
           onTool: (_) {},
           budget: 32000,
           run: run,
@@ -811,53 +815,30 @@ void main() {
       ],
     };
 
-    test('没写入就收尾时退回去，改正后以实际结果为准', () async {
-      final (answer, _, host, model) = await play((m) {
-        m
-          ..tool('change_schedule', wrong)
-          ..tool('get_schedule', {})
-          ..reply('已经停课了。')
-          ..tool('change_schedule', _move)
-          ..reply('调好了。');
-      });
-      expect(answer.text, '调好了。');
-      expect(host.asked, hasLength(1));
-      expect(host.term.overrides, hasLength(1));
-      final back = (model.bodies[3]['messages'] as List).last as Map;
-      expect(back['role'], 'user');
-      expect(back['content'], allOf(contains('没有写入'), contains('缺少名称')));
-      expect(offered(model, 3), contains('change_schedule'));
-    }, skip: !aiBuiltinEnabled);
-
-    test('退回一次仍没写入，由应用注明课表没有改动', () async {
-      final shown = <String>[];
-      final (answer, _, host, model) = await play((m) {
-        m
-          ..tool('change_schedule', wrong)
-          ..reply('已经停课了。')
-          ..reply('停课已经处理。');
-      }, update: (c) => shown.add(c.text));
-      expect(answer.text, '停课已经处理。\n\n课表没有改动。');
-      expect(host.asked, isEmpty);
-      expect(host.term.overrides, isEmpty);
-      expect(model.bodies, hasLength(3), reason: '只退回一次');
-      expect(shown.join(), isNot(contains('已经停课了')), reason: '没核对的话不先给用户看');
-    }, skip: !aiBuiltinEnabled);
-
-    test('参数坏到没能执行，也算没写入', () async {
-      final (answer, _, host, model) = await play((m) {
-        m
-          ..tool('change_schedule', '{"courses":[')
-          ..reply('已经停课了。')
-          ..tool('change_schedule', _move)
-          ..reply('调好了。');
-      });
-      expect(answer.text, '调好了。');
-      expect(host.term.overrides, hasLength(1));
-      expect(
-        (model.bodies[2]['messages'] as List).last['content'],
-        contains('没有写入'),
-      );
+    test('写入参数无效时原样交付并把独立回执带进下一轮', () async {
+      for (final args in <Object>[wrong, '{"courses":[']) {
+        String? note;
+        final (answer, _, host, model) = await play(
+          (m) => m
+            ..tool('change_schedule', args)
+            ..reply('已经停课了。'),
+          onDisclosure: (s) => note = s,
+        );
+        expect(answer.text, '已经停课了。');
+        expect(note, '课表没有改动。');
+        expect(host.asked, isEmpty);
+        expect(host.term.overrides, isEmpty);
+        expect(model.bodies, hasLength(2));
+        final (_, _, _, next) = await play(
+          (m) => m.reply('收到'),
+          previousNote: note,
+          onDisclosure: (_) => fail('没有调用写工具'),
+        );
+        expect(
+          jsonEncode(next.bodies.single['messages']),
+          contains('上轮应用说明：课表没有改动。'),
+        );
+      }
     }, skip: !aiBuiltinEnabled);
 
     test('写入失败后可以原样再交，仍要用户再点一次', () async {
@@ -881,15 +862,16 @@ void main() {
     }, skip: !aiBuiltinEnabled);
 
     test('前面写入过、后面一次没成，说明还有没写入的', () async {
+      String? note;
       final (answer, _, host, _) = await play((m) {
         m
           ..tool('change_schedule', _move)
           ..tool('change_schedule', wrong)
-          ..reply('都改好了。')
           ..reply('都改好了。');
-      });
+      }, onDisclosure: (s) => note = s);
       expect(host.term.overrides, hasLength(1));
-      expect(answer.text, endsWith('还有修改没有写入课表。'));
+      expect(answer.text, '都改好了。');
+      expect(note, '还有修改没有写入课表。');
     }, skip: !aiBuiltinEnabled);
 
     test('B1 作息和权限分项不混入日期、用户记忆或系统协议', () {
@@ -1033,11 +1015,11 @@ void main() {
       expect(host.asked, isEmpty);
     });
 
-    test('页面没有提供时仍用原来的变更代码块', () async {
+    test('没有动手工具时系统不提示旧变更协议', () async {
       final (_, _, _, model) = await play((m) => m.reply('好的'), actions: false);
       expect(offered(model, 0), isNot(contains('change_schedule')));
       final rows = model.bodies[0]['messages'] as List;
-      expect(rows.first['content'], contains('json 围栏块'));
+      expect(rows.first['content'], isNot(contains('json 围栏块')));
       expect(turnInstructions(rows), isNot(contains('json 围栏块')));
     });
 
@@ -1049,7 +1031,7 @@ void main() {
       );
       expect(
         combinedInstructions(model.bodies[0]['messages']),
-        allOf(contains('change_schedule'), isNot(contains('json 围栏块'))),
+        isNot(contains('json 围栏块')),
       );
     }, skip: !aiBuiltinEnabled);
 
@@ -1127,7 +1109,7 @@ void main() {
             ],
           });
           if (valid) {
-            for (var i = 2; i < AiSkill.free.maxSteps; i++) {
+            for (var i = 2; i < 5; i++) {
               m.tool('describe_numbers', {
                 'values': [i, i + 1],
               });
@@ -1146,9 +1128,9 @@ void main() {
         expect(run.view.tasks, hasLength(valid ? 1 : 0));
         expect(host.asked, isEmpty);
         expect(host.plans, isEmpty);
-        expect(model.bodies, hasLength(valid ? AiSkill.free.maxSteps : 3));
-        expect(run.metrics['stepLimit'], AiSkill.free.maxSteps);
-        expect(model.bodies.last['tool_choice'], 'none');
+        expect(model.bodies, hasLength(valid ? 5 : 3));
+        expect(run.metrics['stepLimit'], AgentBudget.maxModels);
+        if (!valid) expect(model.bodies.last['tool_choice'], 'none');
         expect(
           model.bodies.last['tools'],
           model.bodies[model.bodies.length - 2]['tools'],

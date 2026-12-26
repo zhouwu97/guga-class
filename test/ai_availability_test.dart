@@ -12,7 +12,7 @@ import 'package:guga_schedule/features/ai/reply_protocol.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/notice_review.dart';
+import 'package:guga_schedule/features/ai/session_availability.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 

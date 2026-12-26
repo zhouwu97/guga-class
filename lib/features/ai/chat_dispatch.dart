@@ -473,7 +473,6 @@ class ChatDispatch {
               turn.active() &&
               session.term == term.id &&
               !input.contextual &&
-              !turn.review.needsReview &&
               turn.research?.attempted != true &&
               decision.allowsQuery('find_free_time', policy.capabilities),
         ),
@@ -505,7 +504,7 @@ class ChatDispatch {
       _check();
       final result = session.record('assistant', run.state.body);
       result.addAll(turn.sources.fields(run.state.body));
-      if (turn.review.missing) result['insufficientEvidence'] = true;
+      result['planSources'] = <String>[];
       result['excludeFromReview'] = true;
       result['webSources'] = turn.singleSources;
       if (run.state.reasoning.isNotEmpty) {
@@ -756,10 +755,11 @@ class ChatDispatch {
     } else {
       turn.run.failedDelivery++;
     }
-    final failed = session.record(
-      'assistant',
-      '${kept.text}\n$cutoff$reason'.trim(),
-    );
+    final failed = session.record('assistant', kept.text);
+    failed['error'] = '$cutoff$reason';
+    if (turn.reply.disclosure case final note?) {
+      failed['applicationNote'] = note;
+    }
     failed.addAll(turn.sources.fields(kept.text));
     failed['uiLanguage'] = 'v2';
     if (!input.decision.localFigures) failed['localFigures'] = false;

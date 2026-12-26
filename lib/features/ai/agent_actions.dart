@@ -27,28 +27,57 @@ typedef PlanReceipt = ({ActionReply reply, StudyPlan? plan});
 class ActionReceipts {
   /// 每个工具最近一次提交没有写入的原因。用户答复过就算有了结论。
   /// 模型怎么说都不算，回答收尾前以这里为准。
-  final _unwritten = <String, String>{};
-  bool get settled => _unwritten.isEmpty;
+  final _unwritten = <String>{};
   bool _applied = false;
+  static const _uncertain = '写入结果未能确认，请核对。';
+  bool _unknown = false;
+  void uncertain() {
+    _unknown = true;
+  }
+
+  static const _memory = '记忆没有更新。';
+  static const _none = '课表没有改动。', _partial = '还有修改没有写入课表。', _plan = '复习计划没有保存。';
+  static String withMemoryFailure(String? note) =>
+      note?.endsWith(_memory) == true ? note! : (note ?? '') + _memory;
+  static String? previous(Object? stored) {
+    if (stored is! String || stored.isEmpty) return null;
+    for (final a in ['', _none, _partial, _uncertain]) {
+      for (final b in ['', _plan]) {
+        if (stored == a + b || stored == a + b + _memory) {
+          return '上轮应用说明：$stored';
+        }
+      }
+    }
+    return null;
+  }
 
   void settle(String tool, String result) {
     final data = jsonDecode(result);
-    final status = data is Map ? data['status'] : null;
-    if (tool == AgentActions.change && status == 'applied') _applied = true;
-    if (status == null) {
-      _unwritten[tool] = data is Map ? '${data['error'] ?? ''}' : '';
-    } else {
+    if (data is Map &&
+        tool == AgentActions.change &&
+        data['status'] == 'applied') {
+      _applied = true;
+      if (data['not_applied'] == null) {
+        _unwritten.remove(tool);
+        return;
+      }
+    } else if (data is Map &&
+        tool == AgentActions.plan &&
+        data['status'] == 'saved') {
       _unwritten.remove(tool);
+      return;
     }
+    _unwritten.add(tool);
   }
 
-  /// 次数用完仍须出具未写入回执，但不能再要求模型重交。
-  String? get disclosure => settled
+  String? get disclosure => _unknown
+      ? _uncertain
+      : _unwritten.isEmpty
       ? null
       : [
-          if (_unwritten.containsKey(AgentActions.change))
-            _applied ? '还有修改没有写入课表。' : '课表没有改动。',
-          if (_unwritten.containsKey(AgentActions.plan)) '复习计划没有保存。',
+          if (_unwritten.contains(AgentActions.change))
+            _applied ? _partial : _none,
+          if (_unwritten.contains(AgentActions.plan)) _plan,
         ].join();
 }
 
@@ -284,6 +313,7 @@ class AgentActions extends ActionReceipts {
   void beginTurn() {
     _refusals.clear();
     _unwritten.clear();
+    _unknown = false;
     _applied = false;
   }
 

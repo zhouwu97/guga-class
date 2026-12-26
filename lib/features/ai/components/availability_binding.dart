@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../notice_review.dart';
+import '../session_availability.dart';
 import 'card_model.dart';
 
 /// 只识别宿主卡。旧消息的 kind=availability 在回放组件内单独解码。

@@ -8,7 +8,6 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
-import 'package:guga_schedule/features/ai/notice_review.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -139,16 +138,14 @@ void main() {
     }
   });
 
-  test('摘要、正文和定位分开记录，正文中的转载与冲突可推翻摘要', () async {
+  test('摘要、正文、回答引用和日期各自记录', () async {
     final provider = _Provider();
     final run = AgentRun('session')..start();
-    final review = NoticeReview('2027 浙江赛区官方通知', 2027);
     var reads = 0;
     final research = AgentResearch(
       mode: WebSearchMode.auto,
       provider: provider,
       run: run,
-      review: review,
       readPage: (_) async {
         reads++;
         return '转载。发布日期：2027-02-03。报名截止：2027年3月4日。';
@@ -160,12 +157,10 @@ void main() {
       await research.tools.singleWhere((t) => t.name == name).execute(args),
     );
     await tool('web_search', {'query': '浙江赛区 组委会公告'});
-    expect(review.missing, isFalse);
     expect(research.records('').single['pageRead'], isFalse);
     await tool('fetch_url', {'source': 1});
     await tool('fetch_url', {'source': 1});
     expect(reads, 1);
-    expect(review.missing, isTrue);
     final hits = await tool('find_in_page', {'source': 1, 'text': '截止'});
     expect(hits['untrusted_matches'], hasLength(1));
     final record = research.records('报名时间尚待核对 [1]。').single;
