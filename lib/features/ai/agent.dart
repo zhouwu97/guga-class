@@ -629,11 +629,8 @@ Future<Completion> runAgent(
     registry.add(discovery.tool);
     byName[McpDiscovery.name] = discovery.tool;
   }
-  final reserve =
-      lookup.isNotEmpty ||
-      hybridSkills ||
-      references != null ||
-      discovery != null;
+  // 本机查询也会占用往返。重试和检索子请求都不能挤掉交付结果的最后一包。
+  final reserve = registry.isNotEmpty || hybridSkills;
   limits.reserveAnswer = reserve;
 
   // offered 只收当前可执行项。保留的声明不能让执行器越过授权。
@@ -674,6 +671,7 @@ Future<Completion> runAgent(
   // 用户禁用工具时，若接口无视约束，最多给一次带错误结果的纯正文收尾机会。
   if (stable && noTools) plan.steps = 2;
   List<Data>? declared;
+  List<Data> lastTools = const [];
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
@@ -770,7 +768,7 @@ Future<Completion> runAgent(
       final lastRequest = reserve && limits.remainingModels <= 1;
       final finalRound =
           supplement || stuck || round + 1 >= plan.steps || lastRequest;
-      answerOnly = reserve && finalRound;
+      answerOnly = reserve && finalRound && !stuck;
       if (references != null &&
           !limits.attempted(PromptSkills.name) &&
           (lastRequest || limits.remainingTools <= 0)) {
@@ -790,9 +788,10 @@ Future<Completion> runAgent(
                   : schema,
       ];
       final next = {for (final s in schemas) s['function']['name'] as String};
-      final none = stable && (noTools || finalRound);
+      // 收尾不受状态追加开关影响。声明沿用上一包，真正可执行的集合仍为空。
+      final none = stable && noTools || finalRound && (!supplement || stable);
       if (none && adapter.offers('tool_choice') && (functions || noTools)) {
-        for (final s in previousSheet?.tools ?? declared ?? const <Data>[]) {
+        for (final s in previousSheet?.tools ?? lastTools) {
           if (builtin(s['function']['name'])) schemas.add(s);
         }
       } else if (stable &&
@@ -991,7 +990,7 @@ Future<Completion> runAgent(
             : null,
         directory: directory,
         control: !supplement && finalRound && registry.isNotEmpty
-            ? '现在只交付最终回答，禁止继续调用工具或写出工具指令。依据已有结果解释，欠缺的依据要明说，无法核算的量不要给出精确值。'
+            ? '现在只交付最终回答，禁止继续调用工具或写出工具指令。交付已有结果，说明还有哪些未完成，欠缺的依据要明说，无法核算的量不要给出精确值。'
             : null,
         forceControl: lastRequest,
         guidance: supplement
@@ -1008,6 +1007,13 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
+      // 仅作前缀复用的声明不能挤掉交付空间。
+      if (none &&
+          schemas.isNotEmpty &&
+          (size > contextLimit || !limits.canAfford(size, 1))) {
+        schemas.clear();
+        size = context.size(schemas, contextLimit);
+      }
       if (size > contextLimit && context.dropReplay()) {
         size = context.size(schemas, contextLimit);
       }
@@ -1262,6 +1268,7 @@ Future<Completion> runAgent(
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
+        if (!finalRound) lastTools = schemas;
         if (first &&
             offered.contains(PromptSkills.name) &&
             (web != null || remoteTools.isNotEmpty)) {
@@ -1512,7 +1519,7 @@ Future<Completion> runAgent(
       }
 
       stage('正在连接');
-      // 开放参考加载的任务耗至最后一次时重建无工具请求，保留已有结果。
+      // 重试耗至最后一次时改为仅交付已有结果。
       final result = await exchange.send(
         e,
         write: write,

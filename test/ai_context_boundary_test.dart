@@ -10944,12 +10944,8 @@ void main() {
       await f.send(question: 'RC 低通的截止频率怎么算？');
       expect(f.model.bodies, hasLength(3));
       expect(f.model.bodies[1]['tools'], isNotEmpty);
-      if (stateProtocol(f.model.bodies.last['messages'])) {
-        expect(f.model.bodies.last['tool_choice'], 'none');
-        expect(f.model.bodies.last['tools'], f.model.bodies[1]['tools']);
-      } else {
-        expect(f.model.bodies.last['tools'], isNull);
-      }
+      expect(f.model.bodies.last['tool_choice'], 'none');
+      expect(f.model.bodies.last['tools'], f.model.bodies[1]['tools']);
       expect(jsonEncode(f.model.bodies.last), contains('现在只交付最终回答'));
       expect(f.dispatch.message!['content'], contains('1/(2πRC)'));
       // 收尾轮仍要调用工具才算失败，不会无限重试。
@@ -14879,12 +14875,8 @@ void main() {
       expect(packets[3], isNot(contains('stream_options')));
       expect(packets[2]['messages'], packets[3]['messages']);
       for (final packet in packets.skip(2)) {
-        if (stateProtocol(packet['messages'])) {
-          expect(packet['tool_choice'], 'none');
-          expect(packet['tools'], packets.first['tools']);
-        } else {
-          expect(packet, isNot(contains('tools')));
-        }
+        expect(packet['tool_choice'], 'none');
+        expect(packet['tools'], packets.first['tools']);
         final rows = packet['messages'] as List;
         expect(conversationRows(rows).map((m) => m['role']), [
           'system',

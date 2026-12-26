@@ -1031,6 +1031,35 @@ void main() {
       }
     }, skip: !aiBuiltinEnabled);
 
+    test('G5 最后一包即使收到清单中的写入请求也不弹确认或执行', () async {
+      final budget = AgentBudget();
+      for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+        budget.model();
+      }
+      late _Host host;
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('get_exams', {})
+              ..tool('change_schedule', _move);
+          },
+          budget: budget,
+          prepare: (h) => host = h,
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(2));
+      expect(offered(model, 0), contains('change_schedule'));
+      expect(model.bodies.last['tools'], model.bodies.first['tools']);
+      expect(model.bodies.last['tool_choice'], 'none');
+      expect(host.asked, isEmpty);
+      expect(budget.attempts('change_schedule'), 0);
+      expect(budget.remainingModels, 0);
+    }, skip: !aiBuiltinEnabled);
+
     for (final valid in [true, false]) {
       test('A5 ${valid ? "有效" : "无效"}清单沿用普通步数和收尾限制', () async {
         final (_, run, host, model) = await play((m) {
@@ -1061,7 +1090,11 @@ void main() {
         expect(host.plans, isEmpty);
         expect(model.bodies, hasLength(valid ? AiSkill.free.maxSteps : 3));
         expect(run.metrics['stepLimit'], AiSkill.free.maxSteps);
-        expect(offered(model, model.bodies.length - 1), isEmpty);
+        expect(model.bodies.last['tool_choice'], 'none');
+        expect(
+          model.bodies.last['tools'],
+          model.bodies[model.bodies.length - 2]['tools'],
+        );
       });
     }
 
