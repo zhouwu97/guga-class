@@ -7,6 +7,8 @@ import 'model_adapter.dart';
 import 'session.dart' show Data;
 import 'token_usage.dart';
 
+part 'responses_stream.dart';
+
 /// 对话、连接测试、组件修复共用相同的传输和解析方式。
 void writeStreamingRequest(
   HttpClientRequest req,
@@ -232,7 +234,7 @@ class Completion {
   bool _ambiguousModel = false;
   String? get responseModel => _ambiguousModel ? null : _responseModel;
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
-  // 原预算只接受 Chat 的完整拆分。其他口径和部分报告仅用于观测。
+  // 两种协议都用完整的输入输出拆分结算预算。部分报告仅用于观测。
   int? contextUsage, chatInputTokens, chatOutputTokens;
   TokenUsage? reportedUsage;
   int? get usage => switch (reportedUsage) {
@@ -374,18 +376,25 @@ Future<Completion> readCompletion(
   void Function()? progress,
   bool Function()? active,
   bool observeUsage = observeTokenUsage,
+  bool responses = false,
+  void Function(List<Data>)? onOutput,
   void Function(TokenUsage?)? onReport,
 }) async {
   final result = Completion(observeUsage: observeUsage);
   try {
-    return await _readCompletion(
+    final stream = responses ? _ResponsesStream(result) : null;
+    final answer = await _readCompletion(
       bytes,
       update,
       result,
       idleTimeout,
       progress,
       active,
+      stream,
     );
+    if (stream != null && answer.calls.isNotEmpty)
+      onOutput?.call(stream.output);
+    return answer;
   } finally {
     // 错误、截断或协议拒绝也可能有实报。只交付一次，不在这里结算预算。
     if (observeUsage) onReport?.call(result.reportedUsage);
@@ -399,6 +408,7 @@ Future<Completion> _readCompletion(
   Duration idleTimeout,
   void Function()? progress,
   bool Function()? active,
+  _ResponsesStream? stream,
 ) async {
   void receive(String raw) {
     if (!raw.trimLeft().startsWith('{') && modelBusy(raw)) {
@@ -406,11 +416,19 @@ Future<Completion> _readCompletion(
     }
     final data = jsonDecode(raw);
     final before = result._progressLength;
-    result.add(data);
-    if (result._progressLength > before) progress?.call();
+    final fragments = stream?.progress;
+    if (stream == null) {
+      result.add(data);
+    } else {
+      stream.add(data);
+    }
+    if (result._progressLength > before ||
+        fragments != stream?.progress ||
+        result.calls.isNotEmpty && stream != null)
+      progress?.call();
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
-    if (data case {'choices': [{'finish_reason': 'length'}, ...]}) {
+    if (result.finishReason == 'length') {
       throw const AiEndpointException('输出达到限制，请缩短请求');
     }
   }
@@ -432,11 +450,12 @@ Future<Completion> _readCompletion(
     result.streamed = true;
     final data = line.substring(5).trim();
     if (data == '[DONE]') {
-      result.finished = true;
+      if (stream == null) result.finished = true;
       break;
     }
     if (data.isEmpty) continue;
     receive(data);
+    if (stream != null && result.finished) break;
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
     if (active?.call() == false) throw const AiEndpointException('已停止');

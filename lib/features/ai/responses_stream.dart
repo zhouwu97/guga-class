@@ -1,0 +1,213 @@
+part of 'completion.dart';
+
+/// 故障只携带本地分类。服务端可能在 message 中回显输入、密文或鉴权信息。
+class ResponsesFailure extends AiEndpointException {
+  ResponsesFailure(AiEndpointException problem, this.context, this.refusal)
+    : super(
+        problem.message,
+        statusCode: problem.statusCode,
+        busy: problem.busy,
+        modelMissing: problem.modelMissing,
+      );
+  final ContextRejection? context;
+  final ResponsesRefusal? refusal;
+}
+
+enum ResponsesRefusal {
+  summary,
+  ciphertext,
+  effort;
+
+  static ResponsesRefusal? parse(Object? data) {
+    if (data is! Map) return null;
+    final error = data['error'] ?? data;
+    if (error is! Map) return null;
+    final param = error['param'];
+    final code = error['code'];
+    final detail = error['message'].toString().toLowerCase();
+    if (code == 'invalid_encrypted_content' ||
+        code == 'encrypted_content_invalid' ||
+        param is String && param.endsWith('encrypted_content') ||
+        detail.contains('encrypted content') &&
+            (detail.contains('verif') || detail.contains('decrypt'))) {
+      return ciphertext;
+    }
+    if (param == 'reasoning.summary' ||
+        param == 'reasoning_summary' ||
+        detail.contains('reasoning summar') ||
+        detail.contains('reasoning.summary')) {
+      return summary;
+    }
+    if (param == 'reasoning.effort' ||
+        param == 'reasoning' ||
+        detail.contains('reasoning.effort') && rejectsParameter(detail))
+      return effort;
+    return null;
+  }
+}
+
+/// output_index 是响应项的位置，call_id 才是工具结果要用的编号。
+/// delta、item.done 和最终快照是同一份输出的不同视图，快照不能再追加一遍。
+class _ResponsesStream {
+  _ResponsesStream(this.result);
+  final Completion result;
+  final _items = <int, Data>{};
+  final _ids = <String, int>{};
+  int progress = 0;
+
+  void _item(int index, Data item) {
+    if (item['id'] case final String id) _ids[id] = index;
+    _items[index] = item;
+  }
+
+  void _fragment(
+    int index,
+    Data event,
+    String kind,
+    String field,
+    String partType,
+  ) {
+    final item = _items.putIfAbsent(index, () => {'type': kind});
+    final key = field == 'summary' ? 'summary_index' : 'content_index';
+    final position = event[key] ?? 0;
+    final parts = (item[field] ??= <dynamic>[]) as List;
+    if (position is! int || position < 0 || position > parts.length) {
+      throw const FormatException('回复片段序号异常');
+    }
+    if (position == parts.length) parts.add({'type': partType, 'text': ''});
+    final part = parts[position] as Map;
+    if (event['delta'] case final String delta) {
+      part['text'] = (part['text'] ?? '') + delta;
+    } else if (event['text'] case final String text) {
+      part['text'] = text;
+    }
+  }
+
+  void add(Object? raw) {
+    if (raw is! Data) throw const FormatException('无效的回复');
+    final type = raw['type'];
+    final plain = type == null || type == 'response';
+    final response = plain ? raw : raw['response'];
+    final status = response is Map ? response['status'] : null;
+    if (response is Map) {
+      final usage = response['usage'];
+      result.add({'model': response['model'], 'usage': usage});
+      if (usage case {
+        'input_tokens': final int i,
+        'output_tokens': final int o,
+      } when i >= 0 && o >= 0) {
+        result.chatInputTokens = i;
+        result.chatOutputTokens = o;
+        result.contextUsage ??= i + o;
+      }
+    }
+    if (type == 'error' ||
+        type == 'response.failed' ||
+        status == 'failed' ||
+        response is Map && response['error'] != null) {
+      final failure = response is Map ? response : raw;
+      final rejected = ContextRejection.parse(400, jsonEncode(failure));
+      final issue = ResponsesRefusal.parse(failure);
+      final problem = completionProblem(200, failure);
+      throw ResponsesFailure(
+        type == 'error' &&
+                rejected == null &&
+                issue == null &&
+                endpointTimeout(200, failure) == null
+            ? AiEndpointException(problem.message, statusCode: 200, busy: true)
+            : problem,
+        rejected,
+        issue,
+      );
+    }
+    final incomplete = type == 'response.incomplete' || status == 'incomplete';
+    final terminal = type == 'response.completed' || incomplete || plain;
+    final index = raw['output_index'] ?? _ids[raw['item_id']] ?? 0;
+    if (index is! int || index < 0) throw const FormatException('回复序号异常');
+    switch (type) {
+      case 'response.output_item.added' || 'response.output_item.done':
+        if (raw['item'] case final Data item) _item(index, item);
+      case 'response.output_text.delta' || 'response.output_text.done':
+        _fragment(index, raw, 'message', 'content', 'output_text');
+      case 'response.reasoning_summary_text.delta' ||
+          'response.reasoning_summary_text.done':
+        _fragment(index, raw, 'reasoning', 'summary', 'summary_text');
+      case 'response.function_call_arguments.delta' ||
+          'response.function_call_arguments.done':
+        final item = _items.putIfAbsent(index, () => {'type': 'function_call'});
+        item['arguments'] =
+            raw['arguments'] ??
+            '${item['arguments'] ?? ''}${raw['delta'] ?? ''}';
+      default:
+        if (!terminal) return;
+    }
+    if (terminal) {
+      if (response is! Map ||
+          status != null && status != 'completed' && !incomplete) {
+        throw const IncompleteCompletion();
+      }
+      if (response['output'] case final List output when output.isNotEmpty) {
+        _items.clear();
+        for (final (i, item) in output.indexed) {
+          if (item is Data) _item(i, item);
+        }
+      }
+      if (incomplete) {
+        final reason = response['incomplete_details']?['reason'];
+        if (reason != 'max_output_tokens' && reason != 'max_tokens') {
+          throw completionProblem(200, const {});
+        }
+        result.finishReason = 'length';
+      }
+    }
+    final delta = raw['delta'];
+    if (delta is String) progress += delta.length;
+    final text = StringBuffer(), summary = <String>[];
+    result.calls.clear();
+    for (final i in _items.keys.toList()..sort()) {
+      final item = _items[i]!;
+      switch (item['type']) {
+        case 'message':
+          if (item['phase'] == 'commentary') continue;
+          for (final part in (item['content'] as List? ?? const [])) {
+            if (part case {'type': 'output_text', 'text': final String value})
+              text.write(value);
+          }
+        case 'reasoning':
+          for (final part in (item['summary'] as List? ?? const [])) {
+            if (part case {'type': 'summary_text', 'text': final String value})
+              summary.add(value);
+          }
+        case 'function_call':
+          final id = item['call_id'],
+              name = item['name'],
+              args = item['arguments'] ?? '';
+          if (terminal &&
+              !incomplete &&
+              (id is! String ||
+                  id.isEmpty ||
+                  name is! String ||
+                  name.isEmpty ||
+                  args is! String ||
+                  item['status'] == 'incomplete')) {
+            throw const IncompleteCompletion();
+          }
+          result.calls[i] = {
+            'id': id,
+            'type': 'function',
+            'function': {'name': name ?? '', 'arguments': args},
+          };
+      }
+    }
+    result.text = text.toString();
+    result.summary = summary.join('\n');
+    if (terminal) {
+      result.finished = true;
+      result.finishReason ??= result.calls.isEmpty ? 'stop' : 'tool_calls';
+    }
+  }
+
+  List<Data> get output => [
+    for (final i in _items.keys.toList()..sort()) _items[i]!,
+  ];
+}
