@@ -27,20 +27,3 @@ String? alignedQuote(String text, String proposal) {
   }
   return text.substring(start, end);
 }
-
-/// 明确确认的正文只能取连续完整的分句，不能在实体、否定句或数字中间截取。
-String? confirmedQuote(String input, String text) {
-  final found = alignedQuote(input, text);
-  if (found == null) return null;
-  final i = input.indexOf(found);
-  final left = _width(input.substring(0, i)).trimRight();
-  final right = _width(input.substring(i + found.length)).trimLeft();
-  const separators = ',。:;!?、\n';
-  if (left.isNotEmpty && !separators.contains(left[left.length - 1])) {
-    return null;
-  }
-  if (right.isNotEmpty && !separators.contains(right[0]) && right != '.') {
-    return null;
-  }
-  return found;
-}

@@ -77,6 +77,7 @@ class ContextSearch {
   bool Function()? _directoryCurrent;
   // 读取必须先取得本轮发出的编号。只展示目录、空搜索及猜测编号都没有带回资料。
   bool get used => _issued.isNotEmpty;
+  bool get usedLibrary => _issued.values.any((e) => e.spot != null);
   bool get usedArchive => _issued.values.any((e) => e.spot == null);
 
   // 首包列出过文件名的文件，以及读过原文的位置。
@@ -411,7 +412,7 @@ class ContextSearch {
     return result;
   }
 
-  void _track(String result, Iterable<_Entry> entries) {
+  void _track(String result, Iterable<_Entry> entries, {bool read = false}) {
     answerSources?.result(
       result,
       [for (final entry in entries) ?entry.memory],
@@ -420,6 +421,7 @@ class ContextSearch {
           if (entry.sessionId case final id? when id != session.id)
             (id, entry.stamp),
       ],
+      read,
     );
   }
 
@@ -1106,7 +1108,7 @@ class ContextSearch {
       if (data[k] case final String text) _protect(privacy, entry, text);
     }
     // 读取沿用候选编号，仍按本包实际返回的原文登记。
-    _track(result, [entry]);
+    _track(result, [entry], read: true);
     return result;
   }
 

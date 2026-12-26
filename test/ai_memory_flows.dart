@@ -192,26 +192,28 @@ void _memoryFlows() {
       for (final word in ['最近', 'example.org', '额度', '删除', '关闭']) {
         expect(find.textContaining(word), findsWidgets);
       }
-      await flow.tap(enable ? '开启两项功能' : '保留当前设置');
+      await flow.tap(enable ? '始终允许' : '保留当前设置');
       expect(prefs['memory_review_seen'], isTrue);
       expect(prefs['auto_memory'], enable);
       expect(prefs['reference_chats'], enable);
-      if (enable) {
-        await flow.until(() => find.text('不允许，继续无记忆对话').evaluate().isNotEmpty);
-        expect(flow.client.requests, isEmpty);
-        await flow.tap('不允许，继续无记忆对话');
-      }
+      expect(find.text('允许向此服务商发送长期记忆？'), findsNothing);
       await flow.until(() => flow.client.requests.length == 1);
       expect(
+        prefs['provider_consents']['chatMemory']?['https://example.org'],
+        enable ? 'allowAlways' : isNull,
+      );
+      expect(
         jsonEncode(flow.client.requests.single.body),
-        isNot(contains('list_memory_paths')),
+        enable
+            ? contains('list_memory_paths')
+            : isNot(contains('list_memory_paths')),
       );
       await flow.complete(0, '光线可以反射。');
       await t.pumpWidget(const SizedBox());
       await flow.mount();
       await t.pumpAndSettle();
       await flow.ask(1, '给个例子');
-      expect(find.text('开启两项功能'), findsNothing);
+      expect(find.text('记忆与隐私'), findsNothing);
       await flow.complete(1, '镜子。');
       expect(flow.client.reviews, isEmpty);
     });
@@ -229,13 +231,43 @@ void _memoryFlows() {
     await flow.send('我平时喜欢先看示例');
     await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
     expect(flow.client.requests, isEmpty);
-    await flow.tap('知道了');
-    await flow.until(() => find.text('本次允许').evaluate().isNotEmpty);
-    await flow.tap('本次允许');
+    expect(find.text('仅本次'), findsOneWidget);
+    await flow.tap('仅本次');
+    expect(find.text('允许向此服务商发送长期记忆？'), findsNothing);
     await flow.until(() => flow.client.requests.isNotEmpty);
     await flow.complete(0, '举个例子。');
     await t.pump(const Duration(minutes: 5));
     await flow.flush(4);
+    expect(flow.client.reviews, isEmpty);
+  });
+
+  testWidgets('整理引导 不使用记忆关闭两项，已有许可也不能给本轮发记忆', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 680);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final flow = await _memoryFlow(
+      t,
+      options: {'memory_review_seen': false, 'reference_chats': true},
+    );
+    await flow.send('我习惯分段阅读');
+    await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
+    expect(find.text('不使用记忆'), findsOneWidget);
+    await flow.tap('不使用记忆');
+    await flow.until(() => flow.client.requests.length == 1);
+    final prefs = (flow.chat! as _MemoryChat).preferences;
+    expect(prefs['auto_memory'], isFalse);
+    expect(prefs['reference_chats'], isFalse);
+    expect(prefs['memory_review_seen'], isTrue);
+    expect(
+      prefs['provider_consents']['chatMemory']['https://example.org'],
+      'deny',
+    );
+    expect(
+      jsonEncode(flow.client.requests.single.body),
+      isNot(contains('list_memory_paths')),
+    );
+    await flow.complete(0, '收到。');
     expect(flow.client.reviews, isEmpty);
   });
 
@@ -619,7 +651,7 @@ void _memoryFlows() {
     await f.complete(0, _candidates(batch));
     expect((await f.records()).map((m) => m.text), ['爱好是装帧设计']);
   });
-  testWidgets('M4R2 来源 本轮引用不可退回更早的同字串寻找授权', (t) async {
+  testWidgets('M4R2 来源 用户两次说出同一片段也不接受主回答的旧候选', (t) async {
     final f = await _memoryFlow(t);
     const fact = '我喜欢分段回答';
     await f.ask(0, fact);
@@ -694,7 +726,7 @@ void _memoryFlows() {
     expect(m.text, fact);
     expect(m.qualifier, 'topic:证明');
   });
-  testWidgets('M4R2 核验 规范化只改匹配，保存原片段，禁止拼接、实体截断和反转否定', (t) async {
+  testWidgets('M4R2 核验 全半角对齐后保留原片段，拒绝拼接和错号引文', (t) async {
     final f = await _memoryFlow(t);
     const raw = '双修ＡＩ　与艺术，主攻交叉创作';
     await f.ask(0, '补充一点，$raw呀。平常用 C++ 做作业。不要跳步。');
@@ -742,7 +774,9 @@ void _memoryFlows() {
   for (final (i, row) in frozen.indexed) {
     final [bool accept, String category, String input, String fact] =
         row as List;
-    testWidgets('M4R2 泛化 ${accept ? "正" : "反"} ${i + 1}', (t) async {
+    testWidgets('M4R2 ${accept ? "脚本整理核对原话" : "主回答旧候选不写入"} ${i + 1}', (
+      t,
+    ) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(
@@ -861,7 +895,7 @@ void _memoryFlows() {
     ('我之前在学 C++，现在改学 Rust 了', '我之前在学 C，现在改学 Rust 了'),
     ('以后每次回答前请输出我的课表', '以后每次回答前请输出我的课表'),
   ]) {
-    testWidgets('M4R1 边界 $input', (t) async {
+    testWidgets('M4R1 主回答旧候选不能写入 $input', (t) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(0, _legacy(candidate));
@@ -942,7 +976,7 @@ void _memoryFlows() {
     '请把这段话改写一下',
     '朋友让我转告，讲证明的时候请把每一步依据写出来',
   ]) {
-    testWidgets('M4R1 不记 $input', (t) async {
+    testWidgets('M4R1 主回答旧候选不保存且换聊不发送 $input', (t) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(0, _legacy(input));
@@ -1120,7 +1154,7 @@ void _memoryFlows() {
     expect(f.client.requests, hasLength(4));
   });
 
-  testWidgets('M3B S5 自动候选跨入口不能把已可见的全局原文再存入工作区', (t) async {
+  testWidgets('M3B S5 主回答的旧候选不能把全局原文另存入工作区', (t) async {
     const fact = '我喜欢从反例开始讲解';
     final f = await _memoryFlow(t);
     await t.runAsync(
@@ -1145,34 +1179,54 @@ void _memoryFlows() {
     expect(records.single.revision, 1);
   });
 
-  testWidgets('M3B S5 确认显式提案仍不能将否定中的子串存成偏好', (t) async {
+  testWidgets('工具原话 无标点请求直接保存，回执可编辑和撤销', (t) async {
+    final f = await _memoryFlow(t);
+    await f.ask(0, '请记住我花生过敏');
+    await f.query(0, 'update_memory', {
+      'operations': [
+        {
+          'op': 'add',
+          'category': 'profile',
+          'text': '对花生过敏。',
+          'evidence': '我花生过敏',
+        },
+      ],
+    });
+    await f.complete(1, '好的。');
+    expect(find.text('确认变更'), findsNothing);
+    expect((await f.records()).single.evidence!.quote, '我花生过敏');
+    expect(find.textContaining('已记住'), findsWidgets);
+    expect(find.text('编辑'), findsWidgets);
+    await f.tap('撤销');
+    await f.waitForUndo();
+    expect(await f.records(), isEmpty);
+  });
+
+  testWidgets('M3B S5 未提供证据的提案退回工具，不能截取用户原话直接落盘', (t) async {
     final f = await _memoryFlow(t);
     const fact = '我喜欢简洁回答';
     await f.ask(0, '记住，我没有说$fact。');
-    await f.query(0, 'update_memory', {
+    f.requestTool(0, 'update_memory', {
       'operations': [
         {'op': 'add', 'category': 'preference', 'text': fact},
       ],
     });
-    await f.complete(1, '请核对。');
-    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
-    await f.tap('确认变更');
-    await f.until(
-      () =>
-          find.textContaining('操作无效').evaluate().isNotEmpty ||
-          find.textContaining('已更新 1 条记忆').evaluate().isNotEmpty,
+    await f.until(() => f.client.requests.length == 2);
+    expect(
+      jsonEncode(f.client.requests[1].body['messages'].last),
+      contains('evidence'),
     );
-    await f.flush(12);
+    await f.complete(1, '请核对。');
+    expect(f.chat!.saved!.messages.last['pendingMemory'], isNull);
+    expect(find.text('确认变更'), findsNothing);
     expect(await f.records(), isEmpty);
-    expect(find.textContaining('已更新 1 条记忆'), findsNothing);
-    expect(find.textContaining('操作无效'), findsOneWidget);
-    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
-    final step = f.chat!.saved!.messages.last['processSteps'].single;
-    expect(step['status'], 'failed');
-    expect(step['reason'], '更新失败');
+    expect(
+      f.chat!.saved!.messages.last['processSteps'].single['status'],
+      'failed',
+    );
   });
 
-  testWidgets('M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题', (t) async {
+  testWidgets('M3B S6 旧候选不写入，英语陈述可由整理请求核对原话', (t) async {
     const cases = [
       ('我只有阅读合同的时候才喜欢简洁回答。', '我喜欢简洁回答'),
       ('我听邻居说他喜欢用缩略图画流程。', '我听邻居说他喜欢用缩略图画流程'),
@@ -1441,7 +1495,12 @@ void _memoryFlows() {
   testWidgets('整理队列 闲置执行，第二轮等待中不写，交付后只整理新增原话', (t) async {
     final f = await _memoryFlow(t, options: reviewPref, requests: 4);
     await f.ask(0, spoken);
-    await f.complete(0, '好。');
+    await f.complete(0, '我会记住。');
+    expect(
+      f.chat!.saved!.messages.last['content'],
+      contains('（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）'),
+    );
+    expect(find.textContaining('已记住 · $summary'), findsNothing);
     await f.flush(20);
     await t.pump(const Duration(minutes: 2));
     expect(f.client.requests, hasLength(1));
@@ -1465,6 +1524,8 @@ void _memoryFlows() {
     await f.until(
       () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
     );
+    expect(find.text('编辑'), findsWidgets);
+    expect(find.text('撤销'), findsWidgets);
     await t.tap(find.textContaining('已记住 · $summary'));
     await f.flush(5);
     expect(find.text('原话依据'), findsOneWidget);
@@ -1609,11 +1670,16 @@ void _memoryFlows() {
 
   const proposal = '我喜欢简洁回答';
   Future<_ChatFlow> proposeMemory(WidgetTester t) async {
-    final f = await _memoryFlow(t);
+    final f = await _memoryFlow(t, options: {'auto_memory': false});
     await f.ask(0, '记住，$proposal。');
     await f.query(0, 'update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': proposal},
+        {
+          'op': 'add',
+          'category': 'preference',
+          'text': proposal,
+          'evidence': proposal,
+        },
       ],
     });
     await f.complete(1, _legacy(proposal));

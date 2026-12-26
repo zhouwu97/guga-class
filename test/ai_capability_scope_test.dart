@@ -692,7 +692,12 @@ void main() {
     final pending = <PendingMemoryConfirmation>[];
     final propose = _call('update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': '喜欢深色界面'},
+        {
+          'op': 'add',
+          'category': 'preference',
+          'text': '喜欢深色界面',
+          'evidence': '喜欢深色界面',
+        },
       ],
     });
     const question = '记住我喜欢深色界面，再搜索公开通知';

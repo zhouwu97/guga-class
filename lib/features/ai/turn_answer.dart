@@ -19,7 +19,9 @@ import 'context_search.dart';
 import 'files/library_store.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
+import 'memory/memory_filter.dart';
 import 'memory/memory_model.dart';
+import 'memory/periodic_review.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
@@ -133,7 +135,7 @@ class TurnAnswer {
       !TurnInput.containsCredential(settings, question) &&
       policy.evaluate(MemoryOperation.periodicReview).isAllowed;
   // 旧调用方只统计主回答内直接写入的变更。后台变更由整理入口返回。
-  List<MemoryChange> get saved => const [];
+  final saved = <MemoryChange>[];
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;
   bool _coreOnly = false;
@@ -393,6 +395,7 @@ class TurnAnswer {
         onStage: reply.stage,
         memoryService: service,
         userText: question,
+        memoryMessageIndex: _session.messages.length - 1,
         spokenAt: spokenAt,
         stillActive: turn.active,
         memoryPolicy: policy,
@@ -666,10 +669,12 @@ class TurnAnswer {
       policy.capabilities,
       external: external,
     );
-    if (_recalled.isNotEmpty && !policy.incognito) {
+    final reads = turn.sources.toolReads;
+    if (reads.isNotEmpty && !policy.incognito) {
       try {
         await service.store.recordUsage(
-          [for (final item in _recalled) item.id],
+          reads.keys,
+          revisions: reads,
           canCommit: () =>
               turn.active() && turn.reply.historyCurrent?.call() != false,
         );
@@ -684,18 +689,75 @@ class TurnAnswer {
       _session.messages.last.remove('reviewOrigin');
       _session.messages.last.remove('typedReviewOrigin');
     }
+    final live = proposed.isEmpty ? null : currentPolicy();
+    if (proposed.isNotEmpty &&
+        proposed.every((p) => p.automatic) &&
+        proposed.fold<int>(0, (n, p) => n + p.count) <= 3 &&
+        !external &&
+        !contextualInput &&
+        !hasAttachments &&
+        !turn.run.usedUserSkill &&
+        _search?.usedLibrary != true &&
+        !answer.interrupted &&
+        live != null &&
+        live.evaluate(MemoryOperation.autoWrite).isAllowed) {
+      bool current() {
+        final now = currentPolicy();
+        return turn.active() &&
+            turn.reply.historyCurrent?.call() != false &&
+            updates?.current != false &&
+            now != null &&
+            now.providerUrl == live.providerUrl &&
+            now.activeSessionId == live.activeSessionId &&
+            now.activeWorkspaceId == live.activeWorkspaceId &&
+            live.credentials.containsAll(now.credentials) &&
+            now.evaluate(MemoryOperation.autoWrite).isAllowed;
+      }
+
+      final result = await service.saveOnDelivery(
+        proposed,
+        policy: live,
+        current: current,
+      );
+      proposed.clear();
+      turn.run.settleMemorySteps(result.ok);
+      if (result.ok) {
+        saved.addAll(result.saved);
+        _savedCount += result.savedCount;
+        for (final change in saved) {
+          cache[change.item.id] = change.item;
+        }
+      } else {
+        _check();
+        notice('记忆未更新，原话或授权已变化');
+      }
+    }
+    final original = PeriodicMemoryReviewer.original(
+      _session.messages.last,
+      policy,
+    );
+    final queued =
+        canReview &&
+        original != null &&
+        original.trim().isNotEmpty &&
+        !containsSensitiveMemory(original) &&
+        !policy.hasCredential(original) &&
+        !turn.run.state.tools.contains(contextRequestLabel);
     var body = content;
     if (body.trim().isEmpty) {
-      body = emptyReplyFallback(
-        savedCount: _savedCount,
-        pendingConfirmations: proposed.length,
-        hadMemoryPayload: hadMemory,
-      );
+      body = queued && hadMemory && _savedCount == 0
+          ? pendingReviewNote
+          : emptyReplyFallback(
+              savedCount: _savedCount,
+              pendingConfirmations: proposed.length,
+              hadMemoryPayload: hadMemory,
+            );
     } else if (_savedCount == 0 &&
         proposed.isEmpty &&
         !body.endsWith(unsavedMemoryNote) &&
+        !body.endsWith(pendingReviewNote) &&
         promisesFutureMemory(body)) {
-      body = '$body\n$unsavedMemoryNote';
+      body = '$body\n${queued ? pendingReviewNote : unsavedMemoryNote}';
     }
     final message = _record(body, hadMemory: hadMemory);
     if (audit.delivered.isNotEmpty) {

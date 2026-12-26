@@ -143,6 +143,7 @@ Future<Completion> runAgent(
   MemoryPolicy? Function()? currentPolicy,
   MemoryService? memoryService,
   String userText = '',
+  int? memoryMessageIndex,
   DateTime? spokenAt,
   bool Function()? stillActive,
   MemoryPolicy? memoryPolicy,
@@ -523,6 +524,9 @@ Future<Completion> runAgent(
               rawArgs: args,
               userText: question,
               spokenAt: spokenAt,
+              defer: true,
+              messageIndex: memoryMessageIndex,
+              external: hasAttachments || contextSearch?.usedLibrary == true,
               budget: quota,
               stillActive: active,
               sessionId: sessionId,
@@ -872,7 +876,7 @@ Future<Completion> runAgent(
               offered.contains('update_memory') &&
                       !webRequested &&
                       !remoteRequested
-                  ? '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
+                  ? '工具写入结果以应用回执为准。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
                   : '',
               local ? gugaCardProtocolPrompt : '',
               capabilities,
@@ -1906,7 +1910,7 @@ Future<Completion> runAgent(
   answer.text = stripHostMarker(answer.text);
   // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。
   for (final action in pending) {
-    run?.requestApproval('memory');
+    if (!action.automatic) run?.requestApproval('memory');
     onPendingMemoryConfirmation?.call(action);
   }
   if (receipts.disclosure case final note?) {

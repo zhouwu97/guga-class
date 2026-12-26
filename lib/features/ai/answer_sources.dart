@@ -43,8 +43,13 @@ class AnswerSources {
   bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};
   final _chats = <(String, int)>{};
+  // 仅在完整的工具读取结果真正写入请求后登记。目录、搜索预览和总览仍只跟踪来源。
+  final toolReads = <String, int>{};
   final _results =
-      <String, ({Map<String, int> revisions, Iterable<(String, int)> chats})>{};
+      <
+        String,
+        ({Map<String, int> revisions, Iterable<(String, int)> chats, bool read})
+      >{};
   final _dependencies = <String>{};
   final replayRevisions = Map<Data, Map<String, int>>.identity();
   final _replayed = <String, int>{};
@@ -187,8 +192,10 @@ class AnswerSources {
     String output,
     Iterable<MemoryItem> items, [
     Iterable<(String, int)> chats = const [],
+    bool read = true,
   ]) {
     _results[output] = (
+      read: read,
       revisions: {for (final m in items) m.id: m.revision},
       chats: chats,
     );
@@ -310,6 +317,7 @@ class AnswerSources {
       }
       for (final result in results.values) {
         changed(result.revisions);
+        if (result.read) toolReads.addAll(result.revisions);
         _chats.addAll(result.chats);
       }
       for (final key in results.keys) {

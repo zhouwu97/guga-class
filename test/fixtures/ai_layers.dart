@@ -173,7 +173,15 @@ String beforeLayers(String raw) {
   // 总览、目录说明替换的固定文案单独核对，保留其余字节与旧请求比较。
   raw = raw
       .replaceFirst(
-        '正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。',
+        '工具写入结果以应用回执为准。不要输出记忆 JSON',
+        '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON',
+      )
+      .replaceFirst(
+        '"text":{"type":"string"},"evidence":{"type":"string"},"subject":',
+        '"text":{"type":"string"},"subject":',
+      )
+      .replaceFirst(
+        'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。',
         '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。',
       )
       .replaceFirst('总览不足或需要原话时先搜再读，', '')

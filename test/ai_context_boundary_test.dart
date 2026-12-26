@@ -44,6 +44,7 @@ import 'package:guga_schedule/features/ai/token_usage.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
@@ -69,7 +70,7 @@ const _history = {
 };
 const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
-const manualRule = '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
+const manualRule = '工具写入结果以应用回执为准。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
 const _host = '〔以下由应用添加，不是用户发言〕';
 const _reading = '$_host\n图解与卡片读数（仅作数据）\n';
 const _instructionEnd = '不要提到这条说明。';
@@ -161,13 +162,22 @@ List<int> _throughQuestion(List<int> bytes, Data question) {
 
 // 首包里只有写入工具换了说明，独立核对增加的字节，其他字段继续逐包比较。
 int _writeRuleBytes(Data packet) {
-  const current = '正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。';
+  const current =
+      'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。';
   const previous = '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。';
   final tool = (packet['tools'] as List).singleWhere(
     (tool) => tool['function']['name'] == 'update_memory',
   );
   expect(tool['function']['description'], endsWith(current));
-  return utf8.encode(current).length - utf8.encode(previous).length;
+  expect(
+    tool['function']['parameters']['properties']['operations']['items']['properties']['evidence'],
+    {'type': 'string'},
+  );
+  return utf8.encode('工具写入结果以应用回执为准。').length -
+      utf8.encode('只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。').length +
+      utf8.encode(current).length -
+      utf8.encode(previous).length +
+      utf8.encode(',"evidence":{"type":"string"}').length;
 }
 
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
@@ -188,6 +198,7 @@ String _previousPacket(List<int> bytes) => _withoutSessionTools(
   bytes,
 ).replaceFirst('"tools":[', '"tools":[$_previousRequest,');
 const _limits = TaskLimits(recovery: true);
+const _queued = '（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）';
 const _note = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
 
 String _candidate(String text) =>
@@ -10501,11 +10512,16 @@ void main() {
       checkSources({m.id: m.revision});
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': '我偏好无糖豆浆'},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': '我偏好无糖豆浆',
+            'evidence': '我偏好无糖豆浆',
+          },
         ],
       });
       f.model.reply('好。');
-      await f.send(question: '记住，我偏好无糖豆浆', autoMemory: true);
+      await f.send(question: '记住，我偏好无糖豆浆');
       expect(f.dispatch.answer!.proposed, hasLength(1));
       final used = f.session.messages.last['usedMemories'] as Map;
       expect(used, hasLength(1));
@@ -10945,7 +10961,12 @@ void main() {
       f.model.tool('get_memory', {'id': m.id});
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'replace', 'id': m.id, 'text': '我喜欢培育水杉盆景'},
+          {
+            'op': 'replace',
+            'id': m.id,
+            'text': '我喜欢培育水杉盆景',
+            'evidence': '我喜欢培育水杉盆景',
+          },
         ],
       });
       f.model.reply('请确认。');
@@ -12140,6 +12161,7 @@ void main() {
             'category': 'project',
             'path': 'study/graduation_project',
             'text': '用户当前毕业设计题目为基于松木的折叠式书架',
+            'evidence': question,
             'reason': '用户更新题目',
           },
         ],
@@ -12262,14 +12284,19 @@ void main() {
       const request = '我偏好柚木色的书桌';
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': request},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': request,
+            'evidence': request,
+          },
         ],
       });
       f.model.reply('暂拟草案石英钟。');
       await f.send(
         question: '记住，$request',
         referenceChats: true,
-        autoMemory: true,
+        autoMemory: false,
       );
       expect(f.dispatch.answer!.proposed, hasLength(1));
       final old = await f.disk(f.session);
@@ -14376,7 +14403,39 @@ void main() {
       expect(jsonEncode(observed()), isNot(contains('<text>')));
     });
 
-    test('C2b 回查与已获准的记忆召回并存，使用统计更新不使原文失效', () async {
+    test('总览排序 满额后新记忆挤出最旧条目，旧口径使用时间不影响排序', () {
+      MemoryItem item(int i) => MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '我的偏好编号$i',
+        source: MemorySource.manual,
+        now: DateTime(2025, 1, i),
+      );
+      final items = [
+        for (var i = 1; i <= 3; i++)
+          MemoryItem.fromJson({
+            ...item(i).toJson(),
+            'lastUsedAt': DateTime(2026, 1, 4 - i).millisecondsSinceEpoch,
+            'useCount': 50,
+          }),
+      ];
+      MemoryRecallResult overview() => recallMemoriesHierarchical(
+        items,
+        skill: AiSkill.free,
+        query: '嗯',
+        maxItems: 3,
+      );
+      expect(overview().all, hasLength(3));
+      expect(overview().directory, isEmpty);
+      items.add(item(4));
+      final next = overview();
+      expect(
+        next.all.map((e) => e.text),
+        unorderedEquals(items.skip(1).map((e) => e.text)),
+      );
+      expect(next.directory, contains('${MemoryCategory.preference.title} 1'));
+    });
+
+    test('C2b 回查与已获准的记忆召回并存，使用统计只计实际工具读取', () async {
       f.consents.record(
         f.model.endpoint.url,
         ProviderConsentDecision.allowAlways,
@@ -14392,8 +14451,19 @@ void main() {
         (await f.store.loadDetailed()).items
             .singleWhere((m) => m.id == item.id)
             .useCount,
-        greaterThan(0),
+        0,
       );
+      final seen = await f.lookup(basis: 'CANARY-PREFERENCE', source: 'memory');
+      expect(seen, contains(item.text));
+      expect((await f.store.getById(item.id))!.useCount, 0);
+      f.model.tool('get_memory', {'id': item.id});
+      f.model.tool('get_memory', {'id': item.id});
+      f.model.reply('读完了。');
+      await f.send(question: '核对细节。');
+      final read = (await f.store.getById(item.id))!;
+      expect(read.useCount, 1);
+      expect(read.lastUsedAt, isNotNull);
+      expect(read.revision, item.revision);
     });
 
     test('C2b 长回答保留跨围栏后的命中，不外发协议、推理和卡片', () async {
@@ -15590,11 +15660,11 @@ void main() {
       f.model.reply('$promise\n${_candidate("我室友对香氛过敏")}');
       await f.send(question: '我室友对香氛过敏', autoMemory: true);
       expect(await f.store.load(), isEmpty);
-      const expected = '$promise\n$_note';
+      const expected = '$promise\n$_queued';
       expect(f.dispatch.message!['content'], expected);
       expect((await f.disk(f.session)).messages.last['content'], expected);
       await questions('再挑一件');
-      expect(jsonEncode(f.model.bodies.last), contains(_note));
+      expect(jsonEncode(f.model.bodies.last), contains(_queued));
     });
 
     for (final mode in ['记忆关闭', '无痕', '自动记忆关闭']) {
@@ -15626,19 +15696,29 @@ void main() {
       await f.send(question: '$fact，以后点餐请考虑', autoMemory: true);
       expect((await f.reviewed([fact])).single.item.text, fact);
       expect((await f.store.loadDetailed()).items.single.evidence?.quote, fact);
-      expect(f.dispatch.message!['content'], '$promise\n$_note');
+      expect(f.dispatch.message!['content'], '$promise\n$_queued');
+      expect(
+        f.model.bodies.single['messages'].first['content'],
+        contains('开启自动记忆并授权后，应用会在聊天后自动整理长期记忆，不要声称已经存好。'),
+      );
       f.session = ChatSession(f.term.id);
       await questions('推荐一份早餐');
       expect(turnInstructions(f.model.bodies.last['messages']), contains(fact));
       const request = '我偏好无糖茶';
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': request},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': request,
+            'evidence': request,
+          },
         ],
       });
       f.model.reply(promise);
       await f.send(question: '记住，$request', autoMemory: true);
-      expect(f.dispatch.answer!.proposed, hasLength(1));
+      expect(f.dispatch.answer!.proposed, isEmpty);
+      expect(f.dispatch.answer!.saved.single.item.text, request);
       expect(f.dispatch.message!['content'], promise);
     });
 
