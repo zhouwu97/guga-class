@@ -369,6 +369,7 @@ class Answer extends StatelessWidget {
     this.term,
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
+    this.question,
     this.toolSteps = const [],
     this.sources = const [],
   });
@@ -384,6 +385,7 @@ class Answer extends StatelessWidget {
 
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
+  final Widget? question;
   final List toolSteps, sources;
   final bool streaming;
   final String text;
@@ -472,6 +474,12 @@ class Answer extends StatelessWidget {
     }
 
     final steps = ReplyStep.read(toolSteps, sources);
+    // 只在原生提问工具的边界插卡。等待时还没有完成步骤，卡片留在当前正文末尾。
+    final questionAt = toolSteps
+        .whereType<Map>()
+        .where((s) => s['question'] == true)
+        .firstOrNull?['at'];
+    var card = question;
     final known = <int>{};
     var stepIndex = 0;
     void prose(String s) {
@@ -542,6 +550,10 @@ class Answer extends StatelessWidget {
         final cut = (at - start).clamp(cursor, s.length);
         prose(s.substring(cursor, cut));
         cursor = cut;
+        if (card != null && questionAt == step.at) {
+          children.add(card!);
+          card = null;
+        }
         known.addAll(step.refs);
         stepIndex++;
       }
@@ -681,6 +693,13 @@ class Answer extends StatelessWidget {
         );
       } else {
         markdown(tail, start);
+      }
+    }
+    if (card != null) {
+      if (questionAt == 0) {
+        children.insert(0, card!);
+      } else {
+        children.add(card!);
       }
     }
     return Column(

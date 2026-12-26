@@ -426,6 +426,43 @@ class _Flow {
 
 void main() {
   if (!aiBuiltinEnabled) return;
+  const intro = '先定下复习时间，再安排练习。';
+  void scheduleQuestion(_Flow f, {Completer<void>? gate}) {
+    f.model.replies.clear();
+    f.model.replies.add((response) async {
+      if (gate != null) await gate.future;
+      response.write(
+        f.model.encode({
+          'choices': [
+            {
+              'message': {
+                'content': intro,
+                'tool_calls': [
+                  {
+                    'id': 'day',
+                    'type': 'function',
+                    'function': {
+                      'name': 'ask_user',
+                      'arguments': jsonEncode({
+                        'questions': [
+                          {
+                            'id': 'when',
+                            'question': '哪天复习更方便？',
+                            'options': ['周三晚上', '周四下午'],
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+    });
+  }
+
   group('排队接线', () {
     Finder input() => find
         .descendant(
@@ -610,16 +647,7 @@ void main() {
       testWidgets('$width 宽键盘打开，等待提问时排满也留出对话', (t) async {
         final f = _Flow(t);
         await f.start();
-        f.model.replies.clear();
-        f.model.tool('ask_user', {
-          'questions': [
-            {
-              'id': 'when',
-              'question': '哪天复习更方便？',
-              'options': ['周三晚上', '周四下午'],
-            },
-          ],
-        });
+        scheduleQuestion(f);
         t.view.physicalSize = Size(width.toDouble(), width == 320 ? 720 : 844);
         addTearDown(t.view.resetViewInsets);
         await f.send('帮我安排复习时间');
@@ -652,6 +680,86 @@ void main() {
     }
   });
   group('问答接线', () {
+    for (final otherChat in [false, true]) {
+      testWidgets('位置：${otherChat ? "切到其他会话" : "应用后台"}收到提问，回来可答，重开后正文分列两侧', (
+        t,
+      ) async {
+        final f = _Flow(t);
+        await f.start();
+        final gate = Completer<void>();
+        scheduleQuestion(f, gate: gate);
+        f.model.reply('那就从例题开始。');
+        await f.send('复习安排');
+        if (otherChat) {
+          await f.fresh();
+        } else {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        gate.complete();
+        await f.flush();
+        if (otherChat) {
+          expect(find.byType(QuestionCard), findsNothing);
+          await f.select('复习安排');
+        } else {
+          await f.until(() => find.byType(QuestionCard).evaluate().isNotEmpty);
+          final card = t.widget<QuestionCard>(find.byType(QuestionCard));
+          expect(card.canSubmit!(), isFalse);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        final question = find.byType(QuestionCard);
+        final before = find.textContaining(intro);
+        expect(
+          t.getBottomLeft(before).dy,
+          lessThanOrEqualTo(t.getTopLeft(question).dy),
+        );
+        await f.tap(find.text('周三晚上'));
+        await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+        await f.read();
+        for (final reopen in [false, true]) {
+          if (reopen) {
+            await f.fresh();
+            await f.select('复习安排');
+          }
+          await f.flush();
+          expect(find.text('已回答'), findsOneWidget);
+          expect(
+            t.getBottomLeft(before).dy,
+            lessThanOrEqualTo(t.getTopLeft(question).dy),
+          );
+          expect(
+            t.getBottomLeft(question).dy,
+            lessThanOrEqualTo(t.getTopLeft(find.textContaining('那就从例题开始')).dy),
+          );
+        }
+      });
+    }
+    for (final width in [320, 390]) {
+      testWidgets('位置：$width 停止只关闭等待，不把提问记成失败', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        t.view.physicalSize = Size(width.toDouble(), width == 320 ? 720 : 844);
+        scheduleQuestion(f);
+        await f.send('帮我安排复习时间');
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        await f.capture('ask', width);
+        await f.tap(find.byTooltip('停止'));
+        expect(find.text('已关闭'), findsWidgets);
+        expect(find.text('已过期'), findsNothing);
+        final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+        expect(
+          saved.questionOf(saved.messages.last['runId'])?.status,
+          AskStatus.dismissed,
+        );
+        expect(
+          (saved.messages.last['processSteps'] as List).any(
+            (s) => s['status'] == 'failed',
+          ),
+          isFalse,
+        );
+        await f.capture('closed', width);
+      });
+    }
     testWidgets('归属：压缩输入有可读问答，整理证据只有原问题', (t) async {
       final f = _Flow(t);
       await f.start(auto: true);

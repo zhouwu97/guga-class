@@ -80,7 +80,9 @@ class AgentRunState {
           step.status == StepStatus.running ||
           step.status == StepStatus.waiting;
       rows.add(
-        interrupted && pending
+        interrupted && pending && step.name == 'ask_user'
+            ? step.withResult(status: StepStatus.skipped).toJson()
+            : interrupted && pending
             ? step.withResult(status: StepStatus.failed, reason: '已中断').toJson()
             : step.toJson(),
       );
@@ -633,7 +635,12 @@ class AgentRun {
     );
     state._toolIndex = null;
     if (label != null) {
-      state._toolSteps.add({'at': state.body.length, 'label': label, ...?web});
+      state._toolSteps.add({
+        'at': state.body.length,
+        'label': label,
+        if (state._toolNames.lastOrNull == 'ask_user') 'question': true,
+        ...?web,
+      });
       _emit(
         ag.ToolCallResultEvent(
           messageId: '$runId-r${_sequence++}',

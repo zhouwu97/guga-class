@@ -618,7 +618,12 @@ class _AssistantState extends State<AssistantPage>
 
   void _cancel(_PageTurn running, {bool deleting = false}) {
     final turn = running.turn;
-    running.question?.expire();
+    final question = running.question;
+    if (question != null && !question.result.isCompleted) {
+      final closed = question.request.end(AskStatus.dismissed);
+      running.target.recordQuestion(question.runId, closed);
+      question.finish(closed);
+    }
     final recovery = running.recovery;
     // 回滚暂存消息之前先截取安全片段。队列已转为用户消息，不能随回滚消失。
     final keep = !deleting && running.keepRow && turn.sent
@@ -1947,18 +1952,19 @@ class _AssistantState extends State<AssistantPage>
     final turn = owner.turn;
     final q = _TurnQuestion(owner, id, request);
     owner.question = q;
-    if (!_canAnswer(owner, q)) {
+    // 卡片属于本轮，切走不影响等待。仅提交动作需要原会话在前台。
+    if (!turn.active()) {
       owner.question = null;
-      final result = request.end(AskStatus.unavailable);
-      if (turn.active()) owner.target.recordQuestion(q.runId, result);
-      return result;
+      return request.end(AskStatus.unavailable);
     }
     // 没有现场调用就不能再提交，进程重启只显示只读卡。
     owner.target.recordQuestion(q.runId, request.end(AskStatus.expired));
     unawaited(_saveInterrupted(owner));
     turn.reply.stage('等你回答');
-    setState(() => _pausedFollow = false);
-    bottom(force: true);
+    if (identical(owner, _foreground)) {
+      setState(() => _pausedFollow = false);
+      bottom(force: true);
+    }
     final timer = Timer(QuestionCard.lifetime, q.expire);
     unawaited(turn.run.budget.whenCancelled.then((_) => q.expire()));
     try {
@@ -5370,8 +5376,6 @@ class _AssistantState extends State<AssistantPage>
           )
         else ...[
           process(i, m),
-          if (session.questionOf(m['runId']) case final result?)
-            QuestionCard.history(result),
           if (aiBuiltinEnabled)
             if (LearningExample.stored(m['lesson']) case final lesson?)
               _storedLessonCard(lesson, i),
@@ -5383,6 +5387,13 @@ class _AssistantState extends State<AssistantPage>
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
               uiLanguage: language,
+              question: switch (session.questionOf(m['runId'])) {
+                final result? => QuestionCard.history(
+                  result,
+                  stopped: m['stopped'] == true,
+                ),
+                null => null,
+              },
               toolSteps: steps,
               sources: researched ? m['webSources'] as List : const [],
               firstFigureKey: i == session.messages.length - 1 && _turn == null
@@ -5607,11 +5618,34 @@ class _AssistantState extends State<AssistantPage>
         : render();
   }
 
+  Widget? _liveQuestion() {
+    final owner = _foreground;
+    if (owner == null) return null;
+    final q = owner.question;
+    if (q == null) {
+      final result = owner.target.questionOf(owner.turn.run.runId);
+      return result == null ? null : QuestionCard.history(result);
+    }
+    return QuestionCard(
+      key: ObjectKey(q),
+      request: q.request,
+      draft: q.draft,
+      expiresAt: q.expires,
+      canSubmit: () => _canAnswer(owner, q),
+      containsCredential: (value) =>
+          TurnInput.containsCredential(profiles, value),
+      onResult: (value) {
+        if (_canAnswer(owner, q)) q.finish(value);
+      },
+    );
+  }
+
   /// 等待状态与正文分开保存，避免正文里的对勾、阶段字样被误作进度。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
     builder: (_, progress, _) {
       final researched = progress.sources.isNotEmpty;
+      final question = _liveQuestion();
       const language = UiLanguage.v2;
       return Column(
         key: _petAnswer,
@@ -5623,26 +5657,10 @@ class _AssistantState extends State<AssistantPage>
             open: _runOpen,
             onChanged: (open) => _runOpen = open,
           ),
-          if (_foreground case final owner?)
-            if (owner.question case final q?)
-              QuestionCard(
-                key: ObjectKey(q),
-                request: q.request,
-                draft: q.draft,
-                expiresAt: q.expires,
-                canSubmit: () => _canAnswer(owner, q),
-                containsCredential: (value) =>
-                    TurnInput.containsCredential(profiles, value),
-                onResult: (value) {
-                  if (_canAnswer(owner, q)) q.finish(value);
-                },
-              )
-            else if (owner.target.questionOf(owner.turn.run.runId)
-                case final result?)
-              QuestionCard.history(result),
-          if (progress.body.isNotEmpty)
+          if (progress.body.isNotEmpty || question != null)
             Answer(
               progress.body,
+              question: question,
               toolSteps: progress.toolSteps,
               sources: progress.sources,
               streaming: true,

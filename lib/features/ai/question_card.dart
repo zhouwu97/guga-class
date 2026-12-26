@@ -17,9 +17,10 @@ class QuestionCard extends StatefulWidget {
     this.canSubmit,
     this.containsCredential,
     this.now,
-  }) : history = null;
+  }) : history = null,
+       stopped = false;
 
-  QuestionCard.history(AskResult result, {super.key})
+  QuestionCard.history(AskResult result, {super.key, this.stopped = false})
     : request = result.request,
       draft = null,
       canSubmit = null,
@@ -36,6 +37,7 @@ class QuestionCard extends StatefulWidget {
   final DateTime? expiresAt;
   final ValueChanged<AskResult>? onResult;
   final AskResult? history;
+  final bool stopped;
   final bool Function(String)? containsCredential;
   final DateTime Function()? now;
 
@@ -263,6 +265,7 @@ class _QuestionCardState extends State<QuestionCard>
     final heading = switch (result.status) {
       AskStatus.answered =>
         result.answers.length == 1 ? '已回答' : '已回答 · ${result.answers.length} 题',
+      AskStatus.dismissed when widget.stopped => '已关闭',
       AskStatus.skipped || AskStatus.dismissed => '已跳过',
       AskStatus.expired => '已过期',
       AskStatus.unavailable => '暂时无法回答',
