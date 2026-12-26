@@ -251,6 +251,9 @@ Future<String> askAiEndpoint(
               // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
               if (status == 200 && usage.complete) {
                 limits.usage(usage.input!, usage.output!);
+              } else if (status == 200 && usage.total != null) {
+                limits.reserveReported(usage);
+                limits.totalUsage(usage.total);
               } else {
                 limits.reserveReported(usage);
               }
@@ -385,13 +388,15 @@ Future<String> askAiEndpoint(
             throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
           }
           model.accepted(effort);
-          if (data case {
-            'usage': {
-              'prompt_tokens': final int input,
-              'completion_tokens': final int output,
-            },
-          } when !summarizing) {
-            limits.usage(input, output);
+          if (!summarizing && data is Map) {
+            final usage = TokenUsage.parse(data['usage']);
+            if (usage != null) {
+              if (usage.complete) {
+                limits.usage(usage.input!, usage.output!);
+              } else if (usage.total != null) {
+                limits.totalUsage(usage.total);
+              }
+            }
           }
           return content;
         }

@@ -113,6 +113,9 @@ class DecisionDiagnostics {
   // 接口实报输出可能包括思考，正文始终按本机规则独立估算。
   int? summaryMs, summaryOutputTokens, summaryTextTokens;
   bool usedPreparedSummary = false;
+  int? summaryPreparedCount, summaryUsedCount;
+  int? summaryUnusedRequests, summaryUnusedUnknownRequests;
+  int? summaryUnusedTokens, summaryUnusedInputTokens, summaryUnusedOutputTokens;
   int? handbookBytes, systemBytes;
   bool skillOffered = false;
   int mcpEnabled = 0;
@@ -158,6 +161,19 @@ class DecisionDiagnostics {
     'replayedToolCalls': replayedToolCalls,
     'compactedRows': compactedRows,
     if (usedPreparedSummary) 'usedPreparedSummary': true,
+    if (summaryPreparedCount != null)
+      'summaryPreparedCount': summaryPreparedCount!,
+    if (summaryUsedCount != null) 'summaryUsedCount': summaryUsedCount!,
+    if (summaryUnusedRequests != null)
+      'summaryUnusedRequests': summaryUnusedRequests!,
+    if (summaryUnusedTokens != null)
+      'summaryUnusedTokens': summaryUnusedTokens!,
+    if (summaryUnusedInputTokens != null)
+      'summaryUnusedInputTokens': summaryUnusedInputTokens!,
+    if (summaryUnusedOutputTokens != null)
+      'summaryUnusedOutputTokens': summaryUnusedOutputTokens!,
+    if (summaryUnusedUnknownRequests != null)
+      'summaryUnusedUnknownRequests': summaryUnusedUnknownRequests!,
     if (summaryMs != null) 'summaryMs': summaryMs!,
     if (summaryOutputTokens != null)
       'summaryOutputTokens': summaryOutputTokens!,
@@ -171,6 +187,19 @@ class DecisionDiagnostics {
     if (_transientRetries > 0) 'transientRetries': _transientRetries,
     if (_replans.isNotEmpty) 'replans': Map<String, int>.unmodifiable(_replans),
   };
+
+  static void logMemoryReview({
+    required int requests,
+    int? totalTokens,
+    int? inputTokens,
+    int? outputTokens,
+    int unknownRequests = 0,
+  }) {
+    if (!kDebugMode || requests <= 0) return;
+    debugPrint(
+      '[GugaDecision] ${jsonEncode({'event': 'memoryReview', 'reviewRequests': requests, if (totalTokens != null) 'reviewTokens': totalTokens, if (inputTokens != null) 'reviewInputTokens': inputTokens, if (outputTokens != null) 'reviewOutputTokens': outputTokens, if (unknownRequests > 0) 'reviewUnknownRequests': unknownRequests})}',
+    );
+  }
 
   void finish({
     required bool failed,

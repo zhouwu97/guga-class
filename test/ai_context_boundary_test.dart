@@ -5812,6 +5812,11 @@ void main() {
           first[first.length - 2],
         ).replaceFirst(firstSlot, latestSlot);
         expect(jsonEncode(after[after.length - 2]), baseline);
+        expect(summaries.preparedCount, 1);
+        expect(summaries.usedCount, 1);
+        expect(summaries.unusedRequests, 0);
+        expect(f.turn.run.diagnostics!.snapshot['summaryPreparedCount'], 1);
+        expect(f.turn.run.diagnostics!.snapshot['summaryUsedCount'], 1);
         f.model.reply('好的。');
         await f.send(
           appendState: true,
@@ -5834,6 +5839,49 @@ void main() {
             expect(value.allMatches(raw), hasLength(1));
           }
         }
+      });
+
+      test('P13 弃用候选区分已报用量与未报用量，未知不记 0', () async {
+        // 先测试未返回 usage 的弃用候选。
+        await deliver();
+        f.model.reply(prepared);
+        await start();
+        expect(summaries.preparedCount, 1);
+        expect(summaries.usedCount, 0);
+        summaries.cancel();
+        expect(summaries.unusedRequests, 1);
+        expect(summaries.unusedUnknownRequests, 1);
+        expect(summaries.unusedTokens, isNull);
+        expect(summaries.metrics, isNot(contains('summaryUnusedTokens')));
+
+        // 再测试返回了 usage 的弃用候选。
+        f.session.messages.clear();
+        await deliver();
+        f.model.replies.add((r) {
+          r.headers.contentType = ContentType.json;
+          r.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': prepared},
+                },
+              ],
+              'usage': {
+                'prompt_tokens': 210,
+                'completion_tokens': 40,
+                'total_tokens': 250,
+              },
+            }),
+          );
+        });
+        await start();
+        expect(summaries.preparedCount, 1);
+        summaries.cancel();
+        expect(summaries.unusedRequests, 1);
+        expect(summaries.unusedUnknownRequests, 0);
+        expect(summaries.unusedTokens, 250);
+        expect(summaries.unusedInputTokens, 210);
+        expect(summaries.unusedOutputTokens, 40);
       });
 
       for (final change in ['修改', '删除', '撤权']) {

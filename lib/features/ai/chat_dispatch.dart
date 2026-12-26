@@ -20,6 +20,7 @@ import 'companion.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
+import 'decision_diagnostics.dart';
 import 'files/library_store.dart';
 import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
@@ -407,6 +408,7 @@ class ChatDispatch {
     );
     reply.refresh();
     precompute?._checkSession(this, autoCompact && !input.compress);
+    precompute?.applyDiagnostics(run.diagnostics);
     final automatic =
         query == null &&
         !input.compress &&
@@ -441,8 +443,16 @@ class ChatDispatch {
       );
       if (draft != null && held!.valid() && precompute?._epoch == held.epoch) {
         compressed = await attempt(draft);
-        if (compressed) run.diagnostics?.usedPreparedSummary = true;
+        if (compressed) {
+          precompute?._markUsed(held);
+          run.diagnostics?.usedPreparedSummary = true;
+        } else {
+          precompute?._markDiscarded(held);
+        }
+      } else if (held != null) {
+        precompute?._markDiscarded(held);
       }
+      precompute?.applyDiagnostics(run.diagnostics);
       _check();
       if (!compressed) compressed = await attempt(null);
       _check();
