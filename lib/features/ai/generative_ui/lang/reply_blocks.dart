@@ -118,6 +118,98 @@ int _skip(String s, int at) {
   return -1;
 }
 
+// 属性可跨行，表达式和引号里的 > 不结束标签。
+int _tagEnd(String s, int i) {
+  while (i < s.length && s[i] != '>') {
+    final c = s[i];
+    if (c == '{' || c == '"' || c == "'") {
+      i = _skip(s, i);
+      if (i < 0) return 0;
+    } else if (c == '<') {
+      return -i;
+    } else {
+      i++;
+    }
+  }
+  return i == s.length ? 0 : i;
+}
+
+/// 未闭合围栏里，只有最后一个源码行之后的文字属于尾文。
+/// null 表示只有图解可送修，空串表示边界不明，既不公开也不送修。
+String? incompleteFigureTail(
+  ReplyBlock block,
+  bool Function(ReplyBlock) isPayload,
+) {
+  if (!block.incomplete) return null;
+  final s = block.source;
+  int? tail;
+  final kept = StringBuffer();
+  var isolated = false;
+  String? finish(int end) {
+    if (tail == null && !isolated) return null;
+    if (tail != null) kept.write(s.substring(tail, end));
+    return kept.toString().trimRight();
+  }
+
+  var pos = 0;
+  while (pos < s.length) {
+    final start = pos;
+    if (_fence.matchAsPrefix(s, start) != null) {
+      // 被外层围栏包住的另一份协议不能重新解释为正文。
+      return finish(start) ?? '';
+    }
+    while (pos < s.length && (s[pos] == ' ' || s[pos] == '\t')) {
+      pos++;
+    }
+    if (pos == s.length) break;
+    final tag = _tag.matchAsPrefix(s, pos);
+    if (tag != null) {
+      pos = _tagEnd(s, tag.end);
+      if (pos <= 0) return '';
+      tail = null;
+    } else if (s[pos] == '{') {
+      final end = _skip(s, pos);
+      if (end < 0) return '';
+      final rest = _space.matchAsPrefix(s, end)?.end ?? end;
+      // 恢复的段落不能把夹在两段正文之间的业务数据带回界面。
+      if (isPayload(
+        ReplyBlock(pos, end, pos, s.substring(pos, end), language: 'json'),
+      )) {
+        if (tail != null) kept.write(s.substring(tail, start));
+        isolated = true;
+        tail = null;
+      } else if (s.startsWith('{@', pos) ||
+          s.startsWith('{#', pos) ||
+          s.startsWith('{/', pos) ||
+          s.startsWith('{:', pos) ||
+          _tag.matchAsPrefix(s, rest) != null ||
+          tail == null &&
+              (rest == s.length || s.substring(end, rest).contains('\n'))) {
+        tail = null;
+      } else {
+        tail ??= start;
+      }
+      pos = end;
+    } else if (s[pos] != '\r' && s[pos] != '\n') {
+      // 文字子节点可能与结束标签共用一行。普通比较式里的 < 和 > 不划界。
+      final end = s.indexOf('\n', pos);
+      final line = s.substring(pos, end < 0 ? s.length : end).trimRight();
+      final close = line.lastIndexOf('</');
+      if (close >= 0 &&
+          _tag.matchAsPrefix(line, close)?.end == line.length - 1 &&
+          line.endsWith('>')) {
+        tail = null;
+      } else {
+        tail ??= start;
+      }
+    }
+    final newline = s.indexOf('\n', pos);
+    if (newline < 0) break;
+    pos = newline + 1;
+  }
+  return finish(s.length);
+}
+
 // >、< 和闭合标签可能出现在属性、箭头函数或比较表达式中。
 // 正数为配对结束，负数为已确定的错误位置，零为输入尚未完成。
 int _elementEnd(String s, int at) {
@@ -139,19 +231,8 @@ int _elementEnd(String s, int at) {
       return -i - 1;
     }
     final closing = m[1]!.isNotEmpty;
-    i = m.end;
-    while (i < s.length && s[i] != '>') {
-      final c = s[i];
-      if (c == '{' || c == '"' || c == "'") {
-        i = _skip(s, i);
-        if (i < 0) return 0;
-      } else if (c == '<') {
-        return -i;
-      } else {
-        i++;
-      }
-    }
-    if (i == s.length) return 0;
+    i = _tagEnd(s, m.end);
+    if (i <= 0) return i;
     if (closing) {
       if (tags.isEmpty || tags.removeLast() != m[2]) return -i - 1;
     } else if (s[i - 1] != '/') {

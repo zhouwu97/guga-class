@@ -6,6 +6,7 @@ import '../../memory/memory_filter.dart';
 import '../../process_step.dart';
 import '../../security/repair_privacy.dart';
 import '../../session.dart' show estimateTokens;
+import '../decision_marker.dart';
 import 'delivery_text.dart';
 import 'guga_lang.dart';
 import 'figure_patch.dart';
@@ -253,17 +254,10 @@ $gugaSyntax
 
 ${targets.join('\n\n')}''';
 
-/// 未闭合围栏可能吞掉后续正文。只允许边界明确的源码送修。
-String _trailingProse(ReplyBlock block) {
-  if (!block.incomplete) return '';
-  final lines = block.source.split('\n');
-  final tail = <String>[];
-  for (final line in lines.reversed) {
-    if (line.trim().isEmpty) continue;
-    if (RegExp(r'[<>{}`=;]').hasMatch(line)) break;
-    tail.add(line);
-  }
-  return tail.reversed.join('\n');
+// 恢复的尾文原先处在围栏内，进入正文时才有历史标记语义。
+String? _trailingProse(ReplyBlock block) {
+  final tail = incompleteFigureTail(block, figureBusinessBlock);
+  return tail == null ? null : stripGugaUiDecisionMarker(tail);
 }
 
 List<ReplyBlock> _candidates(String text, int count) {
@@ -342,7 +336,7 @@ Future<Map<int, String>> _revise(
         if (errors[i].initialFailure == initial) i,
   ];
   for (final i in ordered) {
-    if (_trailingProse(blocks[i]).isNotEmpty) {
+    if (_trailingProse(blocks[i]) != null) {
       run.activity('图解 ${i + 1} · 围栏未闭合，后文边界不明，未发起修复');
       continue;
     }
@@ -719,7 +713,7 @@ Future<String> checkGugaReply(
       out.write(delivered);
       if (kept) {
         originalEnd = out.length;
-        final tail = _trailingProse(b);
+        final tail = _trailingProse(b) ?? '';
         if (tail.isNotEmpty) append('\n$tail');
       }
       continue;
@@ -738,7 +732,7 @@ Future<String> checkGugaReply(
               : '文字说明：初始值为 ${r.readings.join("，")}。本图暂不支持操作。',
         ),
       );
-      final tail = _trailingProse(b);
+      final tail = _trailingProse(b) ?? '';
       if (tail.isNotEmpty) append('\n$tail');
     } else {
       // 已闭合的语法/求值错误由原生失败卡展示，可展开复制。抽样运行错误保留有效首帧。

@@ -34,7 +34,7 @@ class AgentReply {
     if (active()) _renderErrors[source] = message;
   }
 
-  /// 立绘小咕嘎在说话：正文里的表情标记交给她，不显示也不入库。
+  /// 立绘小咕嘎在说话：每轮开头的表情标记交给她，不显示也不入库。
   bool companion = false;
   PetFace? _face;
   PetFace? get face => _face;
@@ -46,13 +46,21 @@ class AgentReply {
     return withoutFaces(text, streaming: streaming);
   }
 
+  // 在拼接前消费本轮表情，紧接其后的协议仍须通过同一套隔离。
+  String _live(String text) => stripStreamingMemoryProtocol(
+    stripGugaUiDecisionMarker(_prose(text), streaming: true),
+  );
+
+  String get _tail {
+    final raw = _partial?.text ?? '';
+    return _live(_joined ? raw : _shown(raw, streaming: true));
+  }
+
   /// 最近一段话。用过工具时前面几段已经说过，她只说最新的这段。
   String get saying {
     if (historyCurrent?.call() == false) return '';
-    final tail = stripStreamingMemoryProtocol(
-      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
-    );
-    final text = _shown(tail, streaming: true).trim().isEmpty || _joined
+    final tail = _tail;
+    final text = _joined || tail.trim().isEmpty
         ? _round
         : withhold?.call(tail) == true
         ? ''
@@ -62,7 +70,7 @@ class AgentReply {
     if (head == _saidOf) return _said;
     _saidOf = head;
     final body = _protocol?.present(head, streaming: true) ?? head;
-    return _said = _shown(body, streaming: true).trim();
+    return _said = body.trim();
   }
 
   String? _saidOf;
@@ -146,9 +154,7 @@ class AgentReply {
 
   String _presentation(void Function() onPatch) {
     if (historyCurrent?.call() == false) return '';
-    final tail = stripStreamingMemoryProtocol(
-      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
-    );
+    final tail = _tail;
     var text = _join(withhold?.call(tail) == true ? '' : tail);
     if ((edit ?? pendingEdit?.call())?.sent == true) {
       // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
@@ -166,10 +172,7 @@ class AgentReply {
         text = text.substring(0, start);
       }
     }
-    return _shown(
-      _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text,
-      streaming: true,
-    );
+    return _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text;
   }
 
   void refresh() {
@@ -201,7 +204,9 @@ class AgentReply {
     // 纯文本工具回退整段都是协议（字段的次序不固定）。
     final raw = answer.calls.isEmpty
         ? ''
-        : stripGugaUiDecisionMarker(_prose(answer.text));
+        : stripGugaUiDecisionMarker(
+            _prose(_shown(answer.text, streaming: false)),
+          );
     final part = withoutMemoryPayload(raw).trim();
     _memoryProtocol |= part != raw.trim();
     if (withhold?.call(part) != true) {
@@ -215,9 +220,10 @@ class AgentReply {
   /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
   String assemble(Completion answer) {
     final previous = _prefix;
-    if (answer.text.trim().isNotEmpty) _round = answer.text.trim();
+    final part = _shown(answer.text, streaming: false);
+    if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
-    answer.text = _join(answer.text);
+    answer.text = _join(part);
     _prefix = '';
     return previous;
   }
@@ -252,17 +258,16 @@ class AgentReply {
     _clock?.cancel();
     _partial = answer;
     refresh();
-    final modelText = stripGugaUiDecisionMarker(answer.text);
+    final modelText = stripGugaUiDecisionMarker(
+      _joined ? answer.text : _shown(answer.text, streaming: false),
+    );
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
     final clean = edit != null && !protocol.plain
         ? stripEditBusiness(stripped)
         : stripped;
-    final body = protocol.present(
-      _shown(clean, streaming: false),
-      streaming: false,
-    );
+    final body = protocol.present(clean, streaming: false);
     _checkCurrent();
     // 合并前不向视图、停止快照和事件流暴露补丁。
     if (replyBlocks(body).any((b) => b.isPatch)) {
