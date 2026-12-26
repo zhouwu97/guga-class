@@ -14,6 +14,7 @@ import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/companion.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/live2d/p2l.dart';
@@ -1011,6 +1012,44 @@ void main() {
     expect(find.textContaining('已保留收到的正文'), findsNothing);
     for (final answer in f.answers) {
       answer.complete('迟到片段');
+    }
+    await f.flush();
+    expect(f.model.bytes, hasLength(2));
+    expect(
+      (await f.read()).singleWhere((s) => s.id == row.id).messages,
+      row.messages,
+    );
+  });
+
+  testWidgets('合流 后台图解停滞续写到期，公式尾文只写回原对话且迟到补写无效', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    const question = '解释图中读数';
+    const intro = '图 1，点击按钮。';
+    const tail = '若 x < 3，则 y = {a + b}。';
+    const draft = '$intro\n```guga\n<metric label="读数" value={2}/>\n$tail';
+    final response = await f.openStream(question);
+    await f.delta(response, {'content': draft});
+    await f.fresh();
+    await t.pump(const Duration(seconds: 61));
+    await f.until(() => f.model.bytes.length == 2);
+    final rows = f.model.bodies.last['messages'] as List;
+    expect(
+      rows.where((row) => row['role'] == 'assistant').single['content'],
+      draft,
+    );
+    await t.pump(const Duration(seconds: 120));
+    await f.until(() => f.http.clients.single.closed);
+    await f.flush();
+    final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
+    expect(row.messages.first['content'], question);
+    expect(row.messages.last['content'], '$intro\n${failedFigure()}\n$tail');
+    expect(row.messages.last['activities'], contains('回复中断，已保留收到的正文'));
+    expect(row.messages.last['failed'], isNot(isTrue));
+    expect(find.textContaining(tail), findsNothing);
+    expect(find.text('图解暂时无法显示'), findsNothing);
+    for (final answer in f.answers) {
+      answer.complete('```\n迟到正文');
     }
     await f.flush();
     expect(f.model.bytes, hasLength(2));
