@@ -27,9 +27,12 @@ import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'reasoning_replay.dart';
 import 'reply_protocol.dart';
+import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'state_projection.dart';
+import 'model_adapter.dart';
 import 'skills.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
@@ -42,6 +45,7 @@ import 'web_search.dart';
 class TurnAnswer {
   TurnAnswer({
     this.beforeHistoryFit,
+    this.appendState = false,
     this.compactedWindow,
     required this.approveContext,
     required this.turn,
@@ -74,6 +78,8 @@ class TurnAnswer {
   final String persona;
 
   final BeforeHistoryFit? beforeHistoryFit;
+  final bool appendState;
+  StateProjection? updates;
   final int? compactedWindow;
   final ChatTurn turn;
   final ApproveContext? approveContext;
@@ -147,6 +153,8 @@ class TurnAnswer {
       !_insufficient &&
       proposed.isEmpty &&
       turn.run.state.toolNames.every(ContextSearch.isLookup);
+  List<MemoryItem> get _sentMemories =>
+      updates?.sentItems.toList() ?? _recalled;
   var _recalled = const <MemoryItem>[];
   String _section = '';
   bool _insufficient = false;
@@ -160,8 +168,9 @@ class TurnAnswer {
       decision.memory &&
       policy.evaluate(op).isAllowed;
 
-  void _check() {
-    if (turn.reply.historyCurrent?.call() == false) {
+  void _check({bool checkState = true}) {
+    if (turn.reply.historyCurrent?.call() == false ||
+        (checkState && updates?.current == false)) {
       turn.run.present('');
       throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
     }
@@ -254,6 +263,54 @@ class TurnAnswer {
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {
     final reply = turn.reply;
     var candidate = history.edit;
+    if (appendState) {
+      final allowMemory =
+          _allowed(MemoryOperation.autoRecall) &&
+          memorySnapshot?.readOnlyProtected == false;
+      final transient =
+          policy.incognito ||
+          policy.consents?.decisionFor(endpoint.url) ==
+              ProviderConsentDecision.allowOnce;
+      updates = StateProjection(
+        session: _session,
+        route: ModelAdapter.identity(endpoint),
+        scope: StateUpdate.digest([
+          decision.story,
+          decision.scene.from,
+          decision.avoidSchedule,
+          decision.refusesMemory,
+          decision.refusesChats,
+          decision.schedule,
+          decision.noTools,
+          allowMemory,
+          policy.referenceChats,
+          policy.autoMemory,
+          policy.incognito,
+          policy.capabilities.disabled.map((c) => c.name).toList()..sort(),
+        ]),
+        persistent: !transient,
+        authorized: () {
+          final live = currentPolicy();
+          return live != null &&
+              live.activeSessionId == _session.id &&
+              live.activeWorkspaceId == term.id &&
+              live.providerUrl == endpoint.url &&
+              live.incognito == policy.incognito &&
+              settings.endpoint == endpoint &&
+              policy.credentials.containsAll(live.credentials) &&
+              (updates?.includesCalendar != true ||
+                  !live.capabilities.disabled.contains(
+                    AiCapability.readSchedule,
+                  ));
+        },
+        positions: history.positions,
+        available: allowMemory ? turn.sources.available : const [],
+        recall: allowMemory ? turn.sources.recalled : null,
+        evidence: evidence.section,
+        allows: (id, revision) =>
+            turn.sources.replayAllowed?.call(id, revision) == true,
+      );
+    }
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
     if (turn.sources.historyCurrent case final valid?) {
@@ -302,6 +359,7 @@ class TurnAnswer {
     );
     bool sourcesCurrent() =>
         historyCurrent() &&
+        updates?.current != false &&
         _memoriesCurrent() &&
         _evidenceCurrent &&
         replayCurrent();
@@ -344,6 +402,7 @@ class TurnAnswer {
         endpoint,
         term,
         history.messages,
+        updates: updates,
         beforeHistoryFit: beforeHistoryFit,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
@@ -577,12 +636,12 @@ class TurnAnswer {
           for (final change in saved) change.item.id: change.item.revision,
           ...sourceRevisions(fields['exposedMemories']),
         },
-        if (_coreOnly) 'coreOnly': true,
+        if (_coreOnly && updates?.sentRelated != true) 'coreOnly': true,
       },
       if (evidence.sources.isNotEmpty) 'chatReferences': evidence.sources,
-      if (_recalled.isNotEmpty)
+      if (_sentMemories.isNotEmpty)
         'memories': [
-          for (final item in _recalled)
+          for (final item in _sentMemories)
             {
               'id': item.id,
               'category': item.category.title,
@@ -672,11 +731,12 @@ class TurnAnswer {
                 turn.active() &&
                     _session.term == term.id &&
                     settings.endpoint == endpoint &&
+                    updates?.current != false &&
                     _memoriesCurrent()
                 ? currentPolicy()
                 : null,
             sources: {...sources, ...turn.reply.repairSources},
-            recalled: _recalled,
+            recalled: _sentMemories,
             credentials: settings.reservedTokens,
             protected: turn.research?.privacy,
             resent: [
@@ -776,7 +836,7 @@ class TurnAnswer {
       } catch (_) {
         if (turn.active()) notice('本次自动记忆未保存');
       }
-      _check();
+      _check(checkState: saved.isEmpty);
     }
     var body = content;
     if (body.trim().isEmpty) {
@@ -827,7 +887,7 @@ class TurnAnswer {
     );
     if (decision.openConversation &&
         sources.isEmpty &&
-        _recalled.isEmpty &&
+        _sentMemories.isEmpty &&
         !_insufficient &&
         turn.run.state.toolNames.isEmpty) {
       _session.lastLessonRunId = decision.startsTopic

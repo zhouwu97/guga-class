@@ -94,10 +94,36 @@ class FigureHistoryPrivacy {
     }
   }
 
+  // 由应用构包时按对象身份绑定位置，不能按文字识别或忽略任意一行。
+  // 先逐字核对多出的状态行，再按原始下标核验所有历史与读数。
+  List<int>? _positions;
+  int _tail = 0, _length = 0;
+  Map<int, String> _states = const {};
+  void bindProjection(
+    List<Map> wire,
+    List<int> positions,
+    List<int> updates,
+    int trailing,
+  ) {
+    _positions = positions;
+    _tail = trailing;
+    _length = wire.length;
+    _states = {for (final i in updates) i: jsonEncode(wire[i])};
+  }
+
   bool permits(String serialized, {required int trailing}) {
     final body = jsonDecode(serialized) as Map;
-    final messages = body['messages'] as List;
+    var messages = body['messages'] as List;
     var end = messages.length - trailing;
+    if (_positions case final positions?) {
+      if (trailing != _tail ||
+          messages.length != _length ||
+          _states.entries.any((e) => jsonEncode(messages[e.key]) != e.value)) {
+        return false;
+      }
+      messages = [for (final i in positions) messages[i]];
+      end = messages.length;
+    }
     if (end < 1 || messages.first['role'] != 'system') return false;
     final frame = reading;
     final sent = frame?._sent;

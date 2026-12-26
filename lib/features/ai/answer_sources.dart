@@ -194,6 +194,7 @@ class AnswerSources {
   void Function() prepare(
     List<Data> prompt, {
     required bool injected,
+    Iterable<MemoryItem> stateMemories = const [],
     bool replay = false,
     List<Data> earlier = const [],
   }) {
@@ -242,6 +243,7 @@ class AnswerSources {
         _oldestLegacy = stamp;
       }
     }
+    _dependencies.addAll(stateMemories.map((m) => m.id));
     final recall = injected ? recalled : null;
     if (recall != null) _dependencies.addAll(recall.all.map((m) => m.id));
     final results = {
@@ -283,6 +285,12 @@ class AnswerSources {
         replayRevisions.clear();
       }
       withheld.clear();
+      for (final item in stateMemories) {
+        // 本轮已经读到的更新提议版本优先于原先的状态。
+        if ((_exposed[item.id] ?? 0) < item.revision) {
+          _exposed[item.id] = item.revision;
+        }
+      }
       if (recall != null) {
         for (final item in recall.userMemories) {
           _exposed[item.id] = item.revision;

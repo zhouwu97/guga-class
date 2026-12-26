@@ -8,6 +8,36 @@ import 'package:guga_schedule/features/ai/session.dart';
 
 import 'ai_clock.dart' show clockHint;
 
+bool isStateUpdate(Object? row) =>
+    row is Map &&
+    row['role'] == 'user' &&
+    row['content'] is String &&
+    (row['content'] as String).startsWith('$hostMarker\n状态更新（同类以最后一次为准）\n');
+
+bool stateProtocol(List rows) => rows.any(isStateUpdate);
+
+List<Data> _applicationRows(List rows) {
+  final layers = rows.where(_isLayer);
+  if (layers.length > 1 ||
+      rows.first['role'] != 'system' ||
+      rows.first.length != 2 ||
+      !HandbookLevel.values.any(
+        (level) => [false, true].any(
+          (hybrid) => (rows.first['content'] as String).startsWith(
+            level.compose(AgentContext.standing, hybrid: hybrid),
+          ),
+        ),
+      )) {
+    throw StateError('应用说明或系统协议结构不符');
+  }
+  final app = rows
+      .cast<Data>()
+      .where((row) => isStateUpdate(row) || _isLayer(row))
+      .toList();
+  if (app.any((r) => r.length != 2)) throw StateError('应用消息混入其他字段');
+  return app;
+}
+
 const _prefix = '$hostMarker\n本轮说明\n';
 
 bool _isLayer(Object? row) =>
@@ -36,11 +66,20 @@ int _layerIndex(List rows) {
   return index;
 }
 
-String turnInstructions(List rows) =>
-    (rows[_layerIndex(rows)]['content'] as String).substring(_prefix.length);
+String temporaryInstructions(List rows) =>
+    (rows.singleWhere(_isLayer)['content'] as String).substring(_prefix.length);
+String turnInstructions(List rows) => stateProtocol(rows)
+    ? _applicationRows(rows).map((r) => r['content']).join('\n')
+    : (rows[_layerIndex(rows)]['content'] as String).substring(_prefix.length);
 
-List<Data> conversationRows(List rows) =>
-    List<Data>.of(rows.cast<Data>())..removeAt(_layerIndex(rows));
+List<Data> conversationRows(List rows) {
+  final result = List<Data>.of(rows.cast<Data>());
+  if (stateProtocol(rows)) {
+    final app = _applicationRows(rows);
+    return result..removeWhere(app.contains);
+  }
+  return result..removeAt(_layerIndex(rows));
+}
 
 String combinedInstructions(List rows) {
   final instructions = turnInstructions(rows);

@@ -97,6 +97,7 @@ class DecisionDiagnostics {
       _ when previous.system != next.system => 'system',
       _ when previous.tools != next.tools => 'tools',
       _ when same < previous.rows.length => 'history',
+      _ when priorMessagesKept == true => 'append',
       _ when previous.dynamicLayer != next.dynamicLayer => 'dynamic',
       _ => 'append',
     };

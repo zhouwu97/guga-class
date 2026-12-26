@@ -26,6 +26,7 @@ import 'web_history.dart';
 class TurnHistory {
   TurnHistory._(
     this.messages,
+    this.positions,
     this.recent,
     this.lookup,
     this.protected,
@@ -40,6 +41,7 @@ class TurnHistory {
            : null;
 
   final List<Data> messages;
+  final Map<Data, int> positions;
   final List<String> recent;
   final LookupAnchor? lookup;
   final SearchPrivacy protected;
@@ -182,6 +184,7 @@ class TurnHistory {
         for (final m in sources.available) m.id: m.revision,
     };
     final userPositions = <int, int>{};
+    final positions = Map<Data, int>.identity();
     var hasFigures = false;
     Data? targetRow, previousRow;
     for (final (:index, :row, tools: _) in session.historyRows(
@@ -201,6 +204,7 @@ class TurnHistory {
         continue;
       }
       rows.add(TimedUserMessage.attach(row, original[index]['sentAt']));
+      if (row['role'] == 'user') positions[rows.last] = index;
       if (row['role'] == 'user' &&
           (ChatSession.privateInput(original[index]) ||
               original[index]['userSkills'] != null)) {
@@ -417,6 +421,7 @@ class TurnHistory {
     }
     return TurnHistory._(
       rows,
+      positions,
       recent,
       lookup,
       protected,

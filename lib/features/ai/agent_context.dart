@@ -8,8 +8,9 @@ import 'host_message.dart';
 import 'message_time.dart';
 import 'model_adapter.dart';
 import 'reasoning_replay.dart';
-import 'security/repair_privacy.dart' show FigureReading;
+import 'security/repair_privacy.dart' show FigureReading, FigureHistoryPrivacy;
 import 'session.dart';
+import 'state_projection.dart';
 
 /// 在首包选窗前取得实际协议。摘要不包含本轮说明、技能正文、问题或附件。
 typedef SummaryPrefix = ({
@@ -60,6 +61,11 @@ class AgentContext {
   late String _layer;
   late List<Data> prompt;
   bool get initial => _consumed == 0;
+  StateProjection? updates;
+  String? topic;
+  int? _wireTrailing;
+  int get wireTrailing => _wireTrailing ?? trailing;
+  FigureHistoryPrivacy? figurePrivacy;
   int get trailing => prompt.length - 1 - _prior;
   int get layerIndex => 1 + _prior;
   int get questionIndex => layerIndex + 1 + (_hasDirectory ? 1 : 0);
@@ -167,7 +173,10 @@ class AgentContext {
   void freeze(String payload) {
     // 扩展后的工具组只存在于传输层，冻结仍按单条回答计下标。
     _firstPayload =
-        replayedToolCalls == 0 && reading?.sent != true && _excerpt.isEmpty
+        updates == null &&
+            replayedToolCalls == 0 &&
+            reading?.sent != true &&
+            _excerpt.isEmpty
         ? payload
         : jsonEncode({'messages': prompt});
     // 工具往返还原未加时间的行，不从用户文字中识别或删除时间。
@@ -244,7 +253,13 @@ class AgentContext {
     if (reasoning == ReasoningHistory.fill) {
       ReasoningReplay.beginProjection(rows);
     }
+    final state = updates;
+    state?.prepare(rows, send: send);
+    final additions = <int, Data>{};
     for (final row in rows) {
+      if (state?.history[row] case final entry?) {
+        additions[result.length] = entry.message;
+      }
       _append(result, row, reasoning, send: send);
     }
     if (_excerpt.isNotEmpty) {
@@ -255,13 +270,41 @@ class AgentContext {
       };
     }
     // 图解历史不展开原生工具组。只随本轮仍保留的来源行发出快照。
+    final beforeReading = result.length;
     reading?.project(
       rows,
       result,
       rows.indexOf(prompt[layerIndex]),
       send: send,
     );
-    return result;
+    if (state == null) return result;
+    final layer = result.length - trailing;
+    final end = beforeReading - trailing;
+    final question = layer + questionIndex - layerIndex;
+    final expanded = <Data>[
+      for (var i = 0; i < end; i++) ...[?additions[i], result[i]],
+      ?state.next,
+      result[question],
+      if (end < layer) result[end],
+      if (result[layer]['content'] != layerPrefix) result[layer],
+      ...result.getRange(layer + 1, question),
+      if (topic case final text?) hostMessage(text),
+      ...result.skip(question + 1),
+    ];
+    if (send) {
+      _wireTrailing = expanded.length - end - additions.length;
+      if (figurePrivacy case final guard?) {
+        final positions = <int>[], changes = <int>[];
+        for (var i = 0; i < end; i++) {
+          if (additions.containsKey(i)) changes.add(i + changes.length);
+          positions.add(i + changes.length);
+        }
+        if (state.next != null) changes.add(end + changes.length);
+        if (end < layer) positions.add(end + changes.length + 1);
+        guard.bindProjection(expanded, positions, changes, trailing);
+      }
+    }
+    return expanded;
   }
 
   List<Data> get outgoing => _wire(prompt, send: true);
@@ -314,7 +357,7 @@ class AgentContext {
     earlier = const [];
     final refreshNotice = _selected && _canSearch != canSearch;
     _canSearch = canSearch;
-    if (layer != null) _layer = layer;
+    if (layer != null) _layer = updates?.temporary ?? layer;
     final append = !initial && history.length > _consumed;
     if (initial) {
       prompt = [_header(), ...history];
@@ -344,6 +387,14 @@ class AgentContext {
           }
           prompt[index] = TimedUserMessage.attach(row, saved.stamp);
         });
+        final state = updates;
+        if (state != null) {
+          for (var i = 1; i <= _prior; i++) {
+            if (state.positions[previous[i]] case final position?) {
+              state.positions[prompt[i]] = position;
+            }
+          }
+        }
         _timed.clear();
         _omitted.forEach((index, value) {
           prompt[index]['reasoning_content'] = value;
@@ -506,6 +557,11 @@ class AgentContext {
         diagnostics?.selectedHistory = _prior;
         input = size(schemas, room);
         if (input > room && dropReplay()) input = size(schemas, room);
+        if (input > room && updates != null && updates!.history.isNotEmpty) {
+          // 历史窗口按完整问答选取，附着在短问答上的旧状态也可能单独超窗。
+          updates!.rebase = true;
+          input = size(schemas, room);
+        }
       }
     }
     if (input > room && named) throw const AiEndpointException(skillTooLong);

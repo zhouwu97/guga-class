@@ -58,9 +58,12 @@ class ChatDispatch {
     this.openMcpWire,
     this.companion = false,
     this.precompute,
+    this.appendState = appendByDefault,
   });
 
   /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
+  static const appendByDefault = bool.fromEnvironment('GUGA_APPEND_STATE');
+  final bool appendState;
   final bool companion;
   final SummaryPrecompute? precompute;
   _SummarySeed? _seed;
@@ -617,6 +620,7 @@ class ChatDispatch {
       ];
       _check();
       final completion = answer = TurnAnswer(
+        appendState: appendState,
         beforeHistoryFit: beforeHistoryFit,
         compactedWindow: compactedWindow,
         extraTools: extraTools,
@@ -658,6 +662,7 @@ class ChatDispatch {
         currentPolicy: currentPolicy,
       );
       _check();
+      if (appendState) completion.updates?.commit();
       return true;
     }
 
