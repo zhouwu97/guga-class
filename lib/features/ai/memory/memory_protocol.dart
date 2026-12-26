@@ -343,6 +343,7 @@ String stripStreamingMemoryProtocol(String text) {
 }
 
 // 仅作历史资料外发的拒绝保护，不参与整理或替换判断。
+// 历史外发和工具提交的拒存保护。后台整理的语义取舍不使用这份匹配。
 final _optOutPattern = RegExp(
   r'不要记|别记|不用记|请勿记录|不允许记|不保存|不要保存|别保存|'
   r"\b(?:don['’]t|do not|never)\s+(?:remember|save|store|retain|record)\b",
@@ -384,7 +385,8 @@ final _localOnly = RegExp(
   caseSensitive: false,
 );
 
-/// 只检查展示正文。同一句内须有明确的记忆承诺，或未来时间与助手行动同时出现。
+/// 只判断展示正文是否需要应用回执，避免把无痕对话中的承诺当成已保存。
+/// 是否可整理、能否写入、选哪一种回执由实际权限和来源决定。
 bool promisesFutureMemory(String body) {
   final prose = body
       .replaceAll(fences, '\n')

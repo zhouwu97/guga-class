@@ -246,21 +246,21 @@
 
 完整版在第一次创建课表之前调用 [ChatStorage.initializeMemoryDefaults](../lib/features/ai/session.dart)。仅当应用支持目录没有旧数据或设置（忽略 Android 运行时的安装标记），且安全存储也为空时，写入 `auto_memory=true` 和 `reference_chats=true`。读取失败或只有部分数据都不推断为新装。升级沿用原值，存在关闭项时询问一次，可保留设置。旧的周期轮数仅兼容读取。
 
-首次使用前说明整理范围、接收方、额外费用、关闭与删除。旧版的开关状态提示不能替代此次说明。每轮按 [MemoryPolicy](../lib/features/ai/security/memory_policy.dart) 复核接口来源、能力、工作区和会话。首次向接口发送记忆的授权独立于切换聊天服务商的授权。本次允许只覆盖当前轮，后台整理要求始终允许。无痕和剧情不参与。
+首次使用时将整理范围、接收方、额外费用、关闭与删除和当前服务商授权放在同一个对话框内。「始终允许」同时开启两项，「仅本次」不留下持久许可，「不使用记忆」关闭两项。旧用户还可以保留原设置。换接口仍按来源独立询问。旧版的开关状态提示不能替代此次说明。每轮按 [MemoryPolicy](../lib/features/ai/security/memory_policy.dart) 复核接口来源、能力、工作区和会话。首次向接口发送记忆的授权独立于切换聊天服务商的授权。本次允许只覆盖当前轮，后台整理要求始终允许。无痕和剧情不参与。
 
 ### 总览与按需读取
 
-[ChatDispatch](../lib/features/ai/chat_dispatch.dart) 读取授权范围内的加密快照。[本机总览](../lib/features/ai/memory/memory_recall.dart) 直接按类别列出条目，保留适用条件。预算为窗口的 1/32，最多 1500 token。优先保留置顶、重要条目，然后按使用和修改时间选择，放不下的类别留目录。已有主题限定的学科记录仍按主题匹配。课表、考试、空档和任务状态以实时工具为准，事件和任务类别不进总览。
+[ChatDispatch](../lib/features/ai/chat_dispatch.dart) 读取授权范围内的加密快照。[本机总览](../lib/features/ai/memory/memory_recall.dart) 直接按类别列出条目，保留适用条件。预算为窗口的 1/32，最多 1500 token。优先保留置顶、重要条目，然后按使用和修改时间选择，放不下的类别留目录。已有主题限定的学科记录仍按主题匹配。只有实际发出详情的记忆工具结果计入读取次数，同轮同条只计一次。总览、目录和搜索候选不计。新版按工具读取与更新两者较晚的时间排序，旧版只有曝光统计的条目按更新时间排。课表、考试、空档和任务状态以实时工具为准，事件和任务类别不进总览。
 
 启用状态追加时，[状态投影](../lib/features/ai/state_projection.dart) 用引用、版本和指纹重建，未变的总览不重复追加。用户改删已引用的记忆或撤权后，失效的内容不能继续外发。查细节和旧对话由模型按需使用 [检索和读取工具](../lib/features/ai/context_search.dart)。历史授权只覆盖同课表和同接口，工具回答还要核对依赖的权限。旧话按来源登记，不自动摘引跨聊片段。
 
 ### 从原话到提交
 
-1. 主回答不再索取记忆候选，保留[旧协议](../lib/features/ai/memory/memory_protocol.dart)的隐藏处理。[显式工具](../lib/features/ai/memory/memory_tools.dart)在聊天中展示逐项差异，确认一次有效，五分钟到期。
+1. 主回答不再索取记忆候选，保留[旧协议](../lib/features/ai/memory/memory_protocol.dart)的隐藏处理。[显式工具](../lib/features/ai/memory/memory_tools.dart)把独立正文和当轮连续原话分开，缺证据时退回补充。模型给出提案后，应用等回答交付时再核对整轮来源、权限和版本。自动记忆已获准、无外部资料参与时，合计不超过三条的普通新增或更新可直接写入。已锁定或手写的条目、删除、移动、合并和较大批次都须确认，五分钟到期。联网、远程调用和附件原有的工具禁令仍优先。
 2. [后台队列](../lib/features/ai/assistant.dart)在闲置三分钟、切走、新开对话或转后台时调度，重开从加密会话补做。每批最多一次请求、输入 2432、输出 4096 token、60 秒。独立统计用量，用户设的费用上限仍扣除本轮已花费用。无新原话不发请求，失败退避，成功才推进游标。
 3. [PeriodicMemoryReviewer.runIfDue](../lib/features/ai/memory/periodic_review.dart) 取成功交付的用户原话、当地发送时间及相关旧条目。编辑和重发只取最终版本。工具、联网和附件轮仍可取能独立确认的手输文字。紧邻的纯文本回答只帮助理解，不可作证。工具结果、网页、附件正文、卡片、待确认、失败和停止的轮次或材料不提供证据。
 4. 模型判断归属、否定、条件、适用期及更正，给出独立正文和逐段原话。[原话对齐](../lib/features/ai/memory/memory_evidence.dart)核对用户消息编号和连续引文。正文与每段证据都经过敏感信息检查。旧值按编号更新，合并保留各条依据。
-5. 有回答在途时等待交付，再由 [MemoryService.applyReview](../lib/features/ai/memory/memory_service.dart) 核对来源、授权和相关版本。手写、锁定、已删除或版本冲突的条目不覆盖。删除时间及之前的旧证据不能复活旧值。[MemoryStore.commitPreview](../lib/features/ai/memory/memory_store.dart) 串行写入加密存档，撤销合并按组恢复。
+5. 主回答里出现长期记忆承诺时，应用根据当前授权及原话资格区分等待整理和未存入。卡片仅在实际写入后显示，用户可以核对依据、修改或撤销。后台有回答在途时等待交付，再由 [MemoryService.applyReview](../lib/features/ai/memory/memory_service.dart) 核对来源、授权和相关版本。手写、锁定、已删除或版本冲突的条目不覆盖。删除时间及之前的旧证据不能复活旧值。[MemoryStore.commitPreview](../lib/features/ai/memory/memory_store.dart) 串行写入加密存档，撤销合并按组恢复。
 
 ## 消息排版和存档升级
 
