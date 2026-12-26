@@ -357,15 +357,6 @@ Future<Completion> runAgent(
   }
   var webRequested = false;
   final stable = updates != null && !story && !hasAttachments && !imported;
-  final previousSheet = stable && noTools ? updates.sheet : null;
-  bool builtin(String name) => switch (AgentTool.sourceFor(name)) {
-    ToolSource.remote ||
-    ToolSource.attachment ||
-    ToolSource.discovery ||
-    ToolSource.oneShot ||
-    ToolSource.reference => false,
-    _ => true,
-  };
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
   bool canLookUp() =>
@@ -502,7 +493,8 @@ Future<Completion> runAgent(
         memoryService != null &&
         memoryPolicy != null)
       for (final schema in memoryToolsFor(memoryPolicy))
-        if (capabilities.allowsMemoryTool(schema['function']['name']))
+        if (capabilities.allowsMemoryTool(schema['function']['name']) &&
+            !(imported && writes(schema['function']['name'])))
           AgentTool(schema, memoryToolNames[schema['function']['name']]!, (
             args,
           ) {
@@ -666,8 +658,6 @@ Future<Completion> runAgent(
   );
   // 用户禁用工具时，若接口无视约束，最多给一次带错误结果的纯正文收尾机会。
   if (stable && noTools) plan.steps = 2;
-  List<Data>? declared;
-  List<Data> lastTools = const [];
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
@@ -722,13 +712,12 @@ Future<Completion> runAgent(
     return step != null && offered.contains(step) ? step : null;
   }
 
-  Data? offeredSkills;
   // 以本包快照为准。同名的已注册工具优先，外部服务的原名不能覆盖本机工具。
   AgentTool? unopened(String name) {
     if (discovery == null) return null;
     final tool = byName[name];
     if (tool != null) {
-      return tool.source == ToolSource.remote && !offered.contains(name)
+      return tool.source == ToolSource.remote && !discovery.found.contains(tool)
           ? tool
           : null;
     }
@@ -793,63 +782,23 @@ Future<Completion> runAgent(
       if (finalRound && forceWeb) {
         throw const AiEndpointException('未取得本轮检索证据，已停止');
       }
-      final availableSchemas =
-          discovery?.schemas(registered, limits) ?? registered;
-      final schemas = <Data>[
-        if (functions && !finalRound)
-          for (final schema in availableSchemas)
-            if (canOffer(schema['function']['name'], forceWeb))
-              schema['function']['name'] == PromptSkills.name
-                  ? references!.schema
-                  : schema,
-      ];
-      final next = {for (final s in schemas) s['function']['name'] as String};
-      // 收尾不受状态追加开关影响。声明沿用上一包，真正可执行的集合仍为空。
-      final none = stable && noTools || finalRound && (!supplement || stable);
-      if (none && adapter.offers('tool_choice') && (functions || noTools)) {
-        for (final s in previousSheet?.tools ?? lastTools) {
-          if (builtin(s['function']['name'])) schemas.add(s);
-        }
-      } else if (stable &&
-          functions &&
-          !finalRound &&
-          !remoteRequested &&
-          !imported) {
-        // 动态目录和外部声明始终重算。只稳定不含会话资料的内置定义。
-        if (!webRequested && !forceWeb && web != null) {
-          // 有来源后才开放的读页等工具也随首包声明，能否执行只看 next。
-          for (final s in availableSchemas) {
-            final name = s['function']['name'] as String;
-            if (AgentTool.sourceFor(name) == ToolSource.publicWeb &&
-                !next.contains(name)) {
-              schemas.add(s);
-            }
-          }
-        } else if (declared != null && webRequested) {
-          final dynamicSchemas = schemas
-              .where(
-                (s) => !declared!.any(
-                  (v) => v['function']['name'] == s['function']['name'],
-                ),
-              )
-              .toList();
-          schemas
-            ..clear()
-            ..addAll(declared!)
-            ..addAll(dynamicSchemas);
-        }
-      }
-      final skills = next.contains(PromptSkills.name)
-          ? references!.schema
-          : null;
-      if (!context.initial &&
-          (offered.length != next.length ||
-              !offered.containsAll(next) ||
-              !identical(offeredSkills, skills))) {
-        diagnostics?.replan(ReplanReason.toolSetChanged);
-      }
-      offered = next;
-      offeredSkills = skills;
+      // 声明由注册表决定。后续只有主动发现的远程定义可以追加。
+      // offered 只控制本步能否执行，不能反向改变声明或其顺序。
+      final schemas = functions
+          ? [
+              for (final s in discovery?.schemas(registered) ?? registered)
+                if (byName[s['function']['name']]?.remoteInfo?.current() !=
+                    false)
+                  s,
+            ]
+          : <Data>[];
+      final none = finalRound || noTools;
+      offered = {
+        if (!none)
+          for (final s in schemas)
+            if (canOffer(s['function']['name'], forceWeb))
+              s['function']['name'] as String,
+      };
       final searchAllowed = offered.contains('web_search') && !remoteRequested;
       if (forceWeb && !searchAllowed) {
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
@@ -957,11 +906,6 @@ Future<Completion> runAgent(
         if (request is TimedUserMessage) {
           context.protocols.add('用户消息开头的首个〔日期 星期 时间〕由应用添加，末条的时间为当前学校时间，不要复述。');
         }
-        if (previousSheet != null && schemas.isNotEmpty) {
-          context.protocols
-            ..clear()
-            ..addAll(previousSheet.rules);
-        }
         return instructions.join('\n');
       }
 
@@ -1016,17 +960,6 @@ Future<Completion> runAgent(
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
       // 首包尚未选窗，长历史本身超窗不代表清单放不下。收尾不能挤掉已有结果。
-      if (none &&
-          schemas.isNotEmpty &&
-          (!limits.canAfford(size, 1) ||
-              size > contextLimit &&
-                  (!first ||
-                      previousSheet == null ||
-                      context.historyRoom(schemas, capacity) <
-                          (contextLimit ~/ 3).clamp(512, 2048)))) {
-        schemas.clear();
-        size = context.size(schemas, contextLimit);
-      }
       if (size > contextLimit && context.dropReplay()) {
         size = context.size(schemas, contextLimit);
       }
@@ -1038,11 +971,13 @@ Future<Completion> runAgent(
       }
       void authorizeSources() {
         if (!active()) throw const AiEndpointException('已停止');
-        if (offered.any(
-          (name) => name == McpDiscovery.name
-              ? discovery?.current != true
-              : byName[name]?.remoteInfo?.current() == false,
-        )) {
+        if (schemas
+            .map((s) => s['function']['name'] as String)
+            .any(
+              (name) => name == McpDiscovery.name
+                  ? discovery?.current != true
+                  : byName[name]?.remoteInfo?.current() == false,
+            )) {
           deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
         }
         checkSources();
@@ -1138,7 +1073,6 @@ Future<Completion> runAgent(
           if (references?.directory != null) context.clearGuidance();
           diagnostics?.skillFallbackReason = 'budget';
         }
-        schemas.removeWhere((s) => !offered.contains(s['function']['name']));
         size = context.size(schemas, contextLimit);
       }
       if (adapter.rejectsSpace && context.padded) {
@@ -1198,7 +1132,8 @@ Future<Completion> runAgent(
         if (adapter.offers('stream_options'))
           'stream_options': {'include_usage': true},
         if (schemas.isNotEmpty) 'tools': schemas,
-        if (none && schemas.isNotEmpty) 'tool_choice': 'none',
+        if (none && schemas.isNotEmpty && adapter.offers('tool_choice'))
+          'tool_choice': 'none',
         if (forceWeb)
           'tool_choice': {
             'type': 'function',
@@ -1264,7 +1199,6 @@ Future<Completion> runAgent(
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
-        if (!finalRound) lastTools = schemas;
         if (first &&
             offered.contains(PromptSkills.name) &&
             (web != null || remoteTools.isNotEmpty)) {
@@ -1392,7 +1326,7 @@ Future<Completion> runAgent(
             }
             if (fields['tool_choice'] == 'none' &&
                 detail.contains('tool_choice')) {
-              adapter.fallback('tool_choice', '撤下工具清单后重试');
+              adapter.fallback('tool_choice', '保留工具清单，省略调用方式后重试');
               diagnostics?.replan(ReplanReason.parameterFallback);
               return null;
             }
@@ -1565,12 +1499,6 @@ Future<Completion> runAgent(
         if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
         if (round == 0 && !supplement) {
           updates?.accepted();
-          if (stable && !noTools) {
-            declared = schemas
-                .where((s) => builtin(s['function']['name']))
-                .toList();
-            updates.rememberTools(declared!, context.protocols);
-          }
         }
         if (!limits.active ||
             result.interrupted ||

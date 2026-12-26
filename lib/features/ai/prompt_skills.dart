@@ -60,13 +60,7 @@ class PromptSkills {
   static const label = '查阅图解参考';
   // 目录仍按更新时间取舍，工具枚举只随实际可读 ID 变化。正文编辑不重排声明。
   late final _all = _schema([..._ids]..sort());
-  late final _local = _schema(
-    [
-      for (final id in _ids)
-        if (_users[id]?.external != true) id,
-    ]..sort(),
-  );
-  Data get schema => hasImported && !allowImported() ? _local : _all;
+  Data get schema => _all;
 
   Data _schema(List<String> ids) => toolSchema(
     name,

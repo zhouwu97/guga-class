@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import '../agent_budget.dart';
 import '../agent_runtime.dart';
 import '../history_lookup.dart';
 import '../history_window.dart';
@@ -24,20 +23,13 @@ class McpDiscovery {
       mcpSchemaBytes(tools.map((t) => t.schema)) > 24 * 1024;
 
   // 每包只追加首次发现的定义。目录撤权后整个快照失效，不能切回直接开放。
-  Iterable<Data> schemas(List<Data> registered, AgentBudget limits) sync* {
-    final valid = current;
+  Iterable<Data> schemas(List<Data> registered) sync* {
     for (final schema in registered) {
       final id = schema['function']['name'] as String;
-      if (id.startsWith('mcp_')) continue;
-      if (id == name &&
-          (!valid ||
-              limits.attempts(name) >= tool.maximum ||
-              limits.remainingTools <= 0)) {
-        continue;
-      }
+      if (id.startsWith('mcp_') || id == name && !current) continue;
       yield schema;
     }
-    if (valid) {
+    if (current) {
       for (final t in found) {
         yield t.schema;
       }

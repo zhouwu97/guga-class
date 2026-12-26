@@ -8,6 +8,7 @@ import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/state_projection.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
@@ -28,6 +29,7 @@ void main() {
     String text, {
     List<AgentTool> tools = const [],
     AgentBudget? budget,
+    StateProjection? updates,
     List<UserSkill> automatic = const [],
   }) => runAgent(
     client,
@@ -40,6 +42,7 @@ void main() {
     onTool: (_) {},
     budget: 32000,
     budgetOverride: budget,
+    updates: updates,
     extraTools: tools,
     automatic: automatic,
     hybridSkills: false,
@@ -103,22 +106,56 @@ void main() {
     expect(jsonEncode(schemas(0)), jsonEncode(schemas(1)));
   });
 
-  test('切换权限立即收窄，拒绝日程或需要单次授权时不提供派生计划工具', () async {
-    for (final text in ['不要查课表，解释这个概念', '根据我的背景给建议', '不要用工具', '不要用远程工具']) {
-      model.reply('好');
-      await ask(text, tools: [remote(1)]);
+  test('同一会话改变措辞，每步工具声明逐字节不变，兼容两种状态模式', () async {
+    final session = ChatSession(term.id);
+    for (final append in [false, true]) {
+      List<String>? baseline;
+      for (final text in ['考试', '你好', '不要联网', '只用文字', '换个话题', '扮演老师']) {
+        session.messages.clear();
+        session.record('user', text);
+        final start = model.bodies.length;
+        model
+          ..tool('calculate', {
+            'expr': {
+              'op': 'add',
+              'args': [1, 2],
+            },
+          })
+          ..reply('三');
+        await ask(
+          text,
+          tools: [remote(1)],
+          updates: append
+              ? StateProjection(
+                  session: session,
+                  route: 'test',
+                  toolScope: 'scope',
+                  scope: 'test',
+                  positions: {},
+                  available: const [],
+                  recall: null,
+                  allows: (_, _) => true,
+                  evidence: '',
+                  persistent: true,
+                  authorized: (_) => true,
+                )
+              : null,
+        );
+        final sent = model.bodies.skip(start).toList();
+        expect(sent, hasLength(2));
+        final fingerprint = [for (final b in sent) jsonEncode(b['tools'])];
+        baseline ??= fingerprint;
+        expect(fingerprint, baseline, reason: '$append $text');
+        expect(fingerprint.last, fingerprint.first);
+        expect(
+          names(start),
+          containsAll(['calculate', 'mcp_local_1', AgentActions.change]),
+        );
+      }
     }
-    for (final i in [0, 1, 2]) {
-      expect(names(i), isNot(contains('find_free_time')));
-      expect(names(i), isNot(contains(AgentActions.plan)));
-      expect(names(i), isNot(contains(AgentActions.listing)));
-    }
-    expect(names(2), isEmpty);
-    expect(names(3), isNot(contains('mcp_local_1')));
-    expect(names(3), contains('calculate'));
   });
 
-  test('恢复时只撤下已经用完额度的声明', () async {
+  test('恢复时保留已经用完额度的声明', () async {
     final budget = AgentBudget();
     for (var i = 0; i < 12; i++) {
       budget.tool('calculate', 12);
@@ -128,11 +165,11 @@ void main() {
       '解释平均数',
       budget: AgentBudget.restore(budget.snapshot, const TaskLimits()),
     );
-    expect(names(0), isNot(contains('calculate')));
+    expect(names(0), contains('calculate'));
     expect(names(0), contains('describe_numbers'));
   });
 
-  test('编辑技能正文不改枚举，发生远程调用后撤下导入项，保留自写项', () async {
+  test('编辑技能正文不改枚举，远程调用后保持目录并在执行时拒绝导入项', () async {
     final root = await Directory.systemTemp.createTemp('tool-declarations-');
     addTearDown(() => root.delete(recursive: true));
     final store = UserSkillStore(root: root);
@@ -159,7 +196,7 @@ void main() {
     await ask('概括材料', tools: [remote(1)], automatic: [imported, edited]);
     expect(jsonEncode(schemas(1)), jsonEncode(schemas(0)));
     expect(jsonEncode(schemas(1)), contains(imported.id));
-    expect(jsonEncode(schemas(2)), isNot(contains(imported.id)));
+    expect(jsonEncode(schemas(2)), jsonEncode(schemas(1)));
     expect(jsonEncode(schemas(2)), contains(local.id));
   }, skip: !aiBuiltinEnabled);
 }
