@@ -1797,20 +1797,19 @@ class _AssistantState extends State<AssistantPage>
   ) {
     LocalTerm read() =>
         store.book.active.id == initial.id ? store.book.active : initial;
+    bool eligible() =>
+        !owner.temporary && owner.turn.active() && term.id == initial.id;
     bool current() =>
-        mounted &&
-        widget.active &&
+        eligible() &&
         !incognito &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
-        identical(owner, _foreground) &&
-        owner.turn.active() &&
-        term.id == initial.id;
+        identical(owner, _foreground);
     return AgentActions(
       read: read,
       confirmChanges: (items) async {
         ChangeReceipt none(ActionReply reply) =>
             (reply: reply, applied: const [], term: read());
-        if (!current() ||
+        if (!eligible() ||
             !items.every(
               (c) => capabilityPolicy.allowsKind(ChangeKind.of(c)),
             )) {
@@ -1875,7 +1874,10 @@ class _AssistantState extends State<AssistantPage>
           : (plan) async {
               bool authorized() =>
                   current() && capabilityPolicy.allowsTool('find_free_time');
-              if (!authorized()) return (reply: ActionReply.failed, plan: null);
+              if (!eligible() ||
+                  !capabilityPolicy.allowsTool('find_free_time')) {
+                return (reply: ActionReply.failed, plan: null);
+              }
               final old = studyPlans!.byId(plan.id);
               final confirmation = PlanConfirmation(
                 workspace: store,
@@ -3146,7 +3148,7 @@ class _AssistantState extends State<AssistantPage>
     bool foreground() =>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     Future<bool> approve(Future<bool> Function() ask) async {
-      if (!foreground() || !visible() || !turn.active()) return false;
+      if (!visible() || !turn.active()) return false;
       final visit = _memoryEpoch;
       return await ask() &&
           visit == _memoryEpoch &&

@@ -743,6 +743,43 @@ void main() {
       await settle(f);
     });
 
+    for (final otherChat in [false, true]) {
+      testWidgets('在${otherChat ? '其他对话' : '应用后台'}收到变更请求，回来仍可确认', (t) async {
+        final gate = Completer<void>();
+        final f = await ask(t, (f) {
+          f.model.tool('change_schedule', change);
+          final tool = f.model.replies.removeLast();
+          f.model.replies.add((res) async {
+            await gate.future;
+            await tool(res);
+          });
+          f.model.reply('两项都改好了。');
+        });
+        final card = find.text('确认修改 2 项');
+        if (otherChat) {
+          await f.fresh();
+        } else {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        gate.complete();
+        if (otherChat) {
+          await f.flush();
+          expect(card, findsNothing);
+          await f.select('第五周线代停课，第六周调到周二');
+        } else {
+          await f.until(() => card.evaluate().isNotEmpty);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        await f.until(() => card.evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, isEmpty);
+        await t.ensureVisible(card);
+        await f.tap(card);
+        await f.until(() => find.textContaining('都改好了').evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, hasLength(2));
+        await settle(f);
+      });
+    }
+
     testWidgets('等确认时切走再回来，确认卡还在并且能用', (t) async {
       final f = await ask(t, (f) {
         f.model
