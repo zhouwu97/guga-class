@@ -7,6 +7,7 @@ import 'components/card_model.dart';
 import 'components/card_state.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
+import 'generative_ui/lang/reply_blocks.dart';
 import 'generative_ui/state.dart';
 import 'host_message.dart';
 import 'message_time.dart';
@@ -358,40 +359,80 @@ class TurnHistory {
         states,
       );
     }
-    if (reply != null &&
-        originals.isNotEmpty &&
-        sources?.withheld.contains(targetRow) != true) {
-      final i = reply.index;
+    final htmlEligible =
+        allow &&
+        previousRow != null &&
+        visiblePair(previous) &&
+        sources?.withheld.contains(previousRow) != true &&
+        (reply == null || reply.index == previous);
+    if ((reply != null &&
+            originals.isNotEmpty &&
+            sources?.withheld.contains(targetRow) != true) ||
+        htmlEligible) {
+      final i = reply?.index ?? previous;
       final q = original[i - 1], a = original[i];
       final stamp = q['sentAt'],
           input = q['content'],
           run = a['runId'],
-          version = a['uiLanguage'];
-      final row = targetRow?['content'];
+          version = a['uiLanguage'],
+          text = a['content'] as String;
+      final row = (reply?.index == i ? targetRow : previousRow)?['content'];
       if (row is String) {
         final sent = {
-          for (final f in reply.figures)
-            if (originals[f] case final n?
-                when row.contains(
-                  '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
-                ))
-              n: f.block.source,
+          if (reply != null && reply.index == i)
+            for (final f in reply.figures)
+              if (originals[f] case final n?
+                  when row.contains(
+                    '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
+                  ))
+                n: f.block.source,
         };
-        if (sent.isNotEmpty) {
+        final htmlSent = <int, String>{};
+        if (htmlEligible) {
+          var nextKey = sent.keys.fold<int>(0, (m, k) => k > m ? k : m) + 1;
+          const htmlLimit = 256 * 1024;
+          final parsed = replyBlocks(text).toList();
+          final htmlBlocks = parsed
+              .where((b) => b.language == 'html' && !b.incomplete && !b.raw)
+              .toList();
+          if (htmlBlocks.isNotEmpty) {
+            for (final b in htmlBlocks) {
+              final raw = text.substring(b.start, b.end);
+              if (b.source.length <= htmlLimit &&
+                  permits(raw) &&
+                  permits(b.source) &&
+                  row.contains(raw)) {
+                htmlSent[nextKey++] = b.source;
+              }
+            }
+          } else if (parsed.isEmpty &&
+              RegExp(
+                r'^\s*<(?:!doctype html|html)',
+                caseSensitive: false,
+              ).hasMatch(text) &&
+              text.length <= htmlLimit &&
+              permits(text) &&
+              row.contains(text)) {
+            htmlSent[nextKey++] = text;
+          }
+        }
+        final allOriginals = {...sent, ...htmlSent};
+        if (allOriginals.isNotEmpty) {
           target = FigureEditTarget(
-            sent.values.first,
+            allOriginals.values.first,
             () =>
                 identical(session.messages.elementAtOrNull(i - 1), q) &&
                 identical(session.messages.elementAtOrNull(i), a) &&
                 q['sentAt'] == stamp &&
                 q['content'] == input &&
-                a['content'] == reply.text &&
+                a['content'] == text &&
                 a['runId'] == run &&
                 a['uiLanguage'] == version &&
                 visible(i - 1) &&
                 visible(i),
             historyContent: row,
-            originals: Map.unmodifiable(sent),
+            originals: Map.unmodifiable(allOriginals),
+            htmlKeys: Set.unmodifiable(htmlSent.keys),
           );
         }
       }

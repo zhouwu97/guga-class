@@ -3,6 +3,7 @@ enum FigureNotice {
   unchanged('图没有变化，下面保留的是原来的图。'),
   kept('新图没有画成功，下面保留的是原来的图。'),
   notApplied('新图没有画成功，下面保留的是原来的图。文中提到的改动没有生效。'),
+  editFailed('这次没有改成，原图未改动。文中提到的改动没有生效。'),
   missing('未能唯一确定要修改的图，原图未改动。');
 
   const FigureNotice(this.text);

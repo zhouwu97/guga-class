@@ -160,7 +160,11 @@ class AgentReply {
         target.originals.length > 1) {
       return '';
     }
-    return originalGugaBlock(target.source, forceFence: true);
+    return originalFigureBlock(
+      target.source,
+      language: target.isHtml ? 'html' : 'guga',
+      forceFence: true,
+    );
   }
 
   String _presentation(void Function() onPatch) {
@@ -303,6 +307,7 @@ class AgentReply {
       audit: audit,
       editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
       originals: edit?.originals ?? const {},
+      htmlOriginals: edit?.htmlKeys ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
