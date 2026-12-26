@@ -53,6 +53,7 @@ import 'fixtures/ai_c1_reader.dart' as c1;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_c2b.dart';
 import 'fixtures/ai_layers.dart';
+import 'fixtures/figure_guide.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
 const _pendingNote = '用户原话是用户本人说的，可以作为依据；尚未确认的只是助手当时提议的操作（如保存记忆），助手回答未纳入。';
@@ -845,7 +846,9 @@ void main() {
       if (index == 0) {
         final oldPacket = jsonDecode(baseline);
         final packet = jsonDecode(utf8.decode(bytes));
-        final restored = jsonDecode(beforeLayers(utf8.decode(bytes)));
+        final restored = jsonDecode(
+          beforeFigureGuide(beforeLayers(utf8.decode(bytes))),
+        );
         int systemBytes(Data packet) =>
             utf8.encode(packet['messages'].first['content']).length;
         expect(
@@ -861,6 +864,7 @@ void main() {
               2 +
               utf8.encode(clockHint).length +
               2 * 30 +
+              guideWireDelta +
               layerBytes(packet['messages']),
         );
         stdout.writeln(
@@ -12733,7 +12737,7 @@ void main() {
       expect(lengths[1], lessThanOrEqualTo(8900));
       expect(lengths[2], lessThanOrEqualTo(400));
       expect(handbook, contains('可选'));
-      expect(utf8.encode(gugaHandbook).length, 12708);
+      expect(utf8.encode(gugaHandbook).length, 12708 + guideTextDelta);
       expect(f.turn.run.budget.hasToolAttempts, isFalse);
     }, skip: !aiBuiltinEnabled || !hybrid);
 

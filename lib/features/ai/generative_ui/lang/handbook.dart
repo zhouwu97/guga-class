@@ -11,32 +11,29 @@ const gugaAnswerStrategy = '''先找用户目标、难点和易误读处，换�
 const _principles = r'''# 咕嘎图解手册
 
 ## 回答与用图
-1. 文字建立直觉，图解说明流程、对比、构成、趋势、时间线或分层。按需用排名条、目标进度、侧图例环形图、可勾选打卡清单、时序图或路线图。
-2. 图服务于结论，不重复正文。交互用步进展示关键状态或用滑杆、切换联动画面与读数。
-3. 正文只提已有控件与读数。
-4. 用原始数据和表达式计算，勿手写结论。核对轴、刻度、单位和读数。
-5. 优先用用户数据。
-6. 寒暄、简单事实或要求纯文字时不画图。
-7. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
-8. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
+1. 文字讲直觉，图示流程、对比、构成、趋势、时间线或分层。可用排名条、目标进度、侧图例环图、打卡清单、时序图或路线图。
+2. 图不复述正文。步进展示关键状态，滑杆、切换联动画面与读数。只提已有控件、读数。
+3. 优先用户数据，用表达式算原值，核对轴、刻度、单位和读数。
+4. 寒暄、简单事实或纯文字要求不画图。
+5. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
+6. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
 
 final _icons = '图标名可用 ${gugaIconPaths.keys.join(" ")}。';
 
+const _basics = r'''## 语法
+每图独立，独行 ```guga 至 ```，多根竖排。区分大小写，字符串加引号，无值属性即 true。
+<box gap={8} border={{size:1}}>**粗体** `代码` \(公式\) {表达式}</box><divider/>
+先声明，{@state x=2,k=0} 初值一次，{@const y=x*2} 按依赖重算。
+{#each a as v,i}{v}{/each} i 从0起可省。{#if x}甲{:else if y}乙{:else}丙{/if} 可嵌套。
+bind:value={x} 双向，onChange={v=>x=v}，onClick={()=>(x=1,k=0)} 依次只写 state。
+独立小错仅提示，可点补全，主图、数据、必要控件须完整。获准改图只回 guga-patch 围栏 JSON [["唯一原文","新文"]]，逐字匹配，多对勿重叠。
+<button ask>为何是{x}？</button> 聊天点按只填空草稿，自行发送，单行纯文字限80字。
+<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/> 多组点按查值，trend 可选，由应用拟合直线。''';
+
 final gugaSyntax = _syntax(_icons);
 String _syntax(String icons) =>
-    r'''## 语法
-每图独立用 Markdown 围栏，首行 ```guga，末行 ```。只写组件语言，多根上下排列，围栏间变量独立。
-<box gap={8}>内容</box> 或 <divider/>，区分大小写。
-字符串用引号，其余属性用花括号，如 border={{size:1}}。
-无值属性即 true。正文混排 **粗体**、`代码`、\(公式\) 和 {表达式}。
-{@state x=2} 可变状态，初值只算一次。
-{@const y=x*2} 派生值按依赖重算。先声明再引用。
-{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 开始，可省略下标。
-{#if x>1}多{:else if x===1}一{:else}无{/if} 可以嵌套。
-bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
-onClick={()=>x=x+1} 只赋值给已声明的 state。
-多次赋值如 onClick={()=>(x=1,k=0)}，从左到右执行。
-表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
+    '$_basics\n'
+    r'''表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
 支持算术、比较、!、&&、||、??、?:、属性、下标与可选链，== 按 === 比较。
 箭头函数只有表达式体，如 (v,i)=>v*i。没有语句、new、循环语句、原型、全局对象或 I/O。
 内置 Math、Number、String、Array.from({length:n},(_,i)=>i)，Object.keys/values/entries。
@@ -55,7 +52,7 @@ progress 显示 value/max，max 默认 100，showMax={false} 隐分母。before 
 横条与环图 series 用 {label,value,color?}，value 非负。环图 percent 显示占比。横条默认量程取最大值，ranked 按增量降序。分组柱图设 labels（1–16 项）和 1–4 系列各自等长的非负 values 替代 value，点按查值。
 slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
 布局可混用 <svg>。以下图自闭合，可绑派生值。
-plot 的 x、y 是递增范围，默认 [-5,5]。curves 数组每项用单参箭头函数、{fn:函数} 或 {points:[[x,y],…]} 轨迹，后两种可加 color 和 fill:true 填至零线。断点用 null。marks 用 [[x,y,"短标签"]]，guides 用 {x:[值],y:[值]}。范围外的标注点和参考线不画。标签自动避让，过密时用引线、缩短或只留点。
+plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。
 plane 的 points 用 {A:[x,y],B:[x,y],…}。segments、vectors、lengths 是点名对数组，polygons 是点名数组的数组，circles 为 [[圆心名,半径]]，angles 为 [["A","B","C"]]，在 B 标小角。长度自动计算。
 tiles 的 values 是等长行组成的二维数组，matrix 加括号，index 标下标。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。下标从 0 起，网格按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 未算出或已排除，tones 用 {下标:"颜色"}。单行 tiles 加 arcs 画 from 到 result 的递推弧线，边界不连线。
 数据色含义固定：blue、purple 为两个来源或左右边界，green 结果，orange 当前焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果必须标色。plot 的 marks 项与 guides 值可加颜色，如 [1,1,"P","green"]、[2,"orange"]；plane 的 segments、vectors、lengths 及 network 的 edges 项末尾可加颜色，plane 的 tones 用 {A:"green"}。SVG 图元和 text 的 color 也用这些名字。
@@ -165,8 +162,8 @@ const _examples = r'''## 结构示例
 final gugaHandbook = '$_reference\n\n$_examples';
 // 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
-    '# 咕嘎图解手册\n${gugaSyntax.split('\n').take(12).join('\n')}\n'
-    '组件：${handbookProperties.keys.join(" ")}。每图独立，SVG 画布宽约 340，给文字留边距。';
+    '# 咕嘎图解手册\n$_basics\n'
+    '组件：${handbookProperties.keys.join(" ")}。SVG 宽约340，文字留边。';
 String get gugaHandbookWithoutExamples => _reference;
 
 /// 两份参考与完整手册共用同一张属性表和范例。修图仍使用完整 gugaSyntax。
@@ -182,7 +179,7 @@ const gugaQuickFigures = '''<plot curves={[x=>x*x]}/>
 const _quickProperties = '''## 常用属性
 card title subtitle tone；box row col grid 用 gap padding，row 可 wrap，grid 用 columns。
 text value size weight color；math value block；metric label value digits unit
-button label variant onClick；slider stepper 用 min max step label，segmented select 用 options，checkbox 用 label。均可 bind:value（button 除外）。
+button label variant onClick ask；slider stepper 用 min max step label，segmented select 用 options，checkbox 用 label。均可 bind:value（button 除外）。
 list marker connector；list-item title label tag icon tone group current
 progress label value max unit before target；callout value tone inline；table columns rows
 bar_chart labels series max ranked；donut_chart series percent；line_chart 的 points 项为 {label,value}

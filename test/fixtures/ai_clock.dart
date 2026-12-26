@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
+import 'figure_guide.dart';
+
 const clockHint = '用户消息开头的首个〔日期 星期 时间〕由应用添加，末条的时间为当前学校时间，不要复述。';
 
 String clockPrefix(DateTime at) {
@@ -26,6 +28,7 @@ Matcher sentText(String original) =>
 
 /// 冻结样本只还原新增的系统说明和用户行时间，其他原始 JSON 字节仍逐个核对。
 String beforeClock(String raw) {
+  raw = beforeFigureGuide(raw);
   final messages = jsonDecode(raw)['messages'] as List;
   if (messages.first['role'] != 'system') return raw;
   const hint = '\\n$clockHint';

@@ -21,6 +21,7 @@ import '../tool/eval_csv.dart';
 import '../tool/eval_session.dart';
 import 'ai_loopback.dart';
 import 'fixtures/ai_layers.dart';
+import 'fixtures/figure_guide.dart';
 
 const _host = 'https://chat.example.org';
 String _id(int index) => 'mcp_123456789abc_$index';
@@ -205,8 +206,8 @@ void main() {
           const DartSha256()
               .hashSync(
                 utf8.encode(
-                  beforeLayers(
-                    utf8.decode(bytes),
+                  beforeFigureGuide(
+                    beforeLayers(utf8.decode(bytes)),
                   ).replaceFirst(current, '今天是 2026-12-20，周日。'),
                 ),
               )

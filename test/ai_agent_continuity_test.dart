@@ -27,6 +27,7 @@ import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 import 'ai_loopback.dart';
 import 'fixtures/ai_c2b.dart';
 import 'fixtures/ai_layers.dart';
+import 'fixtures/figure_guide.dart';
 
 class _Privacy extends FigureHistoryPrivacy {
   _Privacy(super.rows);
@@ -194,9 +195,12 @@ void main() {
         await send(question: text);
         final original = utf8.encode(withLookupHint(expected));
         final sent = model.bytes.single;
-        expect(sent.length, original.length + layerBytes(rows(0)));
         expect(
-          utf8.encode(beforeLayers(utf8.decode(sent))),
+          sent.length,
+          original.length + layerBytes(rows(0)) + guideWireDelta,
+        );
+        expect(
+          utf8.encode(beforeFigureGuide(beforeLayers(utf8.decode(sent)))),
           orderedEquals(original),
         );
         expect(rows(0)[1], hostMessage('本轮说明\n${turnInstructions(rows(0))}'));
