@@ -709,7 +709,7 @@ Future<Completion> runAgent(
     String Function(String)? appendReport,
   }) async {
     final supplement = appendReport != null;
-    if (!supplement) plan.observe(round, researched: webRequested);
+    if (!supplement) plan.observe(round);
     // 动手的任务要留够「改正、再查、收尾」的轮次，不提高只问不做时的上限。
     if (acted) plan.steps = _actingSteps;
     adapter.metrics['stepLimit'] = plan.steps;
@@ -1548,20 +1548,11 @@ Future<Completion> runAgent(
     },
     active: active,
     onTool: (label) {
-      if (lookup.isNotEmpty && limits.attempted(ContextSearch.search)) {
-        // 查找和读取可以分轮进行，仍受本轮步骤上限与最终回答预留约束。
-        plan.steps = access.maxSteps;
-      }
       if (discovery != null && label == discovery.tool.label) {
-        // 两次查找后仍可调用一次并交付答案，不提高原有硬上限。
-        plan.steps = access.maxSteps;
         diagnostics?.mcpDiscovered = [
           for (final t in discovery.found)
             if (t.remoteInfo case final info?) info.index,
         ];
-      }
-      if (references == null || label != references.toolLabel) {
-        plan.result(label);
       }
       onTool(label);
     },

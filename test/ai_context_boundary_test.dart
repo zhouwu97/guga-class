@@ -13994,6 +13994,28 @@ void main() {
       await f.check([old], start: 1, retained: true);
     });
 
+    test('普通提问连续读取同一附件三页后仍能收尾', () async {
+      final doc = SelectedDocument.parse(
+        'txt',
+        utf8.encode('${'x' * 6200}END777'),
+      );
+      for (final offset in [0, 3000, 6000]) {
+        f.model.tool('read_file', {'file': 1, 'part': 1, 'offset': offset});
+      }
+      f.model.reply(_reply);
+      await f.send(
+        question: '末尾是什么？',
+        files: [
+          (name: 'note.txt', content: doc, image: null, mime: null, view: null),
+        ],
+      );
+      expect(f.model.bodies, hasLength(4));
+      expect(
+        f.toolResult('read_file', {'file': 1, 'part': 1, 'offset': 6000}),
+        contains('END777'),
+      );
+    });
+
     test('替换附件后相同编号只读新文件，工具正文不写入会话', () async {
       const old = 'CANARY-FILE-evwu';
       for (final value in [old, _visible]) {

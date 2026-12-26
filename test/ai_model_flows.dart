@@ -1091,7 +1091,7 @@ void _modelTests() {
       expect(gugaAnswerStrategy, contains(point));
     }
   });
-  test('M2A 动态输出和步数仅依赖明确形式与工具，普通轮一次完成', () async {
+  test('M2A 动态输出保留交付形式，步数统一取技能上限，普通轮一次完成', () async {
     final outputs = <int>[];
     final steps = <int>[];
     for (final question in [
@@ -1125,7 +1125,7 @@ void _modelTests() {
     }
     expect(outputs[4], 8192);
     expect(outputs[5], outputs.first);
-    expect(steps[3], greaterThan(steps.first));
+    expect(steps, [5, 5, 5, 5, 5, 5, 1]);
     expect(steps.last, 1);
     expect(steps.every((n) => n <= 5), isTrue);
     final ordinary = AgentRun('ordinary')..start();

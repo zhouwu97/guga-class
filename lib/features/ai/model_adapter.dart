@@ -330,7 +330,7 @@ class ModelPlan {
     required bool research,
     required int ceiling,
     bool story = false,
-  }) : _ceiling = ceiling {
+  }) : steps = tools ? ceiling : 1 {
     final code =
         ReplyIntent.keepSvgCode(question) ||
         RegExp(
@@ -356,22 +356,13 @@ class ModelPlan {
         : multiple
         ? 6144
         : 4096;
-    steps = !tools
-        ? 1
-        : multiple
-        ? ceiling
-        : math.min(ceiling, code || interactive ? 4 : 3);
   }
 
-  final int _ceiling;
   late final bool report;
-  late int steps, output;
-  final _results = <String>{};
-  void result(String label) => _results.add(label);
-  void observe(int round, {required bool researched}) {
+  int steps;
+  late int output;
+  void observe(int round) {
     if (round < 1) return;
-    // 已有多个来源或开始联网时留足交叉核对轮次。重复调用同一工具不续期。
-    if (_results.length > 1 || researched) steps = _ceiling;
     output = math.max(output, round == 1 ? 5120 : 6144);
   }
 }
