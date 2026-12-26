@@ -1518,7 +1518,14 @@ Future<Completion> runAgent(
             // 降级或失败后的请求仍保留整份预留，不凭异常末片释放额度。
             limits.reserveReported(usage);
           }
-          if (supplement && plan.report || !usable(draft)) rethrow;
+          if (!usable(draft)) rethrow;
+          // 报告补写遇到断流或截止时，已通过核对的纯文字也属于用户收到的正文。
+          // 不完整的图解、明确的服务端错误和再次到达长度上限仍回退到首稿。
+          if (supplement &&
+              plan.report &&
+              (!disconnected || interruptedReply(draft.text.trim()).figure)) {
+            rethrow;
+          }
           return draft;
         } finally {
           run?.endReasoning();
