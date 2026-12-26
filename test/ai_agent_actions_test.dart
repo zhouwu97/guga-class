@@ -734,6 +734,51 @@ void main() {
       expect(prompt(''), isNot(contains('记忆不算动手')));
     });
 
+    for (final reply in [ActionReply.declined, ActionReply.unanswered]) {
+      test('同轮拒绝或未答后改目标日不再确认，其他课程照常确认 $reply', () async {
+        final (_, _, host, model) = await play(
+          (m) {
+            m
+              ..batch(
+                'change_schedule',
+                3,
+                (i) => {
+                  'courses': [
+                    {
+                      ..._move['courses']!.single,
+                      if (i == 1) 'to_weekday': 4,
+                      if (i == 2) 'name': '数学',
+                    },
+                  ],
+                },
+              )
+              ..reply('没有改动。');
+          },
+          reply: reply,
+          prepare: (h) => h.term.saveManual((
+            name: '数学',
+            weekday: 1,
+            startSection: 1,
+            endSection: 2,
+            weeks: [3],
+            teacher: '',
+            location: '',
+            note: null,
+          )),
+        );
+        expect(host.asked, hasLength(2));
+        expect(host.term.overrides, isEmpty);
+        final results = (model.bodies.last['messages'] as List)
+            .where((m) => m['role'] == 'tool')
+            .toList();
+        expect(jsonDecode(results[1]['content'])['status'], reply.name);
+        expect(jsonDecode(results[1]['content'])['message'], contains('直接说明'));
+        final next = _Host(reply);
+        await next.change(_move);
+        expect(next.asked, hasLength(1));
+      }, skip: !aiBuiltinEnabled);
+    }
+
     test('没同意就不记成已执行', () async {
       final (_, run, host, model) = await play((m) {
         m

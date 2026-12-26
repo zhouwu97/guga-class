@@ -256,6 +256,47 @@ class AgentActions {
     return steps.length == raw.length ? steps : null;
   }
 
+  // 每次发送创建一份 AgentActions。只记原操作对象，不记用户拒绝的目标参数。
+  final _refusals = <Record, ActionReply>{};
+
+  static Iterable<Record> _targets(AiChange item) sync* {
+    if (item.course case final course?) {
+      yield ('addCourse', course.name);
+    } else if (item.exam case final exam?) {
+      yield item.previous == null
+          ? ('addExam', exam.name)
+          : ('exam', item.previous!.id, item.deleting);
+    } else if (item.rule case final rule?) {
+      for (final week in item.weeks) {
+        yield ('restore', rule.id, week);
+      }
+    } else {
+      final block = item.block!;
+      if (item.deleting) {
+        yield ('delete', block.courseKey);
+      } else {
+        for (final week in item.weeks) {
+          yield (
+            item.type,
+            block.courseKey,
+            block.meetingKey,
+            block.weekday,
+            block.startSection,
+            week,
+          );
+        }
+      }
+    }
+  }
+
+  void _remember(Iterable<Record> keys, ActionReply reply) {
+    if (reply == ActionReply.declined || reply == ActionReply.unanswered) {
+      for (final key in keys) {
+        _refusals[key] = reply;
+      }
+    }
+  }
+
   /// 只核对和确认，写入由 [confirmChanges] 完成。
   Future<String> submitChanges(
     Data args, {
@@ -275,18 +316,34 @@ class AgentActions {
       return toolError('${e.message}。没有修改，可查询后改正再交。');
     }
     if (!items.every(allowed)) return toolError('本轮不能做这类修改，没有提交');
+    final blocked = items
+        .where((item) => _targets(item).any(_refusals.containsKey))
+        .toSet();
+    final pending = items.where((item) => !blocked.contains(item)).toList();
+    if (pending.isEmpty && blocked.isNotEmpty) {
+      return _refused(
+        _targets(blocked.first).map((key) => _refusals[key]).nonNulls.first,
+      );
+    }
     final before = conflicts(events(old)).toSet();
     try {
       final copy = LocalTerm.read(old.toJson());
-      for (final item in items) {
+      for (final item in pending) {
         item.applyTo(copy);
       }
       copy.validateSchedule();
     } catch (_) {
       return toolError('这些改动互相冲突，或与已有的调课重复，没有修改。请重新查询课表后再交。');
     }
-    final receipt = await confirmChanges(items);
-    if (receipt.reply != ActionReply.applied) return _refused(receipt.reply);
+    final receipt = await confirmChanges(pending);
+    if (receipt.reply != ActionReply.applied) {
+      _remember(pending.expand(_targets), receipt.reply);
+      return _refused(receipt.reply);
+    }
+    _remember(
+      pending.where((item) => !receipt.applied.contains(item)).expand(_targets),
+      ActionReply.declined,
+    );
     String line(AiChange item) {
       final (title, detail, tag) = describeChange(item, old);
       return '${tag ?? '新增'} $title $detail';
@@ -303,6 +360,7 @@ class AgentActions {
           for (final item in items)
             if (!receipt.applied.contains(item)) line(item),
         ],
+      if (blocked.isNotEmpty) 'message': '曾拒绝或未确认的操作未再提交，请直接说明。',
       'new_conflicts': fresh,
     });
   }
@@ -316,7 +374,10 @@ class AgentActions {
     } on FormatException catch (e) {
       return toolError('${e.message}。没有保存。');
     }
+    final key = ('plan', args['plan_id']);
+    if (_refusals[key] case final reply?) return _refused(reply);
     final receipt = await confirm(draft);
+    _remember([key], receipt.reply);
     final saved = receipt.plan;
     if (receipt.reply != ActionReply.applied || saved == null) {
       return _refused(receipt.reply);
@@ -513,11 +574,11 @@ class AgentActions {
   static String _refused(ActionReply reply) => switch (reply) {
     ActionReply.declined => jsonEncode({
       'status': 'declined',
-      'message': '用户没有同意，什么都没改。不要重复提交同样的内容，可以问用户想怎么调整。',
+      'message': '用户已拒绝，请直接说明没有写入，不要再提交。',
     }),
     ActionReply.unanswered => jsonEncode({
       'status': 'unanswered',
-      'message': '用户没有回应确认，什么都没改。说明还没有写入，等用户回来再处理。',
+      'message': '用户没有回应确认，请直接说明没有写入，不要再提交。',
     }),
     _ => toolError('没有写入，课表可能刚被改过。请重新查询后再交。'),
   };

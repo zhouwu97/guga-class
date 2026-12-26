@@ -276,6 +276,7 @@ class AgentRuntime {
     final history = [...messages];
     final limits = run?.budget ?? budget ?? AgentBudget();
     final mutations = <String>{};
+    final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
     var referenceRound = false, unopenedRound = false, returned = false;
@@ -323,7 +324,7 @@ class AgentRuntime {
             if (request != null && !mutations.add(request)) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
-              return toolError('该操作已提交过，不能自动重复');
+              return refusedActions[request] ?? toolError('该操作已提交过，不能自动重复');
             }
             if (tool.external && !unsafe) {
               await run?.suspendCheckpoint?.call();
@@ -344,6 +345,9 @@ class AgentRuntime {
               run?.activity('$action等待确认');
             } else if (data is Map &&
                 const {'declined', 'unanswered'}.contains(data['status'])) {
+              if (request != null && tool.source == ToolSource.action) {
+                refusedActions[request] = value;
+              }
               // 用户的答复是有效结果，但这一步没有做成，不能记成已执行。
               run?.toolResult(data);
               hasObservation = true;
