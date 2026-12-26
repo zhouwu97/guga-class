@@ -48,6 +48,8 @@ enum Case {
   readException,
   readTimeout,
   invalidDate,
+  repeatedLimit,
+  writeLimit,
   batch;
 
   bool get exhaust =>
@@ -116,7 +118,9 @@ Future<void> _reproduce(Case scenario, bool responses) async {
   final reserve = scenario == Case.reserved;
   final input = TurnInput.prepare(
     session: session,
-    input: [if (!reserve) '不要查历史对话。', '查询今天的考试和课表。', '请核对日程冲突。'].join(),
+    input: scenario == Case.writeLimit
+        ? '不要查历史对话。帮我添加明天上午九点到十点的材料力学考试。'
+        : [if (!reserve) '不要查历史对话。', '查询今天的考试和课表。', '请核对日程冲突。'].join(),
     profiles: profiles,
     files: const [],
     disabled: const {},
@@ -175,7 +179,23 @@ Future<void> _reproduce(Case scenario, bool responses) async {
     endpoint.replies.add((res) => res.write(endpoint.encode(response())));
   }
 
-  if (scenario == Case.batch) {
+  if (scenario == Case.writeLimit) {
+    for (var i = 0; i < 4; i++) {
+      budget.tool(AgentActions.change, 4);
+    }
+    endpoint.batch(AgentActions.change, 2, (_) => {});
+  } else if (scenario == Case.repeatedLimit) {
+    while (budget.remainingModels > 4) {
+      budget.model();
+    }
+    for (var i = 0; i < 11; i++) {
+      budget.tool('get_exams', 12);
+    }
+    endpoint
+      ..batch('get_exams', 2, (_) => when)
+      ..tool('get_exams', when)
+      ..tool('get_exams', when);
+  } else if (scenario == Case.batch) {
     enqueue(() {
       final result = _call('get_exams', when);
       (result['choices'][0]['message']['tool_calls'] as List).add(
@@ -198,6 +218,7 @@ Future<void> _reproduce(Case scenario, bool responses) async {
   }
   const limited = '$_partial 课表未能查到。';
   enqueue(() {
+    if (scenario == Case.writeLimit) return ModelLoopback.answer('本次没有执行。');
     if (!scenario.exhaust) return ModelLoopback.answer(limited);
     final last = endpoint.bodies.last;
     return last['tool_choice'] != 'none' &&
@@ -225,6 +246,39 @@ Future<void> _reproduce(Case scenario, bool responses) async {
   final bodies = endpoint.bodies;
   final finalTools = bodies.isEmpty ? <String>[] : _tools(bodies.last);
   expect(stopped, isNull);
+  if (scenario == Case.writeLimit) {
+    expect(bodies, hasLength(2));
+    expect(_tools(bodies.first), contains(AgentActions.change));
+    expect(budget.attempts(AgentActions.change), 4);
+    expect(steps.map((s) => s.reason), ['次数已用完', '次数已用完']);
+    expect(_results(bodies.last), hasLength(2));
+    for (final result in _results(bodies.last)) {
+      expect(result['error'], contains('这次没有执行'));
+    }
+    expect(accepted, isTrue);
+    expect(content, endsWith('课表没有改动。'));
+    return;
+  }
+  if (scenario == Case.repeatedLimit) {
+    expect(bodies, hasLength(4));
+    expect(budget.remainingModels, 0);
+    expect(budget.attempts('get_exams'), 12);
+    expect(finalTools, contains('get_exams'));
+    for (final body in bodies.take(3)) {
+      expect(body['tools'], bodies.last['tools']);
+      expect(body['tool_choice'], isNot('none'));
+    }
+    expect(bodies.last['tool_choice'], 'none');
+    final results = _results(bodies.last);
+    expect(results, hasLength(4));
+    expect(results.first.single['name'], _exam);
+    for (final result in results.skip(1)) {
+      expect(result['error'], contains('次数已用完'));
+    }
+    expect(accepted, isTrue);
+    expect(content, contains(limited));
+    return;
+  }
   expect(budget.counts['modelRequests'], bodies.length);
   expect(budget.attempts('get_exams'), 1);
   expect(budget.attempts('get_schedule'), 1);
@@ -281,9 +335,12 @@ void main() {
     group(responses ? 'Responses' : 'Chat', () {
       for (final scenario in Case.values) {
         test(
-          scenario.exhaust
-              ? 'G5 请求用尽前保留最后一包交付 ${scenario.name}'
-              : 'G6 单项出错交付其他查询 ${scenario.name}',
+          switch (scenario) {
+            Case.repeatedLimit => '工具次数耗尽后继续请求，保留清单并用最后一包交付',
+            Case.writeLimit => '工具次数耗尽后重复写入，回执说明未执行且不要求重交',
+            _ when scenario.exhaust => 'G5 请求用尽前保留最后一包交付 ${scenario.name}',
+            _ => 'G6 单项出错交付其他查询 ${scenario.name}',
+          },
           () => _reproduce(scenario, responses),
           skip: !aiBuiltinEnabled,
         );

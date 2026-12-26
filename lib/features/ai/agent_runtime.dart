@@ -101,6 +101,16 @@ class AgentTool {
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
+
+  // 外发请求和工具调用分别计次。任一用尽都不能再扣另一项。
+  bool exhausted(AgentBudget budget) =>
+      budget.toolExhausted(name, maximum) ||
+      switch (name) {
+        'web_search' => budget.searchesExhausted,
+        'fetch_url' => budget.pagesExhausted,
+        _ => source == ToolSource.remote && budget.mcpExhausted,
+      };
+
   Data get outputSchema => switch (name) {
     'get_schedule' ||
     'get_exams' ||
@@ -311,6 +321,19 @@ class AgentRuntime {
         getInputFromJson: (json) => json,
         func: (args) async {
           _checkActive();
+          // 同批前面的调用也会消耗次数。逐项检查，先于写入防重、断点和外发授权。
+          if (tool.exhausted(limits)) {
+            limits.check();
+            beforeTool?.call();
+            const message = '这个工具本轮次数已用完，这次没有执行，请用已有结果回答';
+            replayable = false;
+            // 已明确告知模型没有执行，不让连续失败保护提前中止交付。
+            hasObservation = true;
+            onRefused?.call(tool.name, message);
+            run?.blockedTool(tool.name, error: message, exhausted: true);
+            return toolError(message);
+          }
+          limits.tool(tool.name, tool.maximum);
           final target = args['target'];
           run?.beginTool(
             tool.name,
@@ -324,7 +347,6 @@ class AgentRuntime {
           onStage('正在$action');
           String? label;
           try {
-            limits.tool(tool.name, tool.maximum);
             final unsafe = tool.mayWrite || tool.source == ToolSource.remote;
             final request = unsafe
                 ? jsonEncode([tool.name, canonical(args)])
@@ -573,9 +595,11 @@ class AgentRuntime {
       var optionalSlots = limits.remainingTools;
       for (final call in calls) {
         final name = call['function']['name'] as String;
-        final source = _registry[name]?.source;
-        if (source != ToolSource.reference &&
-            source != ToolSource.discovery &&
+        final tool = _registry[name];
+        if (tool != null &&
+            tool.source != ToolSource.reference &&
+            tool.source != ToolSource.discovery &&
+            !tool.exhausted(limits) &&
             offered?.call(name) != false) {
           optionalSlots--;
         }
@@ -688,7 +712,7 @@ class AgentRuntime {
             func: (args) {
               if (refusedNames.isEmpty) return jsonEncode(args);
               if (refusedNames.removeAt(0) case final name?) {
-                run?.blockedTool(name, '${args['error'] ?? ''}');
+                run?.blockedTool(name, error: '${args['error'] ?? ''}');
               }
               return jsonEncode(args);
             },

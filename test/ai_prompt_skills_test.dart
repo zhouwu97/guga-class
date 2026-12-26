@@ -610,7 +610,7 @@ void main() {
     expect(data['loaded'][1]['text'], contains('### 同量程比较'));
     expect(run.state.toolNames, [load]);
   });
-  test('M4-09 同一批和跨轮重复 ID 不重发正文，调用一一配对', () async {
+  test('M4-09 同一批和跨轮重复 ID 不重发正文，总工具次数耗尽后保留业务工具', () async {
     for (var i = 0; i < AgentBudget.maxTools - 1; i++) {
       run.budget.tool('test', AgentBudget.maxTools);
     }
@@ -640,8 +640,9 @@ void main() {
       ),
     );
     model.tool(load, both);
+    model.tool('calculate', {});
     model.reply('完成');
-    await ask();
+    expect((await ask()).text, '完成');
     expect(
       messages(
         1,
@@ -654,7 +655,10 @@ void main() {
     expect('## 结构示例'.allMatches(last), hasLength(1));
     expect('## 已注册组件'.allMatches(last), hasLength(1));
     expect(run.budget.counts['toolAttempts'], AgentBudget.maxTools);
-    expect(tools(2), isEmpty);
+    expect(tools(1), contains('calculate'));
+    expect(tools(2), tools(1));
+    expect(jsonDecode(messages(3).last['content'])['error'], contains('次数已用完'));
+    expect(run.budget.attempts('calculate'), 0);
   });
   test('M4-13 剩两次请求可批量读取，最后一次只能回答', () async {
     start(spent: 7);

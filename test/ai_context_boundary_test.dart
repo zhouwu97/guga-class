@@ -12198,7 +12198,7 @@ void main() {
       );
     }
 
-    test('AG-3a 多次查找和读取共用预算，耗尽后撤下定义并预留回答', () async {
+    test('AG-3a 工具次数分批读取 3+2，保留定义和已有结果并预留回答', () async {
       allow();
       await f.storage.save(archivePair('石榴釉', '配色样本。'));
       final batch = f.model.batch;
@@ -12209,24 +12209,37 @@ void main() {
           'query': ['石榴釉', '石榴', '配色'][i],
         },
       );
-      batch(
-        'read_context',
-        4,
-        (i) => {'id': observed()['candidates'].first['id']},
-      );
+      for (final (back, count) in [(0, 3), (1, 2)]) {
+        batch(
+          'read_context',
+          count,
+          (i) => {'id': observed(back)['candidates'].first['id']},
+        );
+      }
       f.model.reply(_reply);
       await f.send(question: '色调', referenceChats: true, memoryEnabled: false);
-      expect(f.model.bytes, hasLength(3));
+      expect(f.model.bytes, hasLength(4));
       final packets = f.model.bodies;
       final first = jsonEncode(packets.first['tools']);
       expect(first, contains('["history","figure"]'));
       expect(first, isNot(contains('get_memory')));
-      expect(
-        jsonEncode(packets[1]['tools']),
-        isNot(contains('search_context')),
-      );
-      expect(jsonEncode(packets[1]['tools']), contains('read_context'));
-      expect(jsonEncode(packets[2]['tools']), isNot(contains('read_context')));
+      expect(first, contains('search_context'));
+      expect(first, contains('read_context'));
+      for (final packet in packets.skip(1)) {
+        expect(jsonEncode(packet['tools']), first);
+      }
+      final reads = [
+        for (final m in packets.last['messages'])
+          if (m['role'] == 'tool' &&
+              m['tool_call_id'].startsWith('read_context'))
+            jsonDecode(m['content']),
+      ];
+      expect(reads, hasLength(5));
+      for (final result in reads.take(4)) {
+        expect(result['data']['answer'], '配色样本。');
+      }
+      expect(reads.last['error'], contains('次数已用完'));
+      expect(f.session.messages.last['content'], _reply);
       expect(f.turn.run.budget.attempts('search_context'), 3);
       expect(f.turn.run.budget.attempts('read_context'), 4);
       expect(f.turn.run.budget.remainingTools, AgentBudget.maxTools - 7);

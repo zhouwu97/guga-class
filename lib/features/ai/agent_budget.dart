@@ -151,16 +151,21 @@ class AgentBudget {
     if (model && _models >= maxModels) {
       throw const AiEndpointException('模型请求次数已达上限');
     }
-    if (search && _searches >= maxSearches) {
+    if (search && searchesExhausted) {
       throw const AiEndpointException('搜索次数已达上限');
     }
-    if (page && _pages >= maxPages) throw const AiEndpointException('读页次数已达上限');
+    if (page && pagesExhausted) throw const AiEndpointException('读页次数已达上限');
   }
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
   bool get hasToolAttempts => _attempts > 0;
   int get remainingModels => maxModels - _models;
   int get remainingTools => maxTools - _attempts;
+  bool get searchesExhausted => _searches >= maxSearches;
+  bool get pagesExhausted => _pages >= maxPages;
+  bool get mcpExhausted => _mcp >= 9;
+  bool toolExhausted(String name, int maximum) =>
+      remainingTools <= 0 || attempts(name) >= maximum;
   int attempts(String name) => _tools[name] ?? 0;
   bool attempted(String name) => _tools.containsKey(name);
   bool reserveAnswer = false;
@@ -173,16 +178,15 @@ class AgentBudget {
           _price(_input + input, _output + output) <= policy.cost * 1000000);
   void tool(String name, int maximum) {
     check();
-    final n = _tools[name] ?? 0;
-    if (n >= maximum || _attempts >= maxTools) {
+    if (toolExhausted(name, maximum)) {
       throw const AiEndpointException('本轮工具调用已达上限');
     }
-    _tools[name] = n + 1;
+    _tools[name] = attempts(name) + 1;
   }
 
   void mcp() {
     check();
-    if (_mcp >= 9) throw const AiEndpointException('本轮远程工具请求已达上限');
+    if (mcpExhausted) throw const AiEndpointException('本轮远程工具请求已达上限');
     _mcp++;
   }
 

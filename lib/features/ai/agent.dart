@@ -636,15 +636,13 @@ Future<Completion> runAgent(
   final reserve = registry.isNotEmpty || hybridSkills;
   limits.reserveAnswer = reserve;
 
-  // offered 只收当前可执行项。保留的声明不能让执行器越过授权。
+  // offered 只收当前授权项。次数在批内逐项检查，耗尽时仍保留工具声明。
   bool canOffer(String name, bool forceWeb) {
     final tool = byName[name];
     if (tool == null ||
         blocked(name) != null ||
         tool.remoteInfo?.current() == false ||
-        limits.remainingTools <= 0 ||
-        limits.attempts(name) >= tool.maximum ||
-        web?.available(name) == false) {
+        web?.canOffer(name) == false) {
       return false;
     }
     return switch (name) {
@@ -654,7 +652,9 @@ Future<Completion> runAgent(
             !(reserve &&
                 web?.provider is ResponsesWebSearchProvider &&
                 limits.remainingModels <= 2),
-      PromptSkills.name => !forceWeb && references?.available == true,
+      // 参考是一次性装载的目录，批次结束后不再开放，恢复时同样如此。
+      PromptSkills.name =>
+        !forceWeb && !limits.attempted(name) && references?.available == true,
       ContextSearch.search || ContextSearch.read => canLookUp(),
       ContextRequestTool.name => contextTool?.available == true,
       AgentActions.change || AgentActions.plan => canAct(name),
@@ -1689,12 +1689,20 @@ Future<Completion> runAgent(
         } on FormatException {
           throw const AiEndpointException('远程参数格式无效，已阻止外发');
         }
-        remoteRequested = true;
+        if (!tool.exhausted(limits)) remoteRequested = true;
       }
-      if (names.any((n) => byName[n]?.source == ToolSource.memory)) {
+      // 未派发的请求没有取得新来源，也不能因此撤销待确认的记忆操作。
+      bool hasQuota(String name) => byName[name]?.exhausted(limits) == false;
+      if (names
+          .where(hasQuota)
+          .any((n) => byName[n]?.source == ToolSource.memory)) {
         memoryRequested = true;
       }
-      if (web != null && requested.contains('web_search')) webRequested = true;
+      if (web != null &&
+          requested.contains('web_search') &&
+          hasQuota('web_search')) {
+        webRequested = true;
+      }
       if (webRequested || remoteRequested) {
         for (final action in pending) {
           action.reject();
@@ -1887,7 +1895,9 @@ Future<Completion> runAgent(
       // 拦截也要说明实际结果。只有进入执行器的写入才延长动手步数。
       if (AgentActions.writes(name)) receipts.settle(name, toolError(error));
     },
-    unfinished: () => acting && !answerOnly ? receipts.unfinished : null,
+    unfinished: () => acting && !answerOnly
+        ? receipts.unfinished((name) => byName[name]?.exhausted(limits) != true)
+        : null,
     run: run,
   );
   final answer = await limits.withinDeadline(
