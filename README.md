@@ -2,9 +2,15 @@
 
 <img src="docs/icon/guga-icon-1024.png" width="112" alt="咕嘎课程表图标">
 
-# 咕嘎课程表
+# 咕嘎课程表（Guga Class）
 
 **打开就知道下一节在哪上。无需注册，课表保存在手机上。完整版还可以用互动图解学知识、读课件、排复习计划。**
+
+咕嘎课程表（Guga Class / guga-class）是基于 Flutter 开发的大学生课程表与 AI 学习助手，支持高校教务导入、自定义教务网址、WakeUp 文件导入和考试安排。源码公开，当前版本采用 [MITNC-1.0](LICENSE) 许可。
+
+Guga Class is a source-available, local-first university timetable and student learning assistant for Android and iOS (iOS releases require signing). The full edition supports AI tool calling, interactive diagrams, document study, long-term memory and study planning with a user-configured model API. The store edition does not include built-in model calls.
+
+[官方网站 / Official website](https://zhouwu97.github.io/guga-class/) · [使用文档](https://zhouwu97.github.io/guga-class/docs.html)
 
 [![Release](https://img.shields.io/github/v/release/zhouwu97/guga-class?label=%E4%B8%8B%E8%BD%BD&color=4c8bf5)](https://github.com/zhouwu97/guga-class/releases)
 ![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Android%20%7C%20iOS-6aa84f)
