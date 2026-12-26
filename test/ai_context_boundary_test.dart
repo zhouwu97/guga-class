@@ -11404,8 +11404,15 @@ void main() {
       final index = first.length - (stateProtocol(first) ? 1 : 2);
       expect(first[index]['content'], contains('松林试样'));
       expect(jsonEncode(follow[index]), jsonEncode(first[index]));
+      if (stateProtocol(first)) {
+        expect(
+          jsonEncode(follow.take(first.length).toList()),
+          jsonEncode(first),
+        );
+        expect(turnInstructions(first), isNot(contains('本步禁止调用')));
+      }
       expect(
-        clockBody(follow[index + (stateProtocol(first) ? -2 : 1)]['content']),
+        clockBody(follow[index + (stateProtocol(first) ? -1 : 1)]['content']),
         '河谷林地的资料呢？',
       );
       expectLookupBlocked(f.model.bodies, 'search_context');
