@@ -6,7 +6,6 @@ import 'memory_filter.dart';
 import 'memory_model.dart';
 import 'memory_protocol.dart';
 import 'memory_recall.dart';
-import 'memory_statement.dart';
 
 /// 只保存来源 ID 和时间。标题仅在本次打开的会话中用于标注，片段只进本轮 L3。
 class ChatEvidence {
@@ -23,25 +22,11 @@ class ChatEvidence {
   static const maxSessions = 12;
   static const limit = 1200;
 
-  static final _history = RegExp(
-    r'上[次回]|之前|先前|接着|前几天|继续|还记得|聊过|说过|聊天记录|另一个对话|'
-    r'\b(?:last time|previous(?:ly)?|earlier|other chat|we discussed|we talked|then what|resume|continue|remember)\b',
-    caseSensitive: false,
-  );
   static final _private = RegExp(
     r'[\x60@{}<>]|://|\d{6}|病历|诊断|住址|电话|学号|身份证|密码|隐私|密钥|私密|银行卡|'
     r'\b(?:private|confidential|password|secret|diagnosis|address|phone|token)\b',
     caseSensitive: false,
   );
-  static bool needed(String query) =>
-      _history.hasMatch(query) &&
-      !declinesMemoryStorage(query) &&
-      !explicitMemoryIntent(query) &&
-      !RegExp(
-        r'不要.*(?:历史|记录)|别.*(?:历史|记录)|(?:ignore|without).*history',
-        caseSensitive: false,
-      ).hasMatch(query);
-
   static bool sensitive(String text, MemoryPolicy policy) =>
       containsSensitiveMemory(text) ||
       _private.hasMatch(text) ||
@@ -82,9 +67,7 @@ class ChatEvidence {
       if (offTopic != null && !matchesMemoryTopic(item, query)) {
         offTopic.add(normalizeMemoryText(quote ?? item.text));
       }
-      if (quote != null &&
-          quote != item.text &&
-          statedChange(quote)?.current == item.text) {
+      if (quote != null && quote != item.text && item.history.isNotEmpty) {
         removed.add(syncMemoryTextFingerprint(quote));
       }
     }
@@ -101,7 +84,6 @@ class ChatEvidence {
     required bool Function() current,
   }) async {
     if (!policy.referenceChats ||
-        !needed(query) ||
         !policy.evaluate(MemoryOperation.autoRecall).isAllowed ||
         !current()) {
       return const ChatEvidence();
@@ -131,7 +113,7 @@ class ChatEvidence {
             (row['historyOrigin'] ?? row['reviewOrigin']) != origin ||
         sensitive(row['content']) ||
         declinesMemoryStorage(row['content']);
-    final terms = memorySearchTerms(query.replaceAll(_history, ' '));
+    final terms = memorySearchTerms(query);
     if (terms.isEmpty) return const ChatEvidence();
     final matches =
         <({ChatSession session, String text, int score, int stamp})>[];
@@ -166,7 +148,6 @@ class ChatEvidence {
         if (stamp is! int ||
             stamp <= reviewAfter ||
             stamp > now ||
-            isLiveMemory(text) ||
             removed.contains(syncMemoryTextFingerprint(text))) {
           continue;
         }

@@ -1,3 +1,4 @@
+import 'package:guga_schedule/features/ai/memory/memory_evidence.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -108,6 +109,134 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+
+  Future<MemoryMutationOutcome> review(
+    String user,
+    List<String> texts, {
+    List<MemoryItem> targets = const [],
+    String? quote,
+    DateTime? spoken,
+    DateTime? saved,
+    String? sid,
+    MemoryCategory category = MemoryCategory.preference,
+  }) async {
+    final now = saved ?? DateTime.now();
+    return MemoryService(store: store).applyReview(
+      snapshot: await store.loadDetailed(now: now),
+      policy: policy(sid: sid),
+      sources: [
+        (index: 2, sentAt: (spoken ?? now).millisecondsSinceEpoch, text: user),
+      ],
+      targets: targets,
+      current: () => true,
+      now: now,
+      operations: [
+        for (final value in texts)
+          {
+            ..._finding(value, 2),
+            'category': category.name,
+            if (targets.isNotEmpty) ...{
+              'op': 'update',
+              'targets': [0],
+              'scope': targets.first.scope.name,
+            },
+            'evidence': [
+              {'message': 2, 'quote': quote ?? user},
+            ],
+          },
+      ],
+    );
+  }
+
+  test('客观校验 独立讲解偏好不因提到课表或家人被当成实时记录', () {
+    const text = '为家人讲解课表安排时我习惯使用凸点标识';
+    final item = MemoryItem.create(
+      category: MemoryCategory.preference,
+      text: text,
+      source: MemorySource.periodic,
+    );
+    expect(usableMemory(item), isTrue);
+    expect(
+      usableMemory(item.copyWith(category: MemoryCategory.event)),
+      isFalse,
+    );
+    expect(usableMemory(item.copyWith(category: MemoryCategory.task)), isFalse);
+    expect(usableMemory(item.copyWith(text: '密码是123456')), isFalse);
+  });
+
+  test('客观校验 两项独立手写偏好不从正文推断同一替换对象', () {
+    final original = consolidateMemory(
+      [],
+      const MemoryDraft(
+        category: MemoryCategory.preference,
+        text: '在家时我通常早上八点起床',
+        source: MemorySource.manual,
+      ),
+    ).saved!;
+    expect(original.semanticKey, isNull);
+    final items = consolidateMemory(
+      [original],
+      const MemoryDraft(
+        category: MemoryCategory.preference,
+        text: '住校时我通常早上六点起床',
+        source: MemorySource.manual,
+      ),
+    ).items;
+    expect(items, hasLength(2));
+  });
+
+  test('客观校验 提案无论说法都等待确认，来自工具的原文不能自行落盘', () async {
+    final result = await MemoryService(store: store).applyToolOperations(
+      policy: policy(),
+      operations: [
+        {'op': 'add', 'category': 'preference', 'text': fact},
+      ],
+      userText: fact,
+    );
+    expect(result.requiresConfirmation, isTrue);
+    expect(await store.load(), isEmpty);
+    result.pendingConfirmation!.reject();
+  });
+
+  test('常驻总览 大量近期记录保留旧重要条目，整条限额并列出溢出目录', () {
+    final clock = DateTime.now();
+    final all = [
+      for (var i = 0; i < 180; i++)
+        MemoryItem.create(
+          category: i.isEven
+              ? MemoryCategory.profile
+              : MemoryCategory.preference,
+          text: '编号$i 记录${'复习材料' * 10}',
+          source: MemorySource.periodic,
+          now: clock.subtract(Duration(days: i)),
+          important: i == 179,
+          pinned: i == 178,
+        ),
+    ];
+    final result = recallMemoriesHierarchical(
+      all,
+      skill: AiSkill.free,
+      query: '聊聊',
+      maxTokens: 1000,
+    );
+    expect(result.section, contains(all.last.text));
+    expect(result.section, contains(all[178].text));
+    expect(result.section, contains(all[0].text));
+    expect(result.all.length, greaterThan(6));
+    expect(result.overflow, isTrue);
+    expect(result.section, contains('list_memory_paths'));
+    for (final c in [MemoryCategory.profile, MemoryCategory.preference]) {
+      expect(
+        result.section,
+        contains(
+          '${c.title} ${90 - result.all.where((m) => m.category == c).length}',
+        ),
+      );
+    }
+    expect(estimateTokens(result.section), lessThanOrEqualTo(1000));
+    expect(estimateTokens(result.section), greaterThan(800));
+  });
+
   test('补审原话 各类本机操作均不排除用户证据，拦下待确认和未完成回合', () async {
     session.messages.clear();
     for (final name in [
@@ -763,29 +892,13 @@ void main() {
     );
   });
   test('显式授权只覆盖用户本轮要求保存的事实，其他提案和替换目标没有写权限', () async {
-    const q = '请记住我习惯每周六早上练琴。';
+    const q = '请记住，我习惯每周六早上练琴。';
     const valid = '我习惯每周六早上练琴';
     const wrong = '我习惯每周日晚上跑步';
-    final proposals = authorizedMemoryPayloads(
-      jsonEncode({
-        'memory': [
-          {
-            'category': 'routine',
-            'text': valid,
-            'replaces': '我目前住在南山',
-            'value': '未授权附带数据',
-          },
-          {'category': 'routine', 'text': wrong},
-          {'category': 'routine', 'text': '我不习惯每周六早上练琴'},
-        ],
-      }),
-      userText: q,
-      allowAuto: false,
-      workspaceId: 'A',
-    );
-    expect(proposals.manual.map((d) => d.text), [valid]);
-    expect(proposals.manual.single.replaces, isNull);
-    expect(proposals.manual.single.semanticValue, isNull);
+    const old =
+        '{"memory":[{"category":"routine","text":"我习惯每周六早上练琴","replaces":"我目前住在南山","value":"未授权附带数据"}]}';
+    expect(withoutMemoryPayload(old), isEmpty);
+    expect(await store.load(), isEmpty);
     final service = MemoryService(store: store);
     final add = {'op': 'add', 'category': 'routine', 'text': valid};
     for (final op in [
@@ -797,7 +910,6 @@ void main() {
         policy: policy(),
         operations: [add, op],
         userText: q,
-        isExplicitUserRequest: true,
         sessionId: session.id,
       );
       expect(result.ok, isFalse);
@@ -809,10 +921,16 @@ void main() {
       policy: policy(),
       operations: [add],
       userText: q,
-      isExplicitUserRequest: true,
       sessionId: session.id,
     );
-    expect(granted.ok, isTrue);
+    expect(granted.requiresConfirmation, isTrue);
+    expect(
+      (await service.confirm(
+        granted.pendingConfirmation!,
+        policy: policy(),
+      )).ok,
+      isTrue,
+    );
     expect((await store.load()).single.text, valid);
   });
 
@@ -825,21 +943,17 @@ void main() {
       'text': fact,
     };
     const q = '请记住，$local，$fact。';
-    final parsed = authorizedMemoryPayloads(
-      jsonEncode({
-        'memory': [action],
-      }),
-      userText: q,
-      allowAuto: false,
-      workspaceId: 'A',
+    expect(
+      withoutMemoryPayload(
+        jsonEncode({
+          'memory': [action],
+        }),
+      ),
+      isEmpty,
     );
-    expect(parsed.manual.where((d) => d.scope == MemoryScope.global), isEmpty);
-    final result = await MemoryService(store: store).applyToolOperations(
-      policy: policy(),
-      operations: [action],
-      userText: q,
-      isExplicitUserRequest: true,
-    );
+    final result = await MemoryService(
+      store: store,
+    ).applyToolOperations(policy: policy(), operations: [action], userText: q);
     expect(result.requiresConfirmation, isTrue);
     expect(await store.load(), isEmpty);
     result.pendingConfirmation!.reject();
@@ -847,25 +961,15 @@ void main() {
 
   test('自动记忆、手动协议和失败恢复使用本地证据', () {
     const manual = '{"memory":[{"category":"preference","text":"我喜欢用番茄钟学习"}]}';
-    for (final s in ['你好', '别记住这个', '我想知道你记住了吗？', '他说请记住这个']) {
+    for (final input in ['你好', '别记住这个', '我想知道你记住了吗？', '他说请记住这个', '请记住$fact']) {
       expect(
-        authorizedMemoryPayloads(
-          manual,
-          userText: s,
-          allowAuto: false,
-          workspaceId: 'A',
-        ).manual,
-        isEmpty,
+        withoutMemoryPayload('$input\n$manual'),
+        isNot(contains('{"memory"')),
       );
     }
     expect(
-      authorizedMemoryPayloads(
-        manual,
-        userText: '请记住$fact',
-        allowAuto: false,
-        workspaceId: 'A',
-      ).manual,
-      hasLength(1),
+      parseMemoryPayloads(manual, allowAuto: false).manual.single.text,
+      fact,
     );
     const partial = '已回答\n\x60\x60\x60json\n{"memory":[{"text":"私密';
     session.messages.add({
@@ -892,15 +996,11 @@ void main() {
           'text': '合并测试',
         },
       ],
-      isExplicitUserRequest: true,
     );
     expect(bad.ok, isFalse);
     expect(bad.pendingConfirmation, isNull);
-    Future<PendingMemoryConfirmation> propose() async => (await service.forget(
-      policy: policy(),
-      id: a.id,
-      isExplicitUserRequest: true,
-    )).pendingConfirmation!;
+    Future<PendingMemoryConfirmation> propose() async =>
+        (await service.forget(policy: policy(), id: a.id)).pendingConfirmation!;
     final rejected = await propose()
       ..reject();
     expect((await service.confirm(rejected, policy: policy())).ok, isFalse);
@@ -933,7 +1033,6 @@ void main() {
         policy: policy(),
         name: 'get_memory',
         rawArgs: {'id': id},
-        isExplicitUserRequest: false,
         budget: quota,
       ),
     );
@@ -954,28 +1053,27 @@ void main() {
         '他说$fact',
         '请问今天的安排？',
       ][i % 5];
-      final parsed = authorizedMemoryPayloads(
-        reply,
-        userText: '练习第 $i 轮。$text',
-        allowAuto: true,
-        workspaceId: 'A',
+      final input = '练习第 $i 轮。$text';
+      // 每五轮的脚本中一条提议，其他四轮明确返回空数组。
+      final proposed = i % 5 == 0 ? [fact] : <String>[];
+      final result = await review(
+        input,
+        proposed,
+        quote: fact,
+        sid: 's0',
+        spoken: DateTime(2025, 1, 1).add(Duration(minutes: i)),
       );
-      expect(parsed.auto.length, i % 5 == 0 ? 1 : 0);
-      positives += parsed.auto.length;
-      if (i == 0) {
-        final saved = await store.upsert(
-          groundedDraft(parsed.auto.single, 's0'),
-        );
-        expect(saved.saved?.evidence?.quote, fact);
-      }
+      positives += proposed.length;
+      expect(result.savedCount, i == 0 ? 1 : 0);
+      if (i == 0) expect(result.saved.single.item.evidence?.quote, fact);
       if (i == 20) {
         await store.upsert(
-          const MemoryDraft(
+          MemoryDraft(
             category: MemoryCategory.preference,
             scope: MemoryScope.workspace,
             workspaceId: 'A',
             text: '我改用思维导图学习',
-            replaces: '番茄钟',
+            replaces: (await store.load()).single.id,
             source: MemorySource.explicit,
           ),
           sessionId: 's2',
@@ -991,6 +1089,7 @@ void main() {
             scope: item.scope,
             workspaceId: item.workspaceId,
             source: MemorySource.periodic,
+            evidence: MemoryEvidence(quote: item.text, timestamp: 1),
           ),
         );
         expect(replay.blockedByTombstone, isTrue);
@@ -1100,156 +1199,105 @@ void main() {
       expect(toolOutput, isNot(contains('别的课表')));
       expect(parseGugaUiJsonl(withoutMemoryPayload(output)).isComplete, isTrue);
       expect(
-        authorizedMemoryPayloads(
-          output,
-          userText: fact,
-          allowAuto: true,
-          workspaceId: 'A',
-        ).auto.single.text,
+        parseMemoryPayloads(output, allowAuto: true).auto.first.text,
         fact,
       );
+      expect((await store.load()).any((m) => m.text == fact), isFalse);
     });
   }
 
-  test('evidenceQuote 分离原文证据与归纳事实，并拒绝假设与否定句', () {
-    expect(evidenceQuote('喜欢用番茄钟学习', '今天很忙。我喜欢用番茄钟学习！'), '我喜欢用番茄钟学习');
-    expect(evidenceQuote('喜欢用番茄钟学习', '同学说我喜欢用番茄钟学习。'), isNull);
-    expect(evidenceQuote('喜欢用番茄钟学习', '不要记，我喜欢用番茄钟学习。'), isNull);
-    expect(evidenceQuote('喜欢用番茄钟学习', '我喜欢用番茄钟学习吗？'), isNull);
+  test('模型负责归属，未提出写入时不从措辞或旧协议补记', () async {
+    for (final input in ['同学说$fact。', '不要记，$fact。', '$fact吗？']) {
+      expect((await review(input, [])).savedCount, 0);
+    }
+    expect(await store.load(), isEmpty);
+    final result = await review('今天很忙。$fact！', ['喜欢用番茄钟学习'], quote: fact);
+    expect(result.saved.single.item.evidence?.quote, fact);
   });
 
-  test('3.0.3 原始响应中的作息和考研目标在同一原句中精确对齐', () {
-    final spokenAt = DateTime(2026, 12, 13);
-    const routine = '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆。给我两条高效背单词的小建议吧。';
-    const goal = '我是大三软件工程本科生，准备明年考研计算机专业。复习数据结构应该先抓哪块？';
-    expect(evidenceQuote('每天必须在晚上23:30前睡觉。', routine), startsWith('我每天晚上'));
-    for (final text in [
-      '每天必须在早上23:30前睡觉。',
-      '每天必须在晚上23:30后睡觉。',
-      '每天必须在晚上23:00前睡觉。',
+  test('独立的作息和考研目标使用同一原句的不同证据，捏造的时间不通过', () async {
+    const line = '我每天晚上 11 点半前必须睡觉，准备明年考研计算机专业。';
+    for (final wrong in [
+      '每天 23:00 前入睡',
+      '每天 23:30 后入睡',
+      '准备明年考研金融专业',
+      '准备 2027 年考研',
     ]) {
-      expect(evidenceQuote(text, routine), isNull, reason: text);
+      expect((await review(line, [wrong], quote: wrong)).savedCount, 0);
     }
-    const candidate = '用户计划于2027年参加计算机专业研究生入学考试。';
+    final saved = await review(
+      line,
+      ['每天 23:30 前必须入睡'],
+      quote: '我每天晚上 11 点半前必须睡觉',
+      category: MemoryCategory.routine,
+    );
+    expect(saved.saved.single.item.evidence?.quote, '我每天晚上 11 点半前必须睡觉');
     expect(
-      evidenceQuote(candidate, goal, spokenAt: spokenAt),
-      contains('明年考研计算机专业'),
+      (await review(
+        line,
+        ['准备 2027 年考研计算机专业'],
+        quote: '准备明年考研计算机专业',
+        category: MemoryCategory.goal,
+      )).savedCount,
+      1,
     );
-    expect(evidenceQuote(candidate, goal), isNull);
-    for (final text in [
-      candidate.replaceFirst('2027', '2028'),
-      candidate.replaceFirst('计算机', '金融'),
-      candidate.replaceFirst('计划', '不计划'),
-    ]) {
-      expect(
-        evidenceQuote(text, goal, spokenAt: spokenAt),
-        isNull,
-        reason: text,
-      );
-    }
   });
 
-  test('一条纠正提及两个旧偏好时只更新对应的刷题语言', () async {
-    final previous = <MemoryItem>[];
-    for (final text in ['用户仅在做数据分析时使用 Python。', '用户平时刷算法题基本使用 C++。']) {
-      final result = await store.upsert(
-        MemoryDraft(
-          category: MemoryCategory.preference,
-          text: text,
-          source: MemorySource.auto,
-        ),
-      );
-      previous.add(result.saved!);
-    }
-    final correction = authorizedMemoryPayloads(
-      '{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"用户刷算法题和做数据分析时使用 Python，刷算法题不再使用 C++。","replaces":"刷算法题基本使用 C++；仅在做数据分析时使用 Python"}]}',
-      userText: '记住，我刷算法题现在改用 Python 了，不再用 C++。',
-      workspaceId: 'A',
-      allowAuto: true,
+  test('一条纠正提及两个旧偏好时只更新编号指定的刷题语言', () async {
+    const a = '用户仅在做数据分析时使用 Python。', b = '用户平时刷算法题基本使用 C++。';
+    final prior = (await review('我平时刷算法题用 C++，只有做数据分析时才用 Python。', [
+      a,
+      b,
+    ])).saved;
+    final target = prior.singleWhere((m) => m.item.text == b).item;
+    final result = await review(
+      '我刷算法题现在改用 Python 了，不再用 C++。',
+      ['刷算法题改用 Python'],
+      targets: [target],
     );
-    final result = await store.upsert(
-      correction.manual.single,
-      sessionId: 'new',
-    );
+    expect(result.saved.single.item.id, target.id);
+    expect(result.saved.single.item.history.single.text, b);
     final after = await store.load();
     expect(after, hasLength(2));
-    expect(result.saved?.id, previous.last.id);
-    expect(result.saved?.history.single.text, previous.last.text);
-    expect(
-      after.singleWhere((e) => e.id == previous.first.id).text,
-      previous.first.text,
-    );
+    expect(after.singleWhere((m) => m.id != target.id).text, a);
   });
 
-  test('实网报告中的作息、相对日期与技术偏好纠正都保留原文证据', () {
-    const routine = '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆。给我两条高效背单词的小建议吧。';
-    expect(
-      evidenceQuote('晚上 11 点半前睡觉', routine),
-      '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆',
-    );
-    expect(evidenceQuote('晚自习习惯去图书馆', routine), '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆');
-
-    const goal = '我是大三软件工程本科生，准备明年考研计算机专业。复习数据结构应该先抓哪块？';
-    expect(evidenceQuote('大三软件工程本科生', goal), contains('我是大三软件工程本科生'));
-    expect(evidenceQuote('准备明年考研计算机专业', goal), contains('准备明年考研计算机专业'));
-    expect(evidenceQuote('准备 2027 年研究生入学考试计算机专业', goal), isNull);
-
-    expect(evidenceQuote('晚上 11 点半后睡觉', routine), isNull);
-    expect(evidenceQuote('每天 23:30 前入睡', routine), startsWith('我每天晚上'));
-    expect(evidenceQuote('每天 23:00 前入睡', routine), isNull);
-    expect(evidenceQuote('每天 23:30 前必须入睡', '我每天晚上 11 点半前睡觉。'), isNull);
-    expect(evidenceQuote('大三软件工程专业本科生', goal), startsWith('我是大三'));
-    expect(evidenceQuote('大四软件工程专业本科生', goal), isNull);
-    final time = DateTime(2026, 12, 31, 23, 59);
-    expect(
-      evidenceQuote('准备 2027 年研究生入学考试计算机专业', goal, spokenAt: time),
-      contains('明年考研'),
-    );
-    expect(
-      evidenceQuote('准备 2028 年研究生入学考试计算机专业', goal, spokenAt: time),
-      isNull,
-    );
-    expect(evidenceQuote('准备 2027 年研究生入学考试金融专业', goal, spokenAt: time), isNull);
-    expect(evidenceQuote('准备明年考研计算机专业', '如果$goal'), isNull);
-    const oldText = '算法题优先使用 C++';
-    const newText = '我刷算法题现在改用 Python 了，不再用 C++。';
-    final prior = consolidateMemory(
-      const [],
-      const MemoryDraft(
-        category: MemoryCategory.preference,
-        text: oldText,
-        source: MemorySource.auto,
-      ),
-    );
-    expect(
-      evidenceQuote('算法题改用 Python，不再使用 C++', newText),
-      '我刷算法题现在改用 Python 了，不再用 C++',
-    );
-    expect(evidenceQuote('算法题改用 C++，不再使用 Python', newText), isNull);
-    expect(evidenceQuote('算法题使用 C++', newText), isNull);
-    expect(evidenceQuote('算法题改用 Python', '我刷算法题不改用 Python。'), isNull);
-    expect(evidenceQuote('算法题使用 Python', '我刷算法题不再用 Python。'), isNull);
-    final corrected = consolidateMemory(
-      prior.items,
-      const MemoryDraft(
-        category: MemoryCategory.preference,
-        text: '算法题改用 Python，不再使用 C++',
-        source: MemorySource.auto,
-      ),
-    );
-    expect(corrected.updatedExisting, isTrue);
-    expect(corrected.items, hasLength(1));
-    expect(corrected.items.single.text, '算法题改用 Python，不再使用 C++');
-    expect(corrected.items.single.history.first.text, oldText);
+  test('实网报告中的作息、相对日期与技术偏好纠正均须给出实际原话', () async {
+    for (final (source, wrong) in [
+      ('我是大三软件工程本科生，准备明年考研计算机专业', '我是大四软件工程本科生'),
+      ('我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆', '晚上 11 点半后睡觉'),
+      ('我刷算法题不改用 Python。', '我刷算法题改用 Python'),
+      ('我刷算法题不再用 Python。', '我刷算法题用 Python'),
+      ('算法题改用 Python，不再使用 C++', '算法题改用 C++，不再使用 Python'),
+    ]) {
+      expect(alignedQuote(source, wrong), isNull);
+      expect((await review(source, [wrong], quote: wrong)).savedCount, 0);
+    }
+    expect(await store.load(), isEmpty);
   });
 
   test('刷题语言的纠正只在同一主体、条件和作用域内生效', () {
-    expect(extractMemorySlots('刷题时我用 Google 搜索').semanticKey, isNull);
-    expect(extractMemorySlots('周末刷题，数据分析用 Python').semanticKey, isNull);
-    expect(extractMemorySlots('平时刷算法题用 Java').qualifier, isNull);
+    for (final text in [
+      '刷题时我用 Google 搜索',
+      '周末刷题，数据分析用 Python',
+      '平时刷算法题用 Java',
+    ]) {
+      final saved = consolidateMemory(
+        [],
+        MemoryDraft(
+          category: MemoryCategory.preference,
+          text: text,
+          source: MemorySource.manual,
+        ),
+      ).saved!;
+      expect(saved.semanticKey, isNull);
+      expect(saved.qualifier, isNull);
+    }
     const update = MemoryDraft(
       category: MemoryCategory.preference,
       text: '算法题改用 Python',
+      semanticKey: 'language',
+      evidence: MemoryEvidence(quote: '算法题改用 Python', timestamp: 1),
       source: MemorySource.auto,
     );
     for (final entry in [
@@ -1295,6 +1343,7 @@ void main() {
         const MemoryDraft(
           category: MemoryCategory.preference,
           text: '算法题也会用 Python',
+          evidence: MemoryEvidence(quote: '算法题也会用 Python', timestamp: 1),
           source: MemorySource.auto,
         ),
       ).items,
@@ -1303,6 +1352,7 @@ void main() {
     final locked = MemoryItem.create(
       category: MemoryCategory.preference,
       text: prior.text,
+      semanticKey: 'language',
       source: MemorySource.auto,
       locked: true,
     );
@@ -1410,148 +1460,83 @@ void main() {
   });
 
   group('AI 3.0.3：自然对话多事实保守核验、原生工具回执与输出预算降级', () {
-    test('单句提取多条带条件偏好并共享原文证据，严格拒绝跨分句拼凑、否定反转与弱重合', () {
-      const sentence = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
-      expect(
-        evidenceQuote('算法题优先使用 C++', sentence),
-        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
-      );
-      expect(
-        evidenceQuote('数据分析任务使用 Python', sentence),
-        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
-      );
-
-      // 反例：跨分句错误拼凑、捏造技术栈、否定反转、弱关键词重合均必须拒绝
-      expect(evidenceQuote('算法题优先使用 Python', sentence), isNull);
-      expect(evidenceQuote('平时用 Java 写后端', sentence), isNull);
-      expect(evidenceQuote('数据分析不使用 Python', sentence), isNull);
-      expect(evidenceQuote('算法题使用 Python', '我从来不用 Python 刷算法题。'), isNull);
-      expect(evidenceQuote('考研目标是计算机', '今天复习了计算机。'), isNull);
-
-      // 跨逗号同一条件的自然表达
-      expect(evidenceQuote('晚自习习惯去图书馆', '平时晚自习，我一般去图书馆。'), '平时晚自习，我一般去图书馆');
-
-      // 陈述句后紧跟问句的自然对话：陈述句事实可提取，问句本身仍拒绝
-      const mixedTurn = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。快排平均时间复杂度是多少？';
-      expect(
-        evidenceQuote('刷算法题时基本使用 C++', mixedTurn),
-        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
-      );
-      expect(
-        evidenceQuote('仅在做数据分析时使用 Python', mixedTurn),
-        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
-      );
-      expect(evidenceQuote('快排平均时间复杂度', mixedTurn), isNull);
+    test('多项事实共享证据，跨分句拼凑、否定反转与弱重合不能作引文', () async {
+      const line = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
+      for (final bad in [
+        '算法题优先使用 Python',
+        '平时用 Java 写后端',
+        '数据分析不使用 Python',
+        '快排平均时间复杂度',
+        '考研目标是计算机',
+      ]) {
+        expect((await review(line, [bad], quote: bad)).savedCount, 0);
+      }
+      final saved = await review(line, ['刷算法题时基本使用 C++', '仅在做数据分析时使用 Python']);
+      expect(saved.saved, hasLength(2));
+      for (final m in saved.saved) {
+        expect(m.item.evidence?.quote, line);
+      }
     });
 
-    test('跨年返回的原生工具以用户发言时间核验明年，保存时间独立计算', () async {
-      final spoken = DateTime(2026, 12, 31, 23, 59);
-      final saved = DateTime(2027, 1, 1, 0, 1);
-      final result = await executeMemoryTool(
-        service: MemoryService(store: store),
-        policy: policy(),
-        name: 'update_memory',
-        rawArgs: {
-          'operations': [
-            {'op': 'add', 'category': 'goal', 'text': '准备 2027 年研究生入学考试计算机专业'},
-          ],
-        },
-        userText: '我准备明年考研计算机专业。',
-        isExplicitUserRequest: false,
-        spokenAt: spoken,
-        now: saved,
-        sessionId: session.id,
+    test('跨年整理用原始发送时间，保存时间独立计算', () async {
+      final spoken = DateTime(2026, 12, 31, 23, 59),
+          saved = DateTime(2027, 1, 1, 0, 1);
+      const quote = '我准备明年考研计算机专业';
+      final result = await review(
+        '$quote。',
+        ['准备 2027 年研究生入学考试计算机专业'],
+        quote: quote,
+        category: MemoryCategory.goal,
+        spoken: spoken,
+        saved: saved,
       );
-      expect(jsonDecode(result)['ok'], isTrue);
-      final item = (await store.load(now: saved)).single;
+      final item = result.saved.single.item;
       expect(item.evidence?.timestamp, spoken.millisecondsSinceEpoch);
-      expect(item.evidence?.quote, '我准备明年考研计算机专业');
+      expect(item.evidence?.quote, quote);
       expect(item.created, saved.millisecondsSinceEpoch);
     });
 
     test('自然对话批量评测集：多事实提取、反例拒绝、偏好纠正与跨会话召回', () async {
       final service = MemoryService(store: store);
       const userLine = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
-      var toolSaved = 0;
-      final outJson = await executeMemoryTool(
-        service: service,
-        policy: policy(),
-        name: 'update_memory',
-        rawArgs: {
-          'operations': [
-            {
-              'op': 'add',
-              'type': 'user',
-              'category': 'preference',
-              'path': 'user/preferences/programming',
-              'scope': 'global',
-              'text': '算法题优先使用 C++',
-            },
-            {
-              'op': 'add',
-              'type': 'user',
-              'category': 'preference',
-              'path': 'user/preferences/data-analysis',
-              'scope': 'global',
-              'text': '数据分析任务使用 Python',
-            },
-          ],
-        },
-        isExplicitUserRequest: false,
-        userText: userLine,
-        sessionId: session.id,
-        onMemorySaved: (n) => toolSaved += n,
-      );
-      expect(jsonDecode(outJson)['ok'], isTrue);
-      expect(toolSaved, 2);
+      final result = await review(userLine, ['算法题优先使用 C++', '数据分析任务使用 Python']);
+      expect(result.savedCount, 2);
       expect(
         emptyReplyFallback(
-          savedCount: toolSaved,
+          savedCount: result.savedCount,
           pendingConfirmations: 0,
           hadMemoryPayload: false,
         ),
         '已保存 2 条记忆。',
       );
-
       final items = await store.load();
       expect(items, hasLength(2));
-      expect(items.map((e) => e.path).toSet(), {
-        'user/preferences/programming',
-        'user/preferences/data-analysis',
-      });
-      expect(
-        items.every(
-          (e) => e.evidence?.quote == '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
-        ),
-        isTrue,
-      );
-
-      // 新会话跨会话召回
+      for (final item in items) {
+        expect(item.path, MemoryCategory.preference.defaultPath);
+        expect(item.evidence?.quote, userLine);
+      }
       final recalled = await service.search(
         policy: policy(sid: 'new-session-2'),
         query: '算法题 语言',
         limit: 4,
       );
       expect(recalled.any((e) => e.text.contains('C++')), isTrue);
-
-      // 原生工具自动提取后，跨会话的 JSON 纠正也须复用原条目。
       final previous = items.singleWhere((e) => e.text.contains('C++'));
-      final correction = authorizedMemoryPayloads(
-        '{"memory":[{"category":"preference","path":"user/preferences/programming","scope":"global","text":"算法题优先使用 Python"}]}',
-        userText: '记住，我刷算法题现在改用 Python 了，不再用 C++。',
-        allowAuto: true,
-        workspaceId: 'A',
+      const correction = '我刷算法题现在改用 Python 了，不再用 C++。';
+      expect(
+        (await review(
+          correction,
+          ['算法题优先使用 Python'],
+          targets: [previous],
+          sid: 'new-session-2',
+        )).saved.single.previous?.id,
+        previous.id,
       );
-      final result = await store.upsert(
-        correction.manual.single,
-        sessionId: 'new-session-2',
-      );
-      expect(result.updatedExisting, isTrue);
       final reloaded = await store.load();
       expect(reloaded, hasLength(2));
       final changed = reloaded.singleWhere((e) => e.id == previous.id);
       expect(changed.text, '算法题优先使用 Python');
-      expect(changed.evidence?.quote, isNull);
+      expect(changed.evidence?.quote, correction);
       expect(changed.evidence?.sessionId, 'new-session-2');
       expect(changed.history.first.text, previous.text);
       expect(changed.revision, previous.revision + 1);

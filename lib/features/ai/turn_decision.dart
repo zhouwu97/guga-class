@@ -1,4 +1,3 @@
-import 'memory/memory_protocol.dart' show explicitMemoryIntent;
 import 'security/capabilities.dart';
 import 'session.dart';
 import 'skills.dart';
@@ -440,7 +439,7 @@ class TurnDecision {
       recallsFiles: recallsFiles,
       schedule: schedule,
       readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
-      memory: !avoidMemory && (!askFirst || explicitMemoryIntent(text)),
+      memory: !avoidMemory && !askFirst,
     );
   }
 

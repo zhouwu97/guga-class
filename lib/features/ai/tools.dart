@@ -78,7 +78,7 @@ String agentPrompt(
   final adjust = allowed(ChangeKind.adjustCourse);
   final exam = allowed(ChangeKind.addExam);
   const availableHint =
-      '问题可能与以前的对话、图解或记忆有关时可查，简单问题或新话题不必查，查到的是历史资料，与当前说法冲突时以当前为准。'
+      '问题可能与以前的对话、图解或记忆有关时可查，总览不足或需要原话时先搜再读，简单问题或新话题不必查，查到的是历史资料，与当前说法冲突时以当前为准。'
       '无法核实就说明限制或请用户定位，勿断言从未说过。改旧图须有唯一原件，只改指定处。';
   const defaultHint =
       '历史可能不全。依据够就直答，追问缺依据且能回查时才申请。目录不作证，多候选先问。无法核实就说明限制或请用户定位，勿断言从未说过。改旧图须有唯一原件，只改指定处。';

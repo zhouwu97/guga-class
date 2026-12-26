@@ -406,7 +406,8 @@ void main() {
       // 明确纠正工作日作息：只替换工作日，保留周末
       final r3 = consolidateMemory(
         r2.items,
-        const MemoryDraft(
+        MemoryDraft(
+          replaces: r1.saved!.id,
           category: MemoryCategory.routine,
           text: '我现在改成早上 8 点起床',
           source: MemorySource.manual,
@@ -425,7 +426,12 @@ void main() {
       ];
       final rLocked = consolidateMemory(
         lockedItems,
-        const MemoryDraft(
+        MemoryDraft(
+          replaces: r2.saved!.id,
+          evidence: MemoryEvidence(
+            quote: '周末早上 9 点起床',
+            timestamp: t1.millisecondsSinceEpoch,
+          ),
           category: MemoryCategory.routine,
           text: '周末早上 9 点起床',
           source: MemorySource.auto,
@@ -462,6 +468,7 @@ void main() {
           category: MemoryCategory.preference,
           text: '喜欢先刷历年真题再对照教材查漏补缺',
           source: MemorySource.auto,
+          evidence: MemoryEvidence(quote: '喜欢先刷历年真题再对照教材查漏补缺', timestamp: 1),
           confidence: 0.9,
         ),
       );
@@ -469,7 +476,7 @@ void main() {
       expect(ok.saved, isNotNull);
     });
 
-    test('两阶段分层检索：跨课表隔离、无关情景不召回、版本未变不重复注入', () {
+    test('按类别总览：跨课表隔离、换题保持、版本未变不重复注入', () {
       final now = DateTime(2026, 12, 13, 12);
       final items = [
         MemoryItem.create(
@@ -510,11 +517,14 @@ void main() {
         workspaceId: 'ws-a',
         now: now,
       );
-      expect(rA.userMemories.length, 1);
-      expect(rA.contextMemories.single.path, 'study/english/cet4');
+      expect(rA.userMemories.length, 2);
+      expect(
+        rA.userMemories.map((m) => m.path),
+        contains('study/english/cet4'),
+      );
       expect(rA.all.any((m) => m.workspaceId == 'ws-b'), isFalse);
 
-      // 无关查询不强行召回情景记忆
+      // 换题仍只有同工作区可见条目。
       final rUnrelated = recallMemoriesHierarchical(
         items,
         skill: AiSkill.study,
@@ -523,6 +533,7 @@ void main() {
         now: now,
       );
       expect(rUnrelated.contextMemories, isEmpty);
+      expect(rUnrelated.all, rA.all);
 
       // 已注入且 revision 未变化的记忆不重复注入
       final injected = {for (final m in rA.all) m.id: m.revision};
@@ -622,7 +633,6 @@ void main() {
               {'op': 'add', 'category': 'preference', 'text': '悄悄写入的偏好'},
             ],
           }),
-          isExplicitUserRequest: false,
         ),
       );
       expect(toolOut['ok'], isFalse);
@@ -630,11 +640,14 @@ void main() {
       expect(await store.load(), isEmpty);
 
       // 3. 明确用户请求允许通过工具写入、检索、路径查看与带 revision 校验的撤销
+      late PendingMemoryConfirmation pending;
       final toolAdd = jsonDecode(
         await executeMemoryTool(
           service: service,
           policy: policyAutoOff,
           name: 'update_memory',
+          userText: '年底冲刺六级 600 分',
+          onPendingConfirmation: (p) => pending = p,
           rawArgs: jsonEncode({
             'operations': [
               {
@@ -645,10 +658,15 @@ void main() {
               },
             ],
           }),
-          isExplicitUserRequest: true,
         ),
       );
-      expect(toolAdd['ok'], isTrue);
+      expect(toolAdd['ok'], isFalse);
+      expect(toolAdd['requires_confirmation'], isTrue);
+      expect(await store.load(), isEmpty);
+      expect(
+        (await service.confirm(pending, policy: policyAutoOff)).ok,
+        isTrue,
+      );
 
       final paths = jsonDecode(
         await executeMemoryTool(
@@ -656,7 +674,6 @@ void main() {
           policy: policyAutoOff,
           name: 'list_memory_paths',
           rawArgs: '{}',
-          isExplicitUserRequest: false,
         ),
       );
       expect(paths['paths']['study/english/cet6'], 1);

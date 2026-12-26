@@ -102,11 +102,8 @@ class TurnAnswer {
   final MemoryService service;
   final ChatStorage? archive;
   final LibraryStore? library;
-  ChatEvidence evidence = const ChatEvidence();
   ContextSearch? _search;
-  int? _historyRevision;
-  bool get _evidenceCurrent =>
-      evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
+  Map<String, String> get chatTitles => _search?.chatTitles ?? const {};
   bool _memoriesCurrent() => turn.sources.memoriesCurrent(
     service.store.reviewAfter,
     (id) => service.store.accessible(
@@ -162,7 +159,6 @@ class TurnAnswer {
       throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
     }
     if (!turn.active() ||
-        !_evidenceCurrent ||
         term.id != _session.term ||
         policy.activeWorkspaceId != term.id ||
         policy.activeSessionId != _session.id ||
@@ -176,7 +172,6 @@ class TurnAnswer {
     final loaded = memorySnapshot;
     if (loaded == null) return;
     _check();
-    _historyRevision = archive?.historyRevision;
     if (loaded.readOnlyProtected) {
       notice('记忆库处于只读保护态，已暂停记忆写入');
       return;
@@ -194,47 +189,13 @@ class TurnAnswer {
           for (final entry in usedRevisions(row).entries)
             (entry.key, entry.value),
       },
-      requireRelevanceForUnpinnedUser: true,
+      maxTokens: overviewTokens(compactedWindow ?? settings.effectiveWindow),
       workspaceId: term.id,
       sessionId: _session.id,
     );
-    if (result.overflow) notice('核心画像已达上限，请在「管理记忆」中精简或置顶');
-    final disk = archive;
-    if (disk != null &&
-        policy.referenceChats &&
-        decision.recallsChats &&
-        ChatEvidence.needed(question) &&
-        !TurnInput.containsCredential(settings, question)) {
-      final watch = Stopwatch()..start();
-      try {
-        evidence = await ChatEvidence.retrieve(
-          storage: disk,
-          policy: policy,
-          query: question,
-          reviewAfter: loaded.reviewAfter,
-          tombstones: loaded.tombstones,
-          memories: available,
-          current: turn.active,
-        );
-      } on Exception {
-        notice('未能检索聊天记录');
-      }
-      _check();
-      turn.run.activity(
-        '参考聊天记录 · ${evidence.sources.length} 个对话 · ${watch.elapsedMicroseconds} µs',
-      );
-      if (evidence.section.isNotEmpty) {
-        turn.research?.privacy.protectText(evidence.section, quotable: true);
-      }
-    }
-    _section = [
-      if (result.section.isNotEmpty) result.section,
-      if (evidence.section.isNotEmpty) evidence.section,
-    ].join('\n');
+    _section = result.section;
     _coreOnly =
-        result.userMemories.isNotEmpty &&
-        result.contextMemories.isEmpty &&
-        evidence.sources.isEmpty;
+        result.userMemories.isNotEmpty && result.contextMemories.isEmpty;
     turn.sources.recalled = result;
     _recalled = result.all;
     turn.run.activity('检索记忆 · ${_recalled.length} 条相关记录');
@@ -295,7 +256,7 @@ class TurnAnswer {
         positions: history.positions,
         available: allowMemory ? turn.sources.available : const [],
         recall: allowMemory ? turn.sources.recalled : null,
-        evidence: evidence.section,
+        evidence: '',
         allows: (id, revision) =>
             turn.sources.replayAllowed?.call(id, revision) == true,
       );
@@ -350,7 +311,6 @@ class TurnAnswer {
         historyCurrent() &&
         updates?.current != false &&
         _memoriesCurrent() &&
-        _evidenceCurrent &&
         replayCurrent();
     final search =
         settings.endpoint == null ||
@@ -367,7 +327,7 @@ class TurnAnswer {
             live: currentPolicy,
             credentials: credentials,
             decision: decision,
-            evidence: evidence,
+            evidence: const ChatEvidence(),
             answerSources: turn.sources,
             // 只在实际拿到候选或目录后绑定可见会话。仅发布工具不应中断后台回答。
             onAccess: () => reply.historyCurrent = historyCurrent,
@@ -425,8 +385,7 @@ class TurnAnswer {
                     live.activeWorkspaceId == term.id &&
                     live.activeSessionId == _session.id &&
                     policy.credentials.containsAll(live.credentials) &&
-                    live.evaluate(MemoryOperation.autoRecall).isAllowed &&
-                    (evidence.section.isEmpty || live.referenceChats);
+                    live.evaluate(MemoryOperation.autoRecall).isAllowed;
               },
         decision: decision,
         run: turn.run,
@@ -575,7 +534,6 @@ class TurnAnswer {
         },
         if (_coreOnly && updates?.sentRelated != true) 'coreOnly': true,
       },
-      if (evidence.sources.isNotEmpty) 'chatReferences': evidence.sources,
       if (_sentMemories.isNotEmpty)
         'memories': [
           for (final item in _sentMemories)
@@ -647,7 +605,7 @@ class TurnAnswer {
     final sources = {
       if (decision.story) RepairSource.story,
       if (hasAttachments) RepairSource.attachment,
-      if (contextualInput || evidence.sources.isNotEmpty) RepairSource.context,
+      if (contextualInput || _search?.usedArchive == true) RepairSource.context,
       if (_remote) RepairSource.remote,
       if (_attempted || turn.review.needsReview) RepairSource.search,
       if (hadMemory) RepairSource.memoryProtocol,

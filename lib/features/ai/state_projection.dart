@@ -104,10 +104,11 @@ class StateProjection {
     Map<String, int> related,
   ) {
     final profileText = profile == null || profile.isEmpty
-        ? '画像：无'
+        ? (recall?.overflow == true ? recall!.directory : '画像：无')
         : MemoryRecallResult(
             userMemories: [for (final id in profile.keys) _items[id]!],
             contextMemories: const [],
+            directory: recall?.directory ?? '',
             estimatedTokens: 0,
           ).section;
     return [
@@ -191,7 +192,9 @@ class StateProjection {
       for (final m in recall?.contextMemories ?? const <MemoryItem>[])
         if (seen[m.id] != m.revision) m.id: m.revision,
     };
-    final replaceProfile = jsonEncode(profile) != jsonEncode(priorProfile ?? {})
+    final replaceProfile =
+        priorProfile == null && recall?.overflow == true ||
+            jsonEncode(profile) != jsonEncode(priorProfile ?? {})
         ? profile
         : null;
     final c = calendar.isNotEmpty && calendar != priorCalendar

@@ -561,40 +561,32 @@ MemoryImportPreview previewMemoryImport({
       continue;
     }
 
-    // 2. 同作用域 + 同语义键/高度相似
+    // 同范围同文或显式字段冲突交给用户确认。
     MemoryItem? semanticMatch;
-    final inSlots = extractMemorySlots(
-      item.text,
-      explicitSubject: item.subject,
-      explicitKey: item.semanticKey,
-      explicitQualifier: item.qualifier,
-    );
     for (final loc in existing) {
       if (loc.scope != item.scope) continue;
       if (loc.scope == MemoryScope.workspace &&
           loc.workspaceId != item.workspaceId) {
         continue;
       }
+      if (loc.scope == MemoryScope.session && loc.sessionId != item.sessionId) {
+        continue;
+      }
+      if (loc.subject != item.subject) continue;
       if (normalizeMemoryText(loc.text) == normalizeMemoryText(item.text)) {
         semanticMatch = loc;
         break;
       }
-      final locSlots = extractMemorySlots(
-        loc.text,
-        explicitSubject: loc.subject,
-        explicitKey: loc.semanticKey,
-        explicitQualifier: loc.qualifier,
-      );
       if (loc.category == item.category &&
-          locSlots.semanticKey != null &&
-          locSlots.semanticKey == inSlots.semanticKey &&
-          locSlots.qualifier == inSlots.qualifier) {
+          loc.semanticKey != null &&
+          loc.semanticKey == item.semanticKey &&
+          loc.qualifier == item.qualifier) {
         semanticMatch = loc;
         break;
       }
       if (loc.category == item.category &&
           memorySimilarity(loc.text, item.text) >= 0.78 &&
-          locSlots.qualifier == inSlots.qualifier) {
+          loc.qualifier == item.qualifier) {
         semanticMatch = loc;
         break;
       }

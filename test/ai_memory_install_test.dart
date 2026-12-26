@@ -45,7 +45,8 @@ void main() {
         p['auto_memory'] == true,
         state == 'clean' || state == 'old settings',
       );
-      expect(p['reference_chats'] == true, isFalse);
+      expect(p['reference_chats'] == true, state == 'clean');
+      expect(p['memory_review_seen'], isNot(true));
       if (state == 'old settings') expect(p['memory_enabled'], isFalse);
       await storage.savePrefs({'auto_memory': false});
       await ChatStorage.initializeMemoryDefaults(dir);

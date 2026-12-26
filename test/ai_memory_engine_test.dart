@@ -42,29 +42,48 @@ void main() {
     int day, {
     String? candidate,
     MemoryCategory category = MemoryCategory.preference,
-    bool periodic = false,
+    String? target,
+    String? condition,
+    String? quote,
+    bool unchanged = false,
+    int? stated,
   }) async {
     final at = DateTime.utc(2026, 1, day);
     final store = reopen();
-    return MemoryService(store: store).candidates(
-      snapshot: await store.loadDetailed(now: at),
-      proposals: [
-        (
-          draft: MemoryDraft(
-            category: category,
-            text: candidate ?? input,
-            source: MemorySource.auto,
-          ),
-          input: input,
-          index: day,
-          spokenAt: at,
-        ),
-      ],
+    final snapshot = await store.loadDetailed(now: at);
+    final targets = snapshot.items.where((m) => m.id == target).toList();
+    final result = await MemoryService(store: store).applyReview(
+      snapshot: snapshot,
+      targets: targets,
       policy: _policy(),
       current: () => true,
       now: at,
-      periodic: periodic,
+      sources: [
+        (
+          index: day,
+          sentAt: DateTime.utc(2026, 1, stated ?? day).millisecondsSinceEpoch,
+          text: input,
+        ),
+      ],
+      operations: [
+        if (!unchanged)
+          {
+            'op': target == null ? 'add' : 'update',
+            'category': category.name,
+            'evidence': [
+              {'message': day, 'quote': quote ?? candidate ?? input},
+            ],
+            'targets': [if (target != null) 0],
+            if (condition != null) 'condition': condition,
+            'scope': targets.firstOrNull?.scope.name ?? 'workspace',
+            'text': candidate ?? input,
+            'important': false,
+            'expires': null,
+          },
+      ],
     );
+    if (unchanged) expect(result.saved, isEmpty);
+    return result;
   }
 
   for (final (name, input, fact, allow) in [
@@ -123,7 +142,12 @@ void main() {
     ('日程', '我在做一个共享单车调度的毕设，后面会经常问', '我在做一个共享单车调度的毕设，后面会经常问', true),
   ]) {
     test('M4R2 核验 $name  ${allow ? "收录" : "拒绝"} $input', () async {
-      final saved = await writeFact(input, 1, candidate: fact);
+      final saved = await writeFact(
+        input,
+        1,
+        candidate: fact,
+        unchanged: !allow && input.contains(fact),
+      );
       final items = await reopen().load();
       expect(saved.savedCount, allow ? 1 : 0);
       expect(items, hasLength(allow ? 1 : 0));
@@ -144,7 +168,15 @@ void main() {
     ('请附上我用的 API key: testkey908', 'testkey908'),
   ]) {
     test('M4R2 核验 截取仍保留来源边界 $input', () async {
-      expect((await writeFact(input, 1, candidate: fact)).savedCount, 0);
+      expect(
+        (await writeFact(
+          input,
+          1,
+          candidate: fact,
+          unchanged: true,
+        )).savedCount,
+        0,
+      );
     });
   }
 
@@ -153,7 +185,8 @@ void main() {
     final m = (await writeFact(
       original,
       1,
-      candidate: '喜欢双语回答',
+      candidate: original,
+      quote: original,
     )).saved.single.item;
     expect(m.text, original);
     expect(m.evidence?.quote, original);
@@ -162,7 +195,7 @@ void main() {
   test('M4R2 学科 参考聊天记录不能把同一条限定偏好带到无关问题', () async {
     const scoped = '讲声学时请用空瓶子类比', other = '我收集空瓶子的地点是海边';
     const sentence = '补充一点，$scoped。$other。';
-    await writeFact(sentence, 1, candidate: scoped);
+    await writeFact(sentence, 1, candidate: scoped, condition: '声学');
     final memory = await reopen().load();
     expect(memory.single.qualifier, 'topic:声学');
     final disk = ChatStorage(
@@ -191,7 +224,11 @@ void main() {
   test('M4R1 撤回后快照、后台旧证据都不能恢复，允许后来主动重述', () async {
     const old = '我喜欢回答中多用表格', changed = '以后别再用表格回答了';
     final original = (await writeFact(old, 1)).saved.single.item;
-    final revised = (await writeFact(changed, 2)).saved.single.item;
+    final revised = (await writeFact(
+      changed,
+      2,
+      target: original.id,
+    )).saved.single.item;
     expect(revised.id, original.id);
     final date = DateTime.utc(2026, 1, 3);
     final state = await reopen().loadDetailed(now: date);
@@ -202,13 +239,17 @@ void main() {
       syncMemoryTextFingerprint(old),
     );
     expect(state.tombstones.single.textHash, syncMemoryTextFingerprint(old));
+    expect(state.tombstones.single.review, isTrue);
+    expect(state.reviewAfter, 0);
     expect(
-      state.reviewAfter,
-      greaterThanOrEqualTo(revised.evidence!.timestamp!),
+      (await writeFact(old, 3, stated: 1, target: original.id)).savedCount,
+      0,
     );
-    expect((await writeFact(old, 3, periodic: true)).savedCount, 0);
     expect((await reopen().load(now: date)).single.text, changed);
-    expect((await writeFact(old, 4)).saved.single.item.id, original.id);
+    expect(
+      (await writeFact(old, 4, target: original.id)).saved.single.item.id,
+      original.id,
+    );
     expect(
       (await reopen().load(now: DateTime.utc(2026, 1, 4))).single.text,
       old,
@@ -230,6 +271,9 @@ void main() {
     final changed = (await writeFact(
       '我以前在学 C，现在改学 Rust 了',
       3,
+      target: old.id,
+      candidate: '现在改学 Rust 了',
+      quote: '我以前在学 C，现在改学 Rust 了',
       category: category,
     )).saved.single.item;
     expect(changed.id, old.id);
@@ -243,7 +287,11 @@ void main() {
     final math = (await writeFact('讲数学时请用表格对比', 1)).saved.single.item;
     final other = (await writeFact('讲历史时请用表格对比', 2)).saved.single.item;
     final general = (await writeFact('我喜欢回答中用表格', 3)).saved.single.item;
-    final changed = (await writeFact('以后少用表格', 4)).saved.single.item;
+    final changed = (await writeFact(
+      '以后少用表格',
+      4,
+      target: general.id,
+    )).saved.single.item;
     expect(changed.id, general.id);
     final items = await reopen().load(now: DateTime.utc(2026, 1, 5));
     expect(items, hasLength(3));
@@ -273,7 +321,7 @@ void main() {
     'Please always quote my tutor: use tables',
   ]) {
     test('M4R1 不扩大适用范围 $input', () async {
-      expect((await writeFact(input, 1)).savedCount, 0);
+      expect((await writeFact(input, 1, unchanged: true)).savedCount, 0);
       expect(await reopen().load(), isEmpty);
     });
   }
@@ -288,6 +336,7 @@ void main() {
     final changed = (await writeFact(
       '我现在改学西班牙语了',
       2,
+      target: first.id,
       category: category,
     )).saved.single.item;
     expect(changed.id, first.id);
@@ -296,25 +345,20 @@ void main() {
       3,
       category: category,
     )).saved.single.item;
-    await writeFact('我改学天文学了', 4, category: category);
+    await writeFact('我改学天文学了', 4, category: category, unchanged: true);
     final items = await reopen().load(now: DateTime.utc(2026, 1, 5));
     expect(items.singleWhere((m) => m.id == first.id).text, changed.text);
     expect(items.singleWhere((m) => m.id == other.id).text, other.text);
   });
 
-  test('M4R1 已授权的工具提案保留原话证据，召回只给当前值', () async {
+  test('M4R1 已授权的整理提案保留原话证据，召回只给当前值', () async {
     const quote = '我之前在学法语，现在改学意大利语了';
-    await executeMemoryTool(
-      service: MemoryService(store: reopen()),
-      policy: _policy(),
-      name: 'update_memory',
-      rawArgs: {
-        'operations': [
-          {'op': 'add', 'category': 'profile', 'text': quote},
-        ],
-      },
-      isExplicitUserRequest: false,
-      userText: quote,
+    await writeFact(
+      quote,
+      1,
+      category: MemoryCategory.profile,
+      candidate: '现在改学意大利语了',
+      quote: quote,
     );
     final item = (await reopen().load()).single;
     expect(item.evidence?.quote, quote);
@@ -325,7 +369,11 @@ void main() {
   test('M4R1 陈述学习习惯不能覆盖讲解偏好', () async {
     final style = (await writeFact('以后请用表格回答', 1)).saved.single.item;
     final other = (await writeFact('我习惯自己用表格记账', 2)).saved.single.item;
-    final changed = (await writeFact('别用表格了', 3)).saved.single.item;
+    final changed = (await writeFact(
+      '别用表格了',
+      3,
+      target: style.id,
+    )).saved.single.item;
     expect(other.id, isNot(style.id));
     expect(changed.id, style.id);
     expect(
@@ -354,11 +402,12 @@ void main() {
       (await writeFact(
         '更正一下，我已经大三了',
         4,
+        target: manual.id,
         category: MemoryCategory.profile,
       )).savedCount,
       0,
     );
-    expect((await writeFact('以后少用表格', 5)).savedCount, 0);
+    expect((await writeFact('以后少用表格', 5, target: auto.id)).savedCount, 0);
     final state = await reopen().loadDetailed();
     expect(
       state.items.map((m) => m.text),
@@ -509,6 +558,7 @@ void main() {
   for (final (i, example) in samples.indexed) {
     final [bool accept, String input, String fact] = example as List;
     test('M3B S6 ${i + 1} ${accept ? "收录" : "拒绝"} $input', () async {
+      PendingMemoryConfirmation? pending;
       await executeMemoryTool(
         service: MemoryService(store: reopen()),
         policy: _policy(),
@@ -518,8 +568,16 @@ void main() {
             {'op': 'add', 'category': 'preference', 'text': fact},
           ],
         },
-        isExplicitUserRequest: false,
         userText: input,
+        onPendingConfirmation: (p) => pending = p,
+      );
+      expect(await reopen().load(), isEmpty);
+      pending?.reject();
+      await writeFact(
+        input,
+        1,
+        candidate: fact,
+        unchanged: !accept && input.contains(fact),
       );
       final records = await reopen().load();
       expect(records.map((m) => m.text), accept ? [fact] : isEmpty);

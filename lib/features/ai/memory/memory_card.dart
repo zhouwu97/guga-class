@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../../ios.dart';
@@ -16,6 +17,55 @@ class SavedMemoryNotice {
   final List<MemoryItem> merged;
   final bool updatedExisting;
   bool undone = false;
+}
+
+/// 只显示实际保存在这条记忆下的引文，手工改写后不再沿用旧引文。
+class MemoryQuotes extends StatelessWidget {
+  const MemoryQuotes(this.item, {super.key});
+  final MemoryItem item;
+  @override
+  Widget build(BuildContext context) {
+    final proofs = item.evidence?.parts
+        .where((p) => p.quote?.isNotEmpty == true)
+        .toList();
+    if (proofs == null || proofs.isEmpty) return const SizedBox.shrink();
+    final ios = IosColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '原话依据',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: ios.secondary,
+            ),
+          ),
+          for (final proof in proofs) ...[
+            const SizedBox(height: 6),
+            if (proof.timestamp case final int ts
+                when ts > 0 && ts <= 8640000000000000)
+              Text(
+                DateTime.fromMillisecondsSinceEpoch(
+                  ts,
+                ).toString().substring(0, 16),
+                style: TextStyle(fontSize: 12, color: ios.secondary),
+              ),
+            Text(
+              proof.quote!,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.4,
+                fontWeight: FontWeight.normal,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 /// 当前回答保存或更新记忆后的内联卡。
@@ -56,25 +106,56 @@ class MemorySavedCard extends StatelessWidget {
           ),
           const SizedBox(width: 9),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  notice.undone
-                      ? '已撤销记忆'
-                      : '${notice.updatedExisting ? '已更新' : '已记住'} · ${notice.item.text}',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    height: 1.35,
-                    color: notice.undone ? ios.secondary : null,
-                  ),
-                ),
-                if (!notice.undone)
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: notice.undone
+                  ? null
+                  : () => showIosDialog<void>(
+                      context: context,
+                      builder: (ctx) => CupertinoAlertDialog(
+                        title: const Text('记忆详情'),
+                        content: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(notice.item.text),
+                            MemoryQuotes(notice.item),
+                          ],
+                        ),
+                        actions: [
+                          CupertinoDialogAction(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('关闭'),
+                          ),
+                          CupertinoDialogAction(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              onEdit();
+                            },
+                            child: const Text('编辑'),
+                          ),
+                        ],
+                      ),
+                    ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    notice.item.category.title,
-                    style: TextStyle(fontSize: 11.5, color: ios.secondary),
+                    notice.undone
+                        ? '已撤销记忆'
+                        : '${notice.updatedExisting ? '已更新' : '已记住'} · ${notice.item.text}',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.35,
+                      color: notice.undone ? ios.secondary : null,
+                    ),
                   ),
-              ],
+                  if (!notice.undone)
+                    Text(
+                      notice.item.category.title,
+                      style: TextStyle(fontSize: 11.5, color: ios.secondary),
+                    ),
+                ],
+              ),
             ),
           ),
           if (!notice.undone) ...[

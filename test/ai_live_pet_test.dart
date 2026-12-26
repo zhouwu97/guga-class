@@ -78,6 +78,7 @@ class _Chat extends ChatStorage {
   Future<Map<String, dynamic>> prefs() async => {
     'pet': pet,
     'memory_guide_seen': true,
+    'memory_review_seen': true,
   };
   @override
   Future<void> savePrefs(Map<String, dynamic> value) async => saved = value;

@@ -10,19 +10,58 @@ import 'package:share_plus/share_plus.dart';
 import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import '../security/memory_policy.dart';
+import 'memory_card.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
 import 'memory_portability.dart';
 import 'memory_store.dart';
-import 'periodic_review.dart';
 
 const memoryPrivacyNote =
-    '全新安装默认开启自动记忆，已有设置保持不变。经授权后，稳定背景和讲解偏好随每轮发送。参考聊天记录默认关闭。开启后，同一授权接口可按需查阅当前课表下的历史问答和图解原件。自动引用原话仍限于最近 12 个合格会话。周期整理默认关闭，开启自动记忆后可在前台空闲时合并和纠错，需始终授权，另计用量。本次允许仅覆盖当前请求和工具调用。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
+    '自动记忆会在聊天闲置、切走或转入后台时，把最近还没整理的发言、必要的上下文和相关记忆发给当前接口，另外使用额度。用量中可查看整理费用。\n\n'
+    '只有始终允许的接口可以整理。每轮可收到记忆总览，开启参考聊天记录后，还能按需查阅同一接口、当前课表下的历史问答与图解。本次允许只对当前轮有效。\n\n'
+    '可在侧栏「记忆」的设置里关闭、重置授权，点开条目可查看原话或删除。删除本机记忆不会删除聊天记录或服务商留存的数据。';
+
+Future<bool?> showMemoryPrivacy(
+  BuildContext context, {
+  String? host,
+  bool bothEnabled = false,
+}) => showIosDialog<bool>(
+  context: context,
+  builder: (ctx) => CupertinoAlertDialog(
+    title: const Text('记忆与隐私'),
+    content: Text(
+      [
+        if (host != null) ...[
+          bothEnabled ? '自动记忆和参考聊天记录已开启。' : '要开启自动记忆和参考聊天记录吗？',
+          '当前接口为 $host，发送前会核对授权。',
+        ],
+        memoryPrivacyNote,
+      ].join('\n'),
+    ),
+    actions: [
+      if (host != null) ...[
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(bothEnabled ? '知道了' : '开启两项功能'),
+        ),
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(bothEnabled ? '关闭两项功能' : '保留当前设置'),
+        ),
+      ] else
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('关闭'),
+        ),
+    ],
+  ),
+);
 
 typedef _PendingDelete = ({MemoryItem item, Future<void> Function() commit});
 
 /// 记忆管理页（入口在侧栏「记忆」，仅完整版编入）。
-/// 支持总开关、自动记忆、周期整理、核心用户画像与情景路径浏览、搜索筛选、
+/// 支持总开关、自动记忆、参考聊天记录、分类浏览、搜索筛选、
 /// 详情来源/修订历史、置顶与锁定、批量删除/清空，以及 `.gugamem` 加密迁移。
 class MemoryPage extends StatefulWidget {
   const MemoryPage({
@@ -34,8 +73,6 @@ class MemoryPage extends StatefulWidget {
     this.referenceChats = false,
     this.onReferenceChatsChanged,
     this.onMemoryEnabledChanged,
-    this.periodicReviewTurns = 0,
-    this.onPeriodicReviewChanged,
     this.activeWorkspaceId,
     this.workspaceNames = const {},
     this.consents,
@@ -49,8 +86,6 @@ class MemoryPage extends StatefulWidget {
   final bool referenceChats;
   final ValueChanged<bool>? onReferenceChatsChanged;
   final ValueChanged<bool>? onMemoryEnabledChanged;
-  final int periodicReviewTurns;
-  final ValueChanged<int>? onPeriodicReviewChanged;
   final String? activeWorkspaceId;
   final Map<String, String> workspaceNames;
   final ProviderConsentStore? consents;
@@ -77,7 +112,6 @@ class _MemoryPageState extends State<MemoryPage>
   late bool _memoryEnabled = widget.memoryEnabled;
   late bool _autoMemory = widget.autoMemory;
   late bool _referenceChats = widget.referenceChats;
-  late int _periodicTurns = widget.periodicReviewTurns;
 
   MemoryType? _typeFilter; // null = 全部
   MemoryScope? _scopeFilter; // null = 全部
@@ -263,26 +297,6 @@ class _MemoryPageState extends State<MemoryPage>
     }
   }
 
-  Future<void> _pickPeriodicReview() async {
-    final labels = [
-      for (final n in periodicReviewOptions) periodicReviewLabel(n),
-    ];
-    final selected = periodicReviewLabel(_periodicTurns);
-    final v = await showIosActions(
-      context,
-      title: '周期性对话审查',
-      message: '仅在前台使用 AI 达到设定轮数后异步归纳，不启动后台服务；会产生额外 API 调用与 Token 消耗。',
-      actions: labels,
-      selected: selected,
-    );
-    if (v == null || !mounted) return;
-    final idx = labels.indexOf(v);
-    if (idx < 0) return;
-    final turns = periodicReviewOptions[idx];
-    setState(() => _periodicTurns = turns);
-    widget.onPeriodicReviewChanged?.call(turns);
-  }
-
   Future<void> _editSheet([MemoryItem? existing]) async {
     if (_loadResult?.readOnlyProtected == true) {
       showDockToast(context, '记忆库处于只读保护态，请先恢复');
@@ -366,7 +380,7 @@ class _MemoryPageState extends State<MemoryPage>
                             autofocus: existing == null,
                             minLines: 2,
                             maxLines: 4,
-                            maxLength: 200,
+                            maxLength: 240,
                             style: TextStyle(fontSize: 15.5, color: ink),
                             decoration: InputDecoration(
                               isCollapsed: true,
@@ -377,6 +391,7 @@ class _MemoryPageState extends State<MemoryPage>
                             ),
                           ),
                         ),
+                        if (existing != null) MemoryQuotes(existing),
                         if (error != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 8, left: 4),
@@ -1011,6 +1026,7 @@ class _MemoryPageState extends State<MemoryPage>
     }
     if (item.pinned) parts.add('置顶');
     if (item.locked) parts.add('已锁定');
+    if (item.important) parts.add('重要');
     if (item.expires != null) {
       final days = DateTime.fromMillisecondsSinceEpoch(
         item.expires!,
@@ -1319,7 +1335,7 @@ class _MemoryPageState extends State<MemoryPage>
                 if (_optionsOpen && !_selecting)
                   IosGroup(
                     header: '记忆设置',
-                    footer: '周期整理需开启自动记忆，会额外调用始终授权的接口。',
+                    footer: '自动记忆在聊天后整理，只向始终允许的接口发送，会额外使用额度。',
                     children: [
                       if (widget.onMemoryEnabledChanged != null)
                         IosRow(
@@ -1343,7 +1359,10 @@ class _MemoryPageState extends State<MemoryPage>
                         icon: Icons.auto_awesome_rounded,
                         tint: const Color(0xff7061cf),
                         title: '自动记忆',
-                        subtitleWidget: const Text('关闭不影响读取已有记忆', maxLines: 3),
+                        subtitleWidget: const Text(
+                          '关闭后停止后台整理，仍可读取已有记忆',
+                          maxLines: 4,
+                        ),
                         trailing: IosSwitch(
                           key: const ValueKey('memory-auto-switch'),
                           value: _autoMemory,
@@ -1375,19 +1394,7 @@ class _MemoryPageState extends State<MemoryPage>
                         icon: Icons.shield_outlined,
                         tint: const Color(0xff35836d),
                         title: '记忆与隐私',
-                        onTap: () => showIosDialog<void>(
-                          context: context,
-                          builder: (ctx) => CupertinoAlertDialog(
-                            title: const Text('记忆与隐私'),
-                            content: const Text(memoryPrivacyNote),
-                            actions: [
-                              CupertinoDialogAction(
-                                onPressed: () => Navigator.pop(ctx),
-                                child: const Text('关闭'),
-                              ),
-                            ],
-                          ),
-                        ),
+                        onTap: () => showMemoryPrivacy(context),
                       ),
                       if (widget.consents != null)
                         IosRow(
@@ -1406,14 +1413,6 @@ class _MemoryPageState extends State<MemoryPage>
                             widget.onConsentsChanged?.call();
                             showDockToast(context, '已重置授权');
                           },
-                        ),
-                      if (widget.onPeriodicReviewChanged != null)
-                        IosRow(
-                          icon: Icons.autorenew_rounded,
-                          tint: const Color(0xffe89c26),
-                          title: '周期对话整理',
-                          value: periodicReviewLabel(_periodicTurns),
-                          onTap: _pickPeriodicReview,
                         ),
                       IosRow(
                         icon: Icons.import_export_rounded,
