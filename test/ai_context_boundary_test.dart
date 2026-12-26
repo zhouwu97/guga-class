@@ -14926,6 +14926,23 @@ void main() {
       expect(jsonEncode(f.model.bodies.last), isNot(contains(s.body)));
     }, skip: !aiBuiltinEnabled);
 
+    test('M4-21 读过导入技能的轮次不能自动记忆', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      final s = await f.skill(auto: true, source: UserSkillSource.external);
+      const fact = '我偏好无糖茶';
+      f.model.tool('load_skills', {
+        'ids': [s.id],
+      });
+      f.model.reply('收到。\n${_candidate(fact)}');
+      await f.send(question: fact, autoMemory: true);
+      expect(f.model.bodies.last['messages'].last['role'], 'tool');
+      expect((await f.store.loadDetailed()).items, isEmpty);
+      expect(await f.reviewed([fact]), isEmpty);
+    }, skip: !aiBuiltinEnabled);
+
     test('U09 同题首包字节对照', () async {
       f.term.start = DateTime(2025, 1, 6);
       for (final prefix in ['', '/提要 ', '']) {

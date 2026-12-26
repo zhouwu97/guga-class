@@ -9,12 +9,14 @@ import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
@@ -60,6 +62,7 @@ void main() {
   Future<Completion> ask({
     String q = '说明一下',
     int window = 32000,
+    AiSkill? skill,
     List<UserSkill> automatic = const [],
     List<UserSkill> selected = const [],
     List<AgentTool> extra = const [],
@@ -79,6 +82,7 @@ void main() {
     research: research,
     run: run,
     budget: window,
+    selectedSkill: skill,
     capabilities: caps,
     update: (_) {},
     onTool: (_) {},
@@ -477,4 +481,143 @@ void main() {
     expect(utf8.encode(jsonEncode(retry)), orderedEquals(model.bytes.first));
     expect(run.budget.counts['modelRequests'], 9);
   });
+  test('M4-06 恢复沿用已尝试次数，断点不含技能正文', () async {
+    final s = await custom();
+    model.tool(load, {
+      'ids': [s.id],
+    });
+    model.reply('完成');
+    await ask(automatic: [s]);
+    final raw = run.budget.snapshot;
+    expect(jsonEncode(raw), isNot(contains(s.body)));
+    run = AgentRun('test', budget: AgentBudget.restore(raw, const TaskLimits()))
+      ..start();
+    addTearDown(run.finish);
+    model.reply('完成');
+    await ask(automatic: [s]);
+    expect(tools(2), contains(load));
+    expect(system(2), system(0));
+  }, skip: !aiBuiltinEnabled);
+  test('M4-12 剩一次请求时禁用所有工具含文本查询', () async {
+    final s = await custom();
+    start(spent: 8);
+    model.reply('答复');
+    await ask(automatic: [s]);
+    expect(tools(0), isNotEmpty);
+    expect(model.bodies.single['tool_choice'], 'none');
+    expect(run.diagnostics!.skillFallbackReason, 'budget');
+    expect(jsonEncode(messages(0)), contains('请停止调用工具'));
+    expect(run.budget.counts['modelRequests'], 9);
+  }, skip: !aiBuiltinEnabled);
+  test('M4-12 最后一次收到文本查询也不执行', () async {
+    final s = await custom();
+    start(spent: 8);
+    model.reply('{"tool":"get_exams"}');
+    await expectLater(ask(automatic: [s]), throwsA(isA<AiEndpointException>()));
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(model.bytes, hasLength(1));
+  }, skip: !aiBuiltinEnabled);
+  test('M4-12 费用或输出无法覆盖下次请求时不执行加载', () async {
+    final s = await custom();
+    for (final policy in const [
+      TaskLimits(output: 4096),
+      TaskLimits(input: 9000),
+      TaskLimits(cost: 0.012, inputPrice: 1, outputPrice: 1),
+    ]) {
+      start(policy: policy);
+      model.reply('回答');
+      await ask(automatic: [s]);
+      expect(tools(model.bodies.length - 1), contains(load));
+      expect(run.budget.hasToolAttempts, isFalse);
+    }
+  }, skip: !aiBuiltinEnabled);
+  for (final status in [400, 503]) {
+    test('M4-14 重试耗至最后一次必须禁止使用工具 $status', () async {
+      final s = await custom();
+      start(spent: 7);
+      reject(status, 'stream_options unsupported');
+      model.reply('好');
+      await ask(automatic: [s]);
+      expect(tools(0), contains(load));
+      answerOnly(1);
+      expect(jsonEncode(messages(1)), contains('请停止调用工具'));
+      if (status == 503) {
+        expect(run.diagnostics!.snapshot['transientRetries'], 1);
+      }
+    }, skip: !aiBuiltinEnabled);
+  }
+  test('M4-15 窗口装不下技能时继续交付', () async {
+    final big = await custom(body: '大' * 4096);
+    model.tool(load, {
+      'ids': [big.id],
+    });
+    model.reply('仍然能回答');
+    expect((await ask(automatic: [big], window: 6800)).text, '仍然能回答');
+    expect(run.diagnostics!.skillFallbackReason, 'window');
+    expect(run.diagnostics!.skillLoadedIds, isEmpty);
+    expect(jsonEncode(messages(1)), isNot(contains(big.body)));
+  }, skip: !aiBuiltinEnabled);
+  test('M4-15 首次携带正文被服务端缩窗拒绝，保留配对并重试', () async {
+    final big = await custom(body: '大' * 4096);
+    model.tool(load, {
+      'ids': [big.id],
+    });
+    reject(400, 'maximum context length is 5200 tokens');
+    model.reply('仍然能回答');
+    expect((await ask(automatic: [big])).text, '仍然能回答');
+    expect(jsonEncode(messages(1)), contains(big.body));
+    expect(jsonEncode(messages(2)), isNot(contains(big.body)));
+    final result = messages(2).singleWhere((m) => m['role'] == 'tool');
+    expect(result['tool_call_id'], 'call-1');
+    expect(jsonDecode(result['content'])['error'], 'window');
+    expect(run.budget.counts['toolAttempts'], 1);
+  }, skip: !aiBuiltinEnabled);
+  test('M4-18 加载技能不改变读取权限，不允许提案', () async {
+    final s = await custom();
+    model.tool(load, {
+      'ids': [s.id],
+    });
+    model.reply(
+      '```json\n{"courses":[{"op":"add","name":"高数","weekday":1,"weeks":[1],"start_section":1,"end_section":2}]}\n```',
+    );
+    await expectLater(
+      ask(
+        automatic: [s],
+        caps: const AiCapabilityPolicy(
+          disabled: {AiCapability.readSchedule, AiCapability.proposeChanges},
+        ),
+      ),
+      throwsA(isA<AiEndpointException>()),
+    );
+    expect(tools(0), contains(load));
+    expect(tools(1), isNot(contains('get_schedule')));
+    expect(tools(1), isNot(contains('update_memory')));
+    expect(turnInstructions(messages(1)), contains('只读任务'));
+  }, skip: !aiBuiltinEnabled);
+  test('M4-20 仍有工具轮次时也不能外发课表修图', () async {
+    final s = await custom();
+    model.tool(load, {
+      'ids': [s.id],
+    });
+    model.tool('get_exams', {});
+    model.reply('好');
+    await ask(automatic: [s]);
+    final reply = AgentReply(run: run, active: () => true, publish: (_) {});
+    expect(reply.repairSources, isNotEmpty);
+    expect(tools(2), isNotEmpty);
+    expect(tools(2), tools(0));
+  }, skip: !aiBuiltinEnabled);
+  test('M4-20 混入课表查询仍阻止外发修图', () async {
+    final s = await custom();
+    start(spent: 6);
+    model.tool(load, {
+      'ids': [s.id],
+    });
+    model.tool('get_exams', {});
+    model.reply('好');
+    await ask(automatic: [s]);
+    final reply = AgentReply(run: run, active: () => true, publish: (_) {});
+    expect(reply.repairSources, isNotEmpty);
+    answerOnly(2);
+  }, skip: !aiBuiltinEnabled);
 }
