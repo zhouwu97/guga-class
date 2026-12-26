@@ -451,8 +451,8 @@ class GugaUiStreamParser {
             );
           }
         }
-        if(props.containsKey('parents')){
-          if(['range','marks','indexFrom','arcs'].any(props.containsKey)){
+        if (props.containsKey('parents')) {
+          if (['range', 'marks', 'indexFrom', 'arcs'].any(props.containsKey)) {
             throw GugaUiProtocolException('树形节点 $id 不能同时使用数组标记');
           }
           TreeLayout.fromCells(props);
@@ -467,8 +467,7 @@ class GugaUiStreamParser {
                 a.keys.any((k) => !const {'from', 'to', 'color'}.contains(k)) ||
                 !a.containsKey('from') ||
                 !a.containsKey('to') ||
-                (a.containsKey('color') &&
-                    !validColor(a['color']))) {
+                (a.containsKey('color') && !validColor(a['color']))) {
               throw GugaUiProtocolException('cells 节点 $id 的 arcs 元素非法');
             }
             validateGugaExpr(a['from'], knownIdentifiers: knownIds);
@@ -490,8 +489,7 @@ class GugaUiStreamParser {
                 (m['label'] as String).isEmpty ||
                 (m['label'] as String).length > 8 ||
                 (m.containsKey('top') && m['top'] is! bool) ||
-                (m.containsKey('color') &&
-                    !validColor(m['color']))) {
+                (m.containsKey('color') && !validColor(m['color']))) {
               throw GugaUiProtocolException(
                 'cells 节点 $id 的 marks 元素需为 {at,label(≤8字),color?,top?}',
               );
@@ -505,8 +503,7 @@ class GugaUiStreamParser {
               r.keys.any((k) => !const {'from', 'to', 'color'}.contains(k)) ||
               !r.containsKey('from') ||
               !r.containsKey('to') ||
-              (r.containsKey('color') &&
-                  !validColor(r['color']))) {
+              (r.containsKey('color') && !validColor(r['color']))) {
             throw GugaUiProtocolException(
               'cells 节点 $id 的 range 需为 {from,to,color?}',
             );
@@ -528,14 +525,22 @@ class GugaUiStreamParser {
         checkBind(GugaStateKind.number);
         final step = header.state[props['bind']]!;
         final target = props['target'];
-        if (target is! Map || target.length != 1 || !isSafeGugaId(target['ref']) ||
-            target['ref'] == props['bind'] || step.min != 1 || step.max != values.length + 1 ||
-            step.step != 1 || step.initial != 1) {
+        if (target is! Map ||
+            target.length != 1 ||
+            !isSafeGugaId(target['ref']) ||
+            target['ref'] == props['bind'] ||
+            step.min != 1 ||
+            step.max != values.length + 1 ||
+            step.step != 1 ||
+            step.initial != 1) {
           throw const GugaUiProtocolException('查找需要独立的目标值和从 1 开始的步骤');
         }
         final value = header.state[target['ref']];
-        if (value == null || value.kind != GugaStateKind.number ||
-            value.min != -lookupLimit || value.max != lookupLimit || value.step != 1) {
+        if (value == null ||
+            value.kind != GugaStateKind.number ||
+            value.min != -lookupLimit ||
+            value.max != lookupLimit ||
+            value.step != 1) {
           throw const GugaUiProtocolException('查找目标需要有效整数范围');
         }
       case 'stepper':
@@ -652,8 +657,7 @@ class GugaUiStreamParser {
                 (item.containsKey('label') &&
                     (item['label'] is! String ||
                         (item['label'] as String).length > 24)) ||
-                (item.containsKey('color') &&
-                    !validColor(item['color']))) {
+                (item.containsKey('color') && !validColor(item['color']))) {
               throw GugaUiProtocolException('diagram 节点 $id 的 arrows 元素非法');
             }
             validateGugaExpr(item['from'], knownIdentifiers: knownIds);
@@ -716,8 +720,7 @@ class GugaUiStreamParser {
                 (pt.containsKey('label') &&
                     (pt['label'] is! String ||
                         (pt['label'] as String).length > 12)) ||
-                (pt.containsKey('color') &&
-                    !validColor(pt['color'])) ||
+                (pt.containsKey('color') && !validColor(pt['color'])) ||
                 [
                   'hollow',
                   'coords',
@@ -737,8 +740,7 @@ class GugaUiStreamParser {
           for (final item in g as List) {
             if (!plainKeys(item, const {'x', 'y', 'color'}) ||
                 ((item as Map).containsKey('x') == item.containsKey('y')) ||
-                (item.containsKey('color') &&
-                    !validColor(item['color']))) {
+                (item.containsKey('color') && !validColor(item['color']))) {
               fail('的 guides 元素需为 {x} 或 {y}');
             }
             validateGugaExpr(
@@ -806,8 +808,7 @@ class GugaUiStreamParser {
               !of.every(pts.containsKey)) {
             fail('的 ${sh['kind']} 需要 ${count!.$1} 个已定义的点');
           }
-          if ((sh.containsKey('color') &&
-                  !validColor(sh['color'])) ||
+          if ((sh.containsKey('color') && !validColor(sh['color'])) ||
               (sh.containsKey('fill') && sh['fill'] is! bool) ||
               (sh.containsKey('dashed') && sh['dashed'] is! bool)) {
             fail('的 shapes 样式非法');
@@ -820,8 +821,7 @@ class GugaUiStreamParser {
           for (final l in labels as List) {
             if (l is! Map ||
                 l.keys.any((k) => !const {'at', 'text', 'color'}.contains(k)) ||
-                (l.containsKey('color') &&
-                    !validColor(l['color']))) {
+                (l.containsKey('color') && !validColor(l['color']))) {
               fail('的 labels 元素非法');
             }
             final at = l['at'];
@@ -936,8 +936,7 @@ class GugaUiStreamParser {
               (vertex['x'] as num) > 1 ||
               (vertex['y'] as num) < 0 ||
               (vertex['y'] as num) > 1 ||
-              (vertex.containsKey('color') &&
-                  !validColor(vertex['color']))) {
+              (vertex.containsKey('color') && !validColor(vertex['color']))) {
             throw GugaUiProtocolException('graph 节点 $id 的顶点非法');
           }
           if (vertex.containsKey('state')) {
@@ -964,8 +963,7 @@ class GugaUiStreamParser {
               (edge.containsKey('label') &&
                   (edge['label'] is! String ||
                       (edge['label'] as String).length > 12)) ||
-              (edge.containsKey('color') &&
-                  !validColor(edge['color'])) ||
+              (edge.containsKey('color') && !validColor(edge['color'])) ||
               (edge.containsKey('directed') && edge['directed'] is! bool)) {
             throw GugaUiProtocolException('graph 节点 $id 的边必须连接已定义的顶点');
           }

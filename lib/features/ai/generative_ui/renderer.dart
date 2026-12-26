@@ -1267,14 +1267,16 @@ Widget _buildSegmented(
                   child: InkWell(
                     key: ValueKey('guga-seg-$bind-$optValue'),
                     borderRadius: BorderRadius.circular(20),
-                    onTap: render.v2 && render.streaming ? null : () {
-                      if (!selected) {
-                        HapticFeedback.selectionClick();
-                        try {
-                          render.controller.set(bind, optValue);
-                        } catch (_) {}
-                      }
-                    },
+                    onTap: render.v2 && render.streaming
+                        ? null
+                        : () {
+                            if (!selected) {
+                              HapticFeedback.selectionClick();
+                              try {
+                                render.controller.set(bind, optValue);
+                              } catch (_) {}
+                            }
+                          },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 160),
                       padding: const EdgeInsets.symmetric(
@@ -1343,14 +1345,16 @@ Widget _buildSelect(
                   child: Text(raw['label'] as String),
                 ),
             ],
-            onChanged: render.v2 && render.streaming ? null : (v) {
-              if (v != null) {
-                HapticFeedback.selectionClick();
-                try {
-                  render.controller.set(bind, v);
-                } catch (_) {}
-              }
-            },
+            onChanged: render.v2 && render.streaming
+                ? null
+                : (v) {
+                    if (v != null) {
+                      HapticFeedback.selectionClick();
+                      try {
+                        render.controller.set(bind, v);
+                      } catch (_) {}
+                    }
+                  },
           ),
         ),
       ),
@@ -1376,12 +1380,14 @@ Widget _buildCheckbox(
     child: InkWell(
       key: ValueKey('guga-checkbox-$bind'),
       borderRadius: BorderRadius.circular(12),
-      onTap: render.v2 && render.streaming ? null : () {
-        HapticFeedback.selectionClick();
-        try {
-          render.controller.set(bind, !checked);
-        } catch (_) {}
-      },
+      onTap: render.v2 && render.streaming
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              try {
+                render.controller.set(bind, !checked);
+              } catch (_) {}
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
@@ -1998,19 +2004,25 @@ Widget _buildButton(
           foregroundColor: ink,
           side: BorderSide(color: ios.separator),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
           minimumSize: const Size(0, 44),
         ),
         onPressed: enabled && render.dispatcher.callbacks.onDraftPrompt != null
             ? () => render.dispatcher.dispatch(
-                context: context, controller: render.controller, action: action,
+                context: context,
+                controller: render.controller,
+                action: action,
               )
             : null,
-        child: Row(children: [
-          Expanded(child: Text(label)),
-          const SizedBox(width: 8),
-          Icon(Icons.north_west_rounded, size: 16, color: ios.secondary),
-        ]),
+        child: Row(
+          children: [
+            Expanded(child: Text(label)),
+            const SizedBox(width: 8),
+            Icon(Icons.north_west_rounded, size: 16, color: ios.secondary),
+          ],
+        ),
       ),
     );
   }
