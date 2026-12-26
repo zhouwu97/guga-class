@@ -3772,7 +3772,18 @@ void main() {
         respond('## 核验清单\n- 已核对', reasoning: ' 只补写清单 ');
         await f.send(question: '请写一份样本报告，附核验清单');
         expect(assistants(f.model.bodies.last).last[field], '整理计数');
-        expect(f.model.bodies.last, isNot(contains('tools')));
+        final supplement = f.model.bodies.last;
+        if (stateProtocol(supplement['messages'])) {
+          expect(supplement['tool_choice'], 'none');
+          expect(supplement['tools'], isNotEmpty);
+          expect(
+            supplement['tools'],
+            f.model.bodies[f.model.bodies.length - 2]['tools'],
+          );
+          expect(jsonEncode(supplement['tools']), isNot(contains('read_file')));
+        } else {
+          expect(supplement, isNot(contains('tools')));
+        }
         expect(
           (await f.disk(f.session)).messages.last['replay']['text'],
           ' 只补写清单 ',
@@ -10748,6 +10759,25 @@ void main() {
       expect(jsonEncode(initial['messages']), isNot(contains('河谷林地')));
     });
 
+    void expectLookupBlocked(List<Data> packets, String name) {
+      final packet = packets.last;
+      final names = [
+        for (final t in packet['tools'] as List) t['function']['name'],
+      ];
+      if (stateProtocol(packet['messages'])) {
+        expect(names, contains(name));
+        expect(packet['tools'], packets.first['tools']);
+        expect(
+          turnInstructions(
+            packet['messages'],
+          ).split('本步禁止调用：').last.split('。').first.split('、'),
+          contains(name),
+        );
+      } else {
+        expect(names, isNot(contains(name)));
+      }
+    }
+
     test('M3 查过历史和记忆后可以联网，照抄资料的检索词不发出', () async {
       allow();
       await f.remember('我每周三晚上在北岸康复中心做膝盖理疗', scope: MemoryScope.global);
@@ -10773,16 +10803,14 @@ void main() {
       expect(errors, hasLength(2));
       expect(f.dispatch.message!['webSources'], isNotEmpty);
       // 联网后不再读历史，避免网页内容决定读什么、再带出去。
-      expect([
-        for (final t in f.model.bodies.last['tools'] as List)
-          t['function']['name'],
-      ], isNot(contains('search_context')));
+      expectLookupBlocked(f.model.bodies, 'search_context');
+      expect(f.turn.run.budget.attempts('search_context'), 2);
       // 这一轮用过联网和历史，以后只回查用户原话。
       final saved = await f.disk(f.session);
       expect(saved.canRecallPair(0), isFalse);
     });
 
-    test('M3 检索次数被挡完后撤下联网工具，照常作答', () async {
+    test('M3 检索次数被挡完后停用联网工具，照常作答', () async {
       allow();
       await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾最近在做木工', '记下了。'));
       _LocalSearch.sent.clear();
@@ -10791,11 +10819,8 @@ void main() {
       f.model.reply('没有查到公开信息。');
       await f.send(question: '学校寒假什么时候放？', web: true, referenceChats: true);
       expect(_LocalSearch.sent, isEmpty);
-      final last = [
-        for (final t in f.model.bodies.last['tools'] as List)
-          t['function']['name'],
-      ];
-      expect(last, isNot(contains('web_search')));
+      expectLookupBlocked(f.model.bodies, 'web_search');
+      expect(f.turn.run.budget.attempts('web_search'), 3);
       // 一次都没查成，沿用原有的如实说明，不采用模型的联网结论。
       expect(f.dispatch.message!['content'], contains('未取得联网证据'));
     });
@@ -11220,13 +11245,11 @@ void main() {
       expect(first[index]['content'], contains('松林试样'));
       expect(jsonEncode(follow[index]), jsonEncode(first[index]));
       expect(
-        clockBody(follow[index + (stateProtocol(first) ? -1 : 1)]['content']),
+        clockBody(follow[index + (stateProtocol(first) ? -2 : 1)]['content']),
         '河谷林地的资料呢？',
       );
-      expect(
-        jsonEncode(f.model.bodies.last['tools']),
-        isNot(contains('search_context')),
-      );
+      expectLookupBlocked(f.model.bodies, 'search_context');
+      expect(f.turn.run.budget.attempts('search_context'), 0);
     });
 
     test('AG-3a R2 实际记忆提议只留下待确认的用户原话，目录仍能定位', () async {
@@ -12740,7 +12763,17 @@ void main() {
           expect(f.model.bytes, hasLength(3));
           final packet = f.model.bodies.last;
           if (ask == noTools) {
-            expect(packet, isNot(contains('tools')));
+            if (stateProtocol(packet['messages'])) {
+              expect(packet['tool_choice'], 'none');
+              expect(packet['tools'], f.model.bodies.first['tools']);
+              expect(
+                turnInstructions(packet['messages']),
+                contains('本轮禁止调用所有工具'),
+              );
+              expect(f.turn.run.budget.hasToolAttempts, isFalse);
+            } else {
+              expect(packet, isNot(contains('tools')));
+            }
           } else {
             expect(jsonEncode(packet['tools']), contains('calculate'));
           }

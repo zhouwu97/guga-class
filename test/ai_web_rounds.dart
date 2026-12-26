@@ -327,7 +327,7 @@ void _webRoundTests() {
     await flow.send('加进去吧');
     final next = flow.client.requests.last.body['messages'];
     expect(next[2], first[2]);
-    expect(next.last['content'], sentText('加进去吧'));
+    expect(conversationRows(next).last['content'], sentText('加进去吧'));
     propose(5);
     await flow.until(
       () => find.text(approve).hitTestable().evaluate().isNotEmpty,
@@ -345,10 +345,21 @@ void _webRoundTests() {
     flow.requestTool(6, 'web_search', {'query': '山谷海拔'});
     await flow.flush(8);
     await result(flow, 7, 'valley');
-    expect(
-      jsonEncode(flow.client.requests.last.body['tools']),
-      isNot(contains('change_schedule')),
-    );
+    final last = flow.client.requests.last.body;
+    if (stateProtocol(last['messages'])) {
+      expect(last['tools'], flow.client.requests[6].body['tools']);
+      expect(jsonEncode(last['tools']), contains('change_schedule'));
+      expect(
+        turnInstructions(
+          last['messages'],
+        ).split('本步禁止调用：').last.split('。').first.split('、'),
+        contains('change_schedule'),
+      );
+    } else {
+      expect(jsonEncode(last['tools']), isNot(contains('change_schedule')));
+    }
+    expect(store.book.active.blocks, hasLength(1));
+    expect(store.book.active.exams, hasLength(1));
     await flow.reply(8, '山谷海拔尚未确认。');
     expect(flow.chat!.saved!.messages.last['webInContext'], isTrue);
   });

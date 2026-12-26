@@ -2932,7 +2932,13 @@ void _chatFlowTests() {
     final sent = flow.client.requests.single.body;
     expect(sent, isNot(contains('tools')));
     expect(sent, isNot(contains('tool_choice')));
-    expect(sent['messages'].last['content'], contains('负数的平方'));
+    expect(
+      conversationRows(sent['messages']).last['content'],
+      contains('负数的平方'),
+    );
+    if (stateProtocol(sent['messages'])) {
+      expect(turnInstructions(sent['messages']), contains('本轮禁止调用所有工具'));
+    }
     await flow.reply(0, '负数可以写成相反数 −a，两负数相乘得正数，因此 (−a)² = a² > 0。');
     expect(chat.saved!.messages.first['excludeFromReview'], isTrue);
     expect(chat.saved!.messages.last['content'], contains('相反数'));
