@@ -1311,6 +1311,10 @@ void main() {
       expect(find.byTooltip('更多'), findsOneWidget);
       await t.pumpWidget(const SizedBox.shrink());
       await f.flush();
+      // 新实例看不到原实例的偏好写队列。先等最后一次开关变动落盘，再复核重启结果。
+      var settled = false;
+      unawaited(f.disk.prefs().then((_) => settled = true));
+      await f.until(() => settled);
       final saved = await t.runAsync(() => f.reopen().prefs());
       expect(saved!['auto_compact'], isFalse);
       expect(saved['auto_compact_threshold'], threshold);
