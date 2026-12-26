@@ -8832,9 +8832,15 @@ void main() {
         f.model.reply(answer);
         await f.send(question: request, memoryEnabled: false);
         expect(f.session.messages.last['tools'], ['查询考试', '查询课程', '查询考试']);
-        for (final packet in f.model.bodies.skip(1)) {
-          expect(jsonDecode(packet['messages'].last['content']), isEmpty);
-        }
+        final results = [
+          for (final packet in f.model.bodies.skip(1))
+            jsonDecode(packet['messages'].last['content']),
+        ];
+        expect(results, hasLength(3));
+        expect(results[0], isEmpty);
+        expect(results[1], isEmpty);
+        expect(results.last['result'], isEmpty);
+        expect(results.last['reminder'], contains('相同'));
         await checkHistory('${executionNote("查询考试、查询课程")}\n$answer');
       });
 

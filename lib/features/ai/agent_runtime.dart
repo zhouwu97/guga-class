@@ -375,7 +375,10 @@ class AgentRuntime {
               onTool(label);
             }
             // 先实际查询，再与同一组参数上次的结果比较。写操作仍走前面的防重保护。
-            if (!unsafe && tool.source != ToolSource.progress) {
+            // 猜到未开放的工具名时，宿主只做发现，不序列化内部工具对象。
+            if (!unsafe &&
+                target is! AgentTool &&
+                tool.source != ToolSource.progress) {
               final key = jsonEncode([tool.name, canonical(args)]);
               final same = observations[key] == value;
               observations[key] = value;
