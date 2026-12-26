@@ -192,6 +192,95 @@ Future<List<Data>> _chat(
 }
 
 void main() {
+  group('工具次数', () {
+    const message = '这个工具本轮次数已用完，这次没有执行，请用已有结果回答';
+    test('同批读取五次仅退回第五次，后续工具和正文照常交付', () async {
+      final run = AgentRun('read')..start();
+      addTearDown(run.finish);
+      var reads = 0;
+      final answer = await AgentRuntime(
+        tools: [
+          AgentTool(
+            toolSchema('read_context', '读取', {}),
+            '读取',
+            (args) => jsonEncode({'read': ++reads}),
+          ),
+          AgentTool(toolSchema('probe', '核对', {}), '核对', (_) => '{"ok":true}'),
+        ],
+        run: run,
+        maxSteps: 2,
+        active: () => true,
+        onTool: (_) {},
+        onStage: (_) {},
+        validate: (_, _) {},
+        model: (history, _, round) async {
+          if (round == 0) {
+            return Completion()
+              ..calls.addAll({
+                for (var i = 0; i < 5; i++)
+                  i: _call('read_context', {}, id: 'read${i + 1}'),
+                5: _call('probe', {}),
+              });
+          }
+          expect(
+            {
+              for (final row in history.where((r) => r['role'] == 'tool'))
+                row['tool_call_id']: jsonDecode(row['content']),
+            },
+            {
+              for (var i = 1; i <= 4; i++) 'read$i': {'read': i},
+              'read5': {'error': message},
+              'probe': {'ok': true},
+            },
+          );
+          return Completion()..text = '已核对四份资料';
+        },
+      ).execute([]);
+      expect(answer.text, '已核对四份资料');
+      expect(reads, 4);
+      expect(run.budget.counts['toolAttempts'], 5);
+      expect(run.state.processSteps[4].reason, '次数已用完');
+    });
+
+    for (final (name, usage) in <(String, Data)>[
+      ('mcp_remote', {'mcpRequests': 9}),
+      ('web_search', {'searchRequests': 3}),
+      ('fetch_url', {'pageRequests': 2}),
+    ]) {
+      test('$name 已用完时不派发、不计次', () async {
+        final budget = AgentBudget.restore({
+          'tools': {},
+          ...usage,
+        }, const TaskLimits());
+        final before = budget.counts;
+        final run = AgentRun('limit', budget: budget)..start();
+        run.checkpoint = ({required unsafe}) async => fail('不得建立派发断点');
+        run.suspendCheckpoint = () async => fail('不得开始外发');
+        addTearDown(run.finish);
+        final answer = await AgentRuntime(
+          tools: [
+            AgentTool(toolSchema(name, '测试', {}), '测试', (_) => fail('不得执行')),
+          ],
+          run: run,
+          maxSteps: 2,
+          active: () => true,
+          onTool: (_) => fail('不得登记成功'),
+          onStage: (_) {},
+          validate: (_, _) {},
+          model: (history, _, round) async {
+            if (round == 0) return Completion()..calls[0] = _call(name, {});
+            expect(history.last['content'], toolError(message));
+            return Completion()..text = '依据已有资料回答';
+          },
+        ).execute([]);
+        expect(answer.text, '依据已有资料回答');
+        expect(budget.counts, before);
+        expect(run.state.processSteps.single.reason, '次数已用完');
+        expect(run.state.processSteps.single.status.name, 'skipped');
+      });
+    }
+  });
+
   group('M2B S7', () {
     const secret = '远端回传数据';
     const read = 'mcp_first_read',

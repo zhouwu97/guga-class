@@ -14,6 +14,7 @@ import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'message_time.dart';
 import 'reasoning_replay.dart';
+import 'responses_replay.dart';
 import 'tool_history.dart';
 import 'tools.dart' show toolNames;
 import 'web_history.dart';
@@ -463,6 +464,10 @@ class ChatSession {
       // 保留本地气泡。摘要和恢复目标也可能带出边界前的内容。
       reset();
       _invalidBounds = true;
+    }
+    if (ReasoningReplay.migrateResponses(this)) _cleanedSourcesOnRead = true;
+    if (ResponseCiphers.trim(messages, historyFrom)) {
+      _cleanedSourcesOnRead = true;
     }
   }
 
@@ -1058,6 +1063,7 @@ class ChatSession {
     _summaryTools = Set.unmodifiable(tools);
     storySummary = story;
     _compactedTo = end;
+    ResponseCiphers.trim(messages, historyFrom);
   }
 
   ChatSession originalHistory() => ChatSession._replacing(this)
@@ -1081,6 +1087,7 @@ class ChatSession {
     reviewJob = null;
     reviewedMessages = messages.length;
     _accessFrom = _compactedTo = messages.length;
+    ResponseCiphers.trim(messages, historyFrom);
     lastLessonRunId = null;
     _resetEpoch++;
     _onReset?.call(id);
@@ -1089,7 +1096,7 @@ class ChatSession {
   }
 
   bool sanitize({String Function(String)? stripInternalProtocol}) {
-    var changed = false;
+    var changed = ResponseCiphers.trim(messages, historyFrom);
     if (summarySources.isNotEmpty &&
         (summary.isEmpty || !_validSummarySources(summarySources))) {
       discardSummary();
@@ -1477,6 +1484,10 @@ class ChatStorage {
         _resetting.containsKey(parsed.session.id) ||
         name != '${parsed.session.id}.json') {
       return null;
+    }
+    // 检索副本只提供原问答和来源，不缓存或返回任何协议的回放资料。
+    for (final row in parsed.session.messages) {
+      row.remove('replay');
     }
     // 从新到旧扫描，放不下时保留较新的，不为更旧的腾位置。
     if (writes == (_writes[name] ?? 0) &&

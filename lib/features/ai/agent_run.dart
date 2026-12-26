@@ -557,11 +557,15 @@ class AgentRun {
     });
   }
 
-  void blockedTool(String name, [String error = '']) {
+  void blockedTool(String name, {String error = '', bool exhausted = false}) {
     if (!state.ended) {
-      final step = ProcessStep.blocked(name);
+      var step = ProcessStep.blocked(name);
+      if (exhausted) {
+        step = step.withResult(status: StepStatus.skipped, reason: '次数已用完');
+      }
       state._process.add(step);
       _logStep(step, error);
+      if (exhausted) activity(step.reason);
     }
   }
 

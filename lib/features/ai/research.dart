@@ -364,18 +364,23 @@ class AgentResearch {
     _ => null,
   };
 
-  /// 执行时仍会独立检查参数、授权和预算。
-  bool available(String name) =>
+  /// 声明只随授权和前置资料变化。次数在派发时逐项检查。
+  bool canOffer(String name) =>
       prerequisite(name) == null &&
       switch (name) {
-        'web_search' =>
-          _isActive() && !_declined && _attempts < AgentBudget.maxSearches,
-        'fetch_url' =>
-          allowPages &&
-              !_declined &&
-              _reads < AgentBudget.maxPages &&
-              (run.budget.counts['pageRequests'] ?? 0) < AgentBudget.maxPages,
+        'web_search' => _isActive() && !_declined,
+        'fetch_url' => allowPages && !_declined,
         'find_in_page' => allowPages,
+        _ => true,
+      };
+
+  bool available(String name) =>
+      canOffer(name) &&
+      switch (name) {
+        'web_search' =>
+          _attempts < AgentBudget.maxSearches && !run.budget.searchesExhausted,
+        'fetch_url' =>
+          _reads < AgentBudget.maxPages && !run.budget.pagesExhausted,
         _ => true,
       };
 

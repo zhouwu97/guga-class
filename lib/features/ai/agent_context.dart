@@ -8,6 +8,7 @@ import 'host_message.dart';
 import 'message_time.dart';
 import 'model_adapter.dart';
 import 'reasoning_replay.dart';
+import 'responses_replay.dart';
 import 'security/repair_privacy.dart' show FigureReading, FigureHistoryPrivacy;
 import 'session.dart';
 import 'state_projection.dart';
@@ -199,6 +200,7 @@ class AgentContext {
   }
 
   ReasoningHistory reasoning = ReasoningHistory.normal;
+  ModelAdapter? replayAdapter;
 
   static bool _missing(Data row) {
     final value = row['reasoning_content'];
@@ -449,12 +451,21 @@ class AgentContext {
 
   static int limit(int capacity) => capacity - (capacity ~/ 8).clamp(128, 4096);
 
-  int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
-    jsonEncode([
-      _wire(messages),
-      schemas,
-    ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
-  );
+  int _estimate(List<Data> messages, List<Data> schemas) {
+    final outgoing = _wire(messages);
+    final base = estimateTokens(
+      jsonEncode([
+        outgoing,
+        schemas,
+      ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
+    );
+    final adapter = replayAdapter;
+    if (reasoning != ReasoningHistory.responses || adapter == null) return base;
+    return outgoing.fold(
+      base,
+      (cost, row) => cost + ResponsesReplay.rowExtra(adapter, row),
+    );
+  }
 
   int historyRoom(List<Data> schemas, int capacity) =>
       limit(capacity) -
@@ -547,6 +558,17 @@ class AgentContext {
           padded: reasoning == ReasoningHistory.fill,
         );
         if (!active()) throw const AiEndpointException('已停止');
+        final adapter = replayAdapter;
+        if (adapter != null && reasoning == ReasoningHistory.responses) {
+          final tail = Set<Data>.identity()
+            ..addAll(selected.skip(window.retainedRows));
+          for (final row in prior) {
+            if (tail.contains(row)) continue;
+            final layout = row['reasoning_content'] ?? _dropped[row];
+            final replay = ResponsesReplay.source(adapter, layout);
+            if (replay != null) ResponsesReplay.retire(adapter, replay);
+          }
+        }
         // 被裁区留下的短问答只走普通正文投影。仅为连续尾部恢复推理和原生工具。
         for (final row in selected.take(window.retainedRows)) {
           if (row.containsKey('reasoning_content')) {
