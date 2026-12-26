@@ -140,9 +140,7 @@ class ChatTurn {
         review.needsReview ||
         (research?.attempted == true &&
             !WebSearchResult(text, research!.sources).referencesMatch());
-    if (!enableResearch ||
-        profiles.webMode == WebSearchMode.off ||
-        declinesWeb(question)) {
+    if (!enableResearch || profiles.webMode == WebSearchMode.off) {
       return;
     }
     _research = AgentResearch(
@@ -152,9 +150,7 @@ class ChatTurn {
       credentials: profiles.reservedTokens,
       readPage: readPage,
       review: review,
-      mode: explicitlyRequestsWeb(question)
-          ? WebSearchMode.required
-          : profiles.webMode,
+      mode: profiles.webMode,
       provider: _provider,
       active: active,
       onStage: reply.stage,

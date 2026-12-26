@@ -8,8 +8,6 @@ import 'files/document.dart';
 import 'files/file_tools.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/decision_marker.dart';
-import 'generative_ui/figure_context.dart' show HistoryFigure;
-import 'history_lookup.dart' show hasHistoryDate;
 import 'memory/memory_protocol.dart';
 import 'research.dart' show publicKeywords;
 import 'session.dart';
@@ -206,36 +204,6 @@ class TurnInput {
       !contextual;
   bool get keepDraft => retry != null || edited;
 
-  // 与追问的近期上下文一样最多看四轮，足以跨过数次更正，不让久远的同名词串题。
-  // 此时还没有记忆授权快照，只使用无需额外授权即可进入历史的完整问答。
-  static Iterable<String> _recentQuestions(
-    ChatSession session,
-    int end,
-    int? scene,
-  ) sync* {
-    final rows = session.messages;
-    for (
-      var i = end - 2;
-      i >= end - 8 && i >= session.compactedTo && i >= (scene ?? 0);
-      i -= 2
-    ) {
-      final q = rows[i], a = rows[i + 1];
-      if (q['role'] != 'user' ||
-          a['role'] != 'assistant' ||
-          a['story'] == true) {
-        break;
-      }
-      final text = q['content'];
-      if (text is String &&
-          !ChatSession.privateInput(q) &&
-          session.inHistory(i) &&
-          session.inHistory(i + 1)) {
-        yield text;
-      }
-      if (q['switchesTopic'] == true) break;
-    }
-  }
-
   static bool containsCredential(AiProfiles profiles, String query) =>
       profiles.items.any(
         (p) => ['key', 'tavily_key'].any((name) {
@@ -250,17 +218,11 @@ class TurnInput {
     String question,
     WebSearchMode mode,
   ) =>
-      mode == WebSearchMode.auto &&
-      !TurnDecision.declinesTools(question) &&
-      !declinesWeb(question) &&
-      explicitlyRequestsWeb(question) &&
-      AiSkill.command(question) == null &&
-      AiSkill.route(question) == AiSkill.free &&
-      publicKeywords(question.trim(), limit: 1200) &&
-      !RegExp(
-        r'[，,；;。！？!?]|(?:并|再|然后|同时)(?:请|帮我)?(?:解释|分析|总结|对比|整理|说明|规划)',
-      ).hasMatch(question) &&
-      !ConversationScene.resolve(session, question).story;
+      mode != WebSearchMode.off &&
+      RegExp(
+        r'^/search\s+\S',
+        caseSensitive: false,
+      ).hasMatch(question.trimLeft());
 
   static TurnInput? prepare({
     DateTime Function()? now,
@@ -301,10 +263,6 @@ class TurnInput {
     }
     if (webQuery != null &&
         (compress ||
-            TurnDecision.declinesTools(edit?.text ?? input) ||
-            TurnDecision.declinesTools(webQuery) ||
-            declinesWeb(edit?.text ?? input) ||
-            ConversationScene.resolve(target, edit?.text ?? input).story ||
             !publicKeywords(webQuery, limit: 1200) ||
             containsCredential(profiles, webQuery) ||
             retry != null ||
@@ -381,7 +339,7 @@ class TurnInput {
               edit == null &&
               webQuery == null &&
               profiles.webMode != WebSearchMode.required &&
-              !attachments.any((f) => f.image != null)
+              attachments.isEmpty
           ? carried.where((f) => f.image != null)
           : const <ChatAttachment>[],
     );
@@ -390,9 +348,7 @@ class TurnInput {
     if (aiBuiltinEnabled &&
         !compress &&
         contextual &&
-        profiles.webMode == WebSearchMode.required &&
-        !TurnDecision.declinesTools(question) &&
-        !declinesWeb(question)) {
+        profiles.webMode == WebSearchMode.required) {
       notice('附件和卡片不能用于强制联网，请单独提交公开检索词');
       return null;
     }
@@ -411,17 +367,8 @@ class TurnInput {
         : ConversationScene.resolve(target, compress ? '' : question, end: end);
     final decision = TurnDecision.resolve(
       text: question,
-      // 这里只为题名推断核实紧邻问答。选窗、来源和原件仍由 TurnHistory 复核。
-      hasAdjacentFigure: () =>
-          end - 2 >= (scene.from ?? 0) &&
-          !hasHistoryDate(question) &&
-          target.inHistory(end - 2) &&
-          target.inHistory(end - 1) &&
-          HistoryFigure.inMessage(
-                rows[end - 1],
-              ).singleOrNull?.checkedSummary() !=
-              null,
-      recentQuestions: _recentQuestions(target, end, scene.from),
+      userAttachment:
+          attachments.isNotEmpty && edit == null && !fromCard && carry.isEmpty,
       disabled: disabled,
       skill: selectedSkill,
       image: carry.isNotEmpty || attachments.any((f) => f.image != null),
@@ -571,11 +518,7 @@ class TurnInput {
         selected.isEmpty &&
         question.isNotEmpty &&
         text.startsWith(question) &&
-        original == null &&
-        !TurnDecision.resolve(
-          text: question,
-          scene: const ConversationScene(),
-        ).avoidMemory) {
+        original == null) {
       message['typedReviewOrigin'] = reviewOrigin;
       message['reviewTextLength'] = question.length;
     }

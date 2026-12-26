@@ -148,7 +148,6 @@ class TurnHistory {
     final locateEarlier = allow && FigureEdit.requested(question);
     final hasFrames = allow && figures.hasControlFrames;
     // 追问线索只扩充记忆检索词，不参与选取历史。
-    final expandRecall = decision.memory && TurnShape.refersBack(question);
     for (var i = original.length - 1; i >= from; i--) {
       final m = original[i];
       if (m['role'] != 'user' || !ChatSession.inConversation(m)) continue;
@@ -157,12 +156,6 @@ class TurnHistory {
       if (ChatSession.privateInput(m)) {
         protected.protectText(body);
         continue;
-      }
-      if (expandRecall &&
-          recent.length < 4 &&
-          i < original.length - 1 &&
-          visible(i)) {
-        recent.add(body);
       }
     }
     final eligible = <_FigureReply>[];

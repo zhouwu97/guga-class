@@ -1452,8 +1452,6 @@ void main() {
       ),
       '可见文字',
     );
-    expect(declinesWeb('不要联网，帮我估算'), isTrue);
-    expect(declinesWeb('联网核实'), isFalse);
   });
 
   test('随机数据查找轨迹与原生图解共用参数，非法运算、超预算和乱序拒绝执行', () async {

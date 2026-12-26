@@ -516,6 +516,8 @@ class TurnAnswer {
           (changes.isNotEmpty || state.toolNames.contains(AgentActions.change)))
         'webInContext': true,
       if (contextualInput || usedLibrary) 'externalContent': true,
+      if (decision.userAttachment && changes.isNotEmpty)
+        'attachmentProposal': true,
       if (proposed.isNotEmpty) 'pendingMemory': true,
       if (contextRead || fields['readChats'] != null) 'contextRead': true,
       if (libraryRefs.isNotEmpty) 'libraryRefs': libraryRefs,

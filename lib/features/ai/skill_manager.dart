@@ -24,6 +24,7 @@ class SkillManagerPage extends StatefulWidget {
     required this.onChanged,
     this.userSkillStore,
     this.onTry,
+    this.onSelect,
   });
 
   final Set<AiSkill> disabled;
@@ -32,6 +33,7 @@ class SkillManagerPage extends StatefulWidget {
 
   /// 详情页「在对话中试用」和示例问题：回到对话并填好文字，不自动发送。
   final ValueChanged<String>? onTry;
+  final ValueChanged<AiSkill>? onSelect;
 
   @override
   State<SkillManagerPage> createState() => _SkillManagerPageState();
@@ -120,7 +122,12 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         skill: skill,
         disabled: _disabled,
         onToggle: _toggle,
-        onTry: widget.onTry,
+        onTry: widget.onTry == null
+            ? null
+            : (text) {
+                widget.onTry!(text);
+                widget.onSelect?.call(skill);
+              },
       ),
     ),
   );

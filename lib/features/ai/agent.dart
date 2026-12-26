@@ -33,7 +33,6 @@ import 'generative_ui/lang/delivery_text.dart'
     show interruptedReply, withDisclosure;
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
-import 'mcp/mcp.dart' show declinesMcp;
 import 'memory/memory_service.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_tools.dart';
@@ -286,8 +285,7 @@ Future<Completion> runAgent(
           !story &&
           !hasAttachments &&
           research?.enabled == true &&
-          content is String &&
-          !declinesWeb(question)
+          content is String
       ? research
       : null;
   final adapter = run?.modelFor(e) ?? ModelAdapter(e);
@@ -309,8 +307,7 @@ Future<Completion> runAgent(
           !hasAttachments &&
           matchingSession &&
           memoryPolicy?.incognito != true &&
-          web?.mustSearch != true &&
-          !declinesMcp(question)
+          web?.mustSearch != true
       ? snapshotTools(
           extraTools.where(
             (t) =>
@@ -448,7 +445,7 @@ Future<Completion> runAgent(
       access.explicitSkill?.scope.changes.isEmpty != true &&
       !selected.any((s) => s.external);
   // 排计划会读取空档和已有计划，须满足本轮授权，而非仅检查全局能力开关。
-  final plansAllowed = queries.containsKey('find_free_time');
+  final plansAllowed = !hasAttachments && queries.containsKey('find_free_time');
   var acted = false;
   bool canAct(String name) =>
       functions &&
@@ -1038,31 +1035,6 @@ Future<Completion> runAgent(
           (size > contextLimit || !limits.canAfford(size, 1))) {
         references.decline(prompt, size > contextLimit ? 'window' : 'budget');
         size = context.size(schemas, contextLimit);
-      }
-      if (first &&
-          previousTopic != null &&
-          !forceWeb &&
-          decision?.startsTopic == true &&
-          prompt[context.questionIndex]['content'] == question &&
-          size < contextLimit) {
-        final original = prompt[context.questionIndex];
-        if (updates != null) {
-          context.topic = previousTopic.withQuestion('').trimRight();
-        } else {
-          prompt[context.questionIndex] = TimedUserMessage.attach({
-            ...original,
-            'content': previousTopic.withQuestion(question),
-          }, original is TimedUserMessage ? original.sentAt : null);
-        }
-        final linked = context.size(schemas, contextLimit);
-        // 题名只作补充，不能因此挤掉历史。
-        if (linked <= contextLimit) {
-          size = linked;
-          privacy.protectValues([previousTopic.name]);
-        } else {
-          context.topic = null;
-          prompt[context.questionIndex] = original;
-        }
       }
       void authorizeSources() {
         if (!active()) throw const AiEndpointException('已停止');

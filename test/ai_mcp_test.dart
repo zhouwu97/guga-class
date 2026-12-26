@@ -202,14 +202,6 @@ void main() {
       expect(() => mcpEndpoint(url), _invalid, reason: url);
     }
     expect(mcpEndpoint(_endpoint).host, 'services.example.org');
-    for (final text in [
-      '仅用本地',
-      '请勿联网，不要使用 MCP',
-      'Do not call remote tools',
-      '禁止调用外部工具',
-    ]) {
-      expect(declinesMcp(text), isTrue, reason: text);
-    }
   });
 
   test('递归验证参数、范围、镜像头和不支持的约束', () {

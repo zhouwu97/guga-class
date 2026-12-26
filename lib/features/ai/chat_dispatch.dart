@@ -22,7 +22,6 @@ import 'context_request.dart';
 import 'files/library_store.dart';
 import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
-import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
 import 'mcp/transport.dart';
 import 'memory/memory_service.dart';
@@ -36,7 +35,6 @@ import 'turn_answer.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
-import 'turn_shape.dart';
 import 'web_search.dart';
 
 part 'summary_precompute.dart';
@@ -460,25 +458,6 @@ class ChatDispatch {
     }
 
     if (query == null && input.compress) return compress(null);
-    final sameContext =
-        query == null &&
-        origin != null &&
-        session.provider == origin &&
-        !input.contextual &&
-        !input.keepDraft &&
-        settings.webMode != WebSearchMode.required &&
-        !decision.story &&
-        decision.openConversation;
-    final previousTopic = sameContext
-        ? LessonTopic.previous(session, decision, question)
-        : null;
-    final continuing =
-        sameContext &&
-            !decision.startsTopic &&
-            (decision.repeatedSubject || TurnShape.refersBack(question))
-        ? session.lastLessonRunId
-        : null;
-    // 仅在这次讲解完成后重新建立衔接。失败、停止和切走都不能沿用旧题名。
     session.lastLessonRunId = null;
     if (query == null) {
       session.provider = origin;
@@ -650,7 +629,6 @@ class ChatDispatch {
             approveMcp != null &&
             !policy.incognito &&
             !input.contextual &&
-            !declinesMcp(question) &&
             settings.webMode == WebSearchMode.auto &&
             turn.research?.mustSearch != true)
           ...await mcpTools(
@@ -718,14 +696,8 @@ class ChatDispatch {
         term: term,
         decision: decision,
         history: prepared,
-        continuedLessonRunId: continuing,
         retry: input.retry != null,
         edited: input.edited,
-        previousTopic:
-            previousTopic != null &&
-                !TurnInput.containsCredential(settings, previousTopic.name)
-            ? previousTopic
-            : null,
         question: question,
         contextualInput: input.contextual,
         spokenAt: input.spokenAt,

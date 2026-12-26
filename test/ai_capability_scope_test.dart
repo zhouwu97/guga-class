@@ -249,7 +249,7 @@ void main() {
     );
   });
 
-  test('复合任务和示例均不缩权，只有透明选择限定，协作信号独立启停', () {
+  test('复合任务和示例均不缩权，只有明确选择限定', () {
     for (final q in [
       _compound,
       '帮我查下周空闲和这学期课时，顺便把周三高数改到周五',
@@ -267,14 +267,11 @@ void main() {
       );
     }
     final plan = _turn('查课时和空闲，安排复习计划');
-    expect(plan.maxSteps, 6);
-    expect(_turn('考试临近，帮我做个复习规划').maxSteps, 6);
-    expect(plan.guidance, contains(AiSkill.freeTime));
     final off = _turn(
       '查课时和空闲，安排复习计划',
       disabled: {AiSkill.study, AiSkill.freeTime},
     );
-    expect(off.maxSteps, 5);
+    expect(off.maxSteps, plan.maxSteps);
     expect(off.guidance, isEmpty);
     expect(off.readTools, plan.readTools);
     final stats = _turn(' /课时统计\n查空闲与课时');
@@ -403,25 +400,7 @@ void main() {
     }
   });
 
-  test('模糊个人请求保留授权候选，不静默查询。拒绝向派生查询和提案传递', () {
-    for (final q in ['结合我的情况给建议', '参考我的背景', '结合我的情况讲解考试技巧']) {
-      final d = _turn(q);
-      expect(d.schedule || d.memory || d.avoidSchedule, isFalse, reason: q);
-      expect(d.readTools, isNotEmpty);
-      expect(d.changeKinds, isEmpty);
-    }
-    for (final q in ['别查考试，只看空档', '不要看我的个人资料，只列课时', '/查询日程 不使用任何工具']) {
-      final d = _turn(q);
-      expect(d.readTools, isEmpty);
-      expect(d.changeKinds, isEmpty);
-    }
-    final only = _turn('只看考试，不要读取课表');
-    expect(only.readTools, {'get_exams'});
-    expect(only.changeKinds, isEmpty);
-    expect(_turn('统计课时，不用记忆').memory, isFalse);
-  });
-
-  test('只有输入框能授权附件操作，纯图和文档名称正文均无权限，剧情屏蔽目录和文件工具', () async {
+  test('用户本轮选择的附件不按问题和文件名缩权，显选仍限定提案范围', () async {
     TurnInput prepare(String q, {bool image = false}) => TurnInput.prepare(
       session: ChatSession('w'),
       input: q,
@@ -451,30 +430,17 @@ void main() {
       prepare('课件里有哪些考试题？'),
       prepare('总结我的课程笔记'),
     ]) {
-      expect(input.decision.readTools, isEmpty);
-      expect(input.decision.changeKinds, isEmpty);
+      expect(input.decision.userAttachment, isTrue);
+      expect(input.decision.readTools, AiSkill.free.allowed);
+      expect(input.decision.changeKinds, ChangeKind.values.toSet());
       expect(input.decision.memory, isFalse);
     }
-    final scan = prepare('请识别图片中的课程和考试', image: true);
-    expect(scan.decision.readTools, AiSkill.scan.allowed);
-    expect(scan.decision.changeKinds, {
-      ChangeKind.addCourse,
-      ChangeKind.addExam,
-    });
-    expect(prepare('请处理这份调课通知').decision.changeKinds, {
-      ChangeKind.adjustCourse,
-    });
-    final adjust = prepare('请按通知调整课程');
-    expect(adjust.decision.readTools, AiSkill.adjust.allowed);
-    expect(adjust.decision.changeKinds, {ChangeKind.adjustCourse});
-    expect(prepare('结合我的课表分析这份讲义').decision.readTools, {'get_schedule'});
+    final scan = prepare('把这张课表加进去', image: true);
+    final adjust = prepare('/处理调课 请按通知调整课程');
     final query = prepare('查询本周考试');
-    expect(query.decision.readTools, {'get_exams'});
-    expect(query.decision.changeKinds, isEmpty);
     expect(query.fileTools(() => true), isNotEmpty);
     final story = prepare('进入角色扮演，请识别课表');
-    expect(story.fileTools(() => true), isEmpty);
-    expect(story.content, isNot(contains('read_file')));
+    expect(story.fileTools(() => true), isNotEmpty);
     final response = [
       {'content': '收到'},
     ];
@@ -484,7 +450,7 @@ void main() {
       input: story,
       filesFrom: query,
     )).single;
-    expect(request, isNot(contains('tools')));
+    expect(request, contains('tools'));
     expect(jsonEncode(request), isNot(contains('私有召回片段')));
     await _chat(scan.question, [
       {'content': _mixed},
@@ -497,7 +463,7 @@ void main() {
     );
   });
 
-  test('附件显式考试助手只可提议考试增改，普通提问和纯图不授权', () async {
+  test('附件显选考试助手仅可提议考试增改，未显选沿用应用权限', () async {
     const text = '按通知修改高数考试时间并新增英语考试';
     const update = '{"op":"update","id":"math","name":"高数","start":"10:00"}';
     final exams = [
@@ -571,12 +537,9 @@ void main() {
       }
       for (final q in ['总结这份考试通知', if (image) '']) {
         final input = prepare(q);
-        expect(input.decision.readTools, isEmpty);
-        expect(input.decision.changeKinds, isEmpty);
-        await expectLater(
-          _chat(q, exams, input: input, term: term),
-          throwsA(isA<AiEndpointException>()),
-        );
+        expect(input.decision.readTools, AiSkill.free.allowed);
+        expect(input.decision.changeKinds, ChangeKind.values.toSet());
+        await _chat(q, exams, input: input, term: term);
       }
     }
   });
@@ -632,53 +595,19 @@ void main() {
     }
   });
 
-  test('原生与文本回退共用范围，拒绝之后不泄露作息或记忆', () async {
-    for (final q in ['只看考试，不要读取课表', '/考试助手 只看考试，不要读取课表']) {
-      final d = _turn(q);
-      final prompt = agentPrompt(
-        _term(),
-        false,
-        d.effectiveSkill,
-        '',
-        '',
-        '',
-        AiCapabilityPolicy.allowAll,
-        '',
-        false,
-        d.readTools,
-        d.schedule,
-        d.changeKinds,
-      );
-      expect(prompt, contains('get_exams'));
-      for (final name in [
-        'get_schedule',
-        'find_free_time',
-        'get_statistics',
-        'check_conflicts',
-        '作息',
-        '课程用 {',
-        '考试用 {',
-      ]) {
-        expect(prompt, isNot(contains(name)));
-      }
-      final requests = await _chat(q, [
-        {'content': '{"tool":"get_schedule"}'},
-        {'content': '已停止'},
-      ]);
-      final messages = requests.last['messages'] as List;
-      expect(messages.last['role'], 'user');
-      expect(messages.first['content'], isNot(contains('memory_candidates')));
-      expect(turnInstructions(messages), isNot(contains('进入工具流程后不要输出记忆 JSON')));
-      final result = messages.last;
-      expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
-      expect(result['content'], contains('未授权'));
-    }
-    final none = (await _chat('不要用工具，聊考试', [
-      {'content': '收到'},
-    ])).single;
-    expect(none, isNot(contains('tools')));
-    expect(jsonEncode(none), isNot(contains('私有召回片段')));
-    expect(jsonEncode(none), isNot(contains('memory_candidates')));
+  test('文本回退不能超出显选技能查询权限', () async {
+    const q = '/考试助手 只看考试';
+    final requests = await _chat(q, [
+      {'content': '{"tool":"get_schedule"}'},
+      {'content': '已停止'},
+    ]);
+    final messages = requests.last['messages'] as List;
+    expect(messages.last['role'], 'user');
+    expect(messages.first['content'], isNot(contains('memory_candidates')));
+    expect(turnInstructions(messages), isNot(contains('进入工具流程后不要输出记忆 JSON')));
+    final result = messages.last;
+    expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
+    expect(result['content'], contains('未授权'));
   });
 
   test('先提出记忆待确认再联网，旧提案不能进入确认队列', () async {

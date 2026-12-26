@@ -18,19 +18,6 @@ enum WebSearchMode {
       values.where((m) => m.name == value).firstOrNull ?? auto;
 }
 
-bool declinesWeb(String input) => RegExp(
-  r'(?:不要|别|不准|不许|不需要|无需|不用|禁止|不)\s*(?:再|去|使用)?\s*(?:联网|上网|搜索|查网|搜网|查阅网页|浏览网页)|(?:仅|只)(?:用|看)本地|离线回答|\b(?:do not|don.t|never|no) (?:browse|search|web|internet)\b',
-  caseSensitive: false,
-).hasMatch(input);
-
-/// 只接受句首的明确意图。不会因提到网络、历史内容或网页文本而检索。
-bool explicitlyRequestsWeb(String input) => RegExp(
-  r'^(?:(?:请|帮我|麻烦|能否|能不能|可以|你能|给我)\s*){0,4}(?:(?:联网|上网|在网上|在线)(?:帮我|给我|去)?(?:查|搜|检索|找|核实|核对|验证)|搜索网页|网页搜索|/search(?:\s|$)|search (?:the )?web\b|look up online\b)',
-  caseSensitive: false,
-).hasMatch(input.trimLeft());
-
-/// 独立的一次性网页查询。只发送通过隐私检查的公开关键词。
-/// 不接受会话、记忆、附件、工作区、通用工具或模型指定的请求地址。
 Uri searchResponsesUri(String url) {
   final root = chatCompletionsUri(url);
   if (root.scheme != 'https' ||

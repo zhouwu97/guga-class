@@ -120,17 +120,23 @@ class _PageTurn {
 
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
 class _TurnAsk {
-  _TurnAsk.changes(this.items, this.revision, this.webInContext, bool external)
-    : plan = null,
+  _TurnAsk.changes(
+    this.items,
+    this.revision,
+    this.webInContext,
+    this.attachment,
+    bool external,
+  ) : plan = null,
       chosen = items.where((c) => !external || !c.deleting).toSet();
   _TurnAsk.plan(StudyPlan this.plan)
     : items = const [],
       webInContext = false,
+      attachment = false,
       chosen = const {},
       revision = 0;
   final List<AiChange> items;
   final Set<AiChange> chosen;
-  final bool webInContext;
+  final bool webInContext, attachment;
   final int revision;
   final StudyPlan? plan;
   final _answer = Completer<Object?>();
@@ -481,6 +487,7 @@ class _AssistantState extends State<AssistantPage>
   int petTapCount = 0;
 
   Set<AiSkill> disabledSkills = const {};
+  AiSkill? _draftSkill;
   bool memoryEnabled = true;
   bool autoMemory = false;
   bool referenceChats = false;
@@ -810,6 +817,7 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
+      if (input.text.isEmpty) _draftSkill = null;
       widget.dock?.refresh();
       livePet?.sync(mood, typed: input.text.characters.length);
     });
@@ -1794,6 +1802,7 @@ class _AssistantState extends State<AssistantPage>
     _PageTurn owner,
     LocalTerm initial,
     bool Function() external,
+    bool attachment,
   ) {
     LocalTerm read() =>
         store.book.active.id == initial.id ? store.book.active : initial;
@@ -1819,6 +1828,7 @@ class _AssistantState extends State<AssistantPage>
           items,
           store.revision,
           owner.turn.sources.hasWeb,
+          attachment,
           owner.turn.sources.hasWeb || external(),
         );
         try {
@@ -2850,11 +2860,6 @@ class _AssistantState extends State<AssistantPage>
       final current = endpoint;
       final question = edit?.text ?? input.text;
       final search = singleSearch || edit?.searchOnly == true;
-      if (search &&
-          (TurnDecision.declinesTools(question) || declinesWeb(question))) {
-        notice('本轮已要求不使用工具或联网，未发出查询');
-        return false;
-      }
       if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
         return false;
@@ -2898,7 +2903,12 @@ class _AssistantState extends State<AssistantPage>
         notice('点名技能请直接发送，不能使用单次搜索');
         return false;
       }
-      if (direct && !custom) webQuery = question.trim();
+      if (direct && !custom) {
+        webQuery = question.trim().replaceFirst(
+          RegExp(r'^/search\s+', caseSensitive: false),
+          '',
+        );
+      }
       if (search && webQuery == null) return false;
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
@@ -2908,7 +2918,7 @@ class _AssistantState extends State<AssistantPage>
           !fromCard &&
           retryExplanation == null &&
           current != null &&
-          !attachments.any((f) => f.image != null)) {
+          attachments.isEmpty) {
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
@@ -2918,6 +2928,15 @@ class _AssistantState extends State<AssistantPage>
       }
       final prepared = TurnInput.prepare(
         userSkills: skills,
+        selectedSkill:
+            edit == null &&
+                !compress &&
+                retryExplanation == null &&
+                webQuery == null &&
+                !fromCard &&
+                !custom
+            ? _draftSkill
+            : null,
         session: session,
         input: original,
         files: attachments,
@@ -3260,6 +3279,7 @@ class _AssistantState extends State<AssistantPage>
                 term,
                 () =>
                     prepared.contextual || dispatch.answer?.usedLibrary == true,
+                decision.userAttachment,
               )
             : null,
         approveContext: (access) => approve(
@@ -4401,6 +4421,14 @@ class _AssistantState extends State<AssistantPage>
                   ),
             ],
           ),
+          if (ask?.attachment ?? m?['attachmentProposal'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '依据附件内容，请核对课程、考试和时间。',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ),
           if (ask?.webInContext ?? m?['webInContext'] == true)
             Padding(
               padding: const EdgeInsets.only(top: 6),
@@ -5586,6 +5614,7 @@ class _AssistantState extends State<AssistantPage>
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
+                _draftSkill = AiSkill.scan;
                 attach();
               },
             ),
@@ -5594,6 +5623,7 @@ class _AssistantState extends State<AssistantPage>
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
+                _draftSkill = AiSkill.freeTime;
                 beginTyping();
               },
             ),
@@ -5602,6 +5632,7 @@ class _AssistantState extends State<AssistantPage>
               '按通知调整课程',
               () {
                 input.text = '我收到一条调课通知：';
+                _draftSkill = AiSkill.adjust;
                 beginTyping();
               },
             ),
@@ -5612,6 +5643,7 @@ class _AssistantState extends State<AssistantPage>
                 '按考试安排复习计划',
                 () {
                   input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
+                  _draftSkill = AiSkill.study;
                   beginTyping();
                 },
               ),
