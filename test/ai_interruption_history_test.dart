@@ -214,6 +214,15 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
       if (scenario == _Kind.requestLimit) {
         // 消耗剩余请求额度，使后续轮次在 budget.check(model: true) 抛出请求次数已达上限。
         budget.model(input: 1, output: 1);
+      } else if (scenario == _Kind.unauthorized) {
+        // 首包返回工具调用前接收方地址已变化，两种追加配置都必须拒绝继续执行。
+        policy = MemoryPolicy(
+          memoryEnabled: false,
+          capabilities: capabilities,
+          activeSessionId: session.id,
+          activeWorkspaceId: term.id,
+          providerUrl: 'https://other.example.org/v1',
+        );
       }
       res.write(
         endpoint.encode(
@@ -233,18 +242,6 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
       endpoint.replies.add((res) {
         budget.expire();
         res.write(endpoint.encode(ModelLoopback.answer('迟到正文')));
-      });
-    } else if (scenario == _Kind.unauthorized) {
-      endpoint.replies.add((res) {
-        policy = MemoryPolicy(
-          memoryEnabled: false,
-          incognito: true,
-          capabilities: capabilities,
-          activeSessionId: session.id,
-          activeWorkspaceId: term.id,
-          providerUrl: profiles.endpoint.url,
-        );
-        res.write(endpoint.encode(ModelLoopback.answer('越权后正文')));
       });
     }
   }
