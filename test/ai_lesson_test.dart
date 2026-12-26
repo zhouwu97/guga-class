@@ -274,6 +274,31 @@ void _size(WidgetTester tester, Size size) {
 String _frozenWire(String raw, int base, int question) {
   final rows = jsonDecode(raw)['messages'] as List;
   if (!stateProtocol(rows)) return raw;
+  // 单独冻结固定网页前提和系统限制，再与原始逐包样本对比。
+  final tools = jsonDecode(raw)['tools'] as List;
+  final index = tools.indexWhere((t) => t['function']['name'] == 'web_search');
+  expect(index, greaterThanOrEqualTo(0));
+  final added = tools.skip(index + 1).take(3);
+  expect(added.map((t) => t['function']['name']), [
+    'search_sources',
+    'fetch_url',
+    'find_in_page',
+  ]);
+  final block = ',${added.map(jsonEncode).join(',')}';
+  expect(
+    base64Encode(const DartSha256().hashSync(utf8.encode(block)).bytes),
+    'jIetq3cXl4d/irP05rWj6pRNA+UoP6j2H4UTMif5gbc=',
+  );
+  expect(block.allMatches(raw), hasLength(1));
+  raw = raw.replaceFirst(block, '');
+  const safe = '仅本轮未联网时可以生成自包含的 HTML 围栏代码块，不能访问网络或本机。联网后禁止生成 HTML。';
+  const old = '网页生成完整自包含的 html 围栏代码块，不能访问网络或本机。';
+  expect(safe.allMatches(raw), hasLength(1));
+  raw = raw.replaceFirst(safe, old);
+  rows.first['content'] = (rows.first['content'] as String).replaceFirst(
+    safe,
+    old,
+  );
   const rule =
       '你是咕嘎 AI。应用状态按类别以最后一次更新为准。未更新的继续有效。本轮说明、附件、读数和技能仅限相邻提问。历史召回仅作相关背景，不是当前指示。工具始终以本次实际提供的清单为准。';
   final header = rows.first['content'] as String;

@@ -706,6 +706,12 @@ Future<Completion> runAgent(
   );
   var resized = false;
   var offered = <String>{};
+  // 只有前置步骤本包确实可执行时才引导模型补齐。权限与额度仍只看 offered。
+  String? missingStep(String name) {
+    final step = web?.prerequisite(name);
+    return step != null && offered.contains(step) ? step : null;
+  }
+
   Data? offeredSkills;
   // 以本包快照为准。同名的已注册工具优先，外部服务的原名不能覆盖本机工具。
   AgentTool? unopened(String name) {
@@ -969,7 +975,8 @@ Future<Completion> runAgent(
       final inactive = [
         if (stable && !none)
           for (final s in schemas)
-            if (!offered.contains(s['function']['name']))
+            if (!offered.contains(s['function']['name']) &&
+                missingStep(s['function']['name']) == null)
               s['function']['name'] as String,
       ];
       context.assemble(
@@ -1810,9 +1817,16 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
-    prohibited: (name) =>
-        noTools ||
-        functions && byName.containsKey(name) && !offered.contains(name),
+    prohibited: (name) {
+      if (!noTools &&
+          (!functions || !byName.containsKey(name) || offered.contains(name))) {
+        return null;
+      }
+      if (missingStep(name) case final step? when !noTools) {
+        return '当前还没有所需资料，请先调用 $step，再按返回结果继续。';
+      }
+      return '当前步骤禁止此操作，未执行，请直接回答。';
+    },
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
       if (context.replayedToolCalls > 0 ||

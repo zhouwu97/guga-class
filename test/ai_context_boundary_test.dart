@@ -1189,6 +1189,67 @@ void main() {
         }
       }
 
+      test('复核5 普通三问保留全部消息前缀，读页前提不产生本轮说明', () async {
+        for (var i = 0; i < 3; i++) {
+          f.model.reply('回答$i');
+          await f.send(
+            question: '竹编基础第${i + 1}问',
+            web: true,
+            appendState: true,
+          );
+          final packet = f.model.bodies.last;
+          final rows = packet['messages'] as List;
+          expect(rows.last['content'], f.sentQuestion);
+          expect(rows, hasLength(3 + 2 * i));
+          expect(jsonEncode(rows), isNot(contains('本步禁止调用：')));
+          expect(packet['tools'], f.model.bodies.first['tools']);
+          if (i > 0) {
+            final previous = _rawPrefix(f.model.bytes[i - 1]);
+            expect(f.model.bytes.last.take(previous.length), previous);
+          }
+        }
+        expect(f.session.stateUpdates, hasLength(1));
+      });
+
+      for (final name in ['search_sources', 'fetch_url', 'find_in_page']) {
+        test('复核5 $name 没有来源时说明先决条件，仍可继续搜索', () async {
+          _LocalSearch.sent.clear();
+          f.model.tool(
+            name,
+            name == 'search_sources'
+                ? {}
+                : {'source': 1, if (name == 'find_in_page') 'text': '竹编'},
+          );
+          f.model.tool('web_search', {'query': '竹编技法'});
+          f.model.reply('找到来源。[1]');
+          await f.send(
+            question: '竹编技法',
+            web: true,
+            appendState: true,
+            readPage: (_) => fail('未取得来源禁止读页'),
+          );
+          final requests = f.model.bodies;
+          final schema = (requests.first['tools'] as List).singleWhere(
+            (s) => s['function']['name'] == name,
+          );
+          final result = (requests[1]['messages'] as List).last;
+          expect(result['role'], 'tool');
+          expect(
+            jsonDecode(result['content'])['error'],
+            contains('web_search'),
+          );
+          expect(
+            schema['function']['description'],
+            contains(name == 'find_in_page' ? 'fetch_url' : 'web_search'),
+          );
+          expect(f.turn.run.budget.attempts(name), 0);
+          expect(f.turn.run.budget.attempts('web_search'), 1);
+          expect(_LocalSearch.sent, hasLength(1));
+          expect(requests, hasLength(3));
+          expect(requests.last['tools'], requests.first['tools']);
+        });
+      }
+
       test('复核0 联网后查空档再确认存计划，阻止修改与照抄外发', () async {
         f.authorizeHistory();
         _LocalSearch.sent.clear();
@@ -1342,6 +1403,26 @@ void main() {
           f.model.batch('web_search', 3, (i) => {'query': '竹编技法 $i'});
           f.model.tool('web_search', {'query': '检索额度之外'});
           f.model.reply('完成。[1]');
+          // 接收每一包时记录缺少来源或正文的工具。后续搜索可能改变这些前提。
+          final pending = <Set<String>>[];
+          void observe() {
+            for (var i = 0; i < f.model.replies.length; i++) {
+              final respond = f.model.replies[i];
+              f.model.replies[i] = (response) {
+                final search = f.turn.research;
+                pending.add({
+                  if (search != null)
+                    for (final tool in search.tools)
+                      if (search.prerequisite(tool.name) != null &&
+                          !search.available(tool.name))
+                        tool.name,
+                });
+                return respond(response);
+              };
+            }
+          }
+
+          observe();
           await f.send(
             question: '竹编技法',
             web: true,
@@ -1357,6 +1438,7 @@ void main() {
           f.model.tool('discover_tools', {'query': '馆藏'});
           f.model.tool('mcp_000000000001_0', {'query': '云台工艺'});
           f.model.reply('查询完成。');
+          observe();
           await f.send(
             question: '调查云台工艺',
             mcp: true,
@@ -1370,6 +1452,7 @@ void main() {
           }
           f.model.tool('get_exams', {});
           f.model.reply('没有安排。');
+          observe();
           await f.send(
             question: '考试安排',
             continued: budget,
@@ -1381,7 +1464,13 @@ void main() {
             expect(packets.last['tool_choice'], 'none');
             expect(packets.last['tools'], packets[6]['tools']);
           }
-          Set<String> active(Data b) {
+          expect(pending, hasLength(8));
+          expect(
+            pending.first,
+            containsAll(['search_sources', 'find_in_page', 'fetch_url']),
+          );
+          expect(pending[2], {'find_in_page'});
+          Set<String> active(int index, Data b) {
             if (b['tool_choice'] == 'none') return {};
             final names = {
               for (final s in b['tools'] as List? ?? [])
@@ -1398,10 +1487,11 @@ void main() {
               expect(names, containsAll(disabled));
               names.removeAll(disabled);
             }
+            names.removeAll(pending[index]);
             return names;
           }
 
-          return packets.map(active).toList();
+          return [for (final (i, packet) in packets.indexed) active(i, packet)];
         }
 
         final off = await play(false);

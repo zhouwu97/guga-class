@@ -244,7 +244,8 @@ class AgentRuntime {
   )
   model;
   final void Function(Completion answer, bool hasActions) validate;
-  final bool Function(String name)? offered, prohibited;
+  final bool Function(String name)? offered;
+  final String? Function(String name)? prohibited;
   final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
@@ -472,7 +473,7 @@ class AgentRuntime {
         );
       }
 
-      if (prohibited?.call(name) == true) return reject('当前步骤禁止此操作，未执行，请直接回答。');
+      if (prohibited?.call(name) case final reason?) return reject(reason);
       final tool = _registry[name];
       if (tool == null ||
           fallback && tool.source == ToolSource.remote ||
@@ -581,7 +582,7 @@ class AgentRuntime {
       }
       var searches = 0;
       lc.AgentAction dispatch(String id, String name, Object? raw) {
-        if (prohibited?.call(name) == true) return action(id, name, raw);
+        if (prohibited?.call(name) != null) return action(id, name, raw);
         final target = unopened?.call(name);
         if (target != null) unopenedRound = true;
         final tool = _registry[target == null ? name : 'discover_tools'];
