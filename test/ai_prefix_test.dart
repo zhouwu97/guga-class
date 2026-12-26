@@ -79,6 +79,13 @@ void main() {
     expect(send().snapshot, isNot(contains('cacheHitRequests')));
   });
 
+  test('官方地区子域名标记隐式缓存，相似域名仍待核实', () {
+    expect(send(host: 'eu.api.openai.com').cachePolicy, 'implicit');
+    for (final host in ['api.openai.com.example.com', 'fakeapi.openai.com']) {
+      expect(send(host: host).cachePolicy, 'unverified');
+    }
+  });
+
   test('图解补充行只配对原回答，拒绝改值、换位、缺行、额外字段与撤回后的复用', () {
     final row = <String, dynamic>{'role': 'assistant', 'content': '原件\n读数 12'};
     final messages = <Data>[
