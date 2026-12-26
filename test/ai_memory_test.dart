@@ -323,7 +323,7 @@ void main() {
     expect(visible, contains('"courses"'));
   });
 
-  for (final dark in [false, true]) {
+  for (final (dark, reads) in [(false, 0), (true, 3)]) {
     testWidgets('整理详情 窄屏大字显示独立正文、每段依据和管理入口 深色=$dark', (t) async {
       t.view.physicalSize = const Size(320, 720);
       t.view.devicePixelRatio = 1;
@@ -349,7 +349,7 @@ void main() {
             ),
           ],
         ),
-      );
+      ).copyWith(useCount: reads);
       final store = _InMemoryMemories()..items.add(item);
       await t.pumpWidget(
         MaterialApp(
@@ -377,6 +377,19 @@ void main() {
       expect(find.text(q1), findsOneWidget);
       expect(find.text(q2), findsOneWidget);
       await t.ensureVisible(find.text(q2));
+      await t.pumpAndSettle();
+      final more = find.text('更多选项');
+      await t.ensureVisible(more);
+      await t.pumpAndSettle();
+      await t.tap(more);
+      await t.pumpAndSettle();
+      final metadata = '来源：${item.source.label} · 修订 v${item.revision}';
+      final usage = find.text(
+        reads == 0 ? metadata : '$metadata · AI 查阅过 $reads 次',
+      );
+      expect(usage, findsOneWidget);
+      expect(find.textContaining('工具读取'), findsNothing);
+      await t.ensureVisible(usage);
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
       await t.binding.handlePopRoute();
