@@ -85,7 +85,7 @@ class ContextRejection {
   }
 }
 
-bool _structuredRejection(Object? data) {
+bool isStructuredRejection(Object? data) {
   if (data is! Map) return false;
   final error = data['error'] is Map ? data['error'] as Map : data;
   for (final field in [error['code'], error['type']]) {
@@ -140,9 +140,9 @@ AiEndpointException completionProblem(int status, Object payload) {
     statusCode: status,
     busy: busy,
     kind:
-        status == 429 ||
+        (status == 429 && !isStructuredRejection(data)) ||
             status >= 500 ||
-            (status == 200 && !_structuredRejection(data)) ||
+            (status == 200 && !isStructuredRejection(data)) ||
             busy
         ? AiErrorKind.interrupted
         : AiErrorKind.rejected,

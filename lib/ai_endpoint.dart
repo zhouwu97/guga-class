@@ -6,7 +6,8 @@ import 'features/ai/agent_budget.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/model_exchange.dart';
 import 'features/ai/responses.dart';
-import 'features/ai/completion.dart' show readResponseObject, completionProblem;
+import 'features/ai/completion.dart'
+    show readResponseObject, completionProblem, isStructuredRejection;
 import 'features/ai/token_usage.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
@@ -313,7 +314,10 @@ Future<String> askAiEndpoint(
               },
               statusCode: status,
               busy: modelBusy(body),
-              kind: status == 429 || status >= 500 || modelBusy(body)
+              kind:
+                  (status == 429 && !isStructuredRejection(data)) ||
+                      status >= 500 ||
+                      modelBusy(body)
                   ? AiErrorKind.interrupted
                   : AiErrorKind.rejected,
             );

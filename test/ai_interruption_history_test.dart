@@ -384,6 +384,14 @@ void main() {
       completionProblem(200, '{"error":{"type":"server_error"}}').kind,
       AiErrorKind.interrupted,
     );
+    expect(
+      completionProblem(429, '{"error":{"code":"insufficient_quota"}}').kind,
+      AiErrorKind.rejected,
+    );
+    expect(
+      completionProblem(429, '{"error":{"type":"rate_limit_error"}}').kind,
+      AiErrorKind.interrupted,
+    );
   });
 
   for (final responses in [false, true]) {
