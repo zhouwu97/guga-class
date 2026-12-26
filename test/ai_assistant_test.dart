@@ -42,10 +42,15 @@ class _MemoryStore extends WorkspaceStore {
     book = Workbook.initial();
   }
   @override
-  Future<void> change(void Function(Workbook) update, {int? expected}) async {
+  Future<void> change(
+    void Function(Workbook) update, {
+    int? expected,
+    bool Function()? canCommit,
+  }) async {
     expect(expected, revision);
     final copy = Workbook.read(book.toJson());
     update(copy);
+    if (canCommit?.call() == false) throw StateError('授权已变化');
     book = copy;
     revision++;
     notifyListeners();

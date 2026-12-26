@@ -121,7 +121,7 @@ class _PageTurn {
 class _TurnAsk {
   _TurnAsk.changes(this.items, this.revision, this.webInContext)
     : plan = null,
-      chosen = {...items};
+      chosen = items.where((c) => !c.deleting).toSet();
   _TurnAsk.plan(StudyPlan this.plan)
     : items = const [],
       webInContext = false,
@@ -1725,11 +1725,21 @@ class _AssistantState extends State<AssistantPage>
     final before = term;
     setState(() => saving = true);
     try {
-      await store.change((b) {
-        for (final c in items) {
-          c.applyTo(b.active);
-        }
-      }, expected: stamps[m]);
+      await store.change(
+        (b) {
+          for (final c in items) {
+            c.applyTo(b.active);
+          }
+        },
+        expected: stamps[m],
+        canCommit: () =>
+            mounted &&
+            widget.active &&
+            !incognito &&
+            term.id == termId &&
+            pending.containsKey(m) &&
+            items.every((c) => capabilityPolicy.allowsKind(ChangeKind.of(c))),
+      );
       undo = (message: m, before: before, revision: store.revision);
       m['status'] = '已应用 ${items.length} 项';
       m['applied'] = [
@@ -1789,7 +1799,12 @@ class _AssistantState extends State<AssistantPage>
       confirmChanges: (items) async {
         ChangeReceipt none(ActionReply reply) =>
             (reply: reply, applied: const [], term: read());
-        if (!mounted) return none(ActionReply.unanswered);
+        if (!current() ||
+            !items.every(
+              (c) => capabilityPolicy.allowsKind(ChangeKind.of(c)),
+            )) {
+          return none(ActionReply.unanswered);
+        }
         final ask = _TurnAsk.changes(
           items,
           store.revision,
@@ -1808,11 +1823,19 @@ class _AssistantState extends State<AssistantPage>
           if (applied.isEmpty) return none(ActionReply.declined);
           if (!current()) return none(ActionReply.failed);
           final before = read();
-          await store.change((b) {
-            for (final item in applied) {
-              item.applyTo(b.active);
-            }
-          }, expected: ask.revision);
+          await store.change(
+            (b) {
+              for (final item in applied) {
+                item.applyTo(b.active);
+              }
+            },
+            expected: ask.revision,
+            canCommit: () =>
+                current() &&
+                applied.every(
+                  (c) => capabilityPolicy.allowsKind(ChangeKind.of(c)),
+                ),
+          );
           owner
             ..before ??= before
             ..revision = store.revision
@@ -1838,12 +1861,15 @@ class _AssistantState extends State<AssistantPage>
       confirmPlan: studyPlans == null
           ? null
           : (plan) async {
+              bool authorized() =>
+                  current() && capabilityPolicy.allowsTool('find_free_time');
+              if (!authorized()) return (reply: ActionReply.failed, plan: null);
               final old = studyPlans!.byId(plan.id);
               final confirmation = PlanConfirmation(
                 workspace: store,
                 initial: plan,
                 allowSave: true,
-                current: current,
+                current: authorized,
               );
               final answer = await _askInTurn(owner, _TurnAsk.plan(plan));
               if (answer == false) {
@@ -1861,8 +1887,13 @@ class _AssistantState extends State<AssistantPage>
                       latest.updatedAt != old.updatedAt) {
                     return (reply: ActionReply.failed, plan: null);
                   }
-                  final next = await studyPlans!.savePlan(
-                    answer.copyWith(revisionSummary: '和咕嘎对话时调整'),
+                  final next = answer.copyWith(revisionSummary: '和咕嘎对话时调整');
+                  await studyPlans!.replaceConfirmed(
+                    old,
+                    next,
+                    canCommit: () =>
+                        confirmation.active &&
+                        detectStudyPlanConflicts(next, read()).isEmpty,
                   );
                   owner.saved.add('复习计划「${next.title}」已改好，在侧栏可以查看。');
                   return (reply: ActionReply.applied, plan: next);

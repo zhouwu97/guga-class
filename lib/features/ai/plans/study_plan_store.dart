@@ -177,6 +177,26 @@ class StudyPlanStore extends ChangeNotifier {
         return plan;
       });
 
+  /// 排队期间，另一页或另一存储实例可能已经改过同一份计划。
+  Future<void> replaceConfirmed(
+    StudyPlan previous,
+    StudyPlan next, {
+    required bool Function() canCommit,
+  }) => _serialize(() async {
+    final rows = await _read();
+    final index = rows.indexWhere((p) => p.id == previous.id);
+    if (index < 0 ||
+        next.id != previous.id ||
+        next.workspaceId != previous.workspaceId ||
+        next.origin != previous.origin ||
+        jsonEncode(rows[index].toJson()) != jsonEncode(previous.toJson()) ||
+        !canCommit()) {
+      throw StateError('计划已变化，请重新确认');
+    }
+    rows[index] = next;
+    await _commit(rows, canCommit: canCommit);
+  });
+
   Future<StudyPlan?> toggleTask(
     String planId,
     String taskId, {

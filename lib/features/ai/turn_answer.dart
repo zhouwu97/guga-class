@@ -576,7 +576,7 @@ class TurnAnswer {
     final toolHistory = native?.tools ?? answer.toolHistory;
     answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
-    final external = _attempted || _remote;
+    final external = _attempted || _remote || _search?.usedLibrary == true;
     final kinds = decision.proposalKinds(
       question,
       imported: turn.run.usedImportedSkill,

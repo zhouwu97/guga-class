@@ -454,6 +454,7 @@ Future<Completion> runAgent(
       functions &&
       !imported &&
       !remoteRequested &&
+      contextSearch?.usedLibrary != true &&
       (name != AgentActions.plan || plansAllowed) &&
       // 网页内容不能促成课表修改。复习计划可以参考网页，仍由用户确认。
       (name != AgentActions.change || !webRequested) &&
@@ -682,6 +683,20 @@ Future<Completion> runAgent(
   }
 
   void checkSources() {
+    if (currentPolicy != null && memoryPolicy != null) {
+      final live = currentPolicy();
+      if (live == null ||
+          live.activeSessionId != memoryPolicy.activeSessionId ||
+          live.activeWorkspaceId != memoryPolicy.activeWorkspaceId ||
+          live.providerUrl != memoryPolicy.providerUrl ||
+          live.incognito != memoryPolicy.incognito ||
+          !memoryPolicy.credentials.containsAll(live.credentials) ||
+          !memoryPolicy.capabilities.disabled.containsAll(
+            live.capabilities.disabled,
+          )) {
+        deny(ReplanReason.authorizationChanged, '本轮授权已变化，请重新发送');
+      }
+    }
     if (memoryCurrent?.call() == false) {
       deny(ReplanReason.authorizationChanged, '记忆授权或内容已变化，请重新发送');
     }
@@ -1604,7 +1619,7 @@ Future<Completion> runAgent(
   }
 
   void validate(Completion answer, bool hasActions) {
-    if (answerOnly && hasActions) {
+    if (answerOnly && (hasActions || changePayload(answer.text) != null)) {
       throw const AiEndpointException('最后一次请求只接受回答，未执行工具');
     }
     final requested = answer.calls.values
@@ -1883,15 +1898,7 @@ Future<Completion> runAgent(
       return '当前步骤禁止此操作，未执行，请直接回答。';
     },
     unopened: discovery == null ? null : unopened,
-    beforeTool: () {
-      if (context.replayedToolCalls > 0 ||
-          hasReadContext() ||
-          figureEdit?.call()?.sent == true ||
-          answerSources?.historyCurrent != null ||
-          answerSources?.hasMemory == true) {
-        checkSources();
-      }
-    },
+    beforeTool: checkSources,
     validate: validate,
     onRefused: (name, error) {
       // 拦截也要说明实际结果。只有进入执行器的写入才延长动手步数。
