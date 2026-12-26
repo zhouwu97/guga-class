@@ -426,7 +426,7 @@ class AgentRuntime {
       lc.AgentAction reject(String error) {
         replayable = false;
         refusedNames.add(name);
-        if (prohibited?.call(name) != true) onRefused?.call(name, error);
+        onRefused?.call(name, error);
         toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
@@ -494,9 +494,9 @@ class AgentRuntime {
           query == null &&
           !returned &&
           !answer.interrupted) {
-        // 至少还能再提交一次并收尾才退回，否则由应用注明没有写入。
+        // 有余量时退回一次。只剩最后一步就仅纠正正文，应用仍注明没有写入。
         final note =
-            round + 1 < (stepLimit?.call() ?? maxSteps) &&
+            round < (stepLimit?.call() ?? maxSteps) &&
                 limits.remainingModels > 2
             ? unfinished?.call()
             : null;

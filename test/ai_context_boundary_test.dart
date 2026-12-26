@@ -1119,6 +1119,76 @@ void main() {
         expect(restored, isNot(contains('06:11')));
       });
 
+      for (final append in [false, true]) {
+        for (final change in [true, false]) {
+          test('四审 拦下写入仍退回一次并注明未写入 change=$change append=$append', () async {
+            f.authorizeHistory();
+            var asks = 0;
+            final actions = AgentActions(
+              read: () => f.term,
+              confirmChanges: (_) async {
+                asks++;
+                throw StateError('未授权');
+              },
+              confirmPlan: (_) async {
+                asks++;
+                throw StateError('未授权');
+              },
+            );
+            final name = change ? 'change_schedule' : 'save_study_plan';
+            final claim = change ? '已经帮你加好小测了。[1]' : '计划已经保存。';
+            if (change) {
+              f.model.tool('web_search', {'query': '测验安排'});
+            } else {
+              f.model.tool('discover_tools', {'query': '馆藏'});
+              f.model.tool('mcp_000000000001_0', {'query': '云台工艺'});
+            }
+            f.model.tool(
+              name,
+              change
+                  ? {
+                      'exams': [
+                        {
+                          'op': 'add',
+                          'name': '小测',
+                          'date': '2027-01-05',
+                          'start': '08:30',
+                          'end': '09:20',
+                        },
+                      ],
+                    }
+                  : {
+                      'title': '复习',
+                      'days': 3,
+                      'tasks': [
+                        {'subject': '数学', 'title': '微分', 'minutes': 20},
+                      ],
+                    },
+            );
+            f.model.reply(claim);
+            f.model.reply(claim);
+            await f.send(
+              question: change ? '小测安排' : '调查工艺',
+              appendState: append,
+              actions: actions,
+              web: change,
+              mcp: !change,
+            );
+            expect(asks, 0);
+            expect(f.turn.run.budget.attempts(name), 0);
+            final last = f.dispatch.message!['content'];
+            expect(last, endsWith(change ? '课表没有改动。' : '复习计划没有保存。'));
+            expect(f.model.bodies, hasLength(change ? 4 : 5));
+            expect(
+              (f.model.bodies.last['messages'] as List).where(
+                (row) => '${row['content']}'.contains('$name 没有写入'),
+              ),
+              hasLength(1),
+            );
+          });
+        }
+      }
+
       test('复核0 联网后查空档再确认存计划，阻止修改与照抄外发', () async {
         f.authorizeHistory();
         _LocalSearch.sent.clear();
@@ -1202,6 +1272,7 @@ void main() {
           'web_search': {'query': '$date 08:00–22:00 竹编'},
         });
         f.model.reply('已保存。[1]');
+        f.model.reply('计划已保存，未改课表。[1]');
         await f.send(
           question: '安排一份竹编复习计划',
           appendState: true,
@@ -1210,7 +1281,8 @@ void main() {
           referenceChats: true,
         );
         final bodies = f.model.bodies;
-        expect(bodies, hasLength(4));
+        expect(bodies, hasLength(5));
+        expect(f.dispatch.message!['content'], endsWith('课表没有改动。'));
         final first = bodies.first['tools'];
         for (final b in bodies.skip(1)) {
           expect(b['tools'], first);
@@ -1407,13 +1479,15 @@ void main() {
             );
           });
           f.model.reply(web ? '本轮未查询或写入。[1]' : '本轮未查询或写入。');
+          if (web) f.model.reply('本轮未查询或写入。[1]');
           await f.send(
             question: web ? '最近关于竹编工艺的新闻' : '不要用任何工具，直接说结论',
             appendState: true,
             actions: actions,
           );
           expect(confirmations, 0);
-          expect(f.model.bytes, hasLength(web ? 4 : 3));
+          expect(f.model.bytes, hasLength(web ? 5 : 3));
+          expect(f.dispatch.message!['content'], endsWith('课表没有改动。'));
           final first = f.model.bodies.first;
           final last = f.model.bodies.last;
           for (final b in f.model.bodies.skip(web ? 2 : 1)) {

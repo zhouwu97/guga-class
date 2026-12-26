@@ -172,6 +172,7 @@ Future<Completion> runAgent(
   String persona = '',
 }) async {
   actions?.beginTurn();
+  final receipts = actions ?? ActionReceipts();
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final content = request?['content'];
   // 附件消息的序列化内容不能还原授权。缺少输入框原文时按纯素材处理。
@@ -1435,7 +1436,7 @@ Future<Completion> runAgent(
                       ),
                   );
                 }
-              } else if (!forceWeb && actions?.settled != false) {
+              } else if (!forceWeb && receipts.settled) {
                 // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
@@ -1808,13 +1809,10 @@ Future<Completion> runAgent(
     },
     validate: validate,
     onRefused: (name, error) {
-      if (acting && AgentActions.writes(name)) {
-        acted = true;
-        actions.settle(name, toolError(error));
-      }
+      // 拦截也要说明实际结果。只有进入执行器的写入才延长动手步数。
+      if (AgentActions.writes(name)) receipts.settle(name, toolError(error));
     },
-    unfinished: () =>
-        offered.any(AgentActions.writes) ? actions?.unfinished : null,
+    unfinished: () => acting && !answerOnly ? receipts.unfinished : null,
     run: run,
   );
   final answer = await limits.withinDeadline(
@@ -1827,7 +1825,7 @@ Future<Completion> runAgent(
     run?.requestApproval('memory');
     onPendingMemoryConfirmation?.call(action);
   }
-  if (actions?.disclosure case final note?) {
+  if (receipts.disclosure case final note?) {
     answer.text = '${answer.text.trimRight()}\n\n$note'.trim();
   }
   return answer;

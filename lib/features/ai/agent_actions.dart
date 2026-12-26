@@ -23,28 +23,8 @@ typedef ChangeReceipt = ({
 });
 typedef PlanReceipt = ({ActionReply reply, StudyPlan? plan});
 
-/// 让模型在同一轮里动手，并看到真实结果再决定下一步。
-/// 这里只负责核对参数、整理回执。弹确认、写入和撤销都由页面完成，
-/// 没有用户点头，任何工具都不能改动数据。
-class AgentActions {
-  AgentActions({
-    required this.read,
-    required this.confirmChanges,
-    this.confirmPlan,
-    this.plans,
-  });
-
-  static const change = 'change_schedule',
-      plan = 'save_study_plan',
-      listing = 'get_study_plans',
-      steps = 'plan_steps';
-
-  /// 只供逐包冻结的旧测试关闭，用来核对不动手的请求一字未变。
-  @visibleForTesting
-  static bool enabled = true;
-
-  static bool writes(String name) => name == change || name == plan;
-
+/// 本轮的写入回执。禁用执行器时也要记录模型误报的写入。
+class ActionReceipts {
   /// 每个工具最近一次提交没有写入的原因。用户答复过就算有了结论。
   /// 模型怎么说都不算，回答收尾前以这里为准。
   final _unwritten = <String, String>{};
@@ -54,7 +34,7 @@ class AgentActions {
   void settle(String tool, String result) {
     final data = jsonDecode(result);
     final status = data is Map ? data['status'] : null;
-    if (tool == change && status == 'applied') _applied = true;
+    if (tool == AgentActions.change && status == 'applied') _applied = true;
     if (status == null) {
       _unwritten[tool] = data is Map ? '${data['error'] ?? ''}' : '';
     } else {
@@ -76,10 +56,33 @@ class AgentActions {
   String? get disclosure => settled
       ? null
       : [
-          if (_unwritten.containsKey(change))
+          if (_unwritten.containsKey(AgentActions.change))
             _applied ? '还有修改没有写入课表。' : '课表没有改动。',
-          if (_unwritten.containsKey(plan)) '复习计划没有保存。',
+          if (_unwritten.containsKey(AgentActions.plan)) '复习计划没有保存。',
         ].join();
+}
+
+/// 让模型在同一轮里动手，并看到真实结果再决定下一步。
+/// 这里只负责核对参数、整理回执。弹确认、写入和撤销都由页面完成，
+/// 没有用户点头，任何工具都不能改动数据。
+class AgentActions extends ActionReceipts {
+  AgentActions({
+    required this.read,
+    required this.confirmChanges,
+    this.confirmPlan,
+    this.plans,
+  });
+
+  static const change = 'change_schedule',
+      plan = 'save_study_plan',
+      listing = 'get_study_plans',
+      steps = 'plan_steps';
+
+  /// 只供逐包冻结的旧测试关闭，用来核对不动手的请求一字未变。
+  @visibleForTesting
+  static bool enabled = true;
+
+  static bool writes(String name) => name == change || name == plan;
 
   /// 读取此刻的课表。确认写入后，后面的查询和核对都以新课表为准。
   final LocalTerm Function() read;
