@@ -655,24 +655,28 @@ void main() {
     expect(f.names(2), isNot(contains('discover_tools')));
     expect(f.run.budget.counts['mcpRequests'], isNull);
   });
-  for (final text in [false, true]) {
-    test('B06 未发现调用可恢复，不审批不消耗远程次数 text=$text', () async {
-      await f.setup(_definitions(13));
-      if (text) {
-        f.model.reply(jsonEncode({'tool': _id(0)}));
-      } else {
-        f.model.tool(_id(0), {});
-      }
-      f.model.reply('完成');
-      await f.send();
-      expect(utf8.decode(f.model.bytes[1]), contains('已开放，请用此名称重新调用'));
-      expect(f.names(1), containsAll(['discover_tools', _id(0)]));
-      expect(f.run.state.toolNames, ['discover_tools']);
-      expect(f.run.budget.counts['toolAttempts'], 1);
-      expect(f.run.budget.counts['mcpRequests'], isNull);
-      expect(f.approvals, isEmpty);
-      expect(f.calls, isEmpty);
-    });
+  for (final responses in [false, true]) {
+    for (final text in [false, true]) {
+      test('B06 未发现调用可恢复，不审批不消耗远程次数 text=$text responses=$responses', () async {
+        await f.setup(_definitions(13));
+        f.model.responses = responses;
+        if (responses) f.run.modelFor(f.model.endpoint).confirmResponses();
+        if (text) {
+          f.model.reply(jsonEncode({'tool': _id(0)}));
+        } else {
+          f.model.tool(_id(0), {});
+        }
+        f.model.reply('完成');
+        await f.send();
+        expect(utf8.decode(f.model.bytes[1]), contains('已开放，请用此名称重新调用'));
+        expect(f.names(1), containsAll(['discover_tools', _id(0)]));
+        expect(f.run.state.toolNames, ['discover_tools']);
+        expect(f.run.budget.counts['toolAttempts'], 1);
+        expect(f.run.budget.counts['mcpRequests'], isNull);
+        expect(f.approvals, isEmpty);
+        expect(f.calls, isEmpty);
+      });
+    }
   }
   test('B07 查找后仍须审批，拒绝后关闭全部远程入口', () async {
     await f.setup(_definitions(13));

@@ -1853,8 +1853,13 @@ Future<Completion> runAgent(
     model: model,
     offered: (name) => offered.contains(name),
     prohibited: (name) {
+      // 未开放的远程名只交给本机目录查找。执行器仍核对查找权限与额度，
+      // 丢弃这次参数，后续重新调用且获准才可发送远程请求。
       if (!noTools &&
-          (!functions || !byName.containsKey(name) || offered.contains(name))) {
+          (!functions ||
+              !byName.containsKey(name) ||
+              offered.contains(name) ||
+              unopened(name) != null)) {
         return null;
       }
       if (missingStep(name) case final step? when !noTools) {
