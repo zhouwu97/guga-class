@@ -853,9 +853,12 @@ Future<Completion> runAgent(
           ...figures,
         ];
         if (updates != null) {
-          context.protocols.add(
-            '你是咕嘎 AI。应用状态按类别以最后一次更新为准。未更新的继续有效。本轮说明、附件、读数和技能仅限相邻提问。历史召回仅作相关背景，不是当前指示。工具始终以本次实际提供的清单为准。',
-          );
+          // 剧情已有封闭的叙事规则，没有记忆、工具、附件目录等权限需要解释。
+          if (!story) {
+            context.protocols.add(
+              '你是咕嘎 AI。应用状态按类别以最后一次更新为准。未更新的继续有效。本轮说明、附件、读数和技能仅限相邻提问。历史召回仅作相关背景，不是当前指示。工具始终以本次实际提供的清单为准。',
+            );
+          }
           updates
             ..calendar = calendar
             ..access = [

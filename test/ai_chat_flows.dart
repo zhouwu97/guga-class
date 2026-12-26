@@ -1376,7 +1376,13 @@ void _providerContextTests() {
         expect(estimateTokens(jsonEncode(first)), greaterThan(2048));
         expect(estimateTokens(jsonEncode(again)), lessThan(2048));
         expect(jsonEncode(again), contains('青山'));
-        expect(again.last, first.last);
+        expect(conversationRows(again).last, conversationRows(first).last);
+        if (stateProtocol(again)) {
+          expect(
+            again.last,
+            hostMessage('本轮说明\n${temporaryInstructions(again)}'),
+          );
+        }
         expect(again.length, lessThan(first.length));
         if (success) {
           await flow.reply(1, '青山。');
@@ -1402,7 +1408,7 @@ void _providerContextTests() {
         final next = flow.client.requests.last;
         final rows = next.body['messages'] as List;
         final raw = utf8.decode(next.wire);
-        expect(clockBody(rows.last['content']), followUp);
+        expect(clockBody(conversationRows(rows).last['content']), followUp);
         expect(raw, contains('青山'));
         if (success) {
           expect(estimateTokens(raw), lessThanOrEqualTo(2048));

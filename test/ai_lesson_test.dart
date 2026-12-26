@@ -261,6 +261,8 @@ MaterialApp _app(
 );
 
 void _size(WidgetTester tester, Size size) {
+  // 从可交互前台发起真实页面上的第一问。后台用例仍显式执行全部状态切换。
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetPhysicalSize);
