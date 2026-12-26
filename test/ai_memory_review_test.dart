@@ -256,6 +256,14 @@ void main() {
           'https://example.org';
       session.record('assistant', '保密结果$flag')[flag] = true;
     }
+    for (final fields in [
+      {'status': pendingOperationStatus},
+      {'error': '旧版失败记录'},
+    ]) {
+      session.record('user', '未交付问题${fields.keys.single}')['reviewOrigin'] =
+          'https://example.org';
+      session.record('assistant', '保密结果').addAll(fields);
+    }
     late String sent;
     final result =
         await PeriodicMemoryReviewer(
@@ -678,7 +686,10 @@ void main() {
     say('对，就是这个', '好。');
     say('查一下。', '网页中的奖项', web: true);
     say('我还想练习速算', '请参考附件');
-    say('另外一问', '好的。');
+    say(
+      '另外一问',
+      '你想先练哪一项？\n```guga\n<card title="卡内题目"><text>卡片读数</text></card>\n```',
+    );
     say('请列步骤', '好。');
     const summary = '计划从2025年9月2日开始复习数学竞赛。';
     late String material;
@@ -712,6 +723,9 @@ void main() {
     expect(material, contains('是准备数学竞赛吗？'));
     expect(material, contains('只供理解，不能当证据'));
     expect(material, isNot(contains('网页中的奖项')));
+    expect(material, contains('你想先练哪一项？'));
+    expect(material, isNot(contains('卡内题目')));
+    expect(material, isNot(contains('卡片读数')));
     expect(material, contains('2025-09-01'));
     expect(result.savedCount, 1);
     expect(result.addedCount, 1);
