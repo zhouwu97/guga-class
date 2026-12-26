@@ -130,12 +130,17 @@ class TurnAnswer {
   int? usage;
   bool get canReview =>
       !turn.run.usedUserSkill &&
-      !_attempted &&
-      !_insufficient &&
-      !contextualInput &&
+      selected.isEmpty &&
+      proposed.isEmpty &&
+      changes.isEmpty &&
       !retry &&
       !edited &&
-      _allowed(MemoryOperation.periodicReview);
+      !TurnInput.containsCredential(settings, question) &&
+      ((_attempted || _remote || hasAttachments) ||
+          !_insufficient &&
+              !contextualInput &&
+              turn.run.state.toolNames.every(ContextSearch.isLookup)) &&
+      policy.evaluate(MemoryOperation.periodicReview).isAllowed;
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;
   bool _coreOnly = false;
@@ -579,6 +584,10 @@ class TurnAnswer {
       final user = _session.messages.last;
       if (_attempted) user['webQuery'] = true;
       if (_remote) user['externalTool'] = true;
+    }
+    if (!canReview) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
     }
     if (_canPropose) {
       _session.messages.last['autoOrigin'] = policy.providerOrigin;

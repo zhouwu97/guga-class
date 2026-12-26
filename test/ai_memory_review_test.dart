@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/context_search.dart';
 import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
@@ -106,6 +107,190 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+  test('补审 旧值可改回，整理撤销配对不视为用户删除', () async {
+    session.messages.clear();
+    final clock = DateTime(2026, 1, 1);
+    for (var i = 0; i < 3; i++) {
+      final text = i == 1 ? '我每天七点起床' : '我每天八点起床';
+      final now = clock.add(Duration(days: i));
+      final index = session.messages.length;
+      for (var n = 0; n < 5; n++) {
+        session.record('user', n == 0 ? text : '下一题')
+          ..['reviewOrigin'] = 'https://example.org'
+          ..['sentAt'] = now.millisecondsSinceEpoch;
+        session.record('assistant', '好');
+      }
+      final result =
+          await PeriodicMemoryReviewer(
+            store: store,
+            askModel: (_, _, _) async => jsonEncode([
+              {
+                ..._finding(text, index),
+                if (i > 0) ...{
+                  'op': 'update',
+                  'targets': [0],
+                },
+              },
+            ]),
+          ).runIfDue(
+            session: session,
+            endpoint: endpoint,
+            policy: policy(),
+            currentPolicy: () => policy(),
+            now: now,
+          );
+      expect(result.savedCount, 1);
+      final state = await store.loadDetailed(now: now);
+      expect(state.items.single.text, text);
+      expect(state.items.single.revision, i + 1);
+      expect(state.tombstones.every((t) => t.review), isTrue);
+    }
+  });
+  test('补审 删除前和同一时刻的证据不得复活，之后重说才可记', () async {
+    final item = await add(fact);
+    final removed = DateTime.now().add(const Duration(seconds: 2));
+    await store.remove(item.id, now: removed);
+    session.messages[3]['sentAt'] = removed.millisecondsSinceEpoch;
+    session.messages[5]['sentAt'] = removed.millisecondsSinceEpoch + 1;
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, material) async {
+            sent = material;
+            return jsonEncode([
+              for (final index in [1, 3, 5]) _finding(fact, index),
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+          now: removed.add(const Duration(days: 1)),
+        );
+    expect(sent, isNot(contains('第 0 次')));
+    expect(sent, isNot(contains('第 1 次')));
+    expect(result.changes.single.item.evidence!.messageId, 'm5');
+  });
+  test('补审 外部资料轮只交本人输入，网页、附件和这些回答不能作上下文或证据', () async {
+    for (final (i, flag) in [
+      'webQuery',
+      'externalTool',
+      'hasImages',
+      'hasAttachments',
+    ].indexed) {
+      final q = session.messages[1 + 2 * i], a = session.messages[2 + 2 * i];
+      final typed = '我的习惯是第${i + 1}种';
+      q.addAll({
+        flag: true,
+        'content': typed + (i == 3 ? '\n[文件]私密附文' : ''),
+        'reviewTextLength': typed.length,
+      });
+      a.addAll({
+        'content': '私密回答$i',
+        if (i == 0)
+          'webSources': [
+            {'title': '私密网页'},
+          ],
+        if (i == 1) 'externalTool': true,
+        if (i > 1) 'excludeFromReview': true,
+      });
+    }
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, material) async {
+            sent = material;
+            return jsonEncode([
+              for (var i = 0; i < 4; i++)
+                _finding('我的习惯是第${i + 1}种', 1 + 2 * i),
+              _finding('私密附文', 7),
+              _finding('私密回答1', 4),
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.savedCount, 4);
+    expect(sent, isNot(contains('私密')));
+  });
+  test('补审 只接受唯一数组或单独围栏包裹的数组', () async {
+    for (final (body, ok) in [
+      ('[] []', false),
+      ('~~~json\n[]\n~~~\n[]', false),
+      ('说明 []', false),
+      ('  ```json\r\n [] \r\n```  ', true),
+      ('\n```\n[]\n```', true),
+    ]) {
+      session.reviewedMessages = 0;
+      final result =
+          await PeriodicMemoryReviewer(
+            store: store,
+            askModel: (_, _, _) async => body,
+          ).runIfDue(
+            session: session,
+            endpoint: endpoint,
+            policy: policy(),
+            currentPolicy: () => policy(),
+          );
+      expect(result.executed, ok, reason: body);
+    }
+  });
+  for (final truncated in [false, true]) {
+    test('补审 低强度独立上限，截断不可入库 $truncated', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final bodies = <Data>[];
+      server.listen((req) async {
+        bodies.add(jsonDecode(await utf8.decoder.bind(req).join()));
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'finish_reason': truncated ? 'length' : 'stop',
+                'message': {
+                  'content': jsonEncode([_finding(fact, 1)]),
+                },
+              },
+            ],
+            'usage': {'prompt_tokens': 385, 'completion_tokens': 147},
+          }),
+        );
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      final ep = (url: url, key: '', model: 'test', effort: 'high');
+      consents.record(url, ProviderConsentDecision.allowAlways);
+      final p = policy(provider: url);
+      for (final m in session.messages.where(
+        (m) => m.containsKey('reviewOrigin'),
+      )) {
+        m['reviewOrigin'] = p.providerOrigin;
+      }
+      final result = await HttpOverrides.runWithHttpOverrides(
+        () => PeriodicMemoryReviewer(store: store).runIfDue(
+          session: session,
+          endpoint: ep,
+          adapter: ModelAdapter(ep),
+          policy: p,
+          currentPolicy: () => p,
+        ),
+        _Loopback(),
+      );
+      expect(result.executed, !truncated);
+      expect(bodies.single['reasoning_effort'], 'low');
+      expect(bodies.single['max_tokens'], greaterThan(1024));
+      expect(result.usage['outputTokens'], 147);
+      expect(session.reviewedMessages, truncated ? 0 : session.messages.length);
+      expect(await store.load(), hasLength(truncated ? 0 : 1));
+    });
+  }
   test('后台整理按消息编号取原文，语义交给模型，证据和隐私由本机核验', () async {
     const good = '如果需要我辨识图表，请不要只靠红绿区分';
     const protected = [
@@ -132,8 +317,6 @@ void main() {
       'fromCard',
       'hasImages',
       'hasAttachments',
-      'externalTool',
-      'webQuery',
       'forwarded',
       'story',
       'excludeFromReview',

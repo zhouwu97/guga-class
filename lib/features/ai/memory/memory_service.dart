@@ -384,13 +384,26 @@ class MemoryService {
     final saved = <MemoryChange>[];
     final seen = {
       for (final m in live.items)
-        if (visible(m)) ...[
-          normalizeMemoryText(m.text),
-          for (final old in m.history)
-            if (old.updatedAt <= m.updated) normalizeMemoryText(old.text),
-        ],
+        if (visible(m) && !m.isExpired(now)) normalizeMemoryText(m.text),
     };
-    final deleted = {for (final t in live.tombstones) t.textHash};
+    // 整理过程的旧值标记只供撤销配对。用户在删除之后重新说出的事实可以重记。
+    bool deleted(String text, int sentAt) {
+      // 手改不会产生删除标记。仅挡更正前的旧证据，不能用 add 绕开手改保护。
+      if (live.items.any(
+        (m) =>
+            visible(m) &&
+            m.source == MemorySource.manual &&
+            m.updated >= sentAt &&
+            m.history.any((h) => h.text == text),
+      )) {
+        return true;
+      }
+      final hash = syncMemoryTextFingerprint(text);
+      return live.tombstones.any(
+        (t) => !t.review && t.textHash == hash && sentAt <= t.deletedAt,
+      );
+    }
+
     final superseded = <String>{};
     final eligible = {for (final s in sources) s.index: s};
     if (operations.any(
@@ -419,7 +432,7 @@ class MemoryService {
         if (quote == null ||
             containsForbiddenMemory(quote) ||
             policy.hasCredential(quote) ||
-            deleted.contains(syncMemoryTextFingerprint(quote))) {
+            deleted(quote, source.sentAt)) {
           return null;
         }
         result.add(
@@ -479,7 +492,7 @@ class MemoryService {
       final text = (row['text'] as String).trim();
       if (containsForbiddenMemory(text) ||
           policy.hasCredential(text) ||
-          deleted.contains(syncMemoryTextFingerprint(text))) {
+          evidence.any((e) => deleted(text, e.timestamp!))) {
         continue;
       }
       final key = normalizeMemoryText(text);

@@ -558,6 +558,7 @@ void main() {
         ),
       );
       final id = added.saved!.id;
+      final spoken = DateTime.now().millisecondsSinceEpoch;
       await store.remove(id);
       expect(await store.load(), isEmpty);
 
@@ -568,7 +569,7 @@ void main() {
             {
               'role': 'user',
               'reviewOrigin': 'https://api.example.com',
-              'sentAt': DateTime.now().millisecondsSinceEpoch,
+              'sentAt': spoken,
               'content': '第 $i 轮。我喜欢用番茄钟学习',
             },
             {'role': 'assistant', 'content': '好的'},

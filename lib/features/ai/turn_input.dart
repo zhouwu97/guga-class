@@ -563,6 +563,23 @@ class TurnInput {
       message['singleSearch'] = true;
       message['webQuery'] = true;
     }
+    // 保留原来的历史隔离。单独授权这段输入，不让附件、卡片或检索结果随之进入整理。
+    if ((hasAttachments || webQuery != null) &&
+        reviewOrigin != null &&
+        !fromCard &&
+        !decision.story &&
+        !decision.noTools &&
+        selected.isEmpty &&
+        question.isNotEmpty &&
+        text.startsWith(question) &&
+        original == null &&
+        !TurnDecision.resolve(
+          text: question,
+          scene: const ConversationScene(),
+        ).avoidMemory) {
+      message['typedReviewOrigin'] = reviewOrigin;
+      message['reviewTextLength'] = question.length;
+    }
     if (contextual ||
         webQuery != null ||
         decision.avoidMemory ||
