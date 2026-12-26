@@ -36,7 +36,7 @@ class ActionReceipts {
     _unknown = true;
   }
 
-  static const _imported = '使用导入的技能时不能改课表。去掉这个技能再说一次就行';
+  static const _imported = '使用导入的技能时不能改课表。去掉这个技能再说一次就行。';
   bool _blockedBySkill = false;
   void rejectImportedChange() {
     _blockedBySkill = true;

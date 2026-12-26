@@ -686,6 +686,7 @@ Future<Completion> runAgent(
     if (sourceCurrent?.call() == false || updates?.current == false) {
       deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
     }
+    // 版本比较会序列化课表。只在请求和工具执行等边界复核，流式正文分片不调用。
     if (workspaceVersions.entries.any(
       (entry) => entry.key.version(now()) != entry.value,
     )) {
