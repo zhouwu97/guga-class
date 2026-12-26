@@ -15076,6 +15076,100 @@ void main() {
       });
     });
 
+    for (final append in [false, true]) {
+      for (final left in [1, 2]) {
+        test('合流 纯图只剩 $left 包时按实际余量送修 append=$append', () async {
+          final budget = AgentBudget(policy: _limits);
+          for (var i = 0; i < AgentBudget.maxModels - left; i++) {
+            budget.model();
+          }
+          final broken = diagram('<unknown/>\n');
+          final fixed = diagram('<text>已恢复</text>\n');
+          f.model.reply(broken);
+          f.model.reply(fixed);
+          await f.send(
+            question: '画一张图',
+            continued: budget,
+            appendState: append,
+          );
+          expect(f.model.bytes, hasLength(left));
+          expect(budget.repairRequests, left - 1);
+          expect(budget.remainingModels, 0);
+          expect(f.dispatch.message!['content'], left == 1 ? broken : fixed);
+          if (left == 2) {
+            expect(f.model.bodies.last, isNot(contains('tools')));
+            expect(f.model.bodies.last['messages'], hasLength(1));
+          }
+        });
+      }
+
+      test('合流 最后一包留给交付，坏图不突破修复预算 append=$append', () async {
+        final budget = AgentBudget(policy: _limits);
+        for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+          budget.model();
+        }
+        f.model.tool('get_exams', {});
+        f.model.reply('图 1。\n```guga\n<metric label="成绩" value={2}/>');
+        await f.send(question: '考试安排', continued: budget, appendState: append);
+        expect(f.model.bodies, hasLength(2));
+        final last = f.model.bodies.last;
+        // 两档均保留上包的内置声明，执行集合由交付轮清空。
+        expect(last['tools'], f.model.bodies.first['tools']);
+        expect(last['tool_choice'], 'none');
+        expect(budget.remainingModels, 0);
+        expect(budget.repairRequests, 0);
+        expect(
+          f.dispatch.message!['content'],
+          startsWith('图 1。\n```guga-failure'),
+        );
+      });
+
+      test('合流 被拦写入的回执在未闭合图和协议清理之后单独交付 append=$append', () async {
+        var asks = 0;
+        f.model.tool('web_search', {'query': '测验安排'});
+        f.model.tool('change_schedule', {
+          'exams': [
+            {
+              'op': 'add',
+              'name': '小测',
+              'date': '2027-01-05',
+              'start': '08:30',
+              'end': '09:20',
+            },
+          ],
+        });
+        f.model.reply('已经加上了。[1]');
+        const before = '图 1。[1]';
+        const after = 'x < 3，y = {a}。';
+        f.model.reply(
+          '$before\n```guga\n<metric label="值" value={1}/>\n'
+          '$after\n```json\n{"memory":"不要外露"}\n```',
+        );
+        await f.send(
+          question: '小测安排',
+          appendState: append,
+          web: true,
+          actions: AgentActions(
+            read: () => f.term,
+            confirmChanges: (_) async {
+              asks++;
+              throw StateError('不应申请写入');
+            },
+          ),
+        );
+        expect(asks, 0);
+        expect(f.turn.run.budget.attempts('change_schedule'), 0);
+        expect(f.model.bodies, hasLength(4));
+        final text = f.dispatch.message!['content'] as String;
+        expect(text, startsWith('$before\n```guga-failure'));
+        expect(text, endsWith('```\n$after\n\n课表没有改动。'));
+        expect('课表没有改动。'.allMatches(text), hasLength(1));
+        expect(text, isNot(contains('不要外露')));
+        expect(text, isNot(contains('<metric')));
+        expect(replyBlocks(text).single.incomplete, isFalse);
+      });
+    }
+
     test('CTX1g 未写入提醒带标记，仍由应用核实修改结果', () async {
       f.model.tool('change_schedule', {
         'courses': [

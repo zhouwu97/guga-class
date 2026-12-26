@@ -28,7 +28,8 @@ import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
-import 'generative_ui/lang/delivery_text.dart' show interruptedReply;
+import 'generative_ui/lang/delivery_text.dart'
+    show interruptedReply, withDisclosure;
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
 import 'mcp/mcp.dart' show declinesMcp;
@@ -156,6 +157,7 @@ Future<Completion> runAgent(
   AgentBudget? budgetOverride,
   AgentResearch? research,
   void Function(Completion)? onToolRound,
+  void Function(String)? onDisclosure,
   void Function(LookupAnchor)? onLookup,
   LookupAnchor? previousLookup,
   LessonTopic? previousTopic,
@@ -1878,7 +1880,12 @@ Future<Completion> runAgent(
     onPendingMemoryConfirmation?.call(action);
   }
   if (receipts.disclosure case final note?) {
-    answer.text = '${answer.text.trimRight()}\n\n$note'.trim();
+    // 聊天页先处理模型正文，应用回执不能作为围栏内容参与清理和送修。
+    if (onDisclosure != null) {
+      onDisclosure(note);
+    } else {
+      answer.text = withDisclosure(answer.text, note);
+    }
   }
   return answer;
 }

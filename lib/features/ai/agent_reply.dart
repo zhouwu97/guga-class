@@ -10,6 +10,7 @@ import 'turn_decision.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lookup_anchor.dart';
+import 'generative_ui/lang/delivery_text.dart' show withDisclosure;
 import 'generative_ui/lang/repair.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
@@ -24,6 +25,7 @@ class AgentReply {
   final bool Function() active;
   final void Function(AgentRunView view) publish;
   bool Function(String)? withhold;
+  String? disclosure;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
   FigureEditTarget? edit;
@@ -304,9 +306,10 @@ class AgentReply {
       },
     );
     _checkCurrent();
-    run.alignSteps(body, checked);
-    run.present(checked);
-    return checked;
+    final delivered = withDisclosure(checked, disclosure);
+    run.alignSteps(body, delivered);
+    run.present(delivered);
+    return delivered;
   }
 
   void close() {

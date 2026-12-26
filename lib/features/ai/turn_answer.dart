@@ -460,6 +460,7 @@ class TurnAnswer {
         onMemorySaved: (n) => _savedCount += n,
         onTool: (_) {},
         onToolRound: reply.nextRound,
+        onDisclosure: (note) => reply.disclosure = note,
         onLookup: reply.verifiedLookup,
         previousLookup: history.lookup,
         previousTopic: previousTopic,

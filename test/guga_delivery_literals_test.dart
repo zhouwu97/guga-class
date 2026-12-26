@@ -213,6 +213,16 @@ void main() {
       }
     }
   });
+  test('应用回执避开未闭合代码，普通正文和已闭合图后仍正常追加', () {
+    const note = '课表没有改动。';
+    const code = '图 1。\n~~~~dart\nprint("a");';
+    const closed = '$code\n~~~~';
+    expect(withDisclosure(code, note), '$note\n\n$code');
+    expect(withDisclosure(closed, note), '$closed\n\n$note');
+    expect(withDisclosure(' 说明', note), ' 说明\n\n$note');
+    expect(withDisclosure('', note), note);
+    expect(withDisclosure(code, null), code);
+  });
   test('不完整图里的协议载荷不能随尾部外露或送修', () async {
     const source = '前文\n```guga\n<box>\n```guga-patch\n[["旧值","私有内容"]]';
     final r = await receive([source]);
