@@ -36,6 +36,12 @@ class ActionReceipts {
     _unknown = true;
   }
 
+  static const _imported = '使用导入的技能时不能改课表。去掉这个技能再说一次就行。';
+  bool _blockedBySkill = false;
+  void rejectImportedChange() {
+    _blockedBySkill = true;
+  }
+
   static const _memory = '记忆没有更新。';
   static const _none = '课表没有改动。', _partial = '还有修改没有写入课表。', _plan = '复习计划没有保存。';
   static String withMemoryFailure(String? note) =>
@@ -44,7 +50,7 @@ class ActionReceipts {
     if (stored is! String || stored.isEmpty) return null;
     if (stored.length > 160) return null;
     var rest = stored;
-    // 与交付顺序一致：课表、计划、图解、记忆。只接受完整的固定说明。
+    // 按交付顺序只接受完整的固定说明。
     for (final first in [_none, _partial, _uncertain]) {
       if (rest.startsWith(first)) {
         rest = rest.substring(first.length);
@@ -52,6 +58,7 @@ class ActionReceipts {
       }
     }
     if (rest.startsWith(_plan)) rest = rest.substring(_plan.length);
+    if (rest.startsWith(_imported)) rest = rest.substring(_imported.length);
     if (rest.endsWith(_memory)) {
       rest = rest.substring(0, rest.length - _memory.length);
     }
@@ -78,15 +85,19 @@ class ActionReceipts {
     _unwritten.add(tool);
   }
 
-  String? get disclosure => _unknown
-      ? _uncertain
-      : _unwritten.isEmpty
-      ? null
-      : [
-          if (_unwritten.contains(AgentActions.change))
-            _applied ? _partial : _none,
-          if (_unwritten.contains(AgentActions.plan)) _plan,
-        ].join();
+  String? get disclosure {
+    final notes = [
+      if (_unknown)
+        _uncertain
+      else ...[
+        if (_unwritten.contains(AgentActions.change))
+          _applied ? _partial : _none,
+        if (_unwritten.contains(AgentActions.plan)) _plan,
+      ],
+      if (_blockedBySkill) _imported,
+    ];
+    return notes.isEmpty ? null : notes.join();
+  }
 }
 
 /// 让模型在同一轮里动手，并看到真实结果再决定下一步。
@@ -323,6 +334,7 @@ class AgentActions extends ActionReceipts {
     _unwritten.clear();
     _unknown = false;
     _applied = false;
+    _blockedBySkill = false;
   }
 
   // 只记原操作对象，不记用户拒绝的目标参数。

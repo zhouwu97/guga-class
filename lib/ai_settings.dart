@@ -854,10 +854,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       message: '默认按需搜索并读取公开网页，网站可见网络地址。本轮可说“不要联网”。停止后不再发出新请求，已经发送的请求可能计费。',
       actions: [for (final mode in WebSearchMode.values) mode.label],
       selected: webMode.label,
-      subtitles: const {
-        '自动联网': '按需检索公开关键词，不发送课表、记忆或附件',
-        '强制联网': '普通问题先查证公开资料，无有效来源则停止',
-        '禁止联网': '关闭本接口的网页搜索与读取，仍可正常对话',
+      subtitles: {
+        for (final mode in WebSearchMode.values)
+          mode.label: switch (mode) {
+            WebSearchMode.auto => '按需检索公开关键词，不发送课表、记忆或附件',
+            WebSearchMode.required => '每次先查证公开资料再回答，说不要联网时照你说的做',
+            WebSearchMode.off => '关闭本接口的网页搜索与读取，仍可正常对话',
+          },
       },
     );
     if (mounted && choice != null) {

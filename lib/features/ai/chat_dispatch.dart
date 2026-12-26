@@ -610,8 +610,7 @@ class ChatDispatch {
             approveMcp != null &&
             !policy.incognito &&
             !input.contextual &&
-            settings.webMode == WebSearchMode.auto &&
-            turn.research?.mustSearch != true)
+            settings.webMode == WebSearchMode.auto)
           ...await mcpTools(
             approve: approveMcp,
             openWire: openMcpWire,

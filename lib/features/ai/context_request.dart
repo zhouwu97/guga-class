@@ -15,6 +15,19 @@ enum ContextSource {
 
   const ContextSource(this.label, this.tool);
   final String label, tool;
+  String version(LocalTerm t) => jsonEncode([
+    if (this != ContextSource.exams) ...[
+      t.start.toIso8601String(),
+      t.weeks,
+      t.starts,
+      t.ends,
+      for (final p in t.datedPeriods) p.data,
+      for (final c in t.courses) c.toJson(),
+      for (final o in t.overrides) o.toJson(),
+    ],
+    if (this != ContextSource.courses)
+      for (final e in t.exams) e.toJson(),
+  ]);
 }
 
 typedef ApproveContext = Future<bool> Function(ContextRequest request);
@@ -183,21 +196,8 @@ class ContextRequestTool {
     }
     _read = true;
     if (term case final t?) {
-      String version() => jsonEncode([
-        if (request.source != ContextSource.exams) ...[
-          t.start.toIso8601String(),
-          t.weeks,
-          t.starts,
-          t.ends,
-          for (final p in t.datedPeriods) p.data,
-          for (final c in t.courses) c.toJson(),
-          for (final o in t.overrides) o.toJson(),
-        ],
-        if (request.source != ContextSource.courses)
-          for (final e in t.exams) e.toJson(),
-      ]);
-      final original = version();
-      _unchanged = () => version() == original;
+      final original = request.source.version(t);
+      _unchanged = () => request.source.version(t) == original;
     }
     final result = query(request.source.tool, request.range);
     if (!active()) return toolError('本轮已结束');

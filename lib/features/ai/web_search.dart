@@ -9,7 +9,7 @@ import 'token_usage.dart';
 
 enum WebSearchMode {
   auto('自动联网'),
-  required('强制联网'),
+  required('每次联网'),
   off('禁止联网');
 
   const WebSearchMode(this.label);

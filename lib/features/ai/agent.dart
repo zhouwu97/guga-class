@@ -298,7 +298,7 @@ Future<Completion> runAgent(
           !hasAttachments &&
           matchingSession &&
           memoryPolicy?.incognito != true &&
-          web?.mustSearch != true
+          web?.preferSearch != true
       ? snapshotTools(
           extraTools.where(
             (t) =>
@@ -324,7 +324,7 @@ Future<Completion> runAgent(
   }
   var functions =
       fileTools.isNotEmpty ||
-      (local || withMemory || extended || web?.mustSearch == true);
+      (local || withMemory || extended || web?.preferSearch == true);
   final native = functions && !noTools;
   final builtinReferences = hybridSkills && native;
   final catalog = PromptSkills(
@@ -355,7 +355,7 @@ Future<Completion> runAgent(
       !webRequested &&
       !remoteRequested &&
       web?.attempted != true &&
-      web?.mustSearch != true;
+      web?.preferSearch != true;
   final queries = {
     if (local)
       for (final schema in toolsFor(
@@ -436,6 +436,8 @@ Future<Completion> runAgent(
       (name != AgentActions.change || !webRequested) &&
       (name != AgentActions.change ||
           proposalKinds().any(capabilities.allowsKind));
+  // 直接读取与一次性授权遵守相同的资料失效边界。
+  final workspaceVersions = <ContextSource, String>{};
   AgentTool action(
     Data schema,
     String label,
@@ -446,6 +448,11 @@ Future<Completion> runAgent(
       final result = canAct(name)
           ? await submit(args)
           : toolError('本轮不能做这个操作，请说明原因并让用户另行提出');
+      if (name == AgentActions.change &&
+          jsonDecode(result)['status'] == 'applied') {
+        // 已确认的本轮操作会主动更新课表，以实际落盘版本为准。
+        workspaceVersions.updateAll((source, _) => source.version(now()));
+      }
       receipts.settle(name, result);
       onDisclosure?.call(receipts.disclosure);
       if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
@@ -461,12 +468,19 @@ Future<Completion> runAgent(
     ...lookup,
     for (final MapEntry(key: name, value: query) in queries.entries)
       AgentTool(query, toolNames[name]!, (args) {
+        final snapshot = now();
         final result = executeQuery(
-          now(),
+          snapshot,
           skill,
           name,
           args,
-          (_) {},
+          (_) {
+            for (final source in ContextSource.values) {
+              if (source.tool == name) {
+                workspaceVersions[source] = source.version(snapshot);
+              }
+            }
+          },
           capabilities: capabilities,
           queries: access.readTools,
           allExams: actions != null,
@@ -580,7 +594,7 @@ Future<Completion> runAgent(
     if (remote) {
       if (hasAttachments) return '附件授权不包含远程调用';
       if (hasReadContext()) return '一次性资料授权不包含远程调用';
-      if (webRequested || web?.mustSearch == true) return '检索轮次不能向远程工具发送参数';
+      if (webRequested || web?.preferSearch == true) return '检索轮次不能向远程工具发送参数';
       if (memoryRequested) return '记忆操作与远程调用不能共享授权';
       if (remoteRequested) {
         return byName[name]?.remoteReadOnly == true
@@ -622,7 +636,7 @@ Future<Completion> runAgent(
   limits.reserveAnswer = reserve;
 
   // offered 只收当前授权项。次数在批内逐项检查，耗尽时仍保留工具声明。
-  bool canOffer(String name, bool forceWeb) {
+  bool canOffer(String name) {
     final tool = byName[name];
     if (tool == null ||
         blocked(name) != null ||
@@ -639,7 +653,7 @@ Future<Completion> runAgent(
                 limits.remainingModels <= 2),
       // 参考是一次性装载的目录，批次结束后不再开放，恢复时同样如此。
       PromptSkills.name =>
-        !forceWeb && !limits.attempted(name) && references?.available == true,
+        !limits.attempted(name) && references?.available == true,
       ContextSearch.search || ContextSearch.read => canLookUp(),
       ContextRequestTool.name => contextTool?.available == true,
       AgentActions.change || AgentActions.plan => canAct(name),
@@ -685,6 +699,12 @@ Future<Completion> runAgent(
     }
     if (sourceCurrent?.call() == false || updates?.current == false) {
       deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
+    }
+    // 版本比较会序列化课表。只在请求和工具执行等边界复核，流式正文分片不调用。
+    if (workspaceVersions.entries.any(
+      (entry) => entry.key.version(now()) != entry.value,
+    )) {
+      deny(ReplanReason.sourceInvalidated, '课表资料已变化，请重新发送');
     }
     if (contextTool?.invalidReason case final reason?) {
       deny(reason, '本次授权或资料已变化，请重新发送');
@@ -770,7 +790,6 @@ Future<Completion> runAgent(
     var transportReplan = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
-      final forceWeb = web?.mustSearch == true;
       final loaded = references?.users ?? const <UserSkill>[];
       if (loaded.any((s) => s.external)) imported = true;
       final lastRequest = limits.remainingModels <= 1;
@@ -786,9 +805,6 @@ Future<Completion> runAgent(
           (lastRequest || limits.remainingTools <= 0)) {
         diagnostics?.skillFallbackReason ??= 'budget';
       }
-      if (finalRound && forceWeb) {
-        throw const AiEndpointException('未取得本轮检索证据，已停止');
-      }
       // 声明由注册表决定。后续只有主动发现的远程定义可以追加。
       // offered 只控制本步能否执行，不能反向改变声明或其顺序。
       final schemas = functions
@@ -803,13 +819,10 @@ Future<Completion> runAgent(
       offered = {
         if (!none)
           for (final s in schemas)
-            if (canOffer(s['function']['name'], forceWeb))
+            if (canOffer(s['function']['name']))
               s['function']['name'] as String,
       };
       final searchAllowed = offered.contains('web_search') && !remoteRequested;
-      if (forceWeb && !searchAllowed) {
-        throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
-      }
       final first = context.initial;
       if (first || !functions) {
         context.replayTools = functions ? Set.unmodifiable(offered) : const {};
@@ -851,6 +864,8 @@ Future<Completion> runAgent(
         final role = [
           if (persona.isNotEmpty) persona,
           if (access.explicitSkill case final chosen?) chosen.prompt,
+          if (searchAllowed && web?.preferSearch == true)
+            '用户设置了每次先联网再回答，本轮明说不要联网时照他说的做。',
         ].join('\n');
         if (updates != null) {
           updates
@@ -1103,11 +1118,6 @@ Future<Completion> runAgent(
         if (schemas.isNotEmpty) 'tools': schemas,
         if (none && schemas.isNotEmpty && adapter.offers('tool_choice'))
           'tool_choice': 'none',
-        if (forceWeb)
-          'tool_choice': {
-            'type': 'function',
-            'function': {'name': 'web_search'},
-          },
         ...wire.effort,
       };
       var payload = serializeStreamingRequest(e, fields);
@@ -1313,11 +1323,6 @@ Future<Completion> runAgent(
             if (schemas.isNotEmpty &&
                 round == 0 &&
                 (detail.contains('tool') || detail.contains('function'))) {
-              if (forceWeb) {
-                throw const AiEndpointException(
-                  '当前模型不支持强制调用搜索工具，请切换模型或使用单次联网搜索',
-                );
-              }
               if (fileTools.isNotEmpty) {
                 throw const AiEndpointException('接口不支持文件工具，未读取文件正文');
               }
@@ -1349,7 +1354,6 @@ Future<Completion> runAgent(
               if (run != null && reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
                 run.reason(publicProgress(reported));
-                if (forceWeb && run.state.thinking) stage('正在思考');
               }
               if (value.text.isNotEmpty || value.calls.isNotEmpty) {
                 run?.endReasoning();
@@ -1370,11 +1374,11 @@ Future<Completion> runAgent(
                       ),
                   );
                 }
-              } else if (!forceWeb) {
+              } else {
                 // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
-              if (!forceWeb) partial = value;
+              partial = value;
             },
             allowEmpty: true,
             responses: wire.responses,
@@ -1470,8 +1474,21 @@ Future<Completion> runAgent(
   }
 
   void validate(Completion answer, bool hasActions) {
+    // 导入技能不能代授权。拦截提案协议，保留其余正文及独立的应用说明。
+    final blockedProposal = imported && changePayload(answer.text) != null;
+    if (blockedProposal) {
+      while (true) {
+        final clean = withoutPayload(answer.text);
+        if (clean == answer.text) break;
+        answer.text = clean;
+      }
+      receipts.rejectImportedChange();
+      onDisclosure?.call(receipts.disclosure);
+      if (!hasActions && answer.text.isEmpty) terminalCall = true;
+    }
     if (answerOnly) {
       terminalCall =
+          blockedProposal ||
           hasActions ||
           changePayload(answer.text) != null ||
           withoutMemoryPayload(answer.text) != answer.text;
@@ -1494,9 +1511,6 @@ Future<Completion> runAgent(
     for (final name in names) {
       final reason = blocked(unopened(name)?.name ?? name);
       if (reason != null) throw AiEndpointException(reason);
-    }
-    if (web?.mustSearch == true && !requested.contains('web_search')) {
-      throw const AiEndpointException('模型没有执行强制联网搜索，本次未采用它的回答');
     }
     if (!functions && requested.isNotEmpty && !(stable && noTools)) {
       throw const AiEndpointException('模型请求了未启用的工具');
@@ -1675,7 +1689,9 @@ Future<Completion> runAgent(
         break;
       }
     }
-    if (body.trim().isEmpty) throw const AiEndpointException('未收到可交付的正文，本轮已结束');
+    if (body.trim().isEmpty && !(terminalCall && receipts.disclosure != null)) {
+      throw const AiEndpointException('未收到可交付的正文，本轮已结束');
+    }
     answer.text = body;
     return answer;
   }

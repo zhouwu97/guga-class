@@ -131,7 +131,7 @@ void main() {
         expect(r.canSend('我的天文年历'), isFalse);
         r.privacy.protectValues(['天文年历']);
         expect(r.canSend('天文年历'), isFalse);
-        expect(r.mustSearch, mode == WebSearchMode.required);
+        expect(r.preferSearch, mode == WebSearchMode.required);
       }
       turn.stop();
       expect(r?.canSend('天文年历') ?? false, isFalse);

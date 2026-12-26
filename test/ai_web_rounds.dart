@@ -592,6 +592,8 @@ void _webRoundTests() {
     await flow.reply(4, '乙馆永久闭馆 [9]。');
     await t.pumpAndSettle();
     final message = chat.saved!.messages.last;
+    expect(message['insufficientEvidence'], isNot(true));
+    expect((message['webSources'] as List).first['claim'], contains('甲馆五月开放'));
     expect(message['content'], isNot(contains('[9]')));
     expect(message['content'], contains('乙馆永久闭馆'));
     expect(message['content'], startsWith('$intro\n\n$middle\n\n'));
@@ -917,11 +919,11 @@ void _webRoundTests() {
         await flow.reply(0, '只能按现有信息回答。');
       } else {
         expect(
-          flow.client.requests.single.body['tool_choice']['function']['name'],
-          'web_search',
+          flow.client.requests.single.body,
+          isNot(contains('tool_choice')),
         );
-        await t.tap(find.byTooltip('停止'));
-        await flow.flush();
+        expect(turnInstructions(rows), contains('本轮明说不要联网时照他说的做'));
+        await flow.reply(0, '按要求，这轮没有联网。');
       }
       expect(flow.client.requests, hasLength(1));
     });

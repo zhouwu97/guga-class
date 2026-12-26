@@ -1228,6 +1228,31 @@ void main() {
     expect(find.textContaining('整段'), findsOneWidget);
   });
 
+  testWidgets('高级设置显示三种联网方式对应的说明', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(375, 824));
+    _seed();
+    await tester.pumpWidget(_app(const AiSettingsPage()));
+    await tester.pumpAndSettle();
+    for (final label in ['高级设置', '联网搜索']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    for (final note in [
+      '按需检索公开关键词，不发送课表、记忆或附件',
+      '每次先查证公开资料再回答，说不要联网时照你说的做',
+      '关闭本接口的网页搜索与读取，仍可正常对话',
+    ]) {
+      expect(find.text(note), findsOneWidget);
+    }
+    await tester.tap(find.text('每次联网'));
+    await tester.pumpAndSettle();
+    expect(find.text('每次联网'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('接口页首屏只保留常用设置，手动模型、折叠高级与删除确认', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(375, 824));
@@ -1965,9 +1990,10 @@ void _lessonFlows() {
     await tester.pump();
     await tester.tap(find.byTooltip('发送'));
     await flush();
+    expect(client.requests.single.body, isNot(contains('tool_choice')));
     expect(
-      client.requests.single.body['tool_choice']['function']['name'],
-      'web_search',
+      jsonEncode(client.requests.single.body['messages']),
+      contains('用户设置了每次先联网再回答'),
     );
     expect(
       jsonEncode(client.requests.single.body['tools']),
