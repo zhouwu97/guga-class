@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../decision_marker.dart';
 import 'reply_blocks.dart';
 
 const failedFigureHint = '与这张图相关的操作暂时不可用，请参考文字说明或请助手分步讲解。';
@@ -6,14 +9,44 @@ const failedFigureHint = '与这张图相关的操作暂时不可用，请参考
 String failedFigure({String? alternative}) =>
     '```guga-failure\n图解暂时无法显示\n${alternative ?? failedFigureHint}\n```';
 
+/// 仅检查独立协议块。普通代码、图内文本和公式不作为操作。
+bool figureBusinessBlock(ReplyBlock block) {
+  final language = block.language.replaceAll('_', '-');
+  if (language == 'guga-card' || language == 'guga-ui') return true;
+  if (language != 'json' && language.isNotEmpty) return false;
+  try {
+    final data = jsonDecode(block.source);
+    return data is Map &&
+        const [
+          'courses',
+          'exams',
+          'memory',
+          'memory_candidates',
+          'tool',
+          'tool_calls',
+        ].any(data.containsKey);
+  } on FormatException {
+    return false;
+  }
+}
+
+String? trailingFigureProse(ReplyBlock block) {
+  final tail = incompleteFigureTail(block, figureBusinessBlock);
+  return tail == null ? null : stripGugaUiDecisionMarker(tail);
+}
+
 /// 只隔离中断的图解。普通围栏和未写完的语言名不能证明这里有图。
 ({String text, bool figure}) interruptedReply(String body) {
   final last = replyBlocks(body, streaming: true).lastOrNull;
   if (last == null || !last.incomplete || last.language != 'guga') {
     return (text: body, figure: false);
   }
+  final tail = trailingFigureProse(last) ?? '';
+  final replacement = tail.isEmpty
+      ? failedFigure()
+      : '${failedFigure()}\n$tail';
   return (
-    text: body.replaceRange(last.start, last.end, failedFigure()),
+    text: body.replaceRange(last.start, last.end, replacement),
     figure: true,
   );
 }

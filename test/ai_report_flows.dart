@@ -344,6 +344,51 @@ void _reportTests() {
     expect(short.requests.last.body['max_tokens'], greaterThan(8192));
   });
 
+  test('合流 单独结束符即使与首稿开头相同也闭合，回显不重叠换行', () async {
+    const draft = '```guga\n<metric label="均分" value={85}/>';
+    for (final (first, extra) in [
+      (draft, '```'),
+      (draft, '$draft```'),
+      ('$draft\n', '$draft\n```'),
+    ]) {
+      final run = AgentRun('echo')..start();
+      addTearDown(run.finish);
+      final client = _Client([_reportResponse(first), _reportResponse(extra)]);
+      expect((await _reportRun(client, run)).text, '$draft\n```');
+      expect(client.requests, hasLength(2));
+    }
+  });
+
+  for (final close in [true, false]) {
+    testWidgets('合流 补写跨首稿图块到期，${close ? "闭合后保留" : "仍缺结束符退回首稿"}', (t) async {
+      const draft = '保留首稿。\n```guga\n<metric label="均分" value={';
+      final extra = close ? '85}/>\n```\n正文。' : '85}/>\n不能保留的续文。';
+      final run = AgentRun('split-report')..start();
+      addTearDown(run.finish);
+      final pending = _Response(200);
+      final flow = _ChatFlow(t, [_reportResponse(draft), pending]);
+      addTearDown(flow.store.dispose);
+      final stream = <String>[];
+      final result = _reportRun(
+        flow.client,
+        run,
+        update: (v) => stream.add(v.text),
+      );
+      await flow.until(() => flow.client.requests.length == 2);
+      pending.delta(extra);
+      await flow.until(() => stream.last.endsWith(extra));
+      run.budget.expire();
+      await flow.until(() => !pending.events.hasListener);
+      final answer = await result;
+      expect(answer.text, close ? draft + extra : draft);
+      expect(run.budget.canDeliver, isTrue);
+      expect(run.budget.active, isFalse);
+      expect(flow.client.requests, hasLength(2));
+      pending.delta('迟到字节');
+      unawaited(pending.finish());
+    });
+  }
+
   for (final cancel in [true, false]) {
     testWidgets('M3a 补写期间${cancel ? "取消" : "截止"}立即停止并丢弃迟到内容', (t) async {
       final run = AgentRun(

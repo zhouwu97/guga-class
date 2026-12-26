@@ -208,6 +208,7 @@ void main() {
           r.body,
           '前文\n${failedFigure()}\nx = 1${end.isEmpty ? "" : "\n$end"}',
         );
+        expect(interruptedReply('${source}x = 1\n$payload$end').text, r.body);
         expect(r.prompts, isEmpty);
       }
     }
@@ -216,6 +217,7 @@ void main() {
     const source = '前文\n```guga\n<box>\n```guga-patch\n[["旧值","私有内容"]]';
     final r = await receive([source]);
     expect(r.body, '前文\n${failedFigure()}');
+    expect(interruptedReply(source).text, r.body);
     expect(r.prompts, isEmpty);
   });
 }

@@ -37,6 +37,7 @@ import 'package:guga_schedule/features/ai/completion.dart'
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart'
     show HistoryFigure;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/ios.dart';

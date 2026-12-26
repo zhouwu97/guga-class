@@ -6,38 +6,18 @@ import '../../memory/memory_filter.dart';
 import '../../process_step.dart';
 import '../../security/repair_privacy.dart';
 import '../../session.dart' show estimateTokens;
-import '../decision_marker.dart';
 import 'delivery_text.dart';
 import 'guga_lang.dart';
 import 'figure_patch.dart';
 import 'handbook.dart';
 import 'reply_blocks.dart';
 
+export 'delivery_text.dart' show figureBusinessBlock;
+
 typedef GugaFrameCheck =
     String? Function(String source, Map<String, Object?> state);
 
 const _mixedEdit = GugaInspection('原件对照', editFailure: '修改稿夹带了业务协议');
-
-/// 仅检查独立协议块。普通代码、图内文本和公式不作为操作。
-bool figureBusinessBlock(ReplyBlock block) {
-  final language = block.language.replaceAll('_', '-');
-  if (language == 'guga-card' || language == 'guga-ui') return true;
-  if (language != 'json' && language.isNotEmpty) return false;
-  try {
-    final data = jsonDecode(block.source);
-    return data is Map &&
-        const [
-          'courses',
-          'exams',
-          'memory',
-          'memory_candidates',
-          'tool',
-          'tool_calls',
-        ].any(data.containsKey);
-  } on FormatException {
-    return false;
-  }
-}
 
 /// 在提案校验前移除单图修改稿夹带的操作。仍由正常提案校验检查剩余内容。
 String stripEditBusiness(String text) {
@@ -255,11 +235,6 @@ $gugaSyntax
 ${targets.join('\n\n')}''';
 
 // 恢复的尾文原先处在围栏内，进入正文时才有历史标记语义。
-String? _trailingProse(ReplyBlock block) {
-  final tail = incompleteFigureTail(block, figureBusinessBlock);
-  return tail == null ? null : stripGugaUiDecisionMarker(tail);
-}
-
 List<ReplyBlock> _candidates(String text, int count) {
   final blocks = replyBlocks(text).toList();
   if (blocks.length > count) return [];
@@ -336,7 +311,7 @@ Future<Map<int, String>> _revise(
         if (errors[i].initialFailure == initial) i,
   ];
   for (final i in ordered) {
-    if (_trailingProse(blocks[i]) != null) {
+    if (trailingFigureProse(blocks[i]) != null) {
       run.activity('图解 ${i + 1} · 围栏未闭合，后文边界不明，未发起修复');
       continue;
     }
@@ -713,7 +688,7 @@ Future<String> checkGugaReply(
       out.write(delivered);
       if (kept) {
         originalEnd = out.length;
-        final tail = _trailingProse(b) ?? '';
+        final tail = trailingFigureProse(b) ?? '';
         if (tail.isNotEmpty) append('\n$tail');
       }
       continue;
@@ -732,7 +707,7 @@ Future<String> checkGugaReply(
               : '文字说明：初始值为 ${r.readings.join("，")}。本图暂不支持操作。',
         ),
       );
-      final tail = _trailingProse(b) ?? '';
+      final tail = trailingFigureProse(b) ?? '';
       if (tail.isNotEmpty) append('\n$tail');
     } else {
       // 已闭合的语法/求值错误由原生失败卡展示，可展开复制。抽样运行错误保留有效首帧。

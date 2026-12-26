@@ -747,11 +747,11 @@ Future<Completion> runAgent(
     bool usable(Completion draft) =>
         draft.calls.isEmpty &&
         draft.text.trim().isNotEmpty &&
-        (plan.report || !interruptedReply(draft.text.trim()).figure) &&
-        !replyBlocks(
-          draft.text,
-          streaming: true,
-        ).any((block) => block.language.replaceAll('_', '-') == 'guga-card') &&
+        !replyBlocks(draft.text, streaming: true).any(
+          (block) =>
+              block.isPatch ||
+              block.language.replaceAll('_', '-') == 'guga-card',
+        ) &&
         !_reportProtocol.hasMatch(draft.text) &&
         beforeToolProtocol(draft.text) == draft.text &&
         queryFromText(draft.text) == null &&
@@ -1519,11 +1519,19 @@ Future<Completion> runAgent(
             limits.reserveReported(usage);
           }
           if (!usable(draft)) rethrow;
+          // 只有本机计时打断的普通图解可以从围栏内续写。服务端截断
+          // 仍走原有失败快照，补写是否完整则须按拼回首稿后的边界判断。
+          if (!plan.report &&
+              error is! DraftTimeout &&
+              interruptedReply(draft.text.trim()).figure) {
+            rethrow;
+          }
           // 报告补写遇到断流或截止时，已通过核对的纯文字也属于用户收到的正文。
           // 不完整的图解、明确的服务端错误和再次到达长度上限仍回退到首稿。
           if (supplement &&
               plan.report &&
-              (!disconnected || interruptedReply(draft.text.trim()).figure)) {
+              (!disconnected ||
+                  interruptedReply(appendReport(draft.text).trim()).figure)) {
             rethrow;
           }
           return draft;
@@ -1717,7 +1725,7 @@ Future<Completion> runAgent(
           prose(row['content']),
       last,
     ].join('\n\n');
-    final gap = plan.report
+    final gap = plan.report || interruptedReply(last).figure
         ? ReportWriting.supplement(
             written,
             question: question,
@@ -1731,13 +1739,20 @@ Future<Completion> runAgent(
           );
     if (gap == null) return first;
     String append(String extra) {
-      // 部分接口会把作为上下文发送的首稿原样带回。
-      if (last.startsWith(extra)) return first.text;
-      if (extra.startsWith(last)) extra = extra.substring(last.length);
+      // 接口可能回显带原始换行的首稿，也可能回显作为上下文发送的版本。
+      // 单独的结束符也可能恰好是首稿的前缀，不能作为回显吞掉。
+      final closing = gap.openFence
+          ? RegExp(r'^(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)')
+          : null;
+      if (extra.startsWith(first.text)) {
+        extra = extra.substring(first.text.length);
+      } else if (extra.startsWith(last)) {
+        extra = extra.substring(last.length);
+      } else if (last.startsWith(extra) && closing?.hasMatch(extra) != true) {
+        return first.text;
+      }
       if (extra.trim().isEmpty) return first.text;
-      if (gap.openFence &&
-          !first.text.endsWith('\n') &&
-          RegExp(r'^(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)').hasMatch(extra)) {
+      if (!first.text.endsWith('\n') && closing?.hasMatch(extra) == true) {
         return '${first.text}\n$extra';
       }
       if (gap.continuous) return first.text + extra;

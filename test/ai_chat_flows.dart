@@ -2469,6 +2469,45 @@ void _chatFlowTests() {
     expect(record['runMetrics']['repairRequests'], 0);
   });
 
+  for (final closed in [true, false]) {
+    testWidgets('合流 图中停滞续写一次，${closed ? "闭合后交付整图" : "缺结束符保留带公式的尾文"}', (
+      t,
+    ) async {
+      const before = '图 1。拖动滑块。`[表情:开心]`';
+      const draft = '$before\n```guga\n<metric label="读数" value={';
+      const source = '${draft}2}/>';
+      const tail = '若 x < 3，则 y = {a + b}。\n点击按钮。';
+      final chat = _Chat();
+      final slow = _Response(200);
+      final flow = _ChatFlow(t, [slow, _Response(200)], chat: chat);
+      await flow.start();
+      await flow.send('说明读数');
+      await flow.until(() => flow.client.requests.isNotEmpty);
+      slow.delta(draft);
+      await flow.flush();
+      await t.pump(const Duration(seconds: 60));
+      await flow.until(
+        () =>
+            flow.client.requests.length > 1 ||
+            find.byTooltip('停止').evaluate().isEmpty,
+      );
+      expect(flow.client.requests, hasLength(2));
+      expect(slow.events.hasListener, isFalse);
+      final messages = flow.client.requests.last.body['messages'] as List;
+      expect(messages[messages.length - 2]['content'], draft);
+      slow.delta('迟到文本');
+      unawaited(slow.finish());
+      await flow.reply(1, closed ? '$source\n```\n$tail' : '2}/>\n$tail');
+      await flow.waitForFigure();
+      final content = chat.saved!.messages.last['content'] as String;
+      expect(
+        content,
+        closed ? '$source\n```\n$tail' : '$before\n${failedFigure()}\n$tail',
+      );
+      expect(flow.client.requests, hasLength(2));
+    });
+  }
+
   for (final limit in [false, true]) {
     testWidgets('M1 S5 ${limit ? "输出上限" : "流中断"} 区分正文截断和图解截断', (t) async {
       final chat = _Chat();

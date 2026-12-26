@@ -397,6 +397,30 @@ void _modelTests() {
     expect(client.requests, hasLength(2));
   });
 
+  testWidgets('合流 整轮到期仍交付已有正文，未闭合的图只还原尾文', (t) async {
+    final run = AgentRun('deadline-figure')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    const text = '下图。\n```guga\n<metric label="值" value={2}/>\nx < 2，y = {a}。';
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta(text);
+    await flushModel(t);
+    run.budget.expire();
+    await flushModel(t);
+    final answer = await result;
+    expect(answer.text, text);
+    expect(answer.interrupted, isTrue);
+    expect(
+      interruptedReply(text).text,
+      '下图。\n${failedFigure()}\nx < 2，y = {a}。',
+    );
+    expect(run.budget.canDeliver, isTrue);
+    expect(client.requests, hasLength(1));
+    unawaited(response.finish());
+  });
+
   testWidgets('长文末段更新剩余时间，补写也挂住时保留两段且不再补写', (t) async {
     final budget = _NearDeadline();
     final run = AgentRun('late-body', budget: budget)..start();

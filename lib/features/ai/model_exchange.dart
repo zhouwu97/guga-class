@@ -5,6 +5,11 @@ import '../../ai_endpoint.dart';
 import 'agent_budget.dart';
 import 'completion.dart' show IncompleteCompletion;
 
+/// 空闲计时或整轮截止打断了正文。服务端主动断流仍走原有的截断处理。
+class DraftTimeout extends IncompleteCompletion {
+  const DraftTimeout();
+}
+
 /// 从发出请求等到首个有效输出，包含等待响应头。推理、摘要、正文和工具增量都算进度。
 class ModelExchange {
   ModelExchange(this.client, this.budget, {this.onWait, this.hasDraft});
@@ -43,7 +48,7 @@ class ModelExchange {
         client.close(force: true);
         return;
       }
-      _stream?.addError(const IncompleteCompletion());
+      _stream?.addError(const DraftTimeout());
     });
   }
 
@@ -53,7 +58,7 @@ class ModelExchange {
         budget.interruptDraft = () {
           if (sink.isClosed || !hasDraft!()) return false;
           _timer?.cancel();
-          sink.addError(const IncompleteCompletion());
+          sink.addError(const DraftTimeout());
           return true;
         };
         final upstream = bytes.listen(
