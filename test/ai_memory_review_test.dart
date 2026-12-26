@@ -108,6 +108,44 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+  test('补审原话 各类本机操作均不排除用户证据，拦下待确认和未完成回合', () async {
+    session.messages.clear();
+    for (final name in [
+      'get_schedule',
+      'get_exams',
+      'find_free_time',
+      'calculate',
+      'change_schedule',
+      'save_study_plan',
+    ]) {
+      session.record('user', '本人首选$name')['reviewOrigin'] =
+          'https://example.org';
+      session.record('assistant', '保密结果$name')['toolNames'] = [name];
+    }
+    for (final flag in ['pendingMemory', 'failed', 'stopped']) {
+      session.record('user', '未交付问题$flag')['reviewOrigin'] =
+          'https://example.org';
+      session.record('assistant', '保密结果$flag')[flag] = true;
+    }
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            sent = prompt;
+            return '[]';
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.executed, isTrue);
+    expect('本人首选'.allMatches(sent), hasLength(6));
+    expect(sent, isNot(contains('保密结果')));
+    expect(sent, isNot(contains('未交付问题')));
+  });
   test('补审队列 独立请求和时间上限，费用仍受本轮剩余限额约束', () {
     const user = TaskLimits(cost: 0.01, inputPrice: 1, outputPrice: 2);
     expect(

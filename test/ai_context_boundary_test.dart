@@ -296,6 +296,38 @@ class _Fixture {
     return result.saved!;
   }
 
+  Future<List<MemoryChange>> reviewed(List<String> facts, {int? index}) async {
+    final source = index ?? session.messages.length - 2;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async => jsonEncode([
+            for (final text in facts)
+              {
+                'op': 'add',
+                'text': text,
+                'category': 'profile',
+                'scope': 'workspace',
+                'evidence': [
+                  {'message': source, 'quote': text},
+                ],
+                'important': false,
+                'expires': null,
+                'targets': [],
+              },
+          ]),
+        ).runIfDue(
+          session: session,
+          endpoint: model.endpoint,
+          policy: dispatch.policy,
+          currentPolicy: () => dispatch.policy,
+          now: DateTime.fromMillisecondsSinceEpoch(
+            session.messages[session.messages.length - 2]['sentAt'],
+          ),
+        );
+    return result.changes;
+  }
+
   Future<void> send({
     String question = _question,
     ModelLoopback? provider,
@@ -7990,7 +8022,92 @@ void main() {
       expect(jsonEncode(f.model.bodies.last), isNot(contains('13800138000')));
     });
 
-    test('CTX1c 联网轮不自动记忆，周期整理只发其他轮的原话', () async {
+    for (final retry in [false, true]) {
+      test('补审原话 ${retry ? '原样重试' : '编辑重发'}只核对成功一问和最终时间', () async {
+        allow();
+        const fact = '我通常在傍晚自习', old = '曾用旧便笺';
+        final source = f.session.record('user', retry ? fact : old)
+          ..['sentAt'] = 1;
+        final failed = f.session.record('assistant', '')
+          ..['explanation'] = true
+          ..['failed'] = true;
+        if (!retry) f.session = f.session.forkBefore(0, inPlace: true);
+        f.model.reply('收到。');
+        await f.send(
+          autoMemory: true,
+          at: startTime,
+          retry: retry ? failed : null,
+          edit: retry
+              ? null
+              : MessageEdit.fromMessage(f.session, source, text: fact),
+        );
+        expect(f.dispatch.answer!.canReview, isTrue);
+        final result = await f.reviewed([fact, old]);
+        expect(result.single.item.text, fact);
+        expect(
+          result.single.item.evidence!.timestamp,
+          startTime.millisecondsSinceEpoch,
+        );
+        expect(jsonEncode(f.session.messages), isNot(contains(old)));
+      });
+    }
+    test('补审原话 计算后取用户原句，工具回执不作上下文', () async {
+      allow();
+      const fact = '我习惯用方格纸', private = '工具得到的独有读数';
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      f.model.reply(private);
+      await f.send(question: '$fact，帮我计算平均数', autoMemory: true);
+      expect(
+        f.session.messages.last['toolNames'],
+        contains('describe_numbers'),
+      );
+      expect(f.dispatch.answer!.canReview, isTrue);
+      f.model.reply('好。');
+      await f.send(question: '再讲讲', autoMemory: true);
+      late String material;
+      final result =
+          await PeriodicMemoryReviewer(
+            store: f.store,
+            askModel: (_, _, prompt) async {
+              material = prompt;
+              return '[]';
+            },
+          ).runIfDue(
+            session: f.session,
+            endpoint: f.model.endpoint,
+            policy: f.dispatch.policy,
+            currentPolicy: () => f.dispatch.policy,
+          );
+      expect(result.executed, isTrue);
+      expect(material, contains(fact));
+      expect(material, isNot(contains(private)));
+    });
+    test('补审原话 文件轮只取键入部分，拒绝文件名和附文', () async {
+      allow();
+      const fact = '我每周日练书法';
+      f.model.reply('收到。');
+      await f.send(
+        question: fact,
+        autoMemory: true,
+        files: [
+          (
+            name: '整理样稿.txt',
+            content: '附件不是我的话',
+            image: null,
+            mime: 'text/plain',
+            view: null,
+          ),
+        ],
+      );
+      expect(
+        (await f.reviewed([fact, '附件不是我的话', '整理样稿.txt'])).single.item.text,
+        fact,
+      );
+    });
+
+    test('CTX1c 联网轮整理本人输入，网页与对应回答均不发', () async {
       allow();
       const fact = '我对芝麻过敏';
       f.model.tool('web_search', {'query': '点心配料表'});
@@ -8011,7 +8128,7 @@ void main() {
         expect(combinedInstructions(last), isNot(contains(denied)));
       }
       expect(turnInstructions(last), contains('本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。'));
-      expect(f.dispatch.answer!.canReview, isFalse);
+      expect(f.dispatch.answer!.canReview, isTrue);
       expect(f.dispatch.answer!.proposed, isEmpty);
       expect((await f.store.loadDetailed()).items, isEmpty);
       final policy = MemoryPolicy(
@@ -8022,10 +8139,10 @@ void main() {
         autoMemory: true,
         periodicReviewTurns: 5,
       );
-      f.session.messages.first['reviewOrigin'] = origin();
+      expect(f.session.messages.first['reviewOrigin'], origin());
       final reviewer = PeriodicMemoryReviewer(store: f.store);
       for (var i = 0; i < 5; i++) {
-        if (i == 4) expect(reviewer.shouldTrigger(f.session, policy), isFalse);
+        if (i == 0) expect(reviewer.shouldTrigger(f.session, policy), isTrue);
         f.session.record('user', '我喜欢水彩画 $i')['reviewOrigin'] = origin();
         f.session.record('assistant', '调色说明 $i');
       }
@@ -8042,7 +8159,8 @@ void main() {
       expect(review.executed, isTrue);
       final raw = utf8.decode(f.model.bytes.last);
       expect(raw, contains('水彩画'));
-      for (final hidden in [fact, '配料详情', '点心配料表', '调色说明']) {
+      expect(raw, contains(fact));
+      for (final hidden in ['配料详情', '点心配料表']) {
         expect(raw, isNot(contains(hidden)));
       }
     });

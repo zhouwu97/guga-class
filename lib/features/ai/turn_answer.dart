@@ -133,13 +133,7 @@ class TurnAnswer {
       selected.isEmpty &&
       proposed.isEmpty &&
       changes.isEmpty &&
-      !retry &&
-      !edited &&
       !TurnInput.containsCredential(settings, question) &&
-      ((_attempted || _remote || hasAttachments) ||
-          !_insufficient &&
-              !contextualInput &&
-              turn.run.state.toolNames.every(ContextSearch.isLookup)) &&
       policy.evaluate(MemoryOperation.periodicReview).isAllowed;
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;

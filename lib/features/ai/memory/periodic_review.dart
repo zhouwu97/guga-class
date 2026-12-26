@@ -4,7 +4,6 @@ import 'dart:io';
 
 import '../../../ai_endpoint.dart';
 import '../agent_budget.dart';
-import '../context_search.dart';
 import '../model_adapter.dart';
 import '../security/memory_policy.dart';
 import '../session.dart';
@@ -117,13 +116,9 @@ class PeriodicMemoryReviewer {
         answer['failed'] != true &&
         answer['story'] != true &&
         answer['pendingMemory'] != true &&
+        answer['stopped'] != true &&
         (_external(session.messages[index], answer) ||
-            answer['excludeFromReview'] != true &&
-                (ContextSearch.onlyLookups(answer['toolNames']) ||
-                    answer['toolNames'] == null &&
-                        (answer['tools'] == null ||
-                            answer['tools'] is List &&
-                                (answer['tools'] as List).isEmpty)));
+            answer['excludeFromReview'] != true);
   }
 
   String _unwrap(String response) {
@@ -289,6 +284,10 @@ class PeriodicMemoryReviewer {
             a['webInContext'] == true ||
             a['memoryOrigin'] != null ||
             a['toolNames'] != null ||
+            a['toolSteps'] != null ||
+            a['tools'] != null &&
+                (a['tools'] is! List || (a['tools'] as List).isNotEmpty) ||
+            a['contextRead'] == true ||
             a['fromCard'] == true ||
             a['webQuery'] == true ||
             q['content'] is! String ||
