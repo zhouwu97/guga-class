@@ -117,6 +117,20 @@ void _expectFixed(List rows, String protocol) {
   expect(turnInstructions(rows), isNot(contains(protocol)));
 }
 
+// 从 HTTP 字节零开始，包括上轮的每条消息，不删除任何层或重新拼接历史。
+List<int> _rawPrefix(List<int> bytes, {int? count}) {
+  final raw = utf8.decode(bytes);
+  final rows = jsonDecode(raw)['messages'] as List;
+  final first = raw.indexOf('"messages":[');
+  expect(first, greaterThan(0));
+  final value = jsonEncode(rows.take(count ?? rows.length).toList());
+  final start = first + '"messages":'.length;
+  expect(raw.startsWith(value.substring(0, value.length - 1), start), isTrue);
+  return bytes
+      .take(utf8.encode(raw.substring(0, start + value.length - 1)).length)
+      .toList();
+}
+
 // 跨轮只移除上一轮紧挨问题的本轮说明。下一包直接比较接收端原始字节。
 List<int> _throughQuestion(List<int> bytes, Data question) {
   final raw = utf8.decode(bytes);
@@ -631,6 +645,20 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     f = _Fixture(root, await ModelLoopback.start());
   });
+
+  test('B1 原始消息前缀揭示旧说明插入造成的断点', () async {
+    for (final q in ['第一问', '第二问', '第三问']) {
+      f.model.reply('答复');
+      await f.send(question: q);
+    }
+    for (var i = 1; i < 3; i++) {
+      final previous = _rawPrefix(f.model.bytes[i - 1]);
+      expect(f.model.bytes[i].take(previous.length), isNot(equals(previous)));
+      final system = _rawPrefix(f.model.bytes[i - 1], count: 1);
+      expect(f.model.bytes[i].take(system.length), system);
+    }
+    expect(f.turn.run.diagnostics!.snapshot['priorMessagesKept'], false);
+  }, skip: !aiBuiltinEnabled);
 
   test('CTX1a 来源清理只留合法编号、整数与有接触依据的版本', () {
     final id = f.session.id, other = f.term.id;

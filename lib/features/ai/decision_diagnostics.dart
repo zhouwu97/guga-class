@@ -22,6 +22,7 @@ class DecisionDiagnostics {
   int? selectedHistory;
   int compactedRows = 0, replayedToolCalls = 0;
   int? sharedHistoryRows;
+  bool? priorMessagesKept;
   String? prefixChange;
   String? cachePolicy;
   // 只随内存中的会话对象存活。进程内散列用于比较，绝不进入 snapshot 或存档。
@@ -62,6 +63,7 @@ class DecisionDiagnostics {
       jsonEncode(messages.first).hashCode,
       jsonEncode(tools).hashCode,
       [for (var i = 1; i < end; i++) jsonEncode(messages[i]).hashCode],
+      [for (final row in messages) jsonEncode(row).hashCode],
       Object.hash(
         hasReading ? messages[end]['content'] : null,
         messages[layer]['content'],
@@ -76,6 +78,14 @@ class DecisionDiagnostics {
           previous.rows[same] == next.rows[same]) {
         same++;
       }
+    }
+    // 比较所有出站行，不让逻辑历史中的动态层缺口被 append 掩盖。
+    if (previous != null) {
+      priorMessagesKept =
+          previous.provider == next.provider &&
+          previous.tools == next.tools &&
+          previous.wire.length <= next.wire.length &&
+          previous.wire.indexed.every((p) => p.$2 == next.wire[p.$1]);
     }
     sharedHistoryRows = same;
     prefixChange = switch (previous) {
@@ -138,6 +148,7 @@ class DecisionDiagnostics {
     if (selectedHistory != null) 'selectedHistory': selectedHistory!,
     if (prefixChange != null) 'prefixChange': prefixChange!,
     if (cachePolicy != null) 'cachePolicy': cachePolicy!,
+    if (priorMessagesKept != null) 'priorMessagesKept': priorMessagesKept!,
     if (sharedHistoryRows != null) 'sharedHistoryRows': sharedHistoryRows!,
     'replayedToolCalls': replayedToolCalls,
     'compactedRows': compactedRows,
@@ -181,8 +192,9 @@ final class _Prefix {
     this.system,
     this.tools,
     this.rows,
+    this.wire,
     this.dynamicLayer,
   );
   final int provider, start, boundary, system, tools, dynamicLayer;
-  final List<int> rows;
+  final List<int> rows, wire;
 }

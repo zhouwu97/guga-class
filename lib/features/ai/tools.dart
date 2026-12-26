@@ -58,6 +58,7 @@ String agentPrompt(
   bool acting = false,
   DateTime? spokenAt,
   List<String>? protocols,
+  void Function(({String calendar, String access}))? sections,
 ]) {
   final today = schoolToday(spokenAt);
   final allowedTools = schedule
@@ -123,17 +124,15 @@ String agentPrompt(
     if (exam) '新增考试',
     if (edit) '修改/删除考试',
   ];
-  return [
-    if (!allowedTools.contains('get_schedule'))
-      '你是咕嘎 AI。今天是 ${calendarDate(today)}。'
-    else
-      '你是咕嘎 AI。今天是 ${calendarDate(today)}，周${timetableWeekdayNames[today.weekday - 1]}。第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。',
-    if (protocols == null) ...guidance,
+  final scheduled = allowedTools.contains('get_schedule');
+  final calendar = scheduled
+      ? '第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。'
+      : '';
+  final web = [
     if (webProtocol.isEmpty) '本轮不能访问网页，涉及实时资料或网址核验时说明限制，不要编造检索结果或引用。',
-    if (memorySection.isNotEmpty) memorySection,
-    if (protocols == null)
-      ...formats
-    else
+  ];
+  final permissions = [
+    if (protocols != null)
       '本轮开放的格式与操作：${access.isEmpty ? '无' : access.join('、')}。工具以本次提供的清单为准。',
     if (webRequested) '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。需要交互时使用原生图解或学习计划卡片。',
     if (!functions && allowedTools.isNotEmpty)
@@ -142,6 +141,21 @@ String agentPrompt(
       '只读任务，禁止输出变更 JSON 或声称执行了修改。'
     else if (protocols == null)
       ...changes,
+  ];
+  sections?.call((
+    calendar: calendar,
+    access: [...web, ...permissions].join('\n'),
+  ));
+  return [
+    if (!scheduled)
+      '你是咕嘎 AI。今天是 ${calendarDate(today)}。'
+    else
+      '你是咕嘎 AI。今天是 ${calendarDate(today)}，周${timetableWeekdayNames[today.weekday - 1]}。$calendar',
+    if (protocols == null) ...guidance,
+    ...web,
+    if (memorySection.isNotEmpty) memorySection,
+    if (protocols == null) ...formats,
+    ...permissions,
   ].join('\n');
 }
 

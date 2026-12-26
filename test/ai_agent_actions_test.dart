@@ -792,6 +792,39 @@ void main() {
       expect(answer.text, endsWith('还有修改没有写入课表。'));
     }, skip: !aiBuiltinEnabled);
 
+    test('B1 作息和权限分项不混入日期、用户记忆或系统协议', () {
+      final term = _term();
+      final parts = <({String calendar, String access})>[];
+      for (var i = 0; i < 2; i++) {
+        final protocols = <String>[];
+        final prompt = agentPrompt(
+          term,
+          true,
+          AiSkill.free,
+          '私密$i',
+          '',
+          '',
+          AiCapabilityPolicy.allowAll,
+          '',
+          false,
+          null,
+          true,
+          null,
+          false,
+          true,
+          DateTime(2026, 12, 24 + i),
+          protocols,
+          parts.add,
+        );
+        expect(prompt, contains('私密$i'));
+        expect(protocols, isNotEmpty);
+        expect(parts.last.calendar, contains('第一周'));
+        expect(parts.last.access, contains('开放的格式'));
+        expect(parts.last.toString(), isNot(contains('私密')));
+      }
+      expect(parts.last, parts.first);
+    });
+
     test('自动记忆开着时说明它不算动手，关着时不提', () {
       String prompt(String memory) => agentPrompt(
         _term(),
