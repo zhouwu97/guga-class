@@ -548,7 +548,14 @@ class TurnAnswer {
         external: external,
       );
     }
-    _insufficient = _attempted && (!_researched || turn.reply.removedCitation);
+    // 错号只剥离该编号。包括工具前的正文在内，只要仍有一处可核对的引用，就保留来源资格。
+    _insufficient =
+        _attempted &&
+        (!_researched ||
+            turn.reply.removedCitation &&
+                !turn.research!
+                    .records(answer.text)
+                    .any((source) => source['claim'] != null));
     if (answer.interrupted) {
       final reason = answer.finishReason == 'length' ? '输出达到限制' : '回复中断';
       turn.run.activity('$reason，已保留收到的正文');

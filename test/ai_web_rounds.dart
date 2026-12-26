@@ -592,6 +592,8 @@ void _webRoundTests() {
     await flow.reply(4, '乙馆永久闭馆 [9]。');
     await t.pumpAndSettle();
     final message = chat.saved!.messages.last;
+    expect(message['insufficientEvidence'], isNot(true));
+    expect((message['webSources'] as List).first['claim'], contains('甲馆五月开放'));
     expect(message['content'], isNot(contains('[9]')));
     expect(message['content'], contains('乙馆永久闭馆'));
     expect(message['content'], startsWith('$intro\n\n$middle\n\n'));

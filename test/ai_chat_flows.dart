@@ -2166,6 +2166,11 @@ void _webEvidenceTests() {
       expect((message['webSources'] as List).single['url'], url);
       expect(message['content'], answer.replaceFirst('[9]', ''));
       expect(message['insufficientEvidence'], isNot(true));
+      if (answer.contains('[9]')) {
+        final record = (message['webSources'] as List).single;
+        expect(record['claim'], contains('展期确认了'));
+        if (record['evidence'] != null) expect(message['planSources'], [url]);
+      }
       expect(
         (message['planSources'] as List? ?? []).every((v) => v == url),
         isTrue,
