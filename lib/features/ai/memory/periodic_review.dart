@@ -38,11 +38,7 @@ class PeriodicReviewResult {
   final String? skippedReason;
 }
 
-/// 机制 B：周期性对话审查（参考 Open WebUI 周期记忆整理）。
-/// 特点：
-/// - 仅在用户主动使用 AI 且满足间隔轮数时于前台异步执行，绝不启后台常驻服务；
-/// - 严格执行 Token 预算限制、最大并发=1、游标去重防护、临时对话保护与服务商授权检查；
-/// - 失败静默降级，不影响正常对话。
+/// 每次只处理有新增原话的会话。前台计时或切走时触发，不启常驻服务。
 class PeriodicMemoryReviewer {
   static const guidance =
       '重要的过敏、饮食禁忌、作息、色觉、身体条件和明确长期要求优先；他人信息、证件号、账号密码、银行卡、精确住址、联系方式和密钥不要记录。';
@@ -151,16 +147,31 @@ class PeriodicMemoryReviewer {
   bool shouldTrigger(ChatSession session, MemoryPolicy policy) {
     final decision = policy.evaluate(MemoryOperation.periodicReview);
     if (!decision.isAllowed) return false;
-    final interval = policy.periodicReviewTurns;
-    if (interval <= 0) return false;
-    final start = _start(session);
-    final unreviewedMessages = session.messages.length - start;
-    if (unreviewedMessages < interval * 2) return false;
-    final unreviewedValidUsers = session.messages
-        .skip(start)
-        .where((m) => _eligible(m, policy))
-        .length;
-    return unreviewedValidUsers >= interval;
+    for (var i = _start(session); i + 1 < session.messages.length; i++) {
+      if (_eligible(session.messages[i], policy) && _answered(session, i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static const idleDelay = Duration(minutes: 3);
+
+  // 整理不借前台请求次数、Token 或时限。用户的费用总额仍要扣除同轮已用部分。
+  static AgentBudget? smallBudget(TaskLimits user, {int spentMicros = 0}) {
+    final cost = user.cost > 0 ? user.cost - spentMicros / 1000000 : 0.0;
+    if (user.cost > 0 && cost <= 0) return null;
+    return AgentBudget(
+      requestLimit: 1,
+      deadline: const Duration(seconds: 60),
+      policy: TaskLimits(
+        input: 2432,
+        output: user.output > 0 ? user.output.clamp(1, 4096) : 4096,
+        cost: cost,
+        inputPrice: user.inputPrice,
+        outputPrice: user.outputPrice,
+      ),
+    );
   }
 
   // 每个会话只保留最新的待办。即使同时切页、回到前台也只有一个消费方。
@@ -169,7 +180,7 @@ class PeriodicMemoryReviewer {
   void schedule(String id, Future<void> Function() action) {
     _pending[id] = action;
     _idle?.cancel();
-    _idle = Timer(const Duration(seconds: 8), flush);
+    _idle = Timer(idleDelay, flush);
   }
 
   void flush() {
@@ -220,7 +231,7 @@ class PeriodicMemoryReviewer {
         skippedReason: '未达到触发条件或策略不允许',
       );
     }
-    final limits = budget ?? AgentBudget();
+    final limits = budget ?? smallBudget(const TaskLimits())!;
     _remaining = limits;
     final initial = limits.counts;
     Map<String, int> usage() => {
@@ -242,7 +253,6 @@ class PeriodicMemoryReviewer {
           session.term == live.activeWorkspaceId &&
           live.activeSessionId == session.id &&
           live.providerUrl == endpoint.url &&
-          live.periodicReviewTurns == policy.periodicReviewTurns &&
           live.evaluate(MemoryOperation.periodicReview).isAllowed;
     }
 

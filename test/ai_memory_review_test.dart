@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/context_search.dart';
 import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
@@ -107,6 +108,44 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+  test('补审队列 独立请求和时间上限，费用仍受本轮剩余限额约束', () {
+    const user = TaskLimits(cost: 0.01, inputPrice: 1, outputPrice: 2);
+    expect(
+      PeriodicMemoryReviewer.smallBudget(user, spentMicros: 10000),
+      isNull,
+    );
+    final limits = PeriodicMemoryReviewer.smallBudget(user, spentMicros: 9000)!;
+    expect(limits.remainingModels, 1);
+    expect(limits.deadline, const Duration(seconds: 60));
+    expect(limits.allocation(200, 4096), 400);
+    limits.model(input: 200, output: 400);
+    expect(limits.remainingModels, 0);
+    expect(
+      () => limits.model(input: 1, output: 1),
+      throwsA(isA<AiEndpointException>()),
+    );
+    limits.cancel();
+  });
+  test('补审队列 不读取旧轮数开关，有一条合格发言就触发', () {
+    session.messages.removeRange(3, session.messages.length);
+    for (final n in [0, 5, 20]) {
+      final p = MemoryPolicy(
+        builtinEnabled: true,
+        autoMemory: true,
+        periodicReviewTurns: n,
+        providerUrl: endpoint.url,
+        activeSessionId: session.id,
+        activeWorkspaceId: 'A',
+        consents: consents,
+      );
+      expect(
+        PeriodicMemoryReviewer(store: store).shouldTrigger(session, p),
+        isTrue,
+        reason: '$n',
+      );
+    }
+  });
+
   test('补审 旧值可改回，整理撤销配对不视为用户删除', () async {
     session.messages.clear();
     final clock = DateTime(2026, 1, 1);

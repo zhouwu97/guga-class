@@ -50,6 +50,7 @@ class TaskLimits {
 class AgentBudget {
   AgentBudget({
     this.observeUsage = observeTokenUsage,
+    this.requestLimit = maxModels,
     this.deadline = const Duration(minutes: 3),
     this.policy = const TaskLimits(),
   });
@@ -57,6 +58,7 @@ class AgentBudget {
   final Duration deadline;
   final TaskLimits policy;
   final bool observeUsage;
+  final int requestLimit;
   // counts 会随消息写盘，snapshot 会进恢复点。观测仅覆盖本次进程实际发出的请求。
   final _requests = <Map<String, int>>[];
   List<Map<String, int>> get requestUsage => [
@@ -148,7 +150,7 @@ class AgentBudget {
   void check({bool model = false, bool search = false, bool page = false}) {
     if (_cancelled) throw AiEndpointException(stopReason ?? '已停止');
     if (expired) throw AiEndpointException(timeoutMessage);
-    if (model && _models >= maxModels) {
+    if (model && remainingModels <= 0) {
       throw const AiEndpointException('模型请求次数已达上限');
     }
     if (search && _searches >= maxSearches) {
@@ -159,7 +161,7 @@ class AgentBudget {
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
   bool get hasToolAttempts => _attempts > 0;
-  int get remainingModels => maxModels - _models;
+  int get remainingModels => math.min(requestLimit, maxModels) - _models;
   int get remainingTools => maxTools - _attempts;
   int attempts(String name) => _tools[name] ?? 0;
   bool attempted(String name) => _tools.containsKey(name);

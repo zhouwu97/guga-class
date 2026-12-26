@@ -1179,6 +1179,20 @@ void _memoryFlows() {
     unawaited(response.events.close());
   }
 
+  testWidgets('补审队列 旧间隔为二十轮也处理第一问，闲置两分钟内不收费', (t) async {
+    final f = await _memoryFlow(t, options: {'periodic_review_turns': 20});
+    await f.ask(0, spoken);
+    await f.complete(0, '收到。');
+    await f.flush(20);
+    await t.pump(const Duration(minutes: 2));
+    await f.flush(20);
+    expect(f.client.requests, hasLength(1));
+    await f.fresh();
+    await f.until(() => f.client.requests.length == 2);
+    reviewed(f, 1, '[]');
+    await f.until(() => f.chat!.saved?.reviewedMessages == 2);
+  });
+
   testWidgets('整理队列 加密重启补做、失败退避、删除原会话后不提交', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final root = (await t.runAsync(
@@ -1220,7 +1234,16 @@ void _memoryFlows() {
       await f.flush();
     }
 
+    first.messages.last['runMetrics']['modelRequests'] = 9;
+    first.reviewJob!['budget'] = {
+      'modelRequests': 9,
+      'spentMs': 180000,
+      'tools': <String, int>{},
+    };
+    await t.runAsync(() => storage.save(first));
     await restart();
+    await f.flush(40);
+    await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 2);
     reviewed(f, 1, '{');
     await f.flush(20);
@@ -1229,12 +1252,15 @@ void _memoryFlows() {
     expect(failed.reviewedMessages, 0);
     expect(failed.reviewJob?['failures'], 1);
     expect(failed.messages.last['runMetrics']['reviewRequests'], 1);
+    expect(failed.messages.last['runMetrics']['modelRequests'], 10);
     await restart();
     await f.flush(80);
     expect(f.client.requests, hasLength(2));
     failed.reviewJob!['after'] = 0;
     await t.runAsync(() => storage.save(failed));
     await restart();
+    await f.flush(40);
+    await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 3);
     await t.runAsync(() => storage.save(failed, delete: true));
     reviewed(f, 2, jsonEncode([operation]));
@@ -1249,8 +1275,12 @@ void _memoryFlows() {
     final f = await _memoryFlow(t, options: reviewPref, requests: 4);
     await f.ask(0, spoken);
     await f.complete(0, '好。');
+    await f.flush(20);
+    await t.pump(const Duration(minutes: 2));
+    expect(f.client.requests, hasLength(1));
+    await t.pump(const Duration(minutes: 1));
     await f.until(() => f.client.requests.length == 2);
-    expect(f.client.requests[1].body['max_tokens'], 1024);
+    expect(f.client.requests[1].body['max_tokens'], 4096);
     expect(
       f.client.requests[1].body['messages'].single['content'],
       contains(spoken),
@@ -1265,6 +1295,7 @@ void _memoryFlows() {
       () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
     );
     expect((await f.records()).single.text, summary);
+    await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 4);
     final next =
         f.client.requests.last.body['messages'].single['content'] as String;
@@ -1331,6 +1362,8 @@ void _memoryFlows() {
       );
       expect(f.chat!.saved?.messages.last['content'], '了解了。');
       expect(find.byTooltip('停止'), findsNothing);
+      await f.flush(20);
+      await t.pump(const Duration(minutes: 4));
       await f.until(() => f.client.requests.length == 2);
       expect(
         f.client.requests.last.body['messages'].single['content'],

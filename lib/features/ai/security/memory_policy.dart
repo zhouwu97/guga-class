@@ -394,12 +394,6 @@ class MemoryPolicy {
             reason: '本次授权不含周期整理',
           );
         }
-        if (periodicReviewTurns <= 0) {
-          return const MemoryPolicyDecision(
-            MemoryPolicyOutcome.denied,
-            reason: '周期性对话审查已关闭',
-          );
-        }
         if (!capabilities.allows(AiCapability.readMemory) ||
             !capabilities.allows(AiCapability.writeMemory)) {
           return const MemoryPolicyDecision(

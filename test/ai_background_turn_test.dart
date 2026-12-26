@@ -1360,6 +1360,35 @@ void main() {
     );
   }
 
+  testWidgets('补审队列 同轮预写完成再整理，下一轮直接复用预写', (t) async {
+    final f = _Flow(t);
+    await startPrecompute(f, triggerNext: true, memory: true);
+    f.model.reply('[]');
+    // 系统短暂失焦会触发整理，不让假时钟同时跑过预写的三分钟截止时间。
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await f.flush();
+    expect(f.model.bodies, hasLength(2));
+    const summary = '花瓣结构材料汇总';
+    expect(f.http.clients[1].closed, isFalse);
+    await f.finish(1, summary);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await f.until(() => f.model.bodies.length == 3);
+    expect(f.model.bodies[2]['messages'].single['content'], contains('原话='));
+    await f.until(() => f.http.clients.last.closed);
+    await f.flush();
+    f.model.reply('已用摘要。');
+    f.model.reply('重算。');
+    await f.send('继续。');
+    await f.until(() => f.http.clients.last.closed);
+    await f.flush();
+    final saved = (await f.read()).singleWhere((s) => s.title == '长对话预整理');
+    expect(saved.summary, summary);
+    expect(saved.messages.last['content'], '已用摘要。');
+    expect(saved.messages[25]['runMetrics']['modelRequests'], 3);
+    expect(saved.messages[25]['runMetrics']['reviewRequests'], 1);
+    expect(f.model.bytes, hasLength(4));
+    expect(jsonEncode(f.model.bodies.last), contains(summary));
+  });
   for (final mode in ['写好后切后台', '写时失焦', '写时切课表', '写好后查看接口', '写好后查看记忆']) {
     testWidgets('后台预计算 · $mode，下一轮直接采用', (t) async {
       final f = _Flow(t);

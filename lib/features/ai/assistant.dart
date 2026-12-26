@@ -959,7 +959,11 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  void _queueReview(ChatSession target, {ModelAdapter? adapter}) {
+  void _queueReview(
+    ChatSession target, {
+    ModelAdapter? adapter,
+    Future<void>? afterSummary,
+  }) {
     final reviewer = periodicReviewer;
     final e = endpoint;
     final job = target.reviewJob;
@@ -987,11 +991,12 @@ class _AssistantState extends State<AssistantPage>
     }
 
     reviewer.schedule(target.id, () async {
+      // 到达闲置线或切走时可能仍在写摘要。等同轮预写结算后，再核对授权和费用。
+      if (afterSummary != null) await afterSummary;
       await _awaitDelivery();
       final policy = current();
       if (policy == null ||
           !identical(job, target.reviewJob) ||
-          job['budget'] is! Map ||
           !reviewer.shouldTrigger(target, policy) ||
           (job['after'] as int? ?? 0) > DateTime.now().millisecondsSinceEpoch) {
         return;
@@ -1003,10 +1008,14 @@ class _AssistantState extends State<AssistantPage>
         return;
       }
       final answer = target.messages[index];
-      final remaining = AgentBudget.restore(
-        job['budget'] as Map,
+      final metrics = answer['runMetrics'];
+      final remaining = PeriodicMemoryReviewer.smallBudget(
         profiles.taskLimits,
+        spentMicros: metrics is Map
+            ? (metrics['estimatedMicros'] as int? ?? 0)
+            : 0,
       );
+      if (remaining == null) return;
       try {
         final result = await reviewer.runIfDue(
           session: target,
@@ -1023,10 +1032,11 @@ class _AssistantState extends State<AssistantPage>
             !identical(target.messages.elementAtOrNull(index), answer)) {
           return;
         }
-        final metrics = answer['runMetrics'];
         final delta = result.usage;
         if (metrics is Map && delta.isNotEmpty) {
-          metrics.addAll(remaining.counts);
+          for (final entry in delta.entries) {
+            metrics[entry.key] = (metrics[entry.key] ?? 0) + entry.value;
+          }
           for (final (key, label) in const [
             ('modelRequests', 'reviewRequests'),
             ('inputTokens', 'reviewInputTokens'),
@@ -1041,7 +1051,7 @@ class _AssistantState extends State<AssistantPage>
           if (result.executed && !reviewer.shouldTrigger(target, policy)) {
             target.reviewJob = null;
           } else {
-            job['budget'] = remaining.snapshot;
+            job.remove('budget');
             if (!result.executed) {
               final failures = ((job['failures'] as int? ?? 0) + 1).clamp(1, 6);
               job['failures'] = failures;
@@ -3312,7 +3322,6 @@ class _AssistantState extends State<AssistantPage>
           final previous = target.reviewJob;
           target.reviewJob = {
             'route': ModelAdapter.identity(e),
-            'budget': budget.snapshot,
             'answer': target.messages.indexOf(message),
             if (previous?['after'] != null) 'after': previous!['after'],
             if (previous?['failures'] != null)
@@ -3332,16 +3341,8 @@ class _AssistantState extends State<AssistantPage>
             identical(session, target) &&
             !busy &&
             !incognito;
-        // 同一份剩余额度仅分配一次，预写与整理不并发消费。
-        if (reviewDue && saved && mounted) {
-          _queueReview(target, adapter: turn.run.modelFor(e));
-          if (background ||
-              !widget.active ||
-              WidgetsBinding.instance.lifecycleState !=
-                  AppLifecycleState.resumed) {
-            _periodicReviewer?.flush();
-          }
-        } else if (ok &&
+        Future<void>? precompute;
+        if (ok &&
             saved &&
             message != null &&
             autoCompact &&
@@ -3351,30 +3352,43 @@ class _AssistantState extends State<AssistantPage>
                 WidgetsBinding.instance.lifecycleState ==
                     AppLifecycleState.inactive)) {
           final threshold = autoCompactThreshold;
-          unawaited(
-            _summaries.schedule(
-              dispatch,
-              // 切标签、系统失焦和只读浏览设置都不改变摘要授权。
-              // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
-              currentPolicy: () =>
-                  mounted &&
-                      autoCompact &&
-                      threshold == autoCompactThreshold &&
-                      !incognito &&
-                      identical(session, target) &&
-                      profiles.effectiveWindow ==
-                          requestSettings.effectiveWindow &&
-                      endpoint == e &&
-                      term.id == termId
-                  ? _buildMemoryPolicy()
-                  : null,
-              account: (remaining) {
-                (message['runMetrics'] as Map).addAll(remaining.counts);
-                // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
-                if (!busy && !_preparing) unawaited(persist());
-              },
-            ),
+          precompute = _summaries.schedule(
+            dispatch,
+            // 切标签、系统失焦和只读浏览设置都不改变摘要授权。
+            // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
+            currentPolicy: () =>
+                mounted &&
+                    autoCompact &&
+                    threshold == autoCompactThreshold &&
+                    !incognito &&
+                    identical(session, target) &&
+                    profiles.effectiveWindow ==
+                        requestSettings.effectiveWindow &&
+                    endpoint == e &&
+                    term.id == termId
+                ? _buildMemoryPolicy()
+                : null,
+            account: (remaining) {
+              (message['runMetrics'] as Map).addAll(remaining.counts);
+              // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
+              if (!busy && !_preparing) unawaited(persist());
+            },
           );
+        }
+        if (reviewDue && saved && mounted) {
+          _queueReview(
+            target,
+            adapter: turn.run.modelFor(e),
+            afterSummary: precompute,
+          );
+          if (background ||
+              !widget.active ||
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed) {
+            _periodicReviewer?.flush();
+          }
+        } else if (precompute != null) {
+          unawaited(precompute);
         }
       } else if (!accepted &&
           !turn.keepInterrupted &&
