@@ -7,7 +7,8 @@ import 'completion.dart' show IncompleteCompletion;
 
 /// 从发出请求等到首个有效输出，包含等待响应头。推理、摘要、正文和工具增量都算进度。
 class ModelExchange {
-  ModelExchange(this.client, this.budget, {this.onWait});
+  ModelExchange(this.client, this.budget, {this.onWait, this.hasDraft});
+  final bool Function()? hasDraft;
   final void Function(String)? onWait;
   static const connectLimit = Duration(seconds: 15);
   static const firstLimit = Duration(seconds: 150);
@@ -17,6 +18,74 @@ class ModelExchange {
   final HttpClient client;
   final AgentBudget budget;
   Timer? _timer;
+  MultiStreamController<List<int>>? _stream;
+  bool _bodyStarted = false;
+  bool get bodyStarted => _bodyStarted;
+  void startBody() {
+    if (_bodyStarted) return;
+    _bodyStarted = true;
+    _resetIdle();
+  }
+
+  /// 按每一包原始字节续期，半行心跳也算进度。临近截止时给续写留一半时间。
+  void _resetIdle() {
+    if (!_bodyStarted || !budget.active) return;
+    _timer?.cancel();
+    final remaining = budget.remaining;
+    if (remaining < const Duration(seconds: 1)) return;
+    const limit = Duration(seconds: 60);
+    final idle = remaining ~/ 2;
+    _timer = Timer(idle < limit ? idle : limit, () {
+      if (!budget.active) return;
+      if (hasDraft?.call() != true) {
+        // 只有工具片段、卡片等未核实协议时，沿用停止快照，不进入正式交付。
+        budget.cancel(reason: '输出中途停滞，模型流式空闲超时，已停止后续请求');
+        client.close(force: true);
+        return;
+      }
+      _stream?.addError(const IncompleteCompletion());
+    });
+  }
+
+  Stream<List<int>> _watchBytes(Stream<List<int>> bytes) =>
+      Stream.multi((sink) {
+        _stream = sink;
+        budget.interruptDraft = () {
+          if (sink.isClosed || !hasDraft!()) return false;
+          _timer?.cancel();
+          sink.addError(const IncompleteCompletion());
+          return true;
+        };
+        final upstream = bytes.listen(
+          (chunk) {
+            if (chunk.isNotEmpty) _resetIdle();
+            sink.addSync(chunk);
+          },
+          onError: sink.addErrorSync,
+          onDone: sink.closeSync,
+        );
+        sink
+          ..onPause = upstream.pause
+          ..onResume = upstream.resume
+          ..onCancel = () {
+            _stream = null;
+            return upstream.cancel();
+          };
+      });
+
+  // 补写还在连线、写检查点或等响应头时，到期直接退回首稿。
+  Future<T> _wait<T>(Future<T> work) {
+    if (hasDraft?.call() != true) return budget.wait(work);
+    final stopped = Completer<T>();
+    budget.interruptDraft = () {
+      stopped.completeError(const IncompleteCompletion());
+      return true;
+    };
+    return budget.wait(Future.any([work, stopped.future])).whenComplete(() {
+      budget.interruptDraft = null;
+    });
+  }
+
   static const _backoff = [Duration(seconds: 1), Duration(seconds: 3)];
   int _retries = 0;
 
@@ -105,7 +174,11 @@ class ModelExchange {
         continue;
       }
       try {
-        await write(request, retry);
+        if (hasDraft?.call() == true) {
+          await _wait(Future.sync(() => write(request, retry)));
+        } else {
+          await write(request, retry);
+        }
       } catch (_) {
         request.abort();
         rethrow;
@@ -115,13 +188,13 @@ class ModelExchange {
       try {
         return await receive(request, (res) {
           response = res;
-          return read(
-            res.statusCode,
-            res.map((chunk) {
-              if (chunk.isNotEmpty) received = true;
-              return chunk;
-            }),
-          );
+          final bytes = res.map((chunk) {
+            if (chunk.isNotEmpty) received = true;
+            return chunk;
+          });
+          final watch =
+              hasDraft != null && (res.statusCode == 200 || hasDraft!());
+          return read(res.statusCode, watch ? _watchBytes(bytes) : bytes);
         });
       } on Exception catch (error) {
         final status = response?.statusCode;
@@ -190,7 +263,11 @@ class ModelExchange {
     _timer?.cancel();
     _timer = Timer(limit, () {
       if (!budget.active) return;
-      budget.cancel(reason: '$timeout（${limit.inSeconds} 秒），已停止后续请求');
+      if (hasDraft?.call() == true) {
+        budget.expire();
+      } else {
+        budget.cancel(reason: '$timeout（${limit.inSeconds} 秒），已停止后续请求');
+      }
       client.close(force: true);
     });
   }
@@ -199,11 +276,12 @@ class ModelExchange {
     budget.check(model: true);
     _arm(connectLimit, '模型连接超时');
     try {
-      final req = await budget.wait(client.postUrl(chatCompletionsUri(e.url)));
+      final req = await _wait(client.postUrl(chatCompletionsUri(e.url)));
       budget.check();
       return req;
     } on SocketException catch (error) {
-      if (error.message.toLowerCase().contains('timed out')) {
+      if (hasDraft?.call() != true &&
+          error.message.toLowerCase().contains('timed out')) {
         budget.cancel(reason: '模型连接超时，已停止后续请求');
         throw AiEndpointException(budget.stopReason!);
       }
@@ -220,16 +298,20 @@ class ModelExchange {
     budget.check();
     _arm(firstLimit, '未收到任何输出，模型首字超时');
     try {
-      final response = await budget.wait(request.close());
+      final response = await _wait(request.close());
       budget.check();
       return await budget.wait(read(response));
     } finally {
       _timer?.cancel();
+      budget.interruptDraft = null;
+      if (_stream case final stream? when !stream.isClosed) {
+        stream.addError(const AiEndpointException('已停止'));
+      }
     }
   }
 
   void progress() {
     budget.check();
-    _arm(idleLimit, '输出中途停滞，模型流式空闲超时');
+    if (!_bodyStarted) _arm(idleLimit, '输出中途停滞，模型流式空闲超时');
   }
 }

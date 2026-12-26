@@ -230,7 +230,8 @@ class AgentReply {
         : stripped;
     final body = protocol.present(
       _shown(clean, streaming: false),
-      streaming: false,
+      // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
+      streaming: answer.interrupted,
     );
     _checkCurrent();
     run.present(body);

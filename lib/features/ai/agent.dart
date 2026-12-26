@@ -29,6 +29,7 @@ import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
 import 'generative_ui/lang/delivery_text.dart' show interruptedReply;
+import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
 import 'mcp/mcp.dart' show declinesMcp;
 import 'memory/memory_service.dart';
@@ -272,10 +273,11 @@ Future<Completion> runAgent(
   final pending = <PendingMemoryConfirmation>[];
   var remoteRequested = false;
   run?.diagnostics?.skill = access.skill.name;
-  bool active() =>
+  bool current() =>
       (stillActive?.call() ?? true) &&
       !(run?.state.ended ?? false) &&
-      limits.active;
+      limits.canDeliver;
+  bool active() => current() && limits.active;
   void stage(String label) {
     run?.stage(label);
     onStage?.call(label);
@@ -737,9 +739,27 @@ Future<Completion> runAgent(
     // 动手的任务要留够「改正、再查、收尾」的轮次，不提高只问不做时的上限。
     if (acted) plan.steps = _actingSteps;
     adapter.metrics['stepLimit'] = plan.steps;
-    final exchange = ModelExchange(client, limits, onWait: stage);
+    Completion? partial;
+    bool usable(Completion draft) =>
+        draft.calls.isEmpty &&
+        draft.text.trim().isNotEmpty &&
+        (plan.report || !interruptedReply(draft.text.trim()).figure) &&
+        !replyBlocks(
+          draft.text,
+          streaming: true,
+        ).any((block) => block.language.replaceAll('_', '-') == 'guga-card') &&
+        !_reportProtocol.hasMatch(draft.text) &&
+        beforeToolProtocol(draft.text) == draft.text &&
+        queryFromText(draft.text) == null &&
+        changePayload(draft.text) == null &&
+        withoutMemoryPayload(draft.text) == draft.text;
+    final exchange = ModelExchange(
+      client,
+      limits,
+      onWait: stage,
+      hasDraft: () => supplement || partial != null && usable(partial!),
+    );
     final triedHistory = <ReasoningHistory>{};
-    var bodyStarted = false;
     var retry = false;
     var transportReplan = false;
     while (true) {
@@ -1405,7 +1425,7 @@ Future<Completion> runAgent(
         references?.accepted();
         stage('正在接收');
         var receivedReasoning = 0;
-        Completion? partial;
+        partial = null;
         try {
           final result = await readCompletion(
             response,
@@ -1422,7 +1442,7 @@ Future<Completion> runAgent(
                 run?.endReasoning();
               }
               if (value.text.isNotEmpty) {
-                bodyStarted = true;
+                exchange.startBody();
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
               if (appendReport != null) {
@@ -1456,11 +1476,11 @@ Future<Completion> runAgent(
           // 末片也可能带正文。仅接受没有操作、记忆或工具协议的断点。
           // 调用参数截断时让原错误上抛，绝不进入工具循环。
           final draft = partial;
-          if (draft == null || !active() || draft.calls.isNotEmpty) rethrow;
+          if (draft == null || !current() || draft.calls.isNotEmpty) rethrow;
           final limited =
               error is AiEndpointException && draft.finishReason == 'length';
           final disconnected =
-              !draft.finished &&
+              (!draft.finished || draft.finishReason == 'stop') &&
               (error is IncompleteCompletion ||
                   error is SocketException ||
                   error is HttpException);
@@ -1484,16 +1504,7 @@ Future<Completion> runAgent(
             // 降级或失败后的请求仍保留整份预留，不凭异常末片释放额度。
             limits.reserveReported(usage);
           }
-          if (supplement && plan.report ||
-              draft.text.trim().isEmpty ||
-              !plan.report && interruptedReply(draft.text.trim()).figure ||
-              _reportProtocol.hasMatch(draft.text) ||
-              beforeToolProtocol(draft.text) != draft.text ||
-              queryFromText(draft.text) != null ||
-              changePayload(draft.text) != null ||
-              withoutMemoryPayload(draft.text) != draft.text) {
-            rethrow;
-          }
+          if (supplement && plan.report || !usable(draft)) rethrow;
           return draft;
         } finally {
           run?.endReasoning();
@@ -1506,7 +1517,7 @@ Future<Completion> runAgent(
         e,
         write: write,
         read: read,
-        canRetry: () => !supplement && !bodyStarted && active(),
+        canRetry: () => !supplement && !exchange.bodyStarted && active(),
         hasPendingToolCall: () => pendingToolCall,
         connected: round > 0 && !supplement,
         replanRetry: reserve
@@ -1525,7 +1536,9 @@ Future<Completion> runAgent(
             updates.rememberTools(declared!, context.protocols);
           }
         }
-        if (context.replayedToolCalls > 0 ||
+        if (!limits.active ||
+            result.interrupted ||
+            context.replayedToolCalls > 0 ||
             hasReadContext() ||
             edit?.sent == true ||
             answerSources?.historyCurrent != null ||
@@ -1753,13 +1766,9 @@ Future<Completion> runAgent(
       run?.activity(plan.report ? '报告补充 1 次' : '从断点续写 1 次');
       return extra;
     } on Exception {
-      // 取消、超时和授权变化仍由主流程处理。预算不足或补充接口失败不丢首稿。
-      if (invalidated ||
-          !active() ||
-          memoryCurrent?.call() == false ||
-          sourceCurrent?.call() == false) {
-        rethrow;
-      }
+      // 到期或补充失败可退回首稿，取消、授权与来源变化仍使整轮失效。
+      if (invalidated || !current()) rethrow;
+      checkSources();
       run?.activity(plan.report ? '报告未补充，保留首稿' : '续写未完成，保留已有正文');
     }
     return first;
@@ -1781,7 +1790,7 @@ Future<Completion> runAgent(
       if (!success) canSupplement = false;
       adapter.toolResult(success);
     },
-    active: active,
+    active: current,
     onTool: (label) {
       if (discovery != null && label == discovery.tool.label) {
         diagnostics?.mcpDiscovered = [

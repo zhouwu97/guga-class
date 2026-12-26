@@ -49,7 +49,7 @@ class ChatTurn {
     reply = AgentReply(run: run, active: active, publish: publish);
     _deadline = budget.watch(() {
       if (_closed || !isCurrent()) return;
-      budget.cancel(reason: budget.timeoutMessage);
+      budget.expire();
     });
     budget.whenCancelled.then((_) {
       if (_released || _closed || !isCurrent() || budget.stopReason == null) {
@@ -87,7 +87,7 @@ class ChatTurn {
 
   bool get historyCurrent => _before.current;
   bool active() =>
-      !_closed && run.budget.active && historyCurrent && isCurrent();
+      !_closed && run.budget.canDeliver && historyCurrent && isCurrent();
 
   /// 自动检索和单次搜索共用当前轮的联网设置、隐私检查和接收方提示。
   void start({
