@@ -10,6 +10,10 @@ import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'package:guga_schedule/features/ai/responses.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+
 import 'ai_loopback.dart';
 
 const conflict = {
@@ -380,4 +384,185 @@ void main() {
       expect(server.paths, ['/v1/chat/completions']);
     });
   }
+
+  void official() {
+    // 本地代理直接应答，不解析外部域名。
+    client.findProxy = (_) => 'PROXY 127.0.0.1:${server.server.port}';
+    e = (
+      url: 'http://api.openai.com/v1/chat/completions/',
+      model: 'test',
+      key: 'local',
+      effort: 'low',
+    );
+    run.adapter = ModelAdapter(e);
+  }
+
+  test('官方直连，首包直接用 Responses，连接测试走相同地址', () async {
+    official();
+    reply(done([message('十四')]));
+    reply(done([message('收到')]));
+    expect((await send()).text, '十四');
+    expect((await testAiConnection(client, e)).streamed, false);
+    expect(server.paths, ['/v1/responses', '/v1/responses']);
+    expect(server.bodies.first['store'], false);
+  });
+  test('官方识图、窗口探测、周期提炼、压缩、修图都只发本次授权消息', () async {
+    official();
+    for (final text in [
+      '识别',
+      '{"context_window_tokens":8192}',
+      '提炼',
+      '摘要',
+      '修好',
+    ]) {
+      reply(done([message(text)]));
+    }
+    expect(await askAiEndpoint(client, e, '课表', image: [1, 2, 3]), '识别');
+    expect(await askAiContextWindow(client, e), 8192);
+    expect(await askAiEndpoint(client, e, '提炼', maxOutput: 200), '提炼');
+    expect(
+      await askAiEndpoint(
+        client,
+        e,
+        '压缩',
+        summaryHistory: () => (
+          rows: <Data>[
+            {'role': 'system', 'content': '要求'},
+          ],
+          tokens: 88,
+        ),
+      ),
+      '摘要',
+    );
+    expect(
+      await repairUiCompletion(
+        client,
+        e,
+        '修图',
+        () => true,
+        privacy: RepairPrivacy(
+          endpoint: e,
+          adapter: run.adapter,
+          prompt: '修图',
+          workspace: 'w',
+          session: 's',
+          current: () => MemoryPolicy(
+            providerUrl: e.url,
+            activeWorkspaceId: 'w',
+            activeSessionId: 's',
+          ),
+        ),
+      ),
+      '修好',
+    );
+    expect(server.paths, List.filled(5, '/v1/responses'));
+    expect(server.bodies.first['input'].single['content'].last, {
+      'type': 'input_image',
+      'image_url': 'data:image/jpeg;base64,AQID',
+    });
+    expect(server.bodies[2]['max_output_tokens'], 200);
+    expect(server.bodies[3]['input'].first['role'], 'developer');
+    expect(server.bodies.last['input'].single['content'], '修图');
+    for (final (i, b) in server.bodies.indexed) {
+      expect(b['store'], false);
+      expect(b['stream'], i == 4);
+      expect(b.containsKey('previous_response_id'), false);
+    }
+  });
+  test('域名不能靠后缀猜测，未命中画像时 Chat 字节不变', () async {
+    final relay = (
+      url: 'https://api.openai.com.example.org/v1',
+      model: 'test',
+      key: 'local',
+      effort: 'low',
+    );
+    expect(ResponseWire(relay, ModelAdapter(relay)).responses, false);
+    server.reply('原样');
+    expect(await askAiEndpoint(client, e, '原文', maxOutput: 200), '原样');
+    expect(
+      utf8.decode(server.bytes.single),
+      '{"model":"test","max_tokens":200,"reasoning_effort":"low","messages":[{"role":"user","content":"原文"}]}',
+    );
+  });
+  test('模型和地址隔离，来源修改后密文不会恢复', () {
+    remembered();
+    final wire = ResponseWire(e, run.adapter!, conversation: true);
+    final first = {'role': 'user', 'content': '原内容'};
+    String body(List<Data> rows) =>
+        jsonEncode({'model': e.model, 'messages': rows});
+    wire.remember(body([first]), [thought, call(1)]);
+    final rows = [
+      first,
+      {
+        'role': 'assistant',
+        'content': '',
+        'tool_calls': [
+          {
+            'id': 'call_1',
+            'type': 'function',
+            'function': {
+              'name': 'calculate',
+              'arguments': call(1)['arguments'],
+            },
+          },
+        ],
+      },
+    ];
+    expect(wire.encode(body(rows)), contains('SECRET-BLOB'));
+    for (final recipient in [
+      (url: e.url, model: 'another', key: e.key, effort: e.effort),
+      (url: '${e.url}/other', model: e.model, key: e.key, effort: e.effort),
+    ]) {
+      expect(ResponseWire(recipient, run.adapter!).responses, false);
+    }
+    first['content'] = '已编辑';
+    expect(wire.encode(body(rows)), isNot(contains('SECRET-BLOB')));
+    first['content'] = '原内容';
+    expect(wire.encode(body(rows)), isNot(contains('SECRET-BLOB')));
+  });
+  test('多段系统指令、文件和工具选择保持次序与前缀', () {
+    remembered();
+    final wire = ResponseWire(e, run.adapter!, conversation: true);
+    final rows = <Data>[
+      {'role': 'system', 'content': '固定'},
+      {
+        'role': 'user',
+        'content': [
+          {
+            'type': 'file',
+            'file': {
+              'filename': 'a.pdf',
+              'file_data': 'data:application/pdf;base64,AA==',
+            },
+          },
+        ],
+      },
+      {'role': 'system', 'content': '更新'},
+    ];
+    final tool = {
+      'type': 'function',
+      'function': {'name': 'web_search'},
+    };
+    for (final choice in ['auto', 'none', 'required', tool]) {
+      final b = jsonDecode(
+        wire.encode(
+          serializeStreamingRequest(e, {
+            'messages': rows,
+            'tools': [tool],
+            'tool_choice': choice,
+          }),
+        ),
+      );
+      expect(
+        b['tool_choice'],
+        choice is Map ? {'type': 'function', 'name': 'web_search'} : choice,
+      );
+      expect(b['input'].map((m) => m['role']), [
+        'developer',
+        'user',
+        'developer',
+      ]);
+      expect(b['input'][1]['content'].single['type'], 'input_file');
+    }
+  });
 }

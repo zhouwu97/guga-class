@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import 'model_adapter.dart';
+import 'responses.dart';
 import 'session.dart' show Data;
 import 'token_usage.dart';
 
@@ -124,19 +125,40 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
   ModelAdapter? adapter,
 }) async {
   // 用户主动测试允许复核原配置，让已升级的接口推翻旧拒绝记录。
-  final probeModel = ModelAdapter(endpoint);
+  final probeModel = ModelAdapter(
+    endpoint,
+    saved: {
+      if (adapter?.id == ModelAdapter.identity(endpoint) &&
+          adapter?.usesResponses == true)
+        'responses': true,
+    },
+  );
+  final wire = ResponseWire(endpoint, probeModel);
   Future<({Duration firstText, bool streamed})> probe() async {
     final clock = Stopwatch()..start();
-    final req = await client.postUrl(chatCompletionsUri(endpoint.url));
-    writeStreamingRequest(req, endpoint, {
-      ...probeModel.effort,
-      'messages': [
-        {'role': 'user', 'content': '只回复两个字“收到”'},
-      ],
-    });
+    final req = await client.postUrl(wire.uri);
+    writeSerializedRequest(
+      req,
+      endpoint,
+      wire.encode(
+        serializeStreamingRequest(endpoint, {
+          ...wire.effort,
+          'messages': [
+            {'role': 'user', 'content': '只回复两个字“收到”'},
+          ],
+        }),
+      ),
+    );
     final response = await req.close();
     if (response.statusCode != 200) {
       final body = await response.transform(utf8.decoder).join();
+      if (wire.responses) {
+        if (wire.retry(response.statusCode, body)) {
+          adapter?.rejectResponseEffort();
+          throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
+        }
+        throw completionProblem(response.statusCode, body);
+      }
       if (probeModel.rejectEffort(response.statusCode, body, retry: false)) {
         adapter?.rejectEffort(response.statusCode, body, retry: false);
         throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
@@ -146,7 +168,7 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     Duration? first;
     final answer = await readCompletion(response, (v) {
       if (first == null && v.text.trim().isNotEmpty) first = clock.elapsed;
-    });
+    }, responses: wire.responses);
     if (first == null || answer.calls.isNotEmpty) {
       throw const AiEndpointException('测试没有收到有效正文，请检查模型');
     }
@@ -156,7 +178,11 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
   try {
     // 建连、等待响应和读完正文共用一次超时，流式分块不会重置计时。
     final result = await probe().timeout(const Duration(seconds: 5));
-    adapter?.accepted(probeModel.effort);
+    if (wire.responses) {
+      adapter?.responseConnectionAccepted();
+    } else {
+      adapter?.accepted(probeModel.effort);
+    }
     adapter?.connectionAccepted();
     return result;
   } on TimeoutException {

@@ -1,5 +1,12 @@
 part of 'completion.dart';
 
+Completion readResponseObject(Object? data) {
+  final result = Completion();
+  _ResponsesStream(result).add(data);
+  if (!result.finished) throw const IncompleteCompletion();
+  return result;
+}
+
 /// 故障只携带本地分类。服务端可能在 message 中回显输入、密文或鉴权信息。
 class ResponsesFailure extends AiEndpointException {
   ResponsesFailure(AiEndpointException problem, this.context, this.refusal)

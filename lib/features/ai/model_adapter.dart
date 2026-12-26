@@ -86,6 +86,10 @@ class ModelAdapter {
     activity?.call('接口不提供思考摘要，略过摘要后重试');
   }
 
+  void responseConnectionAccepted() {
+    if (_profile['responseEffort'] == false) _profile['responseEffort'] = true;
+  }
+
   void rejectResponseEffort() {
     _profile['responseEffort'] = false;
     activity?.call('接口拒绝 reasoning.effort，去掉后重试');

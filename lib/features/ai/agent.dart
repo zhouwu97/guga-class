@@ -1922,13 +1922,14 @@ Future<String> repairUiCompletion(
   int maxTokens = 4096,
 }) async {
   final adapter = privacy.adapter ?? ModelAdapter(endpoint);
+  final wire = ResponseWire(endpoint, adapter);
   final limits = budget ?? AgentBudget();
   return limits.withinDeadline(() async {
     var retry = false;
     while (true) {
       if (!active()) return '';
       limits.check(model: true);
-      final effort = adapter.effort;
+      final effort = wire.effort;
       Map<String, dynamic> fields(int output) => {
         ...effort,
         'max_tokens': output,
@@ -1946,7 +1947,7 @@ Future<String> repairUiCompletion(
         throw const RepairDenied();
       }
       final exchange = ModelExchange(client, limits);
-      final request = await exchange.connect(endpoint);
+      final request = await exchange.connect(endpoint, uri: wire.uri);
       if (!active()) {
         request.abort();
         return '';
@@ -1965,14 +1966,21 @@ Future<String> repairUiCompletion(
         request.abort();
         rethrow;
       }
-      writeSerializedRequest(request, endpoint, payload);
-      adapter.sent(effort);
+      writeSerializedRequest(request, endpoint, wire.encode(payload));
+      adapter.sent(effort, responses: wire.responses);
       final result = await exchange.receive<String?>(request, (response) async {
         if (!active()) return '';
         if (response.statusCode != 200) {
           final error = await response.transform(utf8.decoder).join();
           if (limits.observeUsage && active()) {
             limits.observe(TokenUsage.fromErrorBody(error));
+          }
+          if (wire.responses) {
+            return active() &&
+                    wire.retry(response.statusCode, error) &&
+                    !singleRequest
+                ? null
+                : '';
           }
           if (active() &&
               adapter.rejectEffort(
@@ -1988,13 +1996,14 @@ Future<String> repairUiCompletion(
         final answer = await readCompletion(
           response,
           (_) {},
+          responses: wire.responses,
           progress: exchange.progress,
           active: () => limits.active && active(),
           observeUsage: limits.observeUsage,
           onReport: limits.observe,
         );
         if (!active()) return '';
-        adapter.accepted(fields(allocated));
+        wire.accepted(fields(allocated));
         _meter(limits, answer);
         return answer.calls.isEmpty ? answer.text : '';
       });
