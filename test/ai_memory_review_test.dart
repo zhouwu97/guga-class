@@ -108,6 +108,45 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+  test('常驻总览 大量近期记录保留旧重要条目，整条限额并列出溢出目录', () {
+    final clock = DateTime.now();
+    final all = [
+      for (var i = 0; i < 180; i++)
+        MemoryItem.create(
+          category: i.isEven
+              ? MemoryCategory.profile
+              : MemoryCategory.preference,
+          text: '编号$i 记录${'复习材料' * 10}',
+          source: MemorySource.periodic,
+          now: clock.subtract(Duration(days: i)),
+          important: i == 179,
+          pinned: i == 178,
+        ),
+    ];
+    final result = recallMemoriesHierarchical(
+      all,
+      skill: AiSkill.free,
+      query: '聊聊',
+      maxTokens: 1000,
+    );
+    expect(result.section, contains(all.last.text));
+    expect(result.section, contains(all[178].text));
+    expect(result.section, contains(all[0].text));
+    expect(result.all.length, greaterThan(6));
+    expect(result.overflow, isTrue);
+    expect(result.section, contains('list_memory_paths'));
+    for (final c in [MemoryCategory.profile, MemoryCategory.preference]) {
+      expect(
+        result.section,
+        contains(
+          '${c.title} ${90 - result.all.where((m) => m.category == c).length}',
+        ),
+      );
+    }
+    expect(estimateTokens(result.section), lessThanOrEqualTo(1000));
+    expect(estimateTokens(result.section), greaterThan(800));
+  });
+
   test('补审原话 各类本机操作均不排除用户证据，拦下待确认和未完成回合', () async {
     session.messages.clear();
     for (final name in [

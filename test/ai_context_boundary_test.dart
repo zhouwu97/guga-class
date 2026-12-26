@@ -280,6 +280,8 @@ class _Fixture {
 
   Future<MemoryItem> remember(
     String value, {
+    String? qualifier,
+    String? path,
     MemoryScope scope = MemoryScope.session,
     MemoryCategory category = MemoryCategory.profile,
   }) async {
@@ -289,6 +291,8 @@ class _Fixture {
         scope: scope,
         source: MemorySource.manual,
         text: value,
+        qualifier: qualifier,
+        path: path,
       ),
       sessionId: session.id,
     );
@@ -3015,10 +3019,12 @@ void main() {
           f.authorizeHistory();
           final item = await f.remember(
             '我在收集木版年画',
+            qualifier: 'topic:木版年画',
             category: MemoryCategory.topic,
           );
           final other = await f.remember(
             '我正在整理水彩画',
+            qualifier: 'topic:水彩画',
             category: MemoryCategory.topic,
           );
           final p = f.savedProfiles!;
@@ -5562,7 +5568,11 @@ void main() {
           model: 'deepseek-v4-pro',
           effort: 'low',
         ));
-        final m = await f.remember('我在收集木版年画', category: MemoryCategory.topic);
+        final m = await f.remember(
+          '我在收集木版年画',
+          qualifier: 'topic:木版年画',
+          category: MemoryCategory.topic,
+        );
         const thought = '投影只在推理里的旧版本来源';
         f.session.record('user', '记录两个读数。');
         f.session.record('assistant', '分别是三和七。').addAll({
@@ -5594,7 +5604,11 @@ void main() {
           model: 'deepseek-v4-pro',
           effort: 'low',
         ));
-        final m = await f.remember('我在收集木版年画', category: MemoryCategory.topic);
+        final m = await f.remember(
+          '我在收集木版年画',
+          qualifier: 'topic:木版年画',
+          category: MemoryCategory.topic,
+        );
         const thought = '投影只在推理里的旧版本来源';
         f.session.record('user', '记录两个读数。');
         f.session.record('assistant', '分别是三和七。').addAll({
@@ -8059,6 +8073,48 @@ void main() {
         expect(jsonEncode(f.session.messages), isNot(contains(old)));
       });
     }
+    test('常驻总览 重开和换题不重复，删掉重点后全量重建', () async {
+      allow();
+      f.savedProfiles = EvalProfiles(f.model.endpoint, window: 32768);
+      final items = [
+        for (var i = 0; i < 80; i++)
+          MemoryItem.create(
+            category: MemoryCategory.preference,
+            text: '序号$i 内容${'登山观察日记' * 10}',
+            source: MemorySource.periodic,
+            important: i == 79,
+          ),
+      ];
+      await f.store.commitImported(items);
+      Future<String> ask(String text) async {
+        f.model.reply('收到。');
+        await f.send(question: text, appendState: true);
+        return jsonEncode(f.model.bodies.last['messages']);
+      }
+
+      final first = await ask('果树');
+      expect(first, contains(items.last.text));
+      expect(first, contains('list_memory_paths'));
+      expect(
+        jsonEncode(StateUpdate.encode(f.session.stateUpdates)),
+        isNot(contains('登山观察日记')),
+      );
+      f.session = await f.disk(f.session);
+      final next = await ask('珊瑚');
+      expect(
+        '登山观察日记'.allMatches(next).length,
+        '登山观察日记'.allMatches(first).length,
+      );
+      expect(items.last.text.allMatches(next), hasLength(1));
+      expect(
+        f.session.stateUpdates.where((u) => u.profile != null),
+        hasLength(1),
+      );
+      await f.store.remove(items.last.id);
+      final changed = await ask('水草');
+      expect(changed, isNot(contains(items.last.text)));
+      expect(changed, contains('list_memory_paths'));
+    });
     test('补审原话 计算后取用户原句，工具回执不作上下文', () async {
       allow();
       const fact = '我习惯用方格纸', private = '工具得到的独有读数';
@@ -8684,7 +8740,7 @@ void main() {
     const fact = '我喜欢培育雪松盆景';
     const line = '山谷深处藏着一座石桥';
     Future<MemoryItem> topic() =>
-        f.remember(fact, category: MemoryCategory.topic);
+        f.remember(fact, category: MemoryCategory.topic, qualifier: 'topic:雪松');
 
     List<dynamic> packet([ModelLoopback? provider]) =>
         conversationRows((provider ?? f.model).bodies.last['messages']);
@@ -9402,6 +9458,7 @@ void main() {
           final m = await f.remember(fact);
           final other = await f.remember(
             '我在学制作铜版画',
+            qualifier: 'topic:铜版画',
             category: MemoryCategory.topic,
           );
           f.model.replies.add((res) async {
@@ -9523,7 +9580,9 @@ void main() {
           final m = await topic();
           final other = await f.remember(
             '我每周整理石雕目录',
-            category: MemoryCategory.routine,
+            qualifier: 'topic:石雕',
+            path: 'study/sculpture',
+            category: MemoryCategory.topic,
           );
           f.model.tool(tool, switch (tool) {
             'get_memory' => {'id': m.id},
@@ -9749,6 +9808,7 @@ void main() {
           for (var i = 0; i < 7; i++) {
             await f.remember(
               '蓝黄红绿紫黑灰'[i] * 232,
+              qualifier: 'topic:色彩',
               category: MemoryCategory.topic,
             );
           }
@@ -11436,7 +11496,8 @@ void main() {
       const reply = '草案沿用青石编号。';
       f.model.reply('收到。');
       await f.send(question: '我的毕业设计题目是竹制转椅。', referenceChats: true);
-      final first = f.session.id;
+      f.session.title = '旧项目';
+      await f.storage.save(f.session);
       f.session = ChatSession(f.term.id);
       f.model.tool('update_memory', {
         'operations': [
@@ -11454,7 +11515,8 @@ void main() {
       final row = (await f.disk(f.session)).messages.last;
       expect(row['toolNames'], ['update_memory']);
       expect(row['pendingMemory'], isTrue);
-      expect(row['chatReferences'].single['id'], first);
+      expect(row['chatReferences'], isNull);
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('竹制转椅。')));
       expect(row['content'], contains(reply));
 
       f.session = ChatSession(f.term.id);
@@ -12041,15 +12103,22 @@ void main() {
         lessThanOrEqualTo(6144),
       );
     });
-    test('AG-3a 自动证据不重复，回答仍可取', () async {
+    test('AG-3a 无自动摘引，主动回查后问答可取且不重复', () async {
       allow();
       const quote = '松林项目的样本为青铜。';
-      await f.storage.save(archivePair(quote, '对照材料为紫铜。'));
+      await f.storage.save(archivePair(quote, '对照材料为紫铜。')..title = '取材');
       retrieve('紫铜', 'history');
       f.model.reply('好');
       await f.send(question: '上次聊过的松林项目？', referenceChats: true);
-      for (final b in f.model.bytes) {
-        expect(quote.allMatches(utf8.decode(b)), hasLength(1));
+      expect(utf8.decode(f.model.bytes.first), isNot(contains(quote)));
+      for (final b in f.model.bodies.skip(1)) {
+        for (final row in b['messages'] as List) {
+          if (row['role'] == 'tool') {
+            expect(quote.allMatches(row['content']), hasLength(1));
+          } else {
+            expect(row['content'], isNot(contains(quote)));
+          }
+        }
       }
       expect(jsonEncode(observed()), contains('紫铜'));
     });
@@ -14929,7 +14998,17 @@ void main() {
       final payload = jsonEncode(f.model.bodies.single);
       expect(payload, contains(_visible));
       expect(payload, isNot(contains(old)));
-      comparePackets(11);
+      final request = f.model.bodies.single;
+      expect(request, isNot(contains('tools')));
+      final prompt = request['messages'].single['content'] as String;
+      expect(prompt, contains('只整理已有条目，不新增。'));
+      final rows =
+          jsonDecode(prompt.split('原话=').last.split('\n').first) as List;
+      expect(rows.map((e) => e[2]), [
+        for (var i = 0; i < 5; i++) '分段练习 $_visible $i',
+      ]);
+      expect(prompt, contains('我一直喜欢分段练习'));
+      expect(prompt, isNot(contains('练习摘要')));
     });
     test('单次授权查到的记忆在删除后不得借回答再次外发', () async {
       const old = 'CANARY-ONCE-sxqr';
@@ -15753,6 +15832,12 @@ void main() {
       add('青铜外壳');
       source.provider = origin;
       await f.storage.save(source);
+      source.title = '材料核对';
+      await f.storage.save(source);
+      f.model.tool('search_context', {
+        'query': '萤石项目',
+        'sources': ['history'],
+      });
       f.model.tool('calculate', {
         'expr': {
           'op': 'add',
@@ -15763,7 +15848,7 @@ void main() {
       var reset = false;
       f.model.replies.add((response) {
         f.turn.run.checkpoint = ({required bool unsafe}) async {
-          if (reset || f.turn.run.budget.counts['modelRequests'] != 2) return;
+          if (reset || f.turn.run.budget.counts['modelRequests'] != 3) return;
           reset = true;
           source.reset();
           await f.storage.save(source);
@@ -15774,11 +15859,13 @@ void main() {
       final attempt = f.send(question: '上次聊过的萤石项目用什么外壳？', referenceChats: true);
       await expectLater(attempt, throwsA(isA<AiEndpointException>()));
       expect(reset, isTrue);
-      final sent = utf8.decode(f.model.bytes.first);
+      expect(utf8.decode(f.model.bytes.first), isNot(contains('青铜外壳')));
+      final sent = utf8.decode(f.model.bytes[1]);
       expect(sent, contains('青铜外壳'));
-      expect(f.model.bytes, hasLength(1));
+      expect(f.model.bytes, hasLength(2));
       expect(sent, isNot(contains('早期不可见')));
-      expect(sent, isNot(contains('压缩不可见')));
+      expect(utf8.decode(f.model.bytes.first), isNot(contains('压缩不可见')));
+      expect(sent, contains('压缩不可见'), reason: '明确回查可以越过摘要边界，仍受重置限制');
       f.model.replies.clear();
       f.model.reply(_reply);
       await f.send(question: '上次聊过的萤石项目用什么外壳？', referenceChats: true);

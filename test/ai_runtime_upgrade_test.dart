@@ -20,7 +20,7 @@ import 'package:guga_schedule/features/ai/memory/memory_recall.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 
 void main() {
-  test('多语种短语分词和作用域隔离，未命中时不填充无关的用户记忆', () {
+  test('多语种偏好换题保持，其他工作区仍隔离', () {
     final review = MemoryItem.create(
       category: MemoryCategory.preference,
       source: MemorySource.explicit,
@@ -41,7 +41,7 @@ void main() {
       requireRelevanceForUnpinnedUser: true,
     ).all;
     expect(lookup('GRAFOS'), [review]);
-    expect(lookup('optics'), isEmpty);
+    expect(lookup('optics'), [review]);
   });
   test('布尔选项只改变同文档的公开读数，不泄露选项，并发出独立的图解和创建事件', () {
     const raw =

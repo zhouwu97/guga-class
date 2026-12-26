@@ -44,7 +44,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'type': 'function',
         'function': {
           'name': 'list_memory_paths',
-          'description': '查看当前已保存记忆的目录路径及条目数量。',
+          'description': '总览不够时查已授权的记忆目录和条数，再按需读取具体路径。',
           'parameters': {
             'type': 'object',
             'properties': {

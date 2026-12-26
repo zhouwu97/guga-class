@@ -469,7 +469,7 @@ void main() {
       expect(ok.saved, isNotNull);
     });
 
-    test('两阶段分层检索：跨课表隔离、无关情景不召回、版本未变不重复注入', () {
+    test('按类别总览：跨课表隔离、换题保持、版本未变不重复注入', () {
       final now = DateTime(2026, 12, 13, 12);
       final items = [
         MemoryItem.create(
@@ -510,11 +510,14 @@ void main() {
         workspaceId: 'ws-a',
         now: now,
       );
-      expect(rA.userMemories.length, 1);
-      expect(rA.contextMemories.single.path, 'study/english/cet4');
+      expect(rA.userMemories.length, 2);
+      expect(
+        rA.userMemories.map((m) => m.path),
+        contains('study/english/cet4'),
+      );
       expect(rA.all.any((m) => m.workspaceId == 'ws-b'), isFalse);
 
-      // 无关查询不强行召回情景记忆
+      // 换题仍只有同工作区可见条目。
       final rUnrelated = recallMemoriesHierarchical(
         items,
         skill: AiSkill.study,
@@ -523,6 +526,7 @@ void main() {
         now: now,
       );
       expect(rUnrelated.contextMemories, isEmpty);
+      expect(rUnrelated.all, rA.all);
 
       // 已注入且 revision 未变化的记忆不重复注入
       final injected = {for (final m in rA.all) m.id: m.revision};

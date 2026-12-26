@@ -3219,9 +3219,7 @@ class _AssistantState extends State<AssistantPage>
           message['status'] = pendingOperationStatus;
         }
       } else if (answer != null && message != null) {
-        for (final (i, source) in answer.evidence.sources.indexed) {
-          _chatTitles[source['id']] = answer.evidence.titles[i];
-        }
+        _chatTitles.addAll(answer.chatTitles);
         _memoryById.addAll(answer.cache);
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
@@ -5014,13 +5012,13 @@ class _AssistantState extends State<AssistantPage>
             for (final action
                 in _confirmations[m] ?? const <PendingMemoryConfirmation>[])
               _memoryAsk(m, action),
-          if (aiBuiltinEnabled && m['chatReferences'] is List)
-            for (final source in (m['chatReferences'] as List).whereType<Map>())
-              if (source['id'] is String && source['sentAt'] is int)
+          if (aiBuiltinEnabled)
+            for (final (id, stamp) in chatSources(m))
+              if (id != session.id)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    '参考聊天记录 · ${_chatTitles[source["id"]] ?? DateTime.fromMillisecondsSinceEpoch(source["sentAt"]).toLocal().toString().split(".").first}',
+                    '参考聊天记录 · ${_chatTitles[id] ?? DateTime.fromMillisecondsSinceEpoch(stamp).toLocal().toString().split(".").first}',
                     style: TextStyle(
                       fontSize: 12,
                       color: IosColors.of(context).secondary,

@@ -84,6 +84,12 @@ class ContextSearch {
   bool get listsFiles => _listed.isNotEmpty;
   final _spots = <String, Data>{};
 
+  Map<String, String> get chatTitles => {
+    for (final entry in _issued.values)
+      if (entry.source == 'history' && entry.sessionId != null)
+        entry.sessionId!: entry.title,
+  };
+
   /// 本轮取得过内容的文件。带位置的显示在回答下方，点开能看到原文；
   /// 只看过候选片段的也要记下，文件删除后这条回答同样不再发送。
   List<Data> libraryRefs(String answer) {
