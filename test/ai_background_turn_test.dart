@@ -158,6 +158,7 @@ class _Flow {
     bool responses = false,
     bool recovery = false,
     bool auto = false,
+    bool reviewSeen = true,
     bool prompt = false,
     String pet = 'off',
   }) async {
@@ -183,7 +184,7 @@ class _Flow {
       await disk.savePrefs({
         'pet': pet,
         'memory_guide_seen': true,
-        'memory_review_seen': true,
+        if (reviewSeen) 'memory_review_seen': true,
         'memory_enabled': auto,
         'auto_memory': auto,
         if (!prompt)
@@ -1425,10 +1426,16 @@ void main() {
     _Flow f, {
     bool triggerNext = false,
     bool memory = false,
+    bool reviewSeen = true,
     bool withFigures = false,
     bool responses = false,
   }) async {
-    await f.start(auto: memory, responses: responses);
+    await f.start(
+      auto: memory,
+      reviewSeen: reviewSeen,
+      prompt: !reviewSeen,
+      responses: responses,
+    );
     final s = ChatSession(f.store.book.activeId)
       ..title = '长对话预整理'
       ..provider = _origin;
@@ -1557,13 +1564,26 @@ void main() {
     });
   }
 
-  for (final mode in ['写好后切后台', '写时失焦', '写时切课表', '写好后查看接口', '写好后查看记忆']) {
+  for (final mode in [
+    '记忆关闭且从未授权',
+    '写好后切后台',
+    '写时失焦',
+    '写时切课表',
+    '写好后查看接口',
+    '写好后查看记忆',
+  ]) {
     testWidgets('后台预计算 · $mode，下一轮直接采用', (t) async {
       final f = _Flow(t);
-      await startPrecompute(f, triggerNext: true);
+      await startPrecompute(
+        f,
+        triggerNext: true,
+        reviewSeen: mode != '记忆关闭且从未授权',
+      );
       const candidate = '材料提要J837';
       if (mode.startsWith('写好')) await f.finish(1, candidate);
       switch (mode) {
+        case '记忆关闭且从未授权':
+          await f.finish(1, candidate);
         case '写好后切后台':
           for (final state in [
             AppLifecycleState.inactive,

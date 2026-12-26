@@ -3161,13 +3161,9 @@ class _AssistantState extends State<AssistantPage>
       owner.recovery = TaskRecovery(storage, turn, e, prepared.question, term)
         ..install();
     }
-    // 普通对话也可能达到预写阈值。预写另发一包，不能沿用「本次允许」，
-    // 也不能在跳过首次说明的轮次中启动或采用旧候选。
-    final summaries =
-        memoryReviewSeen &&
-            consents.decisionFor(e.url) == ProviderConsentDecision.allowAlways
-        ? _summaries
-        : null;
+    // 关闭长期记忆时仍可向同一接口预写本会话摘要。「本次允许」由调度时核对。
+    bool canPrecompute() => !memoryEnabled || memoryReviewSeen;
+    final summaries = canPrecompute() ? _summaries : null;
     if (summaries == null) _summaries.cancel();
     final dispatch = ChatDispatch(
       precompute: summaries,
@@ -3390,7 +3386,7 @@ class _AssistantState extends State<AssistantPage>
             // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
             currentPolicy: () =>
                 mounted &&
-                    memoryReviewSeen &&
+                    canPrecompute() &&
                     autoCompact &&
                     threshold == autoCompactThreshold &&
                     !incognito &&
