@@ -342,6 +342,7 @@ extension _Panels on _AssistantState {
         itemId: item.item.id,
         expectedRevision: item.item.revision,
         previous: item.previous,
+        merged: item.merged,
       );
     } catch (_) {
       notice('未能撤销记忆，请重试');

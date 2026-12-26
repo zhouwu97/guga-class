@@ -25,6 +25,8 @@ final List<RegExp> _forbiddenPatterns = [
     r'(?:api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|私钥|密钥)\s*(?:是|为|:|：|=)?\s*[A-Za-z0-9._-]{6,}',
     caseSensitive: false,
   ),
+  // 支付卡号的连续数字或分组格式。
+  RegExp(r'(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'),
   // 学号
   RegExp(
     r'(?:学号|学生证号|student[\s_-]?id)\s*(?:是|为|:|：|=)?\s*[A-Za-z0-9]{5,}',

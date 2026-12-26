@@ -3177,6 +3177,7 @@ class _AssistantState extends State<AssistantPage>
         SavedMemoryNotice(
           item: change.item,
           previous: change.previous,
+          merged: change.merged,
           updatedExisting: change.previous != null,
         ),
       );

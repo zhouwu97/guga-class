@@ -1,11 +1,13 @@
 import '../security/memory_policy.dart';
 import 'memory_filter.dart';
+import 'memory_evidence.dart';
 import 'memory_protocol.dart';
 import 'memory_model.dart';
 import 'memory_recall.dart';
 import 'memory_store.dart';
 import 'memory_statement.dart';
 
+typedef ReviewSource = ({int index, int sentAt, String text});
 typedef MemoryProposal = ({
   MemoryDraft draft,
   String input,
@@ -18,7 +20,11 @@ typedef _Origin = ({String input, DateTime spokenAt, String? candidate});
 String _currentText(String quote, {String? toolText}) =>
     statedChange(quote)?.current ?? toolText ?? quote;
 
-typedef MemoryChange = ({MemoryItem item, MemoryItem? previous});
+typedef MemoryChange = ({
+  MemoryItem item,
+  MemoryItem? previous,
+  List<MemoryItem> merged,
+});
 
 class PendingMemoryConfirmation {
   PendingMemoryConfirmation._(
@@ -343,6 +349,261 @@ class MemoryService {
     );
   }
 
+  /// 本次整理只允许修改实际给出编号的旧值。独立正文与逐段原文分开核验。
+  Future<MemoryMutationOutcome> applyReview({
+    required MemoryLoadResult snapshot,
+    required List<ReviewSource> sources,
+    required List<MemoryItem> targets,
+    required List<dynamic> operations,
+    required MemoryPolicy policy,
+    required bool Function() current,
+    required DateTime now,
+    bool existingOnly = false,
+  }) async {
+    final sid = policy.activeSessionId;
+    final stamp = now.millisecondsSinceEpoch;
+    bool visible(MemoryItem item) => policy.canAccessScope(
+      scope: item.scope.name,
+      itemWorkspaceId: item.workspaceId,
+      itemSessionId: item.sessionId,
+    );
+    bool authorized() =>
+        current() &&
+        policy.evaluate(MemoryOperation.periodicReview).isAllowed &&
+        policy.evaluate(MemoryOperation.autoWrite).isAllowed;
+    if (sid == null ||
+        snapshot.readOnlyProtected ||
+        !authorized() ||
+        operations.length > 16) {
+      return invalid;
+    }
+    final live = await store.loadDetailed(now: now);
+    if (live.readOnlyProtected || !authorized()) return invalid;
+    final originals = {for (final m in live.items) m.id: m};
+    final changes = <String, MemoryItem?>{};
+    final saved = <MemoryChange>[];
+    final seen = {
+      for (final m in live.items)
+        if (visible(m)) ...[
+          normalizeMemoryText(m.text),
+          for (final old in m.history)
+            if (old.updatedAt <= m.updated) normalizeMemoryText(old.text),
+        ],
+    };
+    final deleted = {for (final t in live.tombstones) t.textHash};
+    final superseded = <String>{};
+    final eligible = {for (final s in sources) s.index: s};
+    if (operations.any(
+      (row) =>
+          row is! Map ||
+          !const {'add', 'update', 'merge', 'unchanged'}.contains(row['op']),
+    )) {
+      return invalid;
+    }
+    List<MemoryEvidence>? proof(Object? raw) {
+      if (raw is! List || raw.isEmpty || raw.length > 16) return null;
+      final result = <MemoryEvidence>[];
+      for (final e in raw) {
+        if (e is! Map || e['quote'] is! String || e['message'] is! int) {
+          return null;
+        }
+        final source = eligible[e['message']];
+        if (source == null ||
+            source.sentAt <= snapshot.reviewAfter ||
+            source.sentAt > stamp ||
+            containsSensitiveMemory(source.text) ||
+            policy.hasCredential(source.text)) {
+          return null;
+        }
+        final quote = alignedQuote(source.text, e['quote']);
+        if (quote == null ||
+            containsForbiddenMemory(quote) ||
+            policy.hasCredential(quote) ||
+            deleted.contains(syncMemoryTextFingerprint(quote))) {
+          return null;
+        }
+        result.add(
+          MemoryEvidence(
+            sessionId: sid,
+            messageId: 'm${source.index}',
+            timestamp: source.sentAt,
+            quote: quote,
+          ),
+        );
+      }
+      result.sort((a, b) => b.timestamp!.compareTo(a.timestamp!));
+      return result;
+    }
+
+    // 对同一目标先看最近的证据，时间相同则按发言编号。模型负责识别同一事实。
+    final rows = [
+      for (final row in operations.whereType<Map>())
+        if (row['op'] != 'unchanged')
+          if (proof(row['evidence']) case final evidence?)
+            (row: row, evidence: evidence),
+    ];
+    rows.sort((a, b) {
+      final order = b.evidence.first.timestamp!.compareTo(
+        a.evidence.first.timestamp!,
+      );
+      return order != 0
+          ? order
+          : int.parse(
+              b.evidence.first.messageId!.substring(1),
+            ).compareTo(int.parse(a.evidence.first.messageId!.substring(1)));
+    });
+    for (final (:row, :evidence) in rows) {
+      final op = row['op'];
+      final indices = row['targets'];
+      if (row['category'] is! String ||
+          row['scope'] is! String ||
+          row['text'] is! String ||
+          row['important'] is! bool ||
+          !row.containsKey('expires') ||
+          indices is! List ||
+          indices.any((i) => i is! int || i < 0 || i >= targets.length) ||
+          indices.toSet().length != indices.length ||
+          op == 'add' && (existingOnly || indices.isNotEmpty) ||
+          op == 'update' && indices.length != 1 ||
+          op == 'merge' && indices.length < 2) {
+        continue;
+      }
+      final category = MemoryCategory.byName(row['category']);
+      final scope = MemoryScope.byName(row['scope']);
+      if (category == null ||
+          scope == null ||
+          category == MemoryCategory.task ||
+          category == MemoryCategory.event) {
+        continue;
+      }
+      final text = (row['text'] as String).trim();
+      if (containsForbiddenMemory(text) ||
+          policy.hasCredential(text) ||
+          deleted.contains(syncMemoryTextFingerprint(text))) {
+        continue;
+      }
+      final key = normalizeMemoryText(text);
+      final latest = evidence.first;
+      final prior = [for (final i in indices) targets[i]];
+      if (key.isEmpty ||
+          seen.contains(key) ||
+          prior.any(
+            (m) =>
+                originals[m.id]?.revision != m.revision ||
+                originals[m.id]?.text != m.text ||
+                !visible(m) ||
+                !canShare(m, policy) ||
+                !_editable(m) ||
+                m.isExpired(now) ||
+                m.scope != scope ||
+                m.category != category ||
+                changes.containsKey(m.id) ||
+                latest.timestamp! < (m.evidence?.timestamp ?? m.updated),
+          )) {
+        continue;
+      }
+      final date = row['expires'];
+      int? expires;
+      if (date != null) {
+        if (date is! String || date.length != 10) continue;
+        final parsed = DateTime.tryParse(date);
+        if (parsed == null ||
+            parsed.toIso8601String().split('T').first != date) {
+          continue;
+        }
+        expires = DateTime(
+          parsed.year,
+          parsed.month,
+          parsed.day + 1,
+        ).millisecondsSinceEpoch;
+        if (expires <= stamp) continue;
+      }
+      final additional = [
+        ...evidence.skip(1),
+        if (op == 'merge')
+          for (final m in prior) ...?m.evidence?.parts,
+      ];
+      if (additional.any(
+        (e) =>
+            containsForbiddenMemory(e.quote ?? '') ||
+            policy.hasCredential(e.quote ?? ''),
+      )) {
+        continue;
+      }
+      final basis = MemoryEvidence(
+        sessionId: sid,
+        messageId: latest.messageId,
+        timestamp: latest.timestamp,
+        quote: latest.quote,
+        additional: [
+          for (final e in additional)
+            MemoryEvidence(
+              sessionId: e.sessionId,
+              messageId: e.messageId,
+              timestamp: e.timestamp,
+              quote: e.quote,
+            ),
+        ],
+      );
+      final fresh = MemoryItem.create(
+        category: category,
+        text: text,
+        source: MemorySource.periodic,
+        scope: scope,
+        workspaceId: policy.activeWorkspaceId,
+        sessionId: sid,
+        important: row['important'],
+        expires: expires,
+        evidence: basis,
+        now: now,
+      );
+      if (fresh.scope != scope || !visible(fresh)) continue;
+      final previous = prior.firstOrNull;
+      final item = previous == null
+          ? fresh
+          : previous
+                .withNextRevision(
+                  text: text,
+                  source: MemorySource.periodic,
+                  updatedAt: stamp,
+                  sessionId: sid,
+                  evidence: basis,
+                  expires: fresh.expires,
+                  clearExpires: fresh.expires == null,
+                  reason: op == 'merge' ? '整理合并' : '整理更新',
+                )
+                .copyWith(important: fresh.important, clearSlots: true);
+      seen.add(key);
+      changes[item.id] = item;
+      if (previous != null) superseded.add(previous.id);
+      final merged = prior.skip(1).toList();
+      for (final m in merged) {
+        changes[m.id] = null;
+      }
+      saved.add((item: item, previous: previous, merged: merged));
+    }
+    if (!authorized()) return invalid;
+    if (changes.isNotEmpty &&
+        !await store.commitPreview(
+          revisions: {for (final m in live.items) m.id: m.revision},
+          reviewAfter: live.reviewAfter,
+          changes: changes,
+          review: true,
+          superseded: superseded,
+          canCommit: authorized,
+          now: now,
+        )) {
+      return invalid;
+    }
+    return MemoryMutationOutcome(
+      ok: true,
+      message: '已整理 ${saved.length} 条记忆',
+      saved: saved,
+      savedCount: saved.length,
+      affectedIds: changes.keys.toList(),
+    );
+  }
+
   bool _editable(MemoryItem item) =>
       !item.locked &&
       (item.source == MemorySource.auto ||
@@ -477,7 +738,7 @@ class MemoryService {
     if (!ok) return invalid;
     final saved = [
       for (final item in changes.values.whereType<MemoryItem>())
-        (item: item, previous: before[item.id]),
+        (item: item, previous: before[item.id], merged: const <MemoryItem>[]),
     ];
     return MemoryMutationOutcome(
       ok: true,

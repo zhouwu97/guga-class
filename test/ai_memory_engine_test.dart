@@ -394,11 +394,20 @@ void main() {
           store: reopen(),
           askModel: (_, _, prompt) async {
             expect(prompt, contains(fact));
-            return jsonEncode({
-              'memory_candidates': [
-                {'category': 'preference', 'text': fact},
-              ],
-            });
+            return jsonEncode([
+              {
+                'op': 'add',
+                'evidence': [
+                  {'message': 0, 'quote': fact},
+                ],
+                'category': 'preference',
+                'text': fact,
+                'scope': 'workspace',
+                'important': false,
+                'expires': null,
+                'targets': <int>[],
+              },
+            ]);
           },
         ).runIfDue(
           session: session,

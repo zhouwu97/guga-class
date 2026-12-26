@@ -11,6 +11,25 @@ String _width(String text) => String.fromCharCodes(
   ),
 );
 
+/// 只折叠全半角和排版空白，返回原文的连续切片，不做分词、补字或同义改写。
+String? alignedQuote(String text, String proposal) {
+  final input = _width(text);
+  final quote = _width(proposal.trim());
+  if (quote.isEmpty || quote.length > 240) return null;
+  final spaces = RegExp(r'\s+');
+  final wanted = quote.replaceAll(spaces, ' ');
+  final offset = input.replaceAll(spaces, ' ').indexOf(wanted);
+  if (offset < 0) return null;
+  var start = offset, end = offset + wanted.length;
+  for (final match in spaces.allMatches(input)) {
+    if (match.start >= end) break;
+    final delta = match.end - match.start - 1;
+    if (match.start < start) start += delta;
+    end += delta;
+  }
+  return text.substring(start, end);
+}
+
 final _layout = RegExp(r'''[\s,、。:;!?“”‘’「」『』"'()\[\]【】…—]''');
 final _word = RegExp(r'[A-Za-z0-9_+#]');
 final _particle = RegExp(r'[呀啊啦哦呢嘛吧了]+$');
