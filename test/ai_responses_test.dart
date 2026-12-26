@@ -706,4 +706,39 @@ void main() {
       throwsA(isA<AiEndpointException>()),
     );
   });
+
+  test('仅有进度时完成后交付末段，工具轮不把进度当正文', () async {
+    final first = message('正在算', phase: 'commentary');
+    final last = message('结果是十四', phase: 'commentary');
+    final updates = <String>[];
+    final result = await parse([
+      {'type': 'response.output_item.done', 'output_index': 0, 'item': first},
+      {'type': 'response.output_item.done', 'output_index': 1, 'item': last},
+      {
+        'type': 'response.completed',
+        'response': done([first, last]),
+      },
+    ], update: (c) => updates.add(c.text));
+    expect(updates, ['', '', '结果是十四']);
+    expect(result.text, '结果是十四');
+    final tool = await parse([
+      {
+        'type': 'response.completed',
+        'response': done([first, call(1)]),
+      },
+    ]);
+    expect(tool.text, isEmpty);
+  });
+  test('进度和摘要走公开过程，最终回答只含正文', () async {
+    remembered();
+    reply(
+      done([thought, message('核对第二步', phase: 'commentary'), message('十四')]),
+    );
+    final result = await send();
+    expect(run.state.reasoning, contains('核对数字'));
+    expect(run.state.reasoning, contains('核对第二步'));
+    expect(result.text, '十四');
+    expect(result.publicReasoning, '核对数字');
+    expect(run.state.reasoning, isNot(contains('PRIVATE')));
+  });
 }

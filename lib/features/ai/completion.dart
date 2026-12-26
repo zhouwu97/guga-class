@@ -254,6 +254,8 @@ class Completion {
   final bool observeUsage;
   String text = '', reasoning = '';
   String summary = '';
+  // 公开的阶段说明与摘要按输出顺序展示，均不混入最终正文。
+  String? progressText;
   // 仅供交付时核验路由，不进入会话。缺报、格式异常和流内型号变化均为未知。
   static final _modelId = RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]{0,127}$');
   String? _responseModel;

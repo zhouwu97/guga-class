@@ -1429,7 +1429,7 @@ Future<Completion> runAgent(
             (value) {
               if (!active()) throw const AiEndpointException('已停止');
               pendingToolCall = value.calls.isNotEmpty && !value.finished;
-              final reported = value.publicReasoning;
+              final reported = value.progressText ?? value.publicReasoning;
               if (run != null && reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
                 run.reason(publicProgress(reported));

@@ -187,20 +187,30 @@ class _ResponsesStream {
     }
     final delta = raw['delta'];
     if (delta is String) progress += delta.length;
-    final text = StringBuffer(), summary = <String>[];
+    final text = StringBuffer(), summary = <String>[], updates = <String>[];
+    String? lastComment;
     result.calls.clear();
     for (final i in _items.keys.toList()..sort()) {
       final item = _items[i]!;
       switch (item['type']) {
         case 'message':
-          if (item['phase'] == 'commentary') continue;
+          final message = StringBuffer();
           for (final part in (item['content'] as List? ?? const [])) {
             if (part case {'type': 'refusal'}) {
               throw const AiEndpointException('模型拒绝了请求，请调整问题后重试');
             }
             if (part case {'type': 'output_text', 'text': final String value}) {
-              text.write(value);
+              message.write(value);
             }
+          }
+          if (item['phase'] == 'commentary') {
+            final comment = message.toString();
+            if (comment.trim().isNotEmpty) {
+              updates.add(comment);
+              lastComment = comment;
+            }
+          } else {
+            text.write(message);
           }
         case 'reasoning':
           for (final part in (item['summary'] as List? ?? const [])) {
@@ -209,6 +219,7 @@ class _ResponsesStream {
               'text': final String value,
             }) {
               summary.add(value);
+              updates.add(value);
             }
           }
         case 'function_call':
@@ -234,6 +245,14 @@ class _ResponsesStream {
     }
     result.text = text.toString();
     result.summary = summary.join('\n');
+    result.progressText = updates.join('\n');
+    if (terminal &&
+        !incomplete &&
+        result.calls.isEmpty &&
+        result.text.trim().isEmpty &&
+        lastComment != null) {
+      result.text = lastComment;
+    }
     if (terminal) {
       result.finished = true;
       result.finishReason ??= result.calls.isEmpty ? 'stop' : 'tool_calls';
