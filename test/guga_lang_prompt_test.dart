@@ -123,6 +123,14 @@ void main() {
   test('窗口足够时说明相同，超限不截短语法或组件表', () async {
     final full = await capture('你好', services: true);
     final medium = await capture('你好', budget: 24000, services: true);
+    String? core;
+    for (final q in questions) {
+      final small = await capture(q, budget: 8192, services: true);
+      core ??= system(small);
+      expect(system(small), startsWith(gugaHandbookCore));
+      expect(system(small), core);
+      expect(names(small), names(full));
+    }
     expect(system(full), system(medium));
     expect(system(full), contains(gugaHandbookWithoutExamples));
     expect(system(full), contains('长期记忆由应用在聊天后自动整理，不要声称已经存好。'));

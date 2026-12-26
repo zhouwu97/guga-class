@@ -149,7 +149,7 @@ class SummaryPrecompute {
       seed.threshold,
       seed.output,
     );
-    final base = AgentContext.limit(seed.window) - seed.room;
+    final base = seed.window - seed.output - seed.room;
     final cycleStart =
         base +
         (s.compactedTo > s.accessFrom

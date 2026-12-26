@@ -848,6 +848,7 @@ Future<Completion> runAgent(
                 missingStep(s['function']['name']) == null)
               s['function']['name'] as String,
       ];
+      context.selectWindow(capacity, schemas);
       context.assemble(
         history,
         restricted: inactive.isEmpty
@@ -881,7 +882,7 @@ Future<Completion> runAgent(
       context.reasoning = adapter.reasoningHistory;
       contextSearch?.refreshPreviews(prompt);
       if (supplement) references?.omitUserText(prompt);
-      final contextLimit = AgentContext.limit(capacity);
+      final contextLimit = capacity - context.reserved(capacity);
       var size = context.size(schemas, contextLimit);
       // 首包尚未选窗，长历史本身超窗不代表清单放不下。收尾不能挤掉已有结果。
       if (size > contextLimit && context.dropReplay()) {
@@ -926,7 +927,7 @@ Future<Completion> runAgent(
           window: capacity,
           input: size,
           historyRoom: () => context.historyRoom(schemas, capacity),
-          output: AgentContext.reserve(capacity),
+          output: context.reserved(capacity),
           authorize: () {
             authorizeSources();
             if (updates != null &&
@@ -991,7 +992,7 @@ Future<Completion> runAgent(
               offered.contains(McpDiscovery.name)) &&
           !limits.canAfford(
             size * 2 + 256,
-            (AgentContext.reserve(capacity)).clamp(1, capacity - size) + 1,
+            (context.reserved(capacity)).clamp(1, capacity - size) + 1,
           )) {
         offered.remove(McpDiscovery.name);
         if (offered.remove(PromptSkills.name)) {
@@ -1017,7 +1018,7 @@ Future<Completion> runAgent(
           edit: edit?.historyContent,
           affordable: (extra) => limits.canAfford(
             extra,
-            (AgentContext.reserve(capacity)).clamp(1, capacity - size),
+            (context.reserved(capacity)).clamp(1, capacity - size),
           ),
         );
       }
@@ -1045,7 +1046,7 @@ Future<Completion> runAgent(
                   raised ??
                   (limits.policy.output > 0
                       ? limits.policy.output
-                      : AgentContext.reserve(capacity)))
+                      : context.reserved(capacity)))
               .clamp(1, room);
       final available = limits.allocation(size, requested);
       final sendMax =
