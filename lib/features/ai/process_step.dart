@@ -361,6 +361,8 @@ class ProcessStep {
     final total = switch (name) {
       'get_schedule' when value is List => '${value.length} 节课',
       'get_exams' when value is List => '${value.length} 场',
+      'get_study_plans' when data['tasks'] is List =>
+        '${(data['tasks'] as List).length} 项',
       'get_study_plans' when data['plans'] is List =>
         '${(data['plans'] as List).length} 份',
       'find_free_time' =>

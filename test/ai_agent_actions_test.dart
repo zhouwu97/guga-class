@@ -447,7 +447,9 @@ void main() {
     host.saved.add(done);
     final list = jsonDecode(host.actions.listPlans())['plans'] as List;
     expect(list.single['id'], done.id);
-    expect(list.single['tasks'].map((t) => t['done']), [true, false]);
+    expect(list.single, isNot(contains('tasks')));
+    final detail = jsonDecode(host.actions.listPlans({'plan_id': done.id}));
+    expect(detail['tasks'].map((t) => t['done']), [true, false]);
 
     final result = await host.plan({
       'plan_id': done.id,
@@ -584,6 +586,51 @@ void main() {
       for (final t in model.bodies[i]['tools'] as List? ?? const [])
         t['function']['name'] as String,
     ];
+
+    test('列出全部计划后用第六份编号取详情，标明未列任务', () async {
+      final plans = [
+        for (var i = 1; i <= 6; i++)
+          StudyPlan.create(
+            workspaceId: 't',
+            title: '计划$i',
+            startDate: '2026-03-01',
+            endDate: '2026-03-09',
+            tasks: [
+              for (var j = 0; j < 43; j++)
+                StudyTask.create(subject: '数学', title: '题$j'),
+            ],
+          ),
+      ];
+      final (_, run, host, model) = await play((m) {
+        m
+          ..tool('get_study_plans', {})
+          ..tool('get_study_plans', {'plan_id': plans.last.id})
+          ..reply('还剩三项未列出。');
+      }, prepare: (h) => h.saved.addAll(plans));
+      final rows = [
+        for (final m in model.bodies.last['messages'] as List)
+          if (m['role'] == 'tool') jsonDecode(m['content']),
+      ];
+      expect(rows.first['total'], 6);
+      expect(
+        (rows.first['plans'] as List).map((p) => p['id']),
+        plans.map((p) => p.id),
+      );
+      expect(rows.first['plans'].last['task_count'], 43);
+      expect(rows.last['id'], plans.last.id);
+      expect(rows.last['tasks'], hasLength(40));
+      expect(rows.last['remaining'], 3);
+      expect(
+        jsonDecode(host.actions.listPlans({'plan_id': 'unknown'})),
+        contains('error'),
+      );
+      final tail = jsonDecode(
+        host.actions.listPlans({'plan_id': plans.last.id, 'offset': 40}),
+      );
+      expect(tail['tasks'], hasLength(3));
+      expect(tail['remaining'], 0);
+      expect(run.state.processSteps.map((s) => s.count), ['6 份', '40 项']);
+    }, skip: !aiBuiltinEnabled);
 
     test('写错一次，看到原因后改正，确认后核对冲突再收尾', () async {
       final (answer, run, host, model) = await play((m) {

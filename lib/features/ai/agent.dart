@@ -535,8 +535,8 @@ Future<Completion> runAgent(
       if (actions.confirmPlan != null && plansAllowed)
         action(AgentActions.planSchema, '安排复习计划', actions.submitPlan),
       if (actions.plans != null && plansAllowed)
-        AgentTool(AgentActions.plansSchema, '查看复习计划', (_) {
-          final result = actions.listPlans();
+        AgentTool(AgentActions.plansSchema, '查看复习计划', (args) {
+          final result = actions.listPlans(args);
           if (web != null || remoteTools.isNotEmpty) {
             privacy.protectText(result);
           }
