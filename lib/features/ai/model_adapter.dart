@@ -17,6 +17,9 @@ class ModelAdapter {
     if (saved is! Map) return;
     for (final key in const [
       ..._flags,
+      'responses',
+      'responseSummary',
+      'responseEffort',
       'reasoning_content',
       'reasoningSpace',
     ]) {
@@ -74,6 +77,19 @@ class ModelAdapter {
     if (_profile['thinking'] == false) 'thinkingRejected': true,
   });
   int? firstContentMs;
+
+  bool get usesResponses => _profile['responses'] == true;
+  void confirmResponses() => _profile['responses'] = true;
+
+  void rejectResponseSummary() {
+    _profile['responseSummary'] = false;
+    activity?.call('接口不提供思考摘要，略过摘要后重试');
+  }
+
+  void rejectResponseEffort() {
+    _profile['responseEffort'] = false;
+    activity?.call('接口拒绝 reasoning.effort，去掉后重试');
+  }
 
   bool offers(String field) => _profile[field] != false;
   // 接口接受过 max_tokens 只说明它识别该字段。只有未带上限的回答被截断，

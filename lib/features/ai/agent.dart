@@ -24,6 +24,7 @@ import 'context_search.dart';
 import 'decision_diagnostics.dart';
 import 'research.dart';
 import 'report.dart';
+import 'responses.dart';
 import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
@@ -293,6 +294,7 @@ Future<Completion> runAgent(
       ? research
       : null;
   final adapter = run?.modelFor(e) ?? ModelAdapter(e);
+  final wire = ResponseWire(e, adapter, conversation: true);
   final feedback = adapter.feedbackWindow;
   var capacity = feedback > 0 && feedback < budget ? feedback : budget;
   final extended = !noTools && capacity >= 4096;
@@ -1149,6 +1151,14 @@ Future<Completion> runAgent(
         );
       }
       // 预算预留不等于发包上限。用户硬限不允许降级，普通问答优先用服务端默认值。
+      if (wire.extraTokens > 0) {
+        final extra = wire.extraTokens;
+        if (size + extra > contextLimit || !limits.canAfford(size + extra, 1)) {
+          wire.discardReasoning();
+        } else {
+          size += extra;
+        }
+      }
       final room = capacity - size;
       final capped = limits.policy.capped;
       final raised = !capped && maxTokens == null
@@ -1182,11 +1192,11 @@ Future<Completion> runAgent(
             'type': 'function',
             'function': {'name': 'web_search'},
           },
-        ...adapter.effort,
+        ...wire.effort,
       };
       var payload = serializeStreamingRequest(e, fields);
       if (first) context.freeze(payload);
-      var bytes = utf8.encode(payload);
+      var bytes = utf8.encode(wire.encode(payload));
       void authorize() {
         authorizeSources();
         if (editing && !edit!.current()) {
@@ -1238,7 +1248,7 @@ Future<Completion> runAgent(
           fields['messages'] = outgoing = context.outgoing;
           payload = serializeStreamingRequest(e, fields);
           if (first) context.freeze(payload);
-          bytes = utf8.encode(payload);
+          bytes = utf8.encode(wire.encode(payload));
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
@@ -1297,8 +1307,28 @@ Future<Completion> runAgent(
           transientRetry: transientRetry || transportReplan,
         );
         transportReplan = false;
-        adapter.sent(fields);
+        adapter.sent(fields, responses: wire.responses);
         stage('等待模型回复');
+      }
+
+      Completion? resize(ContextRejection rejected) {
+        final limit = rejected.limit;
+        if (limit != null) adapter.reportedWindow(limit);
+        if (limit == null ||
+            resized ||
+            limit >= capacity ||
+            size + (sendMax ? available : 0) <= limit) {
+          if (named != null) {
+            throw const AiEndpointException(AgentContext.skillTooLong);
+          }
+          throw const AiEndpointException(ContextRejection.hint);
+        }
+        // 拒绝也计入本轮预算。只重建本次模型请求，工具历史不重放，用户配置不变。
+        resized = true;
+        capacity = limit;
+        diagnostics?.replan(ReplanReason.providerWindowReduced);
+        adapter.fallback('context', '上下文超限，本轮按 $limit 重新选取历史');
+        return null;
       }
 
       var pendingToolCall = false;
@@ -1316,25 +1346,12 @@ Future<Completion> runAgent(
           if (supplement) throw completionProblem(status, error);
           canSupplement = false;
           final rejected = ContextRejection.parse(status, error);
-          if (rejected != null) {
-            final limit = rejected.limit;
-            if (limit != null) adapter.reportedWindow(limit);
-            if (limit == null ||
-                resized ||
-                limit >= capacity ||
-                size + (sendMax ? available : 0) <= limit) {
-              if (named != null) {
-                throw const AiEndpointException(AgentContext.skillTooLong);
-              }
-              throw const AiEndpointException(ContextRejection.hint);
-            }
-            // 拒绝也计入本轮预算。只重建本次模型请求，工具历史不重放，用户配置不变。
-            resized = true;
-            capacity = limit;
-            diagnostics?.replan(ReplanReason.providerWindowReduced);
-            adapter.fallback('context', '上下文超限，本轮按 $limit 重新选取历史');
+          if (rejected != null) return resize(rejected);
+          if (wire.retry(status, body, tools: schemas.isNotEmpty)) {
+            diagnostics?.replan(ReplanReason.parameterFallback);
             return null;
           }
+          if (wire.responses) throw completionProblem(status, error);
           if ([400, 422].contains(status)) {
             final detail = ModelAdapter.rejectionDetail(error);
             if (adapter.disabled &&
@@ -1442,17 +1459,24 @@ Future<Completion> runAgent(
               }
               if (!forceWeb) partial = value;
             },
+            responses: wire.responses,
+            onOutput: (items) => wire.remember(payload, items),
             progress: exchange.progress,
             active: active,
             observeUsage: limits.observeUsage,
             onReport: limits.observe,
           );
           if (!active()) throw const AiEndpointException('已停止');
-          adapter.accepted(fields);
+          wire.accepted(fields);
           if (!supplement) adapter.confirmWindow(capacity);
           _meter(limits, result);
           return result;
         } on Exception catch (error) {
+          if (!supplement && !bodyStarted && error is ResponsesFailure) {
+            canSupplement = false;
+            if (error.context case final rejection?) return resize(rejection);
+            if (wire.retryRefusal(error.refusal)) return null;
+          }
           // 末片也可能带正文。仅接受没有操作、记忆或工具协议的断点。
           // 调用参数截断时让原错误上抛，绝不进入工具循环。
           final draft = partial;
@@ -1504,9 +1528,10 @@ Future<Completion> runAgent(
       // 开放参考加载的任务耗至最后一次时重建无工具请求，保留已有结果。
       final result = await exchange.send(
         e,
+        uri: wire.uri,
         write: write,
         read: read,
-        canRetry: () => !supplement && !bodyStarted && active(),
+        canRetry: () => !wire.trial && !supplement && !bodyStarted && active(),
         hasPendingToolCall: () => pendingToolCall,
         connected: round > 0 && !supplement,
         replanRetry: reserve

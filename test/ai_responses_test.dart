@@ -299,4 +299,85 @@ void main() {
       throwsA(isA<IncompleteCompletion>()),
     );
   });
+
+  void remembered() =>
+      run.adapter = ModelAdapter(e, saved: {'responses': true});
+  test('拒绝摘要只撤掉 summary，保留工具和 effort', () async {
+    remembered();
+    reply({
+      'error': {
+        'param': 'reasoning.summary',
+        'message':
+            'organization must be verified to generate reasoning summaries',
+      },
+    }, status: 400);
+    reply(done([message('答')]));
+    expect((await send()).text, '答');
+    expect(server.paths, ['/v1/responses', '/v1/responses']);
+    expect(server.bodies.last['reasoning'], {'effort': 'low'});
+    expect(server.bodies.last['tools'], server.bodies.first['tools']);
+  });
+  test('解密拒绝撤下密文重发一次，不重做工具', () async {
+    remembered();
+    reply(done([thought, call(1)]));
+    reply({
+      'error': {'code': 'invalid_encrypted_content'},
+    }, status: 400);
+    reply(done([message('答')]));
+    expect((await send()).text, '答');
+    expect(server.bytes, hasLength(3));
+    final before = server.bodies[1]['input'] as List;
+    expect(jsonEncode(before), contains('SECRET-BLOB'));
+    expect(
+      server.bodies.last['input'],
+      before.where((v) => v['type'] != 'reasoning').toList(),
+    );
+  });
+  test('拒绝摘要等待期间撤回授权，停止发送', () async {
+    remembered();
+    reply(done([thought, call(1)]));
+    server.replies.add((res) {
+      allowed = false;
+      res.statusCode = 400;
+      res.write('{"error":{"param":"reasoning.summary"}}');
+    });
+    await expectLater(send(), throwsA(isA<AiEndpointException>()));
+    expect(server.paths, ['/v1/responses', '/v1/responses']);
+  });
+  test('流内临时错误遵守 Retry-After，同一协议重试', () async {
+    remembered();
+    server.replies.add((res) {
+      res.headers.set('Retry-After', '0');
+      res.write(sse({'type': 'error', 'code': 'server_error'}));
+    });
+    reply(done([message('完成')]));
+    expect((await send()).text, '完成');
+    expect(server.paths, ['/v1/responses', '/v1/responses']);
+    expect(server.bytes.first, server.bytes.last);
+  });
+  test('不完整的调用断流后原请求重发，收到完整调用才能执行', () async {
+    remembered();
+    server.replies.add((res) {
+      res.headers.set('Retry-After', '0');
+      res.write(
+        sse({
+          'type': 'response.output_item.added',
+          'output_index': 0,
+          'item': call(1),
+        }),
+      );
+      res.write('data: [DONE]\n\n');
+    });
+    reply(done([message('完成')]));
+    expect((await send()).text, '完成');
+    expect(server.bytes, hasLength(2));
+    expect(server.bytes.first, server.bytes.last);
+  });
+  for (final status in [401, 403, 429, 408]) {
+    test('状态 $status 不触发协议切换', () async {
+      reply(conflict, status: status);
+      await expectLater(send(), throwsA(isA<AiEndpointException>()));
+      expect(server.paths, ['/v1/chat/completions']);
+    });
+  }
 }
