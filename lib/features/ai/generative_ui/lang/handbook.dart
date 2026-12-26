@@ -182,56 +182,12 @@ const _examples = r'''## 结构示例
 
 /// 不含日期、用户数据、技能或本轮意图，始终置于系统消息开头。
 final gugaHandbook = '$_reference\n\n$_examples';
-// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
+
+/// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
     '# 咕嘎图解手册\n$_coreSyntax\n'
     '组件：${handbookProperties.keys.join(" ")}。SVG 宽约340，文字留边。';
 String get gugaHandbookWithoutExamples => _reference;
-
-/// 两份参考与完整手册共用同一张属性表和范例。修图仍使用完整 gugaSyntax。
-final gugaVisualDetail = '$_icons\n\n$_table';
-const gugaVisualExamples = _examples;
-
-const gugaQuickFigures = '''<plot curves={[x=>x*x]}/>
-<plane points={{A:[0,0],B:[2,1]}} segments={[["A","B"]]}/>
-{@state i=0}<tiles values={[[2,4,1]]} focus={i}/><stepper min={0} max={2} bind:value={i}/>
-<network nodes={["甲","乙"]} edges={[[0,1]]} directed/>
-<sequence actors={["甲","乙"]} messages={[[0,1,"请求"]]}/>''';
-
-const _quickProperties = '''## 常用属性
-card title subtitle tone；box row col grid 用 gap padding，row 可 wrap，grid 用 columns。
-text value size weight color；math value block；metric label value digits unit
-button label variant onClick ask；slider stepper 用 min max step label，segmented select 用 options，checkbox 用 label。均可 bind:value（button 除外）。
-list marker connector；list-item title label tag icon tone group current
-progress label value max unit before target；callout value tone inline；table columns rows
-bar_chart labels series max ranked；donut_chart series percent；line_chart 的 points 项为 {label,value}
-svg viewBox；rect x y width height；circle cx cy r；line x1 x2 y1 y2；path d
-timeline 和 week_grid 受本轮本机权限限制。''';
-
-const _directory = '''## 可选参考
-常规问题直接答。若需补充且已开放 load_skills，一次用 ids 列全。仅作语法参考，不授予权限。
-visual-detail 完整组件属性、SVG 与图标名
-visual-examples 递推、步进联动、同量程比较、打卡重置、路线图''';
-
-final _shortSyntax = _syntax('常用图标名：book brain chart clock check arrow-right。');
-final hybridHandbook = [
-  _principles,
-  _shortSyntax,
-  _quickProperties,
-  '## 自闭合图示例\n$gugaQuickFigures',
-  _directory,
-].join('\n\n');
-final hybridHandbookCompact = [
-  _shortSyntax,
-  '## 自闭合图示例\n$gugaQuickFigures',
-  _directory,
-].join('\n\n');
-final hybridHandbookCore = [
-  gugaHandbookCore,
-  '下标从 0 起，时序消息为 [发送下标,接收下标,消息]。数据色 blue、purple 表示来源，green 结果，orange 焦点，red 错误。',
-  gugaQuickFigures,
-  _directory,
-].join('\n');
 
 /// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。
 enum HandbookLevel {
@@ -239,14 +195,12 @@ enum HandbookLevel {
   reference,
   core;
 
-  String handbook({bool hybrid = false}) => switch (this) {
-    full => hybrid ? hybridHandbook : gugaHandbook,
-    reference => hybrid ? hybridHandbookCompact : gugaHandbookWithoutExamples,
-    core => hybrid ? hybridHandbookCore : gugaHandbookCore,
+  String handbook() => switch (this) {
+    full => gugaHandbook,
+    reference => gugaHandbookWithoutExamples,
+    core => gugaHandbookCore,
   };
 
-  String compose(String capabilities, {bool hybrid = false}) {
-    final prefix = handbook(hybrid: hybrid);
-    return '$prefix\n$gugaAnswerStrategy\n$capabilities';
-  }
+  String compose(String capabilities) =>
+      '${handbook()}\n$gugaAnswerStrategy\n$capabilities';
 }

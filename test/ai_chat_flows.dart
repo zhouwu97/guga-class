@@ -259,145 +259,139 @@ void _editSearchTests() {
 }
 
 void _contextRequestTests() {
-  testWidgets(
-    'ag-ui1-merge 回查、读取与下一轮追问逐包冻结',
-    (t) async {
-      AgentActions.enabled = false;
-      addTearDown(() => AgentActions.enabled = true);
-      final flow = await _memoryFlow(
-        t,
-        requests: 5,
-        options: const {
-          'memory_enabled': false,
-          'auto_memory': false,
-          'reference_chats': false,
-          'provider_consents': {},
-        },
-      );
-      const title = '林木样本采集';
-      const question = '我把样本铁杉叫作苔湾。';
-      const answer = '样本标号是青杉三十七。';
-      final term = flow.store.book.active..start = DateTime(2025, 1, 6);
-      final chat = flow.chat!;
-      chat.initial = ChatSession(term.id)
-        ..title = title
-        ..provider = 'https://example.org'
-        ..messages = [
-          {
-            'role': 'user',
-            'content': question,
-            'localOrigin': 'https://example.org',
-            'sentAt': DateTime.utc(2025, 5, 29, 6).millisecondsSinceEpoch,
-          },
-          {'role': 'assistant', 'content': answer},
-        ];
-      await t.tap(find.byTooltip('对话列表'));
-      await t.pumpAndSettle();
-      await flow.tap(title);
-      Data result() => jsonDecode(
-        (flow.client.requests.last.body['messages'] as List).lastWhere(
-          (m) => m['role'] == 'tool',
-        )['content'],
-      );
-      await flow.ask(0, '请解释断面抽样，并结合先前提到的铁杉举例。');
-      await flow.query(0, 'search_context', {'query': '无匹配词锟鹢'});
-      expect(result()['candidates'], isEmpty);
-      await flow.query(1, 'search_context', {
-        'query': '苔湾',
-        'sources': ['history'],
-      });
-      final candidate = result()['candidates'].single;
-      final id = candidate['id'] as String;
-      expect(id, matches(RegExp(r'^[A-Za-z0-9_-]{16}$')));
-      expect(candidate['title'], title);
-      expect(candidate['date'], '2025-05-29');
-      await flow.query(2, 'read_context', {'id': id});
-      expect(result()['data'], {'question': question, 'answer': answer});
-      await flow.complete(3, '沿截线按固定间隔取样。');
-      final saved = chat.saved!.messages.last;
-      expect(saved['contextRead'], isTrue);
-      expect(saved['toolNames'], [
-        'search_context',
-        'search_context',
-        'read_context',
-      ]);
-      expect(saved['tools'], ['查找以前的对话', '查找以前的对话', '读取以前的对话']);
-      expect(saved['activities'], containsAllInOrder(saved['tools']));
-      // 完整比对本机行，防止候选 id、snippet 和读取的问答写入步骤。
-      expect(saved['processSteps'], [
+  testWidgets('ag-ui1-merge 回查、读取与下一轮追问逐包冻结', (t) async {
+    AgentActions.enabled = false;
+    addTearDown(() => AgentActions.enabled = true);
+    final flow = await _memoryFlow(
+      t,
+      requests: 5,
+      options: const {
+        'memory_enabled': false,
+        'auto_memory': false,
+        'reference_chats': false,
+        'provider_consents': {},
+      },
+    );
+    const title = '林木样本采集';
+    const question = '我把样本铁杉叫作苔湾。';
+    const answer = '样本标号是青杉三十七。';
+    final term = flow.store.book.active..start = DateTime(2025, 1, 6);
+    final chat = flow.chat!;
+    chat.initial = ChatSession(term.id)
+      ..title = title
+      ..provider = 'https://example.org'
+      ..messages = [
         {
-          'name': 'search_context',
-          'verb': '查对话',
-          'summary': '无匹配词锟鹢',
-          'count': '没有找到',
-          'status': 'done',
+          'role': 'user',
+          'content': question,
+          'localOrigin': 'https://example.org',
+          'sentAt': DateTime.utc(2025, 5, 29, 6).millisecondsSinceEpoch,
         },
-        {
-          'name': 'search_context',
-          'verb': '查对话',
-          'summary': '苔湾',
-          'count': '1 条',
-          'status': 'done',
-        },
-        {
-          'name': 'read_context',
-          'verb': '读取',
-          'summary': '5月29日 · $title',
-          'status': 'done',
-        },
-      ]);
-      await flow.ask(4, '取样间隔该怎么定？');
-      await flow.complete(4, '先测量截线长度。');
-      // 第 3、4 包保留联网工具，第 5 包保留回查本对话的问答。只固定系统日期和本轮随机签发的句柄，
-      // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
-      expect(flow.client.requests, hasLength(5));
-      for (final (i, req) in flow.client.requests.indexed) {
-        final raw = utf8.decode(req.wire);
-        expect(raw, isNot(contains('processSteps')));
-        expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
-        if (i == 4) {
-          final rows = conversationRows(req.body['messages']);
-          expect(
-            rows[rows.length - 3]['content'],
-            sentText('请解释断面抽样，并结合先前提到的铁杉举例。'),
-          );
-          expect(rows[rows.length - 2]['content'], endsWith('沿截线按固定间隔取样。'));
-          expect(raw, isNot(contains('无匹配词锟鹢')));
-        }
-        // M3 起读过历史仍可联网，工具轮之间的系统提示和工具定义不再变化。
-        if (i < 4) {
-          final first = flow.client.requests.first.body;
-          expect(jsonEncode(req.body['tools']), jsonEncode(first['tools']));
-          expect(
-            (req.body['messages'] as List).first,
-            (first['messages'] as List).first,
-          );
-          expect(
-            turnInstructions(req.body['messages']),
-            turnInstructions(first['messages']),
-          );
-        }
-        // 哈希只描述旧 Chat 信封。另一格式直接核对线上工具和稳定输入段。
-        if (_responses) {
-          final packet = jsonDecode(raw);
-          final previous = jsonDecode(
-            utf8.decode(flow.client.requests.first.wire),
-          );
-          expect(packet['tools'], previous['tools']);
-          expect(packet['input'].first, previous['input'].first);
-          continue;
-        }
+        {'role': 'assistant', 'content': answer},
+      ];
+    await t.tap(find.byTooltip('对话列表'));
+    await t.pumpAndSettle();
+    await flow.tap(title);
+    Data result() => jsonDecode(
+      (flow.client.requests.last.body['messages'] as List).lastWhere(
+        (m) => m['role'] == 'tool',
+      )['content'],
+    );
+    await flow.ask(0, '请解释断面抽样，并结合先前提到的铁杉举例。');
+    await flow.query(0, 'search_context', {'query': '无匹配词锟鹢'});
+    expect(result()['candidates'], isEmpty);
+    await flow.query(1, 'search_context', {
+      'query': '苔湾',
+      'sources': ['history'],
+    });
+    final candidate = result()['candidates'].single;
+    final id = candidate['id'] as String;
+    expect(id, matches(RegExp(r'^[A-Za-z0-9_-]{16}$')));
+    expect(candidate['title'], title);
+    expect(candidate['date'], '2025-05-29');
+    await flow.query(2, 'read_context', {'id': id});
+    expect(result()['data'], {'question': question, 'answer': answer});
+    await flow.complete(3, '沿截线按固定间隔取样。');
+    final saved = chat.saved!.messages.last;
+    expect(saved['contextRead'], isTrue);
+    expect(saved['toolNames'], [
+      'search_context',
+      'search_context',
+      'read_context',
+    ]);
+    expect(saved['tools'], ['查找以前的对话', '查找以前的对话', '读取以前的对话']);
+    expect(saved['activities'], containsAllInOrder(saved['tools']));
+    // 完整比对本机行，防止候选 id、snippet 和读取的问答写入步骤。
+    expect(saved['processSteps'], [
+      {
+        'name': 'search_context',
+        'verb': '查对话',
+        'summary': '无匹配词锟鹢',
+        'count': '没有找到',
+        'status': 'done',
+      },
+      {
+        'name': 'search_context',
+        'verb': '查对话',
+        'summary': '苔湾',
+        'count': '1 条',
+        'status': 'done',
+      },
+      {
+        'name': 'read_context',
+        'verb': '读取',
+        'summary': '5月29日 · $title',
+        'status': 'done',
+      },
+    ]);
+    await flow.ask(4, '取样间隔该怎么定？');
+    await flow.complete(4, '先测量截线长度。');
+    // 第 3、4 包保留联网工具，第 5 包保留回查本对话的问答。只固定系统日期和本轮随机签发的句柄，
+    // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
+    expect(flow.client.requests, hasLength(5));
+    for (final (i, req) in flow.client.requests.indexed) {
+      final raw = utf8.decode(req.wire);
+      expect(raw, isNot(contains('processSteps')));
+      expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
+      if (i == 4) {
+        final rows = conversationRows(req.body['messages']);
+        expect(
+          rows[rows.length - 3]['content'],
+          sentText('请解释断面抽样，并结合先前提到的铁杉举例。'),
+        );
+        expect(rows[rows.length - 2]['content'], endsWith('沿截线按固定间隔取样。'));
+        expect(raw, isNot(contains('无匹配词锟鹢')));
+      }
+      // M3 起读过历史仍可联网，工具轮之间的系统提示和工具定义不再变化。
+      if (i < 4) {
+        final first = flow.client.requests.first.body;
+        expect(jsonEncode(req.body['tools']), jsonEncode(first['tools']));
+        expect(
+          (req.body['messages'] as List).first,
+          (first['messages'] as List).first,
+        );
+        expect(
+          turnInstructions(req.body['messages']),
+          turnInstructions(first['messages']),
+        );
+      }
+      // 哈希只描述旧 Chat 信封。另一格式直接核对线上工具和稳定输入段。
+      if (_responses) {
         final packet = jsonDecode(raw);
         final previous = jsonDecode(
           utf8.decode(flow.client.requests.first.wire),
         );
         expect(packet['tools'], previous['tools']);
-        expect(packet['messages'].first, previous['messages'].first);
-        expect(packet, isNot(contains('max_tokens')));
+        expect(packet['input'].first, previous['input'].first);
+        continue;
       }
-    },
-    skip: const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
-  );
+      final packet = jsonDecode(raw);
+      final previous = jsonDecode(utf8.decode(flow.client.requests.first.wire));
+      expect(packet['tools'], previous['tools']);
+      expect(packet['messages'].first, previous['messages'].first);
+      expect(packet, isNot(contains('max_tokens')));
+    }
+  }, skip: false);
 
   testWidgets('AG-3a R3 正式入口双关时仅可免弹窗搜读本会话，不附目录', (tester) async {
     final flow = await _memoryFlow(

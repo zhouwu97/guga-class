@@ -54,7 +54,6 @@ Future<int> _worker(
       'expanded',
       if (!assets) '--no-test-assets',
       '--dart-define=GUGA_EDITION=full',
-      '--dart-define=GUGA_HYBRID_SKILLS=${environment["GUGA_EVAL_SKILLS"] == "B"}',
       if (Platform.environment['CJK_FONT'] case final font?)
         '--dart-define=CJK_FONT=$font',
       if (Platform.environment['SYMBOL_FONT'] case final font?)
@@ -460,8 +459,8 @@ Future<void> main(List<String> args) async {
   final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-v2').absolute;
   final priorMetrics = File('${out.path}/metrics.md');
   final variant = env['GUGA_EVAL_SKILLS'] ?? 'A';
-  if (!replay && !const {'A', 'B'}.contains(variant)) {
-    stderr.writeln('GUGA_EVAL_SKILLS 仅接受 A 或 B');
+  if (!replay && variant != 'A') {
+    stderr.writeln('GUGA_EVAL_SKILLS 仅支持 A（混合手册模式已移除）');
     exitCode = 64;
     return;
   }

@@ -20,7 +20,6 @@ import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
-import 'package:guga_schedule/features/ai/prompt_skills.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -35,7 +34,7 @@ import 'eval_mcp.dart';
 import 'eval_probe.dart';
 
 typedef EvalAnswer = ({String original, String body, GugaReplyAudit? audit});
-const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
+const evalSkillsVariant = 'A';
 
 // 评测进程只复用该接口的能力观测，不访问应用的系统安全存储。
 class EvalProfiles extends AiProfiles {

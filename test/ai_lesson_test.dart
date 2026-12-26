@@ -395,61 +395,54 @@ void main() {
       }
     });
   }
-  testWidgets(
-    'ag-ui1 计算、保存和下一轮请求逐包冻结',
-    (t) async {
-      AgentActions.enabled = false;
-      addTearDown(() => AgentActions.enabled = true);
-      final chat = _Chat();
-      final f = _ChatFlow(t, [
-        for (var i = 0; i < 3; i++) _Response(200),
-      ], chat: chat);
-      f.store.book.active.start = DateTime(2025, 1, 6);
-      await f.start();
-      await f.send('请计算 2+3');
-      await f.query(0, 'calculate', {
-        'expr': {
-          'op': 'add',
-          'args': [2, 3],
-        },
-      });
-      await f.reply(1, '五');
-      await f.waitForFigure();
-      await t.pumpAndSettle();
-      await f.send('再加一呢？');
-      await f.reply(2, '六');
-      await t.pumpAndSettle();
-      const prefix =
-          '[[GUGA_TOOLS 已成功执行：计算表达式。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n';
-      final follow = f.client.requests.last;
-      final rows = follow.body['messages'] as List;
-      expect(
-        rows.singleWhere((m) => m['role'] == 'assistant')['content'],
-        '$prefix五',
-      );
-      // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
-      for (final req in f.client.requests) {
-        final packet = jsonDecode(utf8.decode(req.wire)),
-            first = f.client.requests.first.body;
-        expect(packet['tools'], first['tools']);
-        expect(packet['messages'].first, first['messages'].first);
-        expect(packet, isNot(contains('max_tokens')));
-        expect(packet['messages'].first['content'], contains('guga-card'));
-        expect(packet['messages'].first['content'], isNot(contains('今天是 ')));
-        expect(jsonEncode(packet['tools']), contains('calculate'));
-      }
-      expect(f.client.requests[1].body['messages'].last['role'], 'tool');
-      expect(
-        chat.saved!.messages[1]['processSteps'].single['summary'],
-        '2 + 3',
-      );
-      expect(
-        jsonEncode(f.client.requests.last.body),
-        isNot(contains('processSteps')),
-      );
-    },
-    skip: !aiBuiltinEnabled || const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
-  );
+  testWidgets('ag-ui1 计算、保存和下一轮请求逐包冻结', (t) async {
+    AgentActions.enabled = false;
+    addTearDown(() => AgentActions.enabled = true);
+    final chat = _Chat();
+    final f = _ChatFlow(t, [
+      for (var i = 0; i < 3; i++) _Response(200),
+    ], chat: chat);
+    f.store.book.active.start = DateTime(2025, 1, 6);
+    await f.start();
+    await f.send('请计算 2+3');
+    await f.query(0, 'calculate', {
+      'expr': {
+        'op': 'add',
+        'args': [2, 3],
+      },
+    });
+    await f.reply(1, '五');
+    await f.waitForFigure();
+    await t.pumpAndSettle();
+    await f.send('再加一呢？');
+    await f.reply(2, '六');
+    await t.pumpAndSettle();
+    const prefix =
+        '[[GUGA_TOOLS 已成功执行：计算表达式。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n';
+    final follow = f.client.requests.last;
+    final rows = follow.body['messages'] as List;
+    expect(
+      rows.singleWhere((m) => m['role'] == 'assistant')['content'],
+      '$prefix五',
+    );
+    // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
+    for (final req in f.client.requests) {
+      final packet = jsonDecode(utf8.decode(req.wire)),
+          first = f.client.requests.first.body;
+      expect(packet['tools'], first['tools']);
+      expect(packet['messages'].first, first['messages'].first);
+      expect(packet, isNot(contains('max_tokens')));
+      expect(packet['messages'].first['content'], contains('guga-card'));
+      expect(packet['messages'].first['content'], isNot(contains('今天是 ')));
+      expect(jsonEncode(packet['tools']), contains('calculate'));
+    }
+    expect(f.client.requests[1].body['messages'].last['role'], 'tool');
+    expect(chat.saved!.messages[1]['processSteps'].single['summary'], '2 + 3');
+    expect(
+      jsonEncode(f.client.requests.last.body),
+      isNot(contains('processSteps')),
+    );
+  }, skip: !aiBuiltinEnabled);
 
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);

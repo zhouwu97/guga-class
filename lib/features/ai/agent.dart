@@ -166,7 +166,6 @@ Future<Completion> runAgent(
   ContextSearch? contextSearch,
   AnswerSources? answerSources,
   bool hasAttachments = false,
-  bool hybridSkills = hybridSkillsEnabled,
   List<UserSkill> selected = const [],
   List<UserSkill> automatic = const [],
   void Function(List<UserSkill>)? onLoaded,
@@ -338,10 +337,8 @@ Future<Completion> runAgent(
       fileTools.isNotEmpty ||
       (local || withMemory || extended || web?.preferSearch == true);
   final native = functions && !noTools;
-  final builtinReferences = hybridSkills && native;
   final catalog = PromptSkills(
     diagnostics,
-    builtin: builtinReferences,
     allowImported: () =>
         !remoteRequested &&
         !limits.attempted('update_memory') &&
@@ -355,9 +352,6 @@ Future<Completion> runAgent(
         : const [],
   );
   final references = catalog.empty ? null : catalog;
-  if (hybridSkills && !builtinReferences) {
-    diagnostics?.skillFallbackReason = 'no_tools';
-  }
   var webRequested = false;
   final stable = updates != null && !hasAttachments && !imported;
   bool writes(String name) =>
@@ -649,7 +643,7 @@ Future<Completion> runAgent(
     byName[McpDiscovery.name] = discovery.tool;
   }
   // 本机查询也会占用往返。重试和检索子请求都不能挤掉交付结果的最后一包。
-  final reserve = registry.isNotEmpty || hybridSkills;
+  final reserve = registry.isNotEmpty;
   limits.reserveAnswer = reserve;
 
   // offered 只收当前授权项。次数在批内逐项检查，耗尽时仍保留工具声明。

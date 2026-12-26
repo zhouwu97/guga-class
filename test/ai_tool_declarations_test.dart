@@ -52,7 +52,6 @@ void main() {
     },
     extraTools: tools,
     automatic: automatic,
-    hybridSkills: false,
     actions: AgentActions(
       read: () => term,
       confirmChanges: (_) async => fail('没有授权修改'),

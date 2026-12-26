@@ -51,7 +51,6 @@ import 'ai_loopback.dart';
 import 'fixtures/ai_c1_reader.dart' as c1;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
-import 'fixtures/figure_guide.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
 const _pendingNote = '用户原话是用户本人说的，可以作为依据；尚未确认的只是助手当时提议的操作（如保存记忆），助手回答未纳入。';
@@ -12203,9 +12202,7 @@ void main() {
           }
           expect(f.model.bytes[2], orderedEquals(f.model.bytes[1]));
         },
-        skip:
-            !aiBuiltinEnabled ||
-            const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
+        skip: !aiBuiltinEnabled,
       );
     }
 
@@ -14911,7 +14908,6 @@ void main() {
       expect(await const UserSkillStore().list(), isEmpty);
     }, skip: aiBuiltinEnabled);
 
-    const hybrid = bool.fromEnvironment('GUGA_HYBRID_SKILLS');
     Future<void> calculationPackets() async {
       f.term.start = DateTime(2025, 1, 6);
       f.model.tool('calculate', {'expression': '2+3'});
@@ -14941,11 +14937,11 @@ void main() {
       for (final packet in f.model.bodies) {
         expect(jsonEncode(packet['messages']), contains('把两个数相加得到和。'));
       }
-    }, skip: !aiBuiltinEnabled || hybrid);
+    }, skip: !aiBuiltinEnabled);
 
     test('U01 首包、工具轮固定说明和传输重试逐包一致', () async {
       await calculationPackets();
-    }, skip: !aiBuiltinEnabled || hybrid);
+    }, skip: !aiBuiltinEnabled);
     test('M4-03 A 工具回退、缩窗、报告不补写、修图逐包核对', () async {
       void reset() {
         f.session = ChatSession(f.term.id);
@@ -14982,83 +14978,7 @@ void main() {
       expect(jsonEncode(packets[4]['messages']), contains('关于曲线'));
       expect(jsonEncode(packets[5]['messages']), contains('请写一份核算报告'));
       expect(jsonEncode(packets.last), isNot(contains('请写一份核算报告')));
-    }, skip: !aiBuiltinEnabled || hybrid);
-
-    test('M4-04 B T16 首包体积与零加载', () async {
-      f.term.start = DateTime(2025, 1, 6);
-      f.session.record('user', '练习记录 旧积木');
-      f.session.record('assistant', '旧答复');
-      f.session.reset();
-      f.session.record('user', '练习记录 $_visible');
-      f.session.record('assistant', '继续');
-      f.model.reply(_reply);
-      await f.send(question: '你好');
-      final packet = f.model.bodies.single;
-      final String system = packet['messages'].first['content'];
-      final prefix = system.split('你是咕嘎 AI。').first;
-      expect(system, contains(manualRule));
-      final handbook = prefix.split('\n$gugaAnswerStrategy\n').first;
-      final tool = (packet['tools'] as List).last;
-      expect(tool['function']['name'], 'load_skills');
-      final lengths = [
-        handbook,
-        prefix,
-        jsonEncode(tool),
-        system,
-      ].map((s) => utf8.encode(s).length).toList();
-      stdout.writeln(
-        'M4 B 手册/前缀/声明/system $lengths 完整首包 ${f.model.bytes.single.length}',
-      );
-      expect(lengths[0], lessThanOrEqualTo(7600));
-      expect(lengths[1], lessThanOrEqualTo(8900));
-      expect(lengths[2], lessThanOrEqualTo(400));
-      expect(handbook, contains('可选'));
-      expect(utf8.encode(gugaHandbook).length, 12708 + guideTextDelta);
-      expect(f.turn.run.budget.hasToolAttempts, isFalse);
-    }, skip: !aiBuiltinEnabled || !hybrid);
-
-    test('M4-21 B 有参考调用的轮次不能自动记忆', () async {
-      f.consents.record(
-        f.model.endpoint.url,
-        ProviderConsentDecision.allowAlways,
-      );
-      const fact = '我偏好无糖茶';
-      f.model.tool('load_skills', {
-        'ids': ['visual-detail'],
-      });
-      f.model.reply('收到。\n${_candidate(fact)}');
-      await f.send(question: fact, autoMemory: true);
-      _expectFixed(f.model.bodies.first['messages'], manualRule);
-      _expectFixed(f.model.bodies.last['messages'], manualRule);
-      expect(f.model.bodies.last['messages'].last['role'], 'tool');
-      expect((await f.store.loadDetailed()).items, isEmpty);
-      expect(await f.reviewed([fact]), isEmpty);
-    }, skip: !aiBuiltinEnabled || !hybrid);
-
-    test('M4-20 B 内置参考允许纯图修订，正文不入修图、存档或下一轮', () async {
-      f.model.tool('load_skills', {
-        'ids': ['visual-examples'],
-      });
-      f.model.reply(diagram('<unknown/>\n'));
-      f.model.reply(diagram('<text>成功</text>\n'));
-      await f.send(question: '画一幅图');
-      expect(f.turn.run.budget.repairRequests, 1);
-      expect(f.turn.run.repaired, 1);
-      expect(f.model.bytes, hasLength(3));
-      final repair = f.model.bodies.last;
-      expect(repair['messages'], hasLength(1));
-      expect(repair, isNot(contains('tools')));
-      expect(jsonEncode(f.model.bodies[1]), contains('### 同量程比较'));
-      expect(jsonEncode(repair), isNot(contains('### 同量程比较')));
-      expect(
-        jsonEncode((await f.disk(f.session)).toJson()),
-        isNot(contains('### 同量程比较')),
-      );
-      f.model.reply(_reply);
-      await f.send(question: '为什么？');
-      expect(jsonEncode(f.model.bodies.last), isNot(contains('### 同量程比较')));
-      expect(jsonEncode(f.model.bodies.last['tools']), contains('load_skills'));
-    }, skip: !aiBuiltinEnabled || !hybrid);
+    }, skip: !aiBuiltinEnabled);
 
     test('C2 T16 逐包对照，核对摘要标记、C2b 和紧邻图解原件', () async {
       f.term.start = DateTime(2025, 1, 6);
