@@ -788,8 +788,6 @@ void main() {
         await f.read();
         expect(f.model.bytes, hasLength(1));
         await f.capture('paused', width);
-        await t.ensureVisible(find.text('继续排队'));
-        await f.flush();
         expect(find.text('继续排队').hitTestable(), findsOneWidget);
       });
     }
@@ -892,8 +890,11 @@ void main() {
         scheduleQuestion(f);
         await f.send('帮我安排复习时间');
         await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        expect(find.text('等你回答'), findsOneWidget);
         await f.capture('ask', width);
         await f.tap(find.byTooltip('停止'));
+        expect(find.text('已停止 · 向你提问'), findsOneWidget);
+        expect(find.text(' · '), findsNothing);
         expect(find.text('已关闭'), findsWidgets);
         expect(find.text('已过期'), findsNothing);
         final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);

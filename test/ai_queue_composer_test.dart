@@ -171,6 +171,33 @@ void main() {
     expect(events.where((s) => s.startsWith('改 ')), isEmpty);
   });
 
+  for (final height in [148.0, 248.0]) {
+    testWidgets('排满暂停 · 320 大字，高 $height 时滚动条目不移动标题和继续按钮', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(320, height);
+      addTearDown(t.view.reset);
+      for (final s in _labels) {
+        queue.enqueue(s * 6);
+      }
+      queue.pause();
+      await show(t, scale: 1.6);
+      final title = find.text('已暂停'), button = find.text('继续排队');
+      final before = t.getRect(button), top = t.getRect(title);
+      expect(button.hitTestable(), findsOneWidget);
+      final list = find.byType(SingleChildScrollView);
+      final first = find.text(_labels.first * 6);
+      final start = t.getTopLeft(first);
+      await t.drag(list, const Offset(0, -180));
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(first).dy, lessThan(start.dy));
+      expect(t.getRect(button), before);
+      expect(t.getRect(title), top);
+      await t.tap(button);
+      expect(events, ['继续']);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('暂停后单条与多条都只手动继续，发送中和结果不明不提供重发', (t) async {
     fill();
     queue.pause();

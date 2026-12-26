@@ -116,40 +116,11 @@ class _QueueComposerState extends State<QueueComposer> {
         : one
         ? '回复后发送'
         : '回复后依次发送';
-    final content = Column(
+    final full = items.length == ChatQueue.capacity;
+    final rows = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            if (widget.paused || widget.waitingForCard)
-              AiIcon(AiIcons.clock, size: 16, color: ios.secondary)
-            else
-              Icon(
-                Icons.format_list_bulleted_rounded,
-                size: 16,
-                color: ios.secondary,
-              ),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                heading,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurface,
-                  fontSize: 13.5,
-                  height: 1.45,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              '${items.length} 条',
-              style: TextStyle(fontSize: 12, color: ios.secondary),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
         for (final (i, item) in items.indexed)
           KeyedSubtree(
             key: ValueKey((item.owner, item.id)),
@@ -158,38 +129,87 @@ class _QueueComposerState extends State<QueueComposer> {
               i,
               one: one,
               canSend: !busy && !uncertain && !widget.paused,
-              resume: one && resume,
             ),
-          ),
-        if (items.length == ChatQueue.capacity || resume && !one)
-          _footer(
-            ios,
-            full: items.length == ChatQueue.capacity,
-            resume: resume && !one,
           ),
       ],
     );
-    return Material(
-      type: MaterialType.transparency,
-      child: Container(
-        decoration: BoxDecoration(
-          color: ios.cell,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: ios.separator, width: .5),
-        ),
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-        child: SingleChildScrollView(
-          primary: false,
-          child: MediaQuery.disableAnimationsOf(context)
-              ? content
-              : AnimatedSize(
-                  duration: const Duration(milliseconds: 150),
-                  curve: Curves.easeOut,
-                  alignment: Alignment.topCenter,
-                  child: content,
+    return LayoutBuilder(
+      builder: (context, box) {
+        // 留出标题、底部操作和至少一条消息。被键盘挤窄时，把操作移到标题右侧。
+        final line = MediaQuery.textScalerOf(context).scale(13.5) * 1.45;
+        final compact =
+            box.maxHeight < 120 + line * (widget.waitingForCard ? 2 : 1);
+        final topAction = resume && (one || compact);
+        return Material(
+          type: MaterialType.transparency,
+          child: Container(
+            decoration: BoxDecoration(
+              color: ios.cell,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: ios.separator, width: .5),
+            ),
+            padding: compact
+                ? const EdgeInsets.symmetric(horizontal: 14, vertical: 3)
+                : const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (widget.paused || widget.waitingForCard)
+                      AiIcon(AiIcons.clock, size: 16, color: ios.secondary)
+                    else
+                      Icon(
+                        Icons.format_list_bulleted_rounded,
+                        size: 16,
+                        color: ios.secondary,
+                      ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        heading,
+                        maxLines: box.maxHeight < line * 2 + 44 ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurface,
+                          fontSize: 13.5,
+                          height: 1.45,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (topAction)
+                      _action('继续排队', widget.onResume)
+                    else
+                      Text(
+                        compact && full ? '已排满' : '${items.length} 条',
+                        style: TextStyle(fontSize: 12, color: ios.secondary),
+                      ),
+                  ],
                 ),
-        ),
-      ),
+                if (!compact) const SizedBox(height: 6),
+                Flexible(
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: MediaQuery.disableAnimationsOf(context)
+                        ? rows
+                        : AnimatedSize(
+                            duration: const Duration(milliseconds: 150),
+                            curve: Curves.easeOut,
+                            alignment: Alignment.topCenter,
+                            child: rows,
+                          ),
+                  ),
+                ),
+                if (!compact && (full || resume && !one))
+                  _footer(ios, full: full, resume: resume && !one),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -198,7 +218,6 @@ class _QueueComposerState extends State<QueueComposer> {
     int i, {
     required bool one,
     required bool canSend,
-    required bool resume,
   }) {
     final ios = IosColors.of(context);
     final open = one || _matches(item, _open);
@@ -289,7 +308,6 @@ class _QueueComposerState extends State<QueueComposer> {
                 _action('修改', () => _edit(item), pencil: true),
                 _action('撤回', () => widget.onWithdraw(item)),
                 if (canSend) _action('立即发送', () => widget.onSendNow(item)),
-                if (resume) _action('继续排队', widget.onResume),
               ],
             ),
           ),

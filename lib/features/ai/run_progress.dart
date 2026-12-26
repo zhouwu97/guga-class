@@ -65,12 +65,23 @@ class _RunProgressState extends State<RunProgress> {
     };
     final thought = steps.any((s) => s.thought);
     final tools = steps.where((s) => !s.thought).length;
+    final asking =
+        live &&
+        steps.any(
+          (s) => s.name == 'ask_user' && s.status == StepStatus.running,
+        );
     final active =
         live &&
+        !asking &&
         (v.figurePending || steps.isEmpty || (v.body.isEmpty && expanded));
     final countSteps =
-        !active && !waiting && (verbs.length > 3 || tools > verbs.length);
-    final label = waiting
+        !active &&
+        !waiting &&
+        !asking &&
+        (verbs.length > 3 || tools > verbs.length);
+    final label = asking
+        ? '等你回答'
+        : waiting
         ? '等待你确认 · ${v.seconds} 秒'
         : active
         ? '${v.thinking && !v.figurePending ? "正在思考" : v.stage} · ${v.seconds} 秒'
@@ -83,13 +94,16 @@ class _RunProgressState extends State<RunProgress> {
     final total = countSteps ? ' 等 ${steps.length} 步' : '';
     // 用户没让做就直说，不标成红色的失败。
     final acted = steps.where((s) => !s.thought).lastOrNull;
-    final skipped = failures == 0 && acted?.status == StepStatus.skipped;
-    final suffix = waiting
+    final skipped =
+        failures == 0 &&
+        acted?.status == StepStatus.skipped &&
+        acted!.reason.isNotEmpty;
+    final suffix = waiting || asking
         ? ''
         : failures > 0
         ? ' · $failures 步失败'
         : skipped
-        ? ' · ${acted!.reason}'
+        ? ' · ${acted.reason}'
         : '';
     final color = waiting ? _warning : p.sub;
     final header = _button(
