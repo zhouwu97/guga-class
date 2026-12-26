@@ -233,7 +233,7 @@ extension _Expressions on _Parser {
         key is _Literal &&
         key.value is String &&
         !_hasMember(receiver, key.value as String)) {
-      unsupported('成员 ${key.value}', key.at);
+      _issue(key.at, '不支持成员 ${key.value}');
     }
     return _Chain(base.at, base, accesses);
   }

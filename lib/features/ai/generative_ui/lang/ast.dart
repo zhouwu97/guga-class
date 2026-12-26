@@ -4,10 +4,12 @@ class _Source {
   final String code;
   _Source(this.code);
 
-  Never fail(int offset, String message) {
+  Never fail(int offset, String message) => throw error(offset, message);
+
+  GugaLangException error(int offset, String message) {
     final before = code.substring(0, offset);
     final line = '\n'.allMatches(before).length + 1;
-    throw GugaLangException(line, offset - before.lastIndexOf('\n'), message);
+    return GugaLangException(line, offset - before.lastIndexOf('\n'), message);
   }
 }
 

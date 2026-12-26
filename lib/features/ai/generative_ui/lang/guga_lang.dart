@@ -11,6 +11,7 @@ part 'parser.dart';
 part 'expressions.dart';
 part 'statements.dart';
 part 'runtime.dart';
+part 'omissions.dart';
 part 'builtins.dart';
 part 'values.dart';
 part 'components.dart';
@@ -51,7 +52,8 @@ class GugaTemplate {
   final _Source _source;
   final List<_Block> _body;
   final Set<String> stateNames;
-  GugaTemplate._(this._source, this._body, this.stateNames);
+  final Map<int, _Issue> _issues;
+  GugaTemplate._(this._source, this._body, this.stateNames, this._issues);
 
   /// 新建一次独立求值。快照中已有的 state 不再执行初始化表达式。
   GugaResult evaluate([Map<String, Object?> state = const {}]) =>
@@ -129,6 +131,7 @@ class GugaResult {
   bool get hasVisibleNodes {
     bool visible(GugaNode node) {
       // 高层图是叶子。求值时已经验证非空数据和裁剪后的可见性。
+      if (node.type == '#omitted') return false;
       if (gugaFigureNames.contains(node.type)) return true;
       if (const {'defs', 'marker', 'spacer'}.contains(node.type) ||
           node.props['opacity'] == 0) {

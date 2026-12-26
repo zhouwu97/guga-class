@@ -208,6 +208,14 @@ class _Parser extends _Lexer {
   final _states = <String>{};
   int _exprDepth = 0;
 
+  // 先继续读完语法。只有完整、可独立展示的兄弟节点才能建立恢复边界。
+  final _issues = <int, _Issue>{};
+  int? _owner;
+  void _issue(int at, String reason) {
+    if (_owner == null) fail(reason, at);
+    _issues.putIfAbsent(_owner!, () => _Issue(at, reason));
+  }
+
   GugaTemplate parse() {
     if (end > 256 * 1024) fail('模板长度超过 262144');
     spaces();
@@ -221,7 +229,11 @@ class _Parser extends _Lexer {
     }
     final body = _blocks();
     if (!prefix && pos < end) fail('多余的闭合标签或控制块');
-    return GugaTemplate._(source, body, Set.unmodifiable(_states));
+    if (_issues.isNotEmpty && !_hasSibling(body, _issues)) {
+      final issue = _issues.values.first;
+      fail(issue.reason, issue.at);
+    }
+    return GugaTemplate._(source, body, Set.unmodifiable(_states), _issues);
   }
 
   void _declare(
@@ -252,7 +264,7 @@ class _Parser extends _Lexer {
       }
     }
     if (state) fail('只能绑定或赋值给已声明的 state：$name', at);
-    if (!_globals.contains(name)) fail('未声明的标识符 $name，不支持访问全局对象', at);
+    if (!_globals.contains(name)) _issue(at, '未声明的标识符 $name，不支持访问全局对象');
   }
 
   List<_Block> _nested({List<String> names = const [], bool element = false}) {
@@ -290,7 +302,10 @@ class _Parser extends _Lexer {
       try {
         if (_startsTag) {
           pos++;
+          final parent = _owner;
+          _owner = at;
           body.add(_element(at));
+          _owner = parent;
         } else if (take('{')) {
           if (take('@')) {
             final state = eat('state');
@@ -409,7 +424,7 @@ class _Parser extends _Lexer {
 
   _Element _element(int at) {
     final name = tagName();
-    if (!known.contains(name)) fail('未知组件 <$name>', at);
+    if (!known.contains(name)) _issue(at, '未知组件 <$name>');
     final props = <String, _Expr>{};
     Map<String, Map<String, _Expr>>? groupedStyles;
     final events = <String, _Event>{};
@@ -496,15 +511,18 @@ class _Parser extends _Lexer {
     }
     final children = _nested(element: true);
     final close = pos;
+    var closed = false;
     if (!prefix || pos < end) {
       try {
         if (!take('</') || tagName() != name) fail('需要 </$name>', close);
         expect('>');
+        closed = true;
       } on GugaLangException {
         if (!prefix) rethrow;
         pos = end;
       }
     }
+    if (!closed && _issues.containsKey(at)) fail('标签尚未完成', at);
     return _Element(at, name, props, binding, events, children);
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart' as tex;
 
+import '../../../../glass_dock.dart' show showDockToast;
 import '../../../../ios.dart';
 import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
@@ -63,6 +64,7 @@ class GugaLangView extends StatefulWidget {
     this.diagnostics,
     this.onRenderError,
     this.initialControls = const {},
+    this.onDraftPrompt,
     this.onControlsChanged,
     this.onControlFrame,
     this.incomplete = false,
@@ -74,6 +76,7 @@ class GugaLangView extends StatefulWidget {
   final AiCapabilityPolicy capabilities;
   final GugaLangDiagnostics? diagnostics;
   final Map<String, Object?> initialControls;
+  final bool Function(String)? onDraftPrompt;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
@@ -119,7 +122,9 @@ class _GugaLangViewState extends State<GugaLangView>
   void didUpdateWidget(GugaLangView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.diagnostics != widget.diagnostics) log.current = result;
-    if (oldWidget.term != widget.term ||
+    if ((oldWidget.onDraftPrompt == null) != (widget.onDraftPrompt == null) ||
+        oldWidget.streaming != widget.streaming ||
+        oldWidget.term != widget.term ||
         oldWidget.capabilities != widget.capabilities ||
         oldWidget.diagnostics != widget.diagnostics) {
       cache.clear();
@@ -259,6 +264,10 @@ class _GugaLangViewState extends State<GugaLangView>
       _tree = null;
       for (final node in result!.allNodes) {
         if (node.type == '#text') continue;
+        if (node.type == '#omitted') {
+          log.warnings.add('${node.text}（${node.props['reason']}）');
+          continue;
+        }
         final allowed = gugaComponentProperties[node.type]!;
         for (final name in {
           ...node.props.keys,
@@ -360,6 +369,46 @@ class _GugaLangViewState extends State<GugaLangView>
     super.dispose();
   }
 
+  bool get _canDraft =>
+      widget.onDraftPrompt != null &&
+      !widget.streaming &&
+      !widget.incomplete &&
+      error == null;
+
+  void _draft(GugaNode n, String question) {
+    if (!mounted || !_canDraft || !(result?.allNodes.contains(n) ?? false)) {
+      return;
+    }
+    final dispatcher = GugaActionDispatcher(
+      callbacks: GugaActionCallbacks(onDraftPrompt: widget.onDraftPrompt),
+    );
+    final status = dispatcher.draft(context, question, userTriggered: true);
+    if (!status.ok) showDockToast(context, status.message);
+  }
+
+  Widget _omitted(BuildContext context, GugaNode n) {
+    final line = n.props['line'];
+    return Semantics(
+      button: _canDraft,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _canDraft
+            ? () => _draft(n, '请修改这张图，补全第 $line 行未显示的部分，保留其他内容。')
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            _canDraft ? '${n.text} · 请求补全' : n.text,
+            style: TextStyle(
+              fontSize: 12,
+              color: IosColors.of(context).secondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _node(GugaNode n) {
     final path = n.path;
     final locked = _open || error != null;
@@ -370,6 +419,7 @@ class _GugaLangViewState extends State<GugaLangView>
         n.children.isEmpty &&
             n.events.isEmpty &&
             !const {
+              '#omitted',
               'timeline',
               'week_grid',
               'button',
@@ -392,6 +442,7 @@ class _GugaLangViewState extends State<GugaLangView>
     Widget child = Builder(
       key: entry == null ? ValueKey(path) : null,
       builder: (context) {
+        if (n.type == '#omitted') return _omitted(context, n);
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
         if (gugaFigureNames.contains(n.type)) return _figure(n, log);
         final view =

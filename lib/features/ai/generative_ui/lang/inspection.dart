@@ -172,7 +172,17 @@ GugaInspection inspectGuga(
   final editChanges = editSource == null ? const <String>[] : <String>[];
   final editLosses = editSource == null ? const <String>[] : <String>[];
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
+  final omissions = <String>{};
+  void collectIssues(GugaResult result) {
+    for (final n in result.allNodes) {
+      if (n.type != '#omitted') continue;
+      final message = '${n.text}（${n.props['reason']}）';
+      if (omissions.add(message)) warnings.add(message);
+    }
+  }
+
   void sample(GugaResult result) {
+    collectIssues(result);
     if (frames.length < frameLimit) frames.add(result.state);
   }
 
@@ -332,6 +342,7 @@ GugaInspection inspectGuga(
     stage = '首次求值';
     final run = _Runtime(template, delivery: true);
     final first = run.render(const {});
+    collectIssues(first);
     for (final entry in first.state.entries) {
       if (readings.length == 6) break;
       if (entry.value is num || entry.value is bool) {

@@ -4750,6 +4750,9 @@ class _AssistantState extends State<AssistantPage>
                   ? (body, fallback) =>
                         _nativeCard(body, fallback, message: m, index: i)
                   : null,
+              onDraftPrompt: !researched && !external && _messageCanAct(m, i)
+                  ? (value) => _draftFromReplay(m, i, value)
+                  : null,
               uiBuilder: aiBuiltinEnabled && isReadOnlyReplay(m)
                   ? (body, blockIndex, blockStreaming, fallback) =>
                         replayFigure(

@@ -105,7 +105,10 @@ extension _Builtins on _Runtime {
     if (obj == _Namespace.math && _constants.containsKey(key)) {
       return _constants[key];
     }
-    if (!_hasMember(obj, key)) fail(at, '不支持成员 $key');
+    if (!_hasMember(obj, key)) {
+      final issue = _Issue(at, '不支持成员 $key');
+      throw _MemberError(template._source.error(at, issue.reason), issue);
+    }
     return _Builtin(obj, key);
   }
 

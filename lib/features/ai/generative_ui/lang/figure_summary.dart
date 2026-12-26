@@ -42,6 +42,7 @@ class GugaFigureSummary {
 
     void visit(GugaNode node) {
       final type = node.type, p = node.props;
+      if (type == '#omitted') return;
       if (type == 'defs' || type == 'marker' || p['opacity'] == 0) return;
       final text = _short(
         node.text.isNotEmpty ? node.text : p['value'] ?? p['text'],

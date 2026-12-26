@@ -345,6 +345,7 @@ class Answer extends StatelessWidget {
     this.uiBuilder,
     this.uiLanguage = storedJsonLanguage,
     this.figureControls,
+    this.onDraftPrompt,
     this.firstFigureKey,
     this.onRenderError,
     this.term,
@@ -356,6 +357,7 @@ class Answer extends StatelessWidget {
 
   final UiLanguage? uiLanguage;
   final Key? firstFigureKey;
+  final bool Function(String)? onDraftPrompt;
   final ({GugaUiStateRegistry registry, String scope})? figureControls;
   final void Function(String source, String message)? onRenderError;
   final LocalTerm? term;
@@ -605,6 +607,7 @@ class Answer extends StatelessWidget {
                     : controls == null
                     ? null
                     : ValueKey(scope),
+                onDraftPrompt: streaming ? null : onDraftPrompt,
                 initialControls:
                     controls?.registry.controlState(scope, block.source) ??
                     const {},

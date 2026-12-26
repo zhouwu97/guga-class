@@ -128,6 +128,24 @@ class GugaActionDispatcher {
     return result;
   }
 
+  // 两代图解共用的唯一草稿入口，不能从表达式或事件抽样调用。
+  GugaActionResult draft(
+    BuildContext? context,
+    Object? text, {
+    required bool userTriggered,
+  }) {
+    if (!userTriggered ||
+        context == null ||
+        !context.mounted ||
+        !isDraftQuestion(text) ||
+        callbacks.onDraftPrompt == null) {
+      return const GugaActionResult(ok: false, message: '当前不能填写追问');
+    }
+    return callbacks.onDraftPrompt!(text as String)
+        ? const GugaActionResult(ok: true, message: '已填入输入框')
+        : const GugaActionResult(ok: false, message: '请先处理当前草稿或等待回复完成');
+  }
+
   Future<GugaActionResult> _execute(
     BuildContext? context,
     GugaUiController controller,
@@ -208,17 +226,11 @@ class GugaActionDispatcher {
         }
 
       case 'draft_prompt':
-        final text = action['text'];
-        if (context == null ||
-            !context.mounted ||
-            action.length != 2 ||
-            !isDraftQuestion(text) ||
-            callbacks.onDraftPrompt == null) {
-          return const GugaActionResult(ok: false, message: '当前不能填写追问');
-        }
-        return callbacks.onDraftPrompt!(text as String)
-            ? const GugaActionResult(ok: true, message: '已填入输入框')
-            : const GugaActionResult(ok: false, message: '请先处理当前草稿或等待回复完成');
+        return draft(
+          context,
+          action.length == 2 ? action['text'] : null,
+          userTriggered: userTriggered,
+        );
       case 'send_prompt':
         if (callbacks.onSendPrompt == null) {
           return const GugaActionResult(ok: false, message: '当前环境未启用对话发送');

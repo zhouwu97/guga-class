@@ -307,14 +307,22 @@ void main() {
     expect(r.requests.single.containsKey('tools'), isFalse);
     expect(r.body, '$good\n$good');
   });
-  test('M1 S2 S9 修订不替换数值字面量、不引入本机数据组件', () async {
+  test('局部错误原位提示，保留源码与读数，不发修复请求', () async {
     const body = '说明\n```guga\n<metric label="读数" value={7}/><unknown/>\n```';
+    final r = await _finish(body);
+    expect(r.body, body);
+    expect(r.requests, isEmpty);
+    expect(r.log, contains('未显示'));
+  });
+  test('M1 S2 S9 修订不替换数值字面量、不引入本机数据组件', () async {
+    const body = '说明\n```guga\n<metric label="读数" value={7}/><unknown>\n```';
     for (final changed in [
       '<metric label="读数" value={8}/>',
       '<metric label="读数" value="7"/>',
       '<metric label="读数" value={7}/><week_grid/>',
     ]) {
       final r = await _finish(body, response: '```guga\n$changed\n```');
+      expect(r.requests, hasLength(1));
       expect(r.body, body, reason: changed);
       expect(r.log, isNot(contains('修复成功')));
     }

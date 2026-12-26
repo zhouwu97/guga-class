@@ -37,6 +37,10 @@ extension _VisualProperties on _Runtime {
     }
 
     switch (type) {
+      case 'metric':
+        if (p['value'] case final num value when !value.isFinite) {
+          invalid('value', '读数必须是有限数');
+        }
       case 'icon':
         icon(p['name']);
       case 'title':

@@ -82,6 +82,7 @@ class _Runtime {
   int _calls = 0;
   int _level = 0;
   Set<String> _reads = {};
+  final _omissions = <(_Element, _Issue)>[];
   final _plain = Map<Object, bool>.identity();
 
   // 抽样只在独立解释器内启用。正常求值保留 JS 的除零语义。
@@ -146,12 +147,14 @@ class _Runtime {
     output.flush(this, 0);
     previous = null;
     _plain.clear();
-    return _result = GugaResult._(
+    final result = GugaResult._(
       template,
       _cache,
       Map.unmodifiable(_state),
       List.unmodifiable(output.nodes),
     );
+    if (_omissions.isNotEmpty) _checkRemaining(result);
+    return _result = result;
   }
 
   _Binding _trace(_Expr expr, _Scope scope) {
@@ -253,7 +256,7 @@ class _Runtime {
           out.flush(this, at);
           node(at);
           out.nodes.add(
-            _element(block, scope, structure, '$path/${ordinal++}'),
+            _renderPart(block, scope, structure, '$path/${ordinal++}'),
           );
       }
     }

@@ -119,7 +119,7 @@ class _EditShape {
   ];
 
   List<Object?> _elementShape(_Element e) {
-    final allowed = gugaComponentProperties[e.type]!;
+    final allowed = gugaComponentProperties[e.type] ?? const <String>{};
     if (_controls.contains(e.type)) {
       final binding = allowed.contains('bind:value') ? e.binding : null;
       controls++;
