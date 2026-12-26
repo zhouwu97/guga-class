@@ -896,7 +896,6 @@ void main() {
       final term = _term();
       final parts = <({String calendar, String access})>[];
       for (var i = 0; i < 2; i++) {
-        final protocols = <String>[];
         final prompt = agentPrompt(
           term,
           true,
@@ -913,11 +912,9 @@ void main() {
           false,
           true,
           DateTime(2026, 12, 24 + i),
-          protocols,
           parts.add,
         );
         expect(prompt, contains('私密$i'));
-        expect(protocols, isNotEmpty);
         expect(parts.last.calendar, contains('第一周'));
         expect(parts.last.access, contains('开放的格式'));
         expect(parts.last.toString(), isNot(contains('私密')));
@@ -925,7 +922,7 @@ void main() {
       expect(parts.last, parts.first);
     });
 
-    test('开放明确的记忆操作时要求确认，主回答不附自动候选', () {
+    test('应用状态只报告可用的记忆能力，确认规则由执行处决定', () {
       String prompt(String memory) => agentPrompt(
         _term(),
         true,
@@ -942,8 +939,8 @@ void main() {
         false,
         true,
       );
-      expect(prompt('只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。'), contains('需用户确认后才生效'));
-      expect(prompt(''), isNot(contains('需用户确认后才生效')));
+      expect(prompt('允许'), contains('记忆提议'));
+      expect(prompt(''), isNot(contains('记忆提议')));
     });
 
     for (final reply in [ActionReply.declined, ActionReply.unanswered]) {

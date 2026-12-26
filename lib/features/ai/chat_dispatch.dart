@@ -645,27 +645,6 @@ class ChatDispatch {
       _check();
       final completion = answer = TurnAnswer(
         appendState: appendState,
-        toolScope: appendState
-            ? StateUpdate.digest([
-                run.adapter?.id,
-                term.id,
-                policy.incognito,
-                policy.capabilities.serializeDisabled(),
-                policy.memoryEnabled,
-                policy.referenceChats,
-                policy.autoMemory,
-                policy.consents?.decisionFor(endpoint.url).name,
-                policy.storeReadOnlyProtected,
-                settings.webMode.name,
-                settings.useTavily,
-                allowTavily,
-                actions != null,
-                actions?.confirmPlan != null,
-                actions?.plans != null,
-                input.contextual,
-                decision.explicitSkill?.name,
-              ])
-            : '',
         beforeHistoryFit: beforeHistoryFit,
         onFirstWrite:
             appendState &&

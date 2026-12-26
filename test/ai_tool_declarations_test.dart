@@ -32,6 +32,7 @@ void main() {
     AgentBudget? budget,
     int window = 32000,
     StateProjection? updates,
+    List<int>? reserves,
     List<UserSkill> automatic = const [],
   }) => runAgent(
     client,
@@ -45,6 +46,10 @@ void main() {
     budget: window,
     budgetOverride: budget,
     updates: updates,
+    beforeHistoryFit: (prefix) async {
+      reserves?.add(prefix.output);
+      return false;
+    },
     extraTools: tools,
     automatic: automatic,
     hybridSkills: false,
@@ -108,7 +113,7 @@ void main() {
     expect(jsonEncode(schemas(0)), jsonEncode(schemas(1)));
   });
 
-  test('同一会话改变措辞，每步工具声明逐字节不变，兼容两种状态模式', () async {
+  test('同一会话改变措辞，每步系统说明、工具、参数和预留逐字节不变，兼容两种状态模式', () async {
     final session = ChatSession(term.id);
     for (final append in [false, true]) {
       List<String>? baseline;
@@ -124,14 +129,15 @@ void main() {
             },
           })
           ..reply('三');
+        final reserves = <int>[];
         await ask(
           text,
+          reserves: reserves,
           tools: [remote(1)],
           updates: append
               ? StateProjection(
                   session: session,
                   route: 'test',
-                  toolScope: 'scope',
                   scope: 'test',
                   positions: {},
                   available: const [],
@@ -145,7 +151,18 @@ void main() {
         );
         final sent = model.bodies.skip(start).toList();
         expect(sent, hasLength(2));
-        final fingerprint = [for (final b in sent) jsonEncode(b['tools'])];
+        expect(reserves, [8000]);
+        final fingerprint = [
+          for (final b in sent)
+            jsonEncode([
+              b['messages'].first,
+              {
+                for (final e in b.entries)
+                  if (e.key != 'messages') e.key: e.value,
+              },
+              reserves.single,
+            ]),
+        ];
         baseline ??= fingerprint;
         expect(fingerprint, baseline, reason: '$append $text');
         expect(fingerprint.last, fingerprint.first);
