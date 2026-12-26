@@ -1628,15 +1628,15 @@ void _conversationTests() {
     );
     final earlier = (jsonDecode(excerpt.last) as List).cast<Data>();
     final conversation = conversationRows(sent);
-    // 首轮短问答已经在历史原位，相关的两处变更只在当轮资料里各出现一次。
-    expect(conversation.sublist(1, 3), rows.take(2).toList());
-    expect(earlier, [
-      for (final i in indexes.sublist(1, 3)) ...[rows[2 * i], rows[2 * i + 1]],
+    // 首轮和短问答原位保留，裁掉的相关更正才进入节选。两处不能漏发或重复。
+    expect(conversation.sublist(1, 5), [
+      for (final i in indexes.take(2)) ...[rows[2 * i], rows[2 * i + 1]],
     ]);
+    expect(earlier, rows.sublist(2 * indexes[2], 2 * indexes[2] + 2));
     final history = [
-      ...conversation.sublist(1, 3),
+      ...conversation.sublist(1, 5),
       ...earlier,
-      ...conversation.sublist(3, conversation.length - 1),
+      ...conversation.sublist(5, conversation.length - 1),
     ];
     expect(
       history,
@@ -2371,12 +2371,16 @@ void _chatFlowTests() {
     expect(chat.saved!.messages.last['runMetrics']['repairSucceeded'], 1);
     expect(flow.client.requests, hasLength(2));
     expect(plans.plansFor(flow.store.book.active.id), isEmpty);
+    // 计划实例共享磁盘队列。让页面在测试时钟里发起的前序任务也能继续完成。
+    final fresh = StudyPlanStore(root: dir);
+    addTearDown(fresh.dispose);
+    var loaded = false;
+    unawaited(fresh.load().then((_) => loaded = true));
+    await flow.until(() => loaded);
+    expect(fresh.loadFailed, isFalse);
+    expect(fresh.plansFor(flow.store.book.active.id), isEmpty);
     await t.runAsync(() async {
-      final fresh = StudyPlanStore(root: dir);
-      await fresh.load().timeout(const Duration(seconds: 10));
-      expect(fresh.plansFor(flow.store.book.active.id), isEmpty);
       expect(await (await fresh.file()).exists(), isFalse);
-      fresh.dispose();
       final reopened = MemoryStore(
         root: dir,
         keyProvider: () async => List.filled(32, 1),
