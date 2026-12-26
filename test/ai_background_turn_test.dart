@@ -178,6 +178,7 @@ class _Flow {
       await disk.savePrefs({
         'pet': pet,
         'memory_guide_seen': true,
+        'memory_review_seen': true,
         'memory_enabled': auto,
         'auto_memory': auto,
         if (!prompt)

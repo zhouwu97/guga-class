@@ -2187,6 +2187,7 @@ class _RecallChat extends _Chat {
   @override
   Future<Data> prefs() async => {
     'memory_enabled': true,
+    'memory_review_seen': true,
     'provider_consents': {
       'chatMemory': {'https://example.org': 'allowAlways'},
     },

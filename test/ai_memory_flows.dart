@@ -8,12 +8,19 @@ class _MemoryChat extends _Chat {
     'pet': 'off',
     'auto_memory': true,
     'memory_guide_seen': true,
+    'memory_review_seen': true,
     'provider_consents': {
       'chatMemory': {'https://example.org': 'allowAlways'},
     },
   };
   @override
   Future<Data> prefs() async => {...preferences};
+  // 这个存储夹具只有单个会话，跨聊扫描也只返回已保存的本机会话。
+  @override
+  Stream<ChatSession> newestEncrypted({ChatScan? scan}) async* {
+    if (saved != null) yield saved!;
+  }
+
   @override
   Future<void> savePrefs(Data value) async => preferences.addAll(value);
 }
@@ -163,6 +170,75 @@ void _expectScoped(String system, String scope, String fact) {
 }
 
 void _memoryFlows() {
+  for (final enable in [false, true]) {
+    testWidgets('整理引导 旧版明确关闭，首次发送前选择，拒绝不再问 开启=$enable', (t) async {
+      final flow = await _memoryFlow(
+        t,
+        options: {
+          'memory_guide_seen': true,
+          'memory_review_seen': false,
+          'auto_memory': false,
+          'reference_chats': false,
+          'periodic_review_turns': 20,
+          'provider_consents': {},
+        },
+      );
+      final prefs = (flow.chat! as _MemoryChat).preferences;
+      expect(prefs['auto_memory'], isFalse);
+      await flow.send('解释一下反射');
+      await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
+      expect(flow.client.requests, isEmpty);
+      expect(flow.client.reviews, isEmpty);
+      for (final word in ['最近', 'example.org', '额度', '删除', '关闭']) {
+        expect(find.textContaining(word), findsWidgets);
+      }
+      await flow.tap(enable ? '开启两项功能' : '保留当前设置');
+      expect(prefs['memory_review_seen'], isTrue);
+      expect(prefs['auto_memory'], enable);
+      expect(prefs['reference_chats'], enable);
+      if (enable) {
+        await flow.until(() => find.text('不允许，继续无记忆对话').evaluate().isNotEmpty);
+        expect(flow.client.requests, isEmpty);
+        await flow.tap('不允许，继续无记忆对话');
+      }
+      await flow.until(() => flow.client.requests.length == 1);
+      expect(
+        jsonEncode(flow.client.requests.single.body),
+        isNot(contains('list_memory_paths')),
+      );
+      await flow.complete(0, '光线可以反射。');
+      await t.pumpWidget(const SizedBox());
+      await flow.mount();
+      await t.pumpAndSettle();
+      await flow.ask(1, '给个例子');
+      expect(find.text('开启两项功能'), findsNothing);
+      await flow.complete(1, '镜子。');
+      expect(flow.client.reviews, isEmpty);
+    });
+  }
+  testWidgets('整理引导 首次双开先看费用说明，单次授权不启动后台整理', (t) async {
+    final flow = await _memoryFlow(
+      t,
+      options: {
+        'memory_review_seen': false,
+        'memory_guide_seen': false,
+        'reference_chats': true,
+        'provider_consents': {},
+      },
+    );
+    await flow.send('我平时喜欢先看示例');
+    await flow.until(() => find.text('记忆与隐私').evaluate().isNotEmpty);
+    expect(flow.client.requests, isEmpty);
+    await flow.tap('知道了');
+    await flow.until(() => find.text('本次允许').evaluate().isNotEmpty);
+    await flow.tap('本次允许');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    await flow.complete(0, '举个例子。');
+    await t.pump(const Duration(minutes: 5));
+    await flow.flush(4);
+    expect(flow.client.reviews, isEmpty);
+  });
+
   for (final byCount in [true, false]) {
     testWidgets('M4R3 预算 ${byCount ? "六条" : "512 字节"}旧限制内外都按窗口完整带上条件', (
       t,
@@ -706,6 +782,7 @@ void _memoryFlows() {
       final archive = disk();
       await archive.savePrefs({
         'memory_guide_seen': true,
+        'memory_review_seen': true,
         'auto_memory': true,
         'reference_chats': true,
         'provider_consents': {
@@ -1665,6 +1742,7 @@ void _memoryFlows() {
       final d = disk();
       await d.savePrefs({
         'memory_guide_seen': true,
+        'memory_review_seen': true,
         'provider_consents': {
           'chatMemory': {origin: 'allowAlways'},
         },

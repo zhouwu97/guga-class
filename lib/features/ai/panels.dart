@@ -9,7 +9,7 @@ extension _Panels on _AssistantState {
           content: Text(
             '允许后，$host 可在每轮收到稳定背景、讲解偏好及相关记忆。自动记忆${autoMemory ? "已开启" : "已关闭"}，开启时本机会核对原话后保存，可撤销。\n'
             '${referenceChats ? "已开启参考聊天记录，同一接口可按需查阅本课表下的历史问答和图解原件。\n" : ""}'
-            '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
+            '本次允许仅限本轮及工具调用。后台整理会额外使用额度，需始终允许。可在记忆管理中重置授权。',
           ),
           actions: [
             CupertinoDialogAction(
@@ -177,7 +177,8 @@ extension _Panels on _AssistantState {
           'disabled_skills': [for (final s in disabledSkills) s.name],
         if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
         if (aiBuiltinEnabled) 'auto_memory': autoMemory,
-        if (aiBuiltinEnabled && referenceChats) 'reference_chats': true,
+        if (aiBuiltinEnabled) 'reference_chats': referenceChats,
+        if (aiBuiltinEnabled && memoryReviewSeen) 'memory_review_seen': true,
         if (aiBuiltinEnabled && memoryGuideSeen) 'memory_guide_seen': true,
         if (aiBuiltinEnabled && periodicReviewTurns > 0)
           'periodic_review_turns': periodicReviewTurns,
@@ -213,12 +214,6 @@ extension _Panels on _AssistantState {
   Future<void> saveAutoMemory(bool value) async {
     _invalidateMemory();
     setState(() => autoMemory = value);
-    await savePrefs();
-  }
-
-  Future<void> savePeriodicReviewTurns(int value) async {
-    _invalidateMemory();
-    setState(() => periodicReviewTurns = value);
     await savePrefs();
   }
 
@@ -272,8 +267,6 @@ extension _Panels on _AssistantState {
             setState(() => referenceChats = value);
             savePrefs();
           },
-          periodicReviewTurns: periodicReviewTurns,
-          onPeriodicReviewChanged: savePeriodicReviewTurns,
           activeWorkspaceId: termId,
           workspaceNames: workspaceNames,
           consents: providerConsents,

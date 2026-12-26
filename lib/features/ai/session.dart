@@ -1847,7 +1847,7 @@ class ChatStorage {
       final storage = ChatStorage(
         root: Directory('${support.path}/ai_sessions'),
       );
-      await storage.savePrefs({'auto_memory': true});
+      await storage.savePrefs({'auto_memory': true, 'reference_chats': true});
     } catch (_) {
       // 无法确认是全新安装时，保留旧版默认值。
     }

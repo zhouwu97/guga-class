@@ -13,11 +13,6 @@ import 'memory_service.dart';
 import 'memory_recall.dart';
 import 'memory_store.dart';
 
-/// 周期性对话审查间隔选项（0 = 关闭，仅用户前台使用 AI 时触发，不启后台服务）。
-const periodicReviewOptions = <int>[0, 5, 10, 20];
-
-String periodicReviewLabel(int turns) => turns <= 0 ? '关闭' : '每 $turns 轮有效对话';
-
 class PeriodicReviewResult {
   const PeriodicReviewResult({
     required this.executed,
