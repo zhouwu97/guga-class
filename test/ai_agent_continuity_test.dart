@@ -530,7 +530,8 @@ void _suite(bool responses) {
       last[last.length - 2]['tool_call_id'],
       last[last.length - 3]['tool_calls'].single['id'],
     );
-    expect(model.bodies.last, isNot(contains('tools')));
+    expect(model.bodies.last['tools'], model.bodies.first['tools']);
+    expect(model.bodies.last['tool_choice'], 'none');
     expect(getReasons()['toolSetChanged'], 1);
     expect(tools, hasLength(lastTool));
     for (var i = 1; i <= lastTool; i++) {

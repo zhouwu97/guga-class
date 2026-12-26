@@ -30,6 +30,7 @@ import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
 import 'generative_ui/lang/delivery_text.dart' show interruptedReply;
+import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'mcp/discovery.dart';
 import 'mcp/mcp.dart' show declinesMcp;
 import 'memory/memory_service.dart';
@@ -273,10 +274,11 @@ Future<Completion> runAgent(
   final pending = <PendingMemoryConfirmation>[];
   var remoteRequested = false;
   run?.diagnostics?.skill = access.skill.name;
-  bool active() =>
+  bool current() =>
       (stillActive?.call() ?? true) &&
       !(run?.state.ended ?? false) &&
-      limits.active;
+      limits.canDeliver;
+  bool active() => current() && limits.active;
   void stage(String label) {
     run?.stage(label);
     onStage?.call(label);
@@ -629,11 +631,8 @@ Future<Completion> runAgent(
     registry.add(discovery.tool);
     byName[McpDiscovery.name] = discovery.tool;
   }
-  final reserve =
-      lookup.isNotEmpty ||
-      hybridSkills ||
-      references != null ||
-      discovery != null;
+  // 本机查询也会占用往返。重试和检索子请求都不能挤掉交付结果的最后一包。
+  final reserve = registry.isNotEmpty || hybridSkills;
   limits.reserveAnswer = reserve;
 
   // offered 只收当前可执行项。保留的声明不能让执行器越过授权。
@@ -674,6 +673,7 @@ Future<Completion> runAgent(
   // 用户禁用工具时，若接口无视约束，最多给一次带错误结果的纯正文收尾机会。
   if (stable && noTools) plan.steps = 2;
   List<Data>? declared;
+  List<Data> lastTools = const [];
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
@@ -708,6 +708,12 @@ Future<Completion> runAgent(
   );
   var resized = false;
   var offered = <String>{};
+  // 只有前置步骤本包确实可执行时才引导模型补齐。权限与额度仍只看 offered。
+  String? missingStep(String name) {
+    final step = web?.prerequisite(name);
+    return step != null && offered.contains(step) ? step : null;
+  }
+
   Data? offeredSkills;
   // 以本包快照为准。同名的已注册工具优先，外部服务的原名不能覆盖本机工具。
   AgentTool? unopened(String name) {
@@ -739,9 +745,27 @@ Future<Completion> runAgent(
     // 动手的任务要留够「改正、再查、收尾」的轮次，不提高只问不做时的上限。
     if (acted) plan.steps = _actingSteps;
     adapter.metrics['stepLimit'] = plan.steps;
-    final exchange = ModelExchange(client, limits, onWait: stage);
+    Completion? partial;
+    bool usable(Completion draft) =>
+        draft.calls.isEmpty &&
+        draft.text.trim().isNotEmpty &&
+        (plan.report || !interruptedReply(draft.text.trim()).figure) &&
+        !replyBlocks(
+          draft.text,
+          streaming: true,
+        ).any((block) => block.language.replaceAll('_', '-') == 'guga-card') &&
+        !_reportProtocol.hasMatch(draft.text) &&
+        beforeToolProtocol(draft.text) == draft.text &&
+        queryFromText(draft.text) == null &&
+        changePayload(draft.text) == null &&
+        withoutMemoryPayload(draft.text) == draft.text;
+    final exchange = ModelExchange(
+      client,
+      limits,
+      onWait: stage,
+      hasDraft: () => supplement || partial != null && usable(partial!),
+    );
     final triedHistory = <ReasoningHistory>{};
-    var bodyStarted = false;
     var retry = false;
     var transportReplan = false;
     while (true) {
@@ -752,7 +776,7 @@ Future<Completion> runAgent(
       final lastRequest = reserve && limits.remainingModels <= 1;
       final finalRound =
           supplement || stuck || round + 1 >= plan.steps || lastRequest;
-      answerOnly = reserve && finalRound;
+      answerOnly = reserve && finalRound && !stuck;
       if (references != null &&
           !limits.attempted(PromptSkills.name) &&
           (lastRequest || limits.remainingTools <= 0)) {
@@ -772,9 +796,10 @@ Future<Completion> runAgent(
                   : schema,
       ];
       final next = {for (final s in schemas) s['function']['name'] as String};
-      final none = stable && (noTools || finalRound);
+      // 收尾不受状态追加开关影响。声明沿用上一包，真正可执行的集合仍为空。
+      final none = stable && noTools || finalRound && (!supplement || stable);
       if (none && adapter.offers('tool_choice') && (functions || noTools)) {
-        for (final s in previousSheet?.tools ?? declared ?? const <Data>[]) {
+        for (final s in previousSheet?.tools ?? lastTools) {
           if (builtin(s['function']['name'])) schemas.add(s);
         }
       } else if (stable &&
@@ -952,7 +977,8 @@ Future<Completion> runAgent(
       final inactive = [
         if (stable && !none)
           for (final s in schemas)
-            if (!offered.contains(s['function']['name']))
+            if (!offered.contains(s['function']['name']) &&
+                missingStep(s['function']['name']) == null)
               s['function']['name'] as String,
       ];
       context.assemble(
@@ -973,7 +999,7 @@ Future<Completion> runAgent(
             : null,
         directory: directory,
         control: !supplement && finalRound && registry.isNotEmpty
-            ? '现在只交付最终回答，禁止继续调用工具或写出工具指令。依据已有结果解释，欠缺的依据要明说，无法核算的量不要给出精确值。'
+            ? '现在只交付最终回答，禁止继续调用工具或写出工具指令。交付已有结果，说明还有哪些未完成，欠缺的依据要明说，无法核算的量不要给出精确值。'
             : null,
         forceControl: lastRequest,
         guidance: supplement
@@ -990,6 +1016,13 @@ Future<Completion> runAgent(
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
+      // 仅作前缀复用的声明不能挤掉交付空间。
+      if (none &&
+          schemas.isNotEmpty &&
+          (size > contextLimit || !limits.canAfford(size, 1))) {
+        schemas.clear();
+        size = context.size(schemas, contextLimit);
+      }
       if (size > contextLimit && context.dropReplay()) {
         size = context.size(schemas, contextLimit);
       }
@@ -1252,6 +1285,7 @@ Future<Completion> runAgent(
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
+        if (!finalRound) lastTools = schemas;
         if (first &&
             offered.contains(PromptSkills.name) &&
             (web != null || remoteTools.isNotEmpty)) {
@@ -1422,7 +1456,7 @@ Future<Completion> runAgent(
         references?.accepted();
         stage('正在接收');
         var receivedReasoning = 0;
-        Completion? partial;
+        partial = null;
         try {
           final result = await readCompletion(
             response,
@@ -1439,7 +1473,7 @@ Future<Completion> runAgent(
                 run?.endReasoning();
               }
               if (value.text.isNotEmpty) {
-                bodyStarted = true;
+                exchange.startBody();
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
               if (appendReport != null) {
@@ -1472,7 +1506,9 @@ Future<Completion> runAgent(
           _meter(limits, result);
           return result;
         } on Exception catch (error) {
-          if (!supplement && !bodyStarted && error is ResponsesFailure) {
+          if (!supplement &&
+              !exchange.bodyStarted &&
+              error is ResponsesFailure) {
             canSupplement = false;
             if (error.context case final rejection?) return resize(rejection);
             if (wire.retryRefusal(error.refusal)) return null;
@@ -1480,11 +1516,11 @@ Future<Completion> runAgent(
           // 末片也可能带正文。仅接受没有操作、记忆或工具协议的断点。
           // 调用参数截断时让原错误上抛，绝不进入工具循环。
           final draft = partial;
-          if (draft == null || !active() || draft.calls.isNotEmpty) rethrow;
+          if (draft == null || !current() || draft.calls.isNotEmpty) rethrow;
           final limited =
               error is AiEndpointException && draft.finishReason == 'length';
           final disconnected =
-              !draft.finished &&
+              (!draft.finished || draft.finishReason == 'stop') &&
               (error is IncompleteCompletion ||
                   error is SocketException ||
                   error is HttpException);
@@ -1508,14 +1544,12 @@ Future<Completion> runAgent(
             // 降级或失败后的请求仍保留整份预留，不凭异常末片释放额度。
             limits.reserveReported(usage);
           }
-          if (supplement && plan.report ||
-              draft.text.trim().isEmpty ||
-              !plan.report && interruptedReply(draft.text.trim()).figure ||
-              _reportProtocol.hasMatch(draft.text) ||
-              beforeToolProtocol(draft.text) != draft.text ||
-              queryFromText(draft.text) != null ||
-              changePayload(draft.text) != null ||
-              withoutMemoryPayload(draft.text) != draft.text) {
+          if (!usable(draft)) rethrow;
+          // 报告补写遇到断流或截止时，已通过核对的纯文字也属于用户收到的正文。
+          // 不完整的图解、明确的服务端错误和再次到达长度上限仍回退到首稿。
+          if (supplement &&
+              plan.report &&
+              (!disconnected || interruptedReply(draft.text.trim()).figure)) {
             rethrow;
           }
           return draft;
@@ -1525,13 +1559,14 @@ Future<Completion> runAgent(
       }
 
       stage('正在连接');
-      // 开放参考加载的任务耗至最后一次时重建无工具请求，保留已有结果。
+      // 重试耗至最后一次时改为仅交付已有结果。
       final result = await exchange.send(
         e,
         uri: wire.uri,
         write: write,
         read: read,
-        canRetry: () => !wire.trial && !supplement && !bodyStarted && active(),
+        canRetry: () =>
+            !wire.trial && !supplement && !exchange.bodyStarted && active(),
         hasPendingToolCall: () => pendingToolCall,
         connected: round > 0 && !supplement,
         replanRetry: reserve
@@ -1550,7 +1585,9 @@ Future<Completion> runAgent(
             updates.rememberTools(declared!, context.protocols);
           }
         }
-        if (context.replayedToolCalls > 0 ||
+        if (!limits.active ||
+            result.interrupted ||
+            context.replayedToolCalls > 0 ||
             hasReadContext() ||
             edit?.sent == true ||
             answerSources?.historyCurrent != null ||
@@ -1778,13 +1815,9 @@ Future<Completion> runAgent(
       run?.activity(plan.report ? '报告补充 1 次' : '从断点续写 1 次');
       return extra;
     } on Exception {
-      // 取消、超时和授权变化仍由主流程处理。预算不足或补充接口失败不丢首稿。
-      if (invalidated ||
-          !active() ||
-          memoryCurrent?.call() == false ||
-          sourceCurrent?.call() == false) {
-        rethrow;
-      }
+      // 到期或补充失败可退回首稿，取消、授权与来源变化仍使整轮失效。
+      if (invalidated || !current()) rethrow;
+      checkSources();
       run?.activity(plan.report ? '报告未补充，保留首稿' : '续写未完成，保留已有正文');
     }
     return first;
@@ -1806,7 +1839,7 @@ Future<Completion> runAgent(
       if (!success) canSupplement = false;
       adapter.toolResult(success);
     },
-    active: active,
+    active: current,
     onTool: (label) {
       if (discovery != null && label == discovery.tool.label) {
         diagnostics?.mcpDiscovered = [
@@ -1819,9 +1852,16 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
-    prohibited: (name) =>
-        noTools ||
-        functions && byName.containsKey(name) && !offered.contains(name),
+    prohibited: (name) {
+      if (!noTools &&
+          (!functions || !byName.containsKey(name) || offered.contains(name))) {
+        return null;
+      }
+      if (missingStep(name) case final step? when !noTools) {
+        return '当前还没有所需资料，请先调用 $step，再按返回结果继续。';
+      }
+      return '当前步骤禁止此操作，未执行，请直接回答。';
+    },
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
       if (context.replayedToolCalls > 0 ||

@@ -375,15 +375,35 @@ void _reportTests() {
       await flow.until(() => stream.last.endsWith('已读。'));
       expect(stream.last, endsWith('已读。'));
       if (cancel) run.budget.cancel();
-      await t.pump(cancel ? Duration.zero : const Duration(seconds: 5));
-      expect(
-        stopped,
-        isA<AiEndpointException>().having(
-          (e) => e.message,
-          '原因',
-          contains(cancel ? '已停止' : '超时'),
-        ),
-      );
+      if (cancel) {
+        await t.pump();
+      } else {
+        // 持续收到心跳，确保这里走整轮截止，而非空闲断线。
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(seconds: 1));
+          pending.chunk(': keep-alive\n\n');
+          await t.pump();
+          expect(stopped, isNull);
+        }
+        await t.pump(const Duration(seconds: 1));
+      }
+      if (cancel) {
+        expect(
+          stopped,
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '原因',
+            contains('已停止'),
+          ),
+        );
+      } else {
+        expect(pending.events.hasListener, isFalse);
+        await flow.until(() => stopped != null);
+        expect(stopped, isA<Completion>());
+        expect((stopped as Completion).interrupted, isTrue);
+        expect((stopped as Completion).text, '$_completeReport\n结论：\n\n已读。');
+        expect((stopped as Completion).text, stream.last);
+      }
       pending.delta('迟到。');
       unawaited(pending.finish());
       await t.pump();

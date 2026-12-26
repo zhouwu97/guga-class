@@ -103,6 +103,74 @@ void main() {
       (model.bodies[index]['tools'] as List? ?? []).map(
         (s) => s['function']['name'] as String,
       );
+  void answerOnly(int index) {
+    expect(model.bodies[index]['tool_choice'], 'none');
+    expect(tools(index), tools(index - 1).where((name) => name != load));
+    expect(tools(index), isNot(contains(load)));
+  }
+
+  for (final invalid in [
+    <String, dynamic>{
+      'ids': ['bad'],
+    },
+    {'ids': []},
+    {
+      'ids': [examples],
+      'related_tools': ['update_memory'],
+    },
+  ]) {
+    test('M4-11 首次计算失败后参考失败仍保留 L1 回答 $invalid', () async {
+      // 明确只余三包，保留末轮收起工具的核对，不依赖提问的措辞。
+      start(spent: 6);
+      model.tool('calculate', {});
+      model.tool(load, invalid);
+      model.reply('继续回答');
+      expect((await ask()).text, '继续回答');
+      // 编造的参考名也必须如实报失败，不能返回空的成功结果。
+      expect(jsonEncode(messages(2)), contains('参考不可用'));
+      expect(run.diagnostics!.skillFallbackReason, isNotNull);
+      answerOnly(2);
+      expect(system(2), contains('<plane '));
+      expect(jsonEncode(messages(2)), isNot(contains('## 结构示例')));
+    });
+  }
+  test('M4-11 文本误调参考被拒绝，上一轮失败也能继续', () async {
+    model.tool('calculate', {});
+    model.reply('{"tool":"load_skills","ids":["visual-detail"]}');
+    model.reply('已答');
+    expect((await ask()).text, '已答');
+    expect(run.diagnostics!.skillLoadedIds, isEmpty);
+    expect(jsonEncode(messages(2)), isNot(contains('## 已注册组件')));
+  });
+  test('M4-12 剩一次请求时禁用所有工具含文本查询', () async {
+    start(spent: 8);
+    model.reply('答复');
+    await ask();
+    expect(tools(0), isEmpty);
+    expect(run.diagnostics!.skillFallbackReason, 'budget');
+    expect(jsonEncode(messages(0)), contains('只交付最终回答'));
+    expect(run.budget.counts['modelRequests'], 9);
+  });
+  test('M4-12 最后一次收到文本查询也不执行', () async {
+    start(spent: 8);
+    model.reply('{"tool":"get_exams"}');
+    await expectLater(ask(), throwsA(isA<AiEndpointException>()));
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(model.bytes, hasLength(1));
+  });
+  test('M4-12 费用或输出无法覆盖下次请求时不开放参考', () async {
+    for (final policy in const [
+      TaskLimits(output: 4096),
+      TaskLimits(input: 9000),
+      TaskLimits(cost: 0.012, inputPrice: 1, outputPrice: 1),
+    ]) {
+      start(policy: policy);
+      model.reply('回答');
+      await ask();
+      expect(tools(model.bodies.length - 1), isNot(contains(load)));
+      expect(run.diagnostics!.skillFallbackReason, 'budget');
+    }
+  });
   void reject(int status, String message) => model.replies.add((r) {
     r.statusCode = status;
     r.headers.set('Retry-After', '0');
@@ -264,7 +332,7 @@ void main() {
       expect(s.body.allMatches(text), hasLength(1));
       expect(jsonEncode(run.budget.snapshot), isNot(contains(s.body)));
     }
-    expect(tools(1), isEmpty);
+    answerOnly(1);
     expect(messages(1).last['content'], contains('只交付最终回答'));
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.usedUserSkill, isTrue);
@@ -464,22 +532,29 @@ void main() {
       ),
     );
   }, skip: !aiBuiltinEnabled);
-  test('M4-01 A 仅按计划轮次调度，余一次请求仍沿用旧声明', () async {
+  test('M4-01 A 余一次请求时首包直接交付', () async {
     start(spent: 8);
     model.reply('完成');
     await ask(hybrid: false);
     expect(system(0), startsWith(gugaHandbook));
-    expect(tools(0), isNotEmpty);
+    expect(tools(0), isEmpty);
     expect(tools(0), isNot(contains(load)));
-    expect(jsonEncode(messages(0)), isNot(contains('只交付最终回答')));
+    expect(messages(0).last['content'], contains('只交付最终回答'));
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(run.budget.remainingModels, 0);
   });
-  test('M4-02 A 传输重试即使耗至最后一次仍重发原包', () async {
+  test('M4-02 A 重试耗至最后一次只增加收尾限制', () async {
     start(spent: 7);
     reject(503, '暂不可用');
     model.reply('好');
     await ask(hybrid: false);
     expect(tools(0), isNotEmpty);
-    expect(model.bytes.last, orderedEquals(model.bytes.first));
+    answerOnly(1);
+    expect(messages(1).last['content'], contains('只交付最终回答'));
+    final retry = model.bodies.last;
+    (retry['messages'] as List).removeLast();
+    retry.remove('tool_choice');
+    expect(utf8.encode(jsonEncode(retry)), orderedEquals(model.bytes.first));
     expect(run.budget.counts['modelRequests'], 9);
   });
   test('M4-05 B 零加载不按题目选包，前缀与声明稳定', () async {
@@ -581,75 +656,13 @@ void main() {
     expect(run.budget.counts['toolAttempts'], AgentBudget.maxTools);
     expect(tools(2), isEmpty);
   });
-  for (final invalid in [
-    <String, dynamic>{
-      'ids': ['bad'],
-    },
-    {'ids': []},
-    {
-      'ids': [examples],
-      'related_tools': ['update_memory'],
-    },
-  ]) {
-    test('M4-11 首次计算失败后参考失败仍保留 L1 回答 $invalid', () async {
-      // 明确只余三包，保留末轮收起工具的核对，不依赖提问的措辞。
-      start(spent: 6);
-      model.tool('calculate', {});
-      model.tool(load, invalid);
-      model.reply('继续回答');
-      expect((await ask()).text, '继续回答');
-      // 编造的参考名也必须如实报失败，不能返回空的成功结果。
-      expect(jsonEncode(messages(2)), contains('参考不可用'));
-      expect(run.diagnostics!.skillFallbackReason, isNotNull);
-      expect(tools(2), isEmpty);
-      expect(system(2), contains('<plane '));
-      expect(jsonEncode(messages(2)), isNot(contains('## 结构示例')));
-    });
-  }
-  test('M4-11 文本误调参考被拒绝，上一轮失败也能继续', () async {
-    model.tool('calculate', {});
-    model.reply('{"tool":"load_skills","ids":["visual-detail"]}');
-    model.reply('已答');
-    expect((await ask()).text, '已答');
-    expect(run.diagnostics!.skillLoadedIds, isEmpty);
-    expect(jsonEncode(messages(2)), isNot(contains('## 已注册组件')));
-  });
-  test('M4-12 剩一次请求时禁用所有工具含文本查询', () async {
-    start(spent: 8);
-    model.reply('答复');
-    await ask();
-    expect(tools(0), isEmpty);
-    expect(run.diagnostics!.skillFallbackReason, 'budget');
-    expect(jsonEncode(messages(0)), contains('只交付最终回答'));
-    expect(run.budget.counts['modelRequests'], 9);
-  });
-  test('M4-12 最后一次收到文本查询也不执行', () async {
-    start(spent: 8);
-    model.reply('{"tool":"get_exams"}');
-    await expectLater(ask(), throwsA(isA<AiEndpointException>()));
-    expect(run.budget.hasToolAttempts, isFalse);
-    expect(model.bytes, hasLength(1));
-  });
-  test('M4-12 费用或输出无法覆盖下次请求时不开放参考', () async {
-    for (final policy in const [
-      TaskLimits(output: 4096),
-      TaskLimits(input: 9000),
-      TaskLimits(cost: 0.012, inputPrice: 1, outputPrice: 1),
-    ]) {
-      start(policy: policy);
-      model.reply('回答');
-      await ask();
-      expect(tools(model.bodies.length - 1), isNot(contains(load)));
-      expect(run.diagnostics!.skillFallbackReason, 'budget');
-    }
-  });
   test('M4-13 剩两次请求可批量读取，最后一次只能回答', () async {
     start(spent: 7);
     model.tool(load, both);
     model.reply('好');
     await ask();
     expect(tools(0), contains(load));
-    expect(tools(1), isEmpty);
+    answerOnly(1);
     expect(messages(1).last['content'], contains('只交付最终回答'));
     expect(run.budget.counts['modelRequests'], 9);
   });
@@ -664,13 +677,13 @@ void main() {
     expect(run.budget.remainingModels, 1);
   });
   for (final status in [400, 503]) {
-    test('M4-14 重试耗至最后一次必须重建无工具请求 $status', () async {
+    test('M4-14 重试耗至最后一次必须禁止使用工具 $status', () async {
       start(spent: 7);
       reject(status, 'stream_options unsupported');
       model.reply('好');
       await ask();
       expect(tools(0), contains(load));
-      expect(tools(1), isEmpty);
+      answerOnly(1);
       expect(jsonEncode(messages(1)), contains('只交付最终回答'));
       if (status == 503) {
         expect(run.diagnostics!.snapshot['transientRetries'], 1);
@@ -769,7 +782,7 @@ void main() {
     await ask();
     final reply = AgentReply(run: run, active: () => true, publish: (_) {});
     expect(reply.repairSources, isNotEmpty);
-    expect(tools(2), isEmpty);
+    answerOnly(2);
   });
   test('M4-22 加载后传输重试只剩最后一包，原调用与结果均保留一次', () async {
     start(spent: 6);
@@ -778,7 +791,7 @@ void main() {
     model.reply('好');
     await ask();
     expect(tools(1), isNotEmpty);
-    expect(tools(2), isEmpty);
+    answerOnly(2);
     expect(messages(2).take(messages(1).length), messages(1));
     expect(messages(2).last['content'], contains('只交付最终回答'));
     expect(run.budget.counts['toolAttempts'], 1);

@@ -3254,6 +3254,23 @@ void _availabilityGateTests() {
     });
   }
 
+  testWidgets('S2 空档查询后纯正文挂住，保留文字，不重放也不自动附卡', (tester) async {
+    final flow = await prepare(tester, 2);
+    await flow.start();
+    await flow.send(question);
+    await query(flow);
+    final response = flow.client.responses[1];
+    response.delta(prose);
+    await flow.flush();
+    await tester.pump(const Duration(seconds: 61));
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    await flow.reply(1, '迟到的结尾');
+    final saved = await checkNoCard(flow);
+    expect(saved.messages.last['content'], prose);
+    expect(saved.messages.last['activities'].join(), contains('已保留收到的正文'));
+    expect(flow.client.requests, hasLength(2));
+  });
+
   testWidgets('S2 空档查询后完成联网检索，保留回答与来源，不出卡或写计划', (tester) async {
     final flow = await prepare(
       tester,

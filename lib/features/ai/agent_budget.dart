@@ -81,7 +81,22 @@ class AgentBudget {
   Future<void> get whenCancelled => _stopped.future;
   bool get _cancelled => _stopped.isCompleted;
   Duration get elapsed => _elapsed.elapsed + Duration(milliseconds: _spentMs);
-  bool get expired => elapsed >= deadline;
+  bool _deliveryOnly = false;
+  bool get expired => _deliveryOnly || elapsed >= deadline;
+  // 只允许交付已收到的正文。active、check 和所有额度入口仍拒绝新请求与操作。
+  bool get canDeliver => !_cancelled && (_deliveryOnly || !expired);
+
+  /// 只在等待模型时登记。两个截止计时器可能同时触发，用户取消始终优先。
+  bool Function()? interruptDraft;
+  void expire() {
+    if (_cancelled || _deliveryOnly) return;
+    if (interruptDraft?.call() == true) {
+      _deliveryOnly = true;
+    } else {
+      cancel(reason: timeoutMessage);
+    }
+  }
+
   Duration get remaining => expired ? Duration.zero : deadline - elapsed;
   bool get active => !_cancelled && !expired;
   String? stopReason;
@@ -122,7 +137,7 @@ class AgentBudget {
   /// 独立调用者也有整轮截止点。整个工具循环共用，重试时不重新开始。
   Future<T> withinDeadline<T>(Future<T> Function() work) async {
     check();
-    final timer = watch(() => cancel(reason: timeoutMessage));
+    final timer = watch(expire);
     try {
       return await wait(work());
     } finally {

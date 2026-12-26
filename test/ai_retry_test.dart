@@ -744,6 +744,32 @@ void main() {
     expect(server.bodies.map((r) => r['max_tokens']), [800, 200]);
   });
 
+  test('六秒总时限内正文挂住且不断开，留出时间补齐一次', () async {
+    run = start(AgentBudget(deadline: const Duration(seconds: 6)));
+    Socket? hung;
+    addTearDown(() => hung?.destroy());
+    server.replies.add((res) async {
+      final socket = await res.detachSocket(writeHeaders: false);
+      hung = socket;
+      socket.add(
+        utf8.encode(
+          'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+          'Content-Length: 500\r\n\r\n'
+          'data: {"choices":[{"delta":{"content":"上半段"}}]}\n\n',
+        ),
+      );
+      await socket.flush();
+    });
+    server.reply('下半段');
+    final result = await send().timeout(const Duration(seconds: 8));
+    expect(result.text, '上半段下半段');
+    expect(server.bytes, hasLength(2));
+    final rows = server.bodies.last['messages'] as List;
+    expect(rows[rows.length - 2]['role'], 'assistant');
+    expect(rows[rows.length - 2]['content'], '上半段');
+    expect(tools, isEmpty);
+  });
+
   test('弹过确认后只保留正文，不重放也不续写', () async {
     run.requestApproval('memory');
     run.resolveApproval('memory', false);

@@ -355,20 +355,29 @@ class AgentResearch {
   bool _isActive() =>
       enabled && run.budget.active && !run.state.ended && active();
 
-  /// 只向模型描述当前能用的检索步骤。执行时仍会独立检查参数、授权和预算。
-  bool available(String name) => switch (name) {
-    'web_search' =>
-      _isActive() && !_declined && _attempts < AgentBudget.maxSearches,
-    'search_sources' => used,
-    'fetch_url' =>
-      allowPages &&
-          used &&
-          !_declined &&
-          _reads < AgentBudget.maxPages &&
-          (run.budget.counts['pageRequests'] ?? 0) < AgentBudget.maxPages,
-    'find_in_page' => allowPages && _pages.isNotEmpty,
-    _ => true,
+  /// 先有本轮来源才能读页，先读过正文才能页内查找。只说明下一步，不授予执行权限。
+  String? prerequisite(String name) => switch (name) {
+    'search_sources' ||
+    'fetch_url' ||
+    'find_in_page' when !used => 'web_search',
+    'find_in_page' when _pages.isEmpty => 'fetch_url',
+    _ => null,
   };
+
+  /// 执行时仍会独立检查参数、授权和预算。
+  bool available(String name) =>
+      prerequisite(name) == null &&
+      switch (name) {
+        'web_search' =>
+          _isActive() && !_declined && _attempts < AgentBudget.maxSearches,
+        'fetch_url' =>
+          allowPages &&
+              !_declined &&
+              _reads < AgentBudget.maxPages &&
+              (run.budget.counts['pageRequests'] ?? 0) < AgentBudget.maxPages,
+        'find_in_page' => allowPages,
+        _ => true,
+      };
 
   void close() {
     _closed = true;
@@ -393,7 +402,11 @@ class AgentResearch {
             _search,
           ),
           AgentTool(
-            toolSchema('search_sources', '列出本轮实际取得的来源编号、标题和原文读取状态。', {}),
+            toolSchema(
+              'search_sources',
+              '先用 web_search 取得来源，再列出本轮来源编号、标题和原文读取状态。',
+              {},
+            ),
             '核对来源',
             (args) => args.isEmpty && used
                 ? jsonEncode({'sources': _list()})
@@ -403,7 +416,7 @@ class AgentResearch {
             AgentTool(
               toolSchema(
                 'fetch_url',
-                '摘要不足以核对日期等细节时读取一页。仅接受本轮来源编号，如 {"source":1}。不接受网址。',
+                '先用 web_search 取得来源，摘要不足以核对日期等细节时读取一页。仅接受本轮来源编号，如 {"source":1}。不接受网址。',
                 {
                   'source': {'type': 'integer', 'minimum': 1},
                 },

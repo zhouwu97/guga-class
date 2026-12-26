@@ -329,7 +329,7 @@ void main() {
     expect(text, contains('"courses"'));
     expect(term.blocks, isEmpty, reason: '允许的提案仍须用户确认');
 
-    // 工具参数持续异常：重试一次仍失败就撤下工具要一次最终回答，
+    // 工具参数持续异常：重试一次仍失败就禁用工具要一次最终回答，
     // 收尾轮还要调用工具才中止并提示用户，不再多发请求。
     requests.clear();
     mode = 'persistent_error';
@@ -348,7 +348,8 @@ void main() {
     expect(forced['role'], 'user');
     expect(forced['content'], startsWith('$hostMarker\n现在只交付最终回答'));
     expect(requests[1]['tools'], isNotEmpty);
-    expect(requests.last.containsKey('tools'), isFalse);
+    expect(requests.last['tools'], requests[1]['tools']);
+    expect(requests.last['tool_choice'], 'none');
   });
 
   Future<void> pumpSkills(
