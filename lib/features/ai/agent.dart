@@ -1067,7 +1067,9 @@ Future<Completion> runAgent(
           ? adapter.raisedOutput(room)
           : null;
       final requested =
-          (maxTokens ?? raised ?? (capped ? room : context.reserved(capacity)))
+          (capped
+                  ? context.reserved(capacity)
+                  : maxTokens ?? raised ?? context.reserved(capacity))
               .clamp(1, room);
       final available = limits.allocation(size, requested);
       final sendMax =

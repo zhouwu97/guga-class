@@ -744,7 +744,35 @@ void main() {
     expect(server.bodies.map((r) => r['max_tokens']), [800, 200]);
   });
 
-  test('硬上限按余额发送，拒绝上限时停下，软上限仍可撤掉重试', () async {
+  test('费用限额下工具请求未回报用量也保留第二包预算', () async {
+    run = start(
+      AgentBudget(
+        policy: const TaskLimits(cost: 0.035, inputPrice: 1, outputPrice: 1),
+      ),
+    );
+    server.replies.add((res) {
+      res.write(
+        event({
+          'content': '我先查一下',
+          'tool_calls': [
+            {
+              'id': 'first',
+              'type': 'function',
+              'function': {
+                'name': 'calculate',
+                'arguments': jsonEncode(calculation),
+              },
+            },
+          ],
+        }),
+      );
+      res.write('data: [DONE]\n\n');
+    });
+    server.reply('十四');
+    expect((await send()).text, '十四');
+    expect(server.bodies.map((b) => b['max_tokens']), [8000, 8000]);
+  });
+  test('硬上限按预留发送，拒绝上限时停下，软上限仍可撤掉重试', () async {
     run = start(
       AgentBudget(
         policy: const TaskLimits(cost: 1, inputPrice: 1, outputPrice: 1),
@@ -752,7 +780,7 @@ void main() {
     );
     server.reply('成功');
     await send();
-    expect(server.bodies.single['max_tokens'], greaterThan(8192));
+    expect(server.bodies.single['max_tokens'], 8000);
     run = start(AgentBudget(policy: const TaskLimits(output: 300)));
     error(400, text: 'max_tokens unsupported');
     await expectLater(
