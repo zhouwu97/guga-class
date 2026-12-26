@@ -5,6 +5,8 @@ import 'edition.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/model_exchange.dart';
+import 'features/ai/responses.dart';
+import 'features/ai/completion.dart' show readResponseObject, completionProblem;
 import 'features/ai/token_usage.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
@@ -145,6 +147,7 @@ Future<String> askAiEndpoint(
 }) async {
   final limits = budget ?? AgentBudget();
   final model = adapter ?? ModelAdapter(e);
+  final wire = ResponseWire(e, model);
   try {
     return await limits.withinDeadline(() async {
       final exchange = ModelExchange(client, limits);
@@ -157,34 +160,39 @@ Future<String> askAiEndpoint(
         void write(HttpClientRequest req, bool transientRetry) {
           // 连接和重试等待期间授权、课表都可能变化。每次写出前重新核对投影。
           final projected = summaryHistory?.call();
-          effort = model.effort;
+          effort = wire.effort;
           padded =
               projected?.rows.any((row) => row['reasoning_content'] == ' ') ??
               false;
           final payload = utf8.encode(
-            jsonEncode({
-              'model': e.model,
-              if (maxOutput != null) 'max_tokens': maxOutput,
-              ...effort,
-              'messages': [
-                ...?projected?.rows,
-                {
-                  'role': 'user',
-                  'content': image == null
-                      ? prompt
-                      : [
-                          {'type': 'text', 'text': prompt},
-                          {
-                            'type': 'image_url',
-                            'image_url': {
-                              'url': 'data:$mime;base64,${base64Encode(image)}',
+            wire.encode(
+              jsonEncode({
+                'model': e.model,
+                if (maxOutput != null) 'max_tokens': maxOutput,
+                ...effort,
+                'messages': [
+                  ...?projected?.rows,
+                  {
+                    'role': 'user',
+                    'content': image == null
+                        ? prompt
+                        : [
+                            {'type': 'text', 'text': prompt},
+                            {
+                              'type': 'image_url',
+                              'image_url': {
+                                'url':
+                                    'data:$mime;base64,${base64Encode(image)}',
+                              },
                             },
-                          },
-                        ],
-                },
-              ],
-              if (summaryTools.isNotEmpty) 'tools': summaryTools,
-            }),
+                          ],
+                  },
+                ],
+                if (summaryTools.isNotEmpty) 'tools': summaryTools,
+                if (wire.responses && summaryTools.isNotEmpty)
+                  'tool_choice': 'none',
+              }),
+            ),
           );
           beforeSend?.call();
           limits.model(
@@ -198,7 +206,7 @@ Future<String> askAiEndpoint(
           req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
           req.add(payload);
           limits.sent();
-          model.sent(effort);
+          model.sent(effort, responses: wire.responses);
         }
 
         Future<String?> read(int status, Stream<List<int>> bytes) async {
@@ -228,6 +236,28 @@ Future<String> askAiEndpoint(
                 limits.reserveReported(usage);
               }
             }
+          }
+          if (wire.retry(status, body, tools: summaryTools.isNotEmpty)) {
+            return null;
+          }
+          if (wire.responses) {
+            if (status != 200) throw completionProblem(status, body);
+            final answer = readResponseObject(data);
+            if (answer.finishReason == 'refusal' ||
+                answer.calls.isNotEmpty ||
+                answer.interrupted ||
+                answer.text.trim().isEmpty) {
+              throw AiEndpointException(
+                summarizing ? '摘要未完整生成，已保留上下文' : 'AI 服务没有返回完整文字',
+              );
+            }
+            if (!summarizing &&
+                answer.chatInputTokens != null &&
+                answer.chatOutputTokens != null) {
+              limits.usage(answer.chatInputTokens!, answer.chatOutputTokens!);
+            }
+            wire.accepted(effort);
+            return answer.text;
           }
           if (summarizing && (status == 400 || status == 422)) {
             final detail = ModelAdapter.rejectionDetail(body);
@@ -337,9 +367,10 @@ Future<String> askAiEndpoint(
 
         final answer = await exchange.send(
           e,
+          uri: wire.uri,
           write: write,
           read: read,
-          canRetry: () => limits.active,
+          canRetry: () => !wire.trial && limits.active,
         );
         if (answer != null) return answer;
         retry = true;

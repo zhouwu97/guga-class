@@ -139,11 +139,16 @@ class _FigureChat {
       );
       final client = _Client([_ok()]);
       beforeSend?.call(history.messages);
+      final run = AgentRun('figure')
+        ..start()
+        ..adapter = settings.adapterFor(settings.endpoint!);
+      addTearDown(run.finish);
       await runAgent(
         client,
         settings.endpoint!,
         term,
         history.messages,
+        run: run,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => history.edit,
         decision: input.decision,
@@ -443,9 +448,13 @@ void _figureHistoryTests() {
         ].map((m) => m['content']).join('\n');
         expect(rest, isNot(contains(label)));
         expect(rest, isNot(contains('{"图1":{"A":$a,"k":$k}}')));
-        final start = raw.indexOf('"messages":[');
+        final key = _responses ? 'input' : 'messages';
+        final start = raw.indexOf('"$key":[');
         expect(start, greaterThanOrEqualTo(0));
-        final end = raw.indexOf(',${jsonEncode(rows[3])}', start);
+        final end = raw.indexOf(
+          ',${jsonEncode(jsonDecode(raw)[key][3])}',
+          start,
+        );
         expect(end, greaterThan(start));
         final history = raw.substring(start, end);
         prefix ??= history;

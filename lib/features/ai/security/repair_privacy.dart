@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../../ai_endpoint.dart';
 import '../host_message.dart';
 import '../model_adapter.dart';
+import '../responses.dart';
 import '../message_time.dart';
 import '../generative_ui/lang/handbook.dart' show gugaSyntax;
 import '../memory/memory_filter.dart';
@@ -246,10 +247,13 @@ class RepairPrivacy {
     }
 
     // 独立构造唯一授权的信封，按整个 JSON 对比，拒绝额外顶层字段、角色和嵌套数据。
+    final wire = ResponseWire(endpoint, adapter ?? ModelAdapter(endpoint));
     final expected = jsonEncode({
       'model': endpoint.model,
       'stream': true,
-      if (adapter?.disabled == true)
+      if (wire.responses) ...{
+        if (!retry || adapter != null) ...wire.effort,
+      } else if (adapter?.disabled == true)
         'thinking': {'type': 'disabled'}
       else if (!retry || adapter != null)
         for (final entry in effortFields(endpoint).entries)

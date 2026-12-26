@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import 'completion.dart';
+import 'responses.dart';
 import 'session.dart' show Data;
 import 'token_usage.dart';
 
@@ -40,9 +41,7 @@ Uri searchResponsesUri(String url) {
       !root.path.endsWith('/chat/completions')) {
     throw const AiEndpointException('联网搜索需要安全的 HTTPS 接口地址');
   }
-  return root.replace(
-    path: root.path.replaceFirst(RegExp(r'/chat/completions$'), '/responses'),
-  );
+  return ResponseWire.responsesUri(root);
 }
 
 const _unavailable = AiEndpointException('此接口或模型未提供联网搜索。可以切换接口，或直接发送普通问题。');

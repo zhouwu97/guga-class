@@ -4,8 +4,11 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import 'model_adapter.dart';
+import 'responses.dart';
 import 'session.dart' show Data;
 import 'token_usage.dart';
+
+part 'responses_stream.dart';
 
 /// 对话、连接测试、组件修复共用相同的传输和解析方式。
 void writeStreamingRequest(
@@ -122,19 +125,40 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
   ModelAdapter? adapter,
 }) async {
   // 用户主动测试允许复核原配置，让已升级的接口推翻旧拒绝记录。
-  final probeModel = ModelAdapter(endpoint);
+  final probeModel = ModelAdapter(
+    endpoint,
+    saved: {
+      if (adapter?.id == ModelAdapter.identity(endpoint) &&
+          adapter?.usesResponses == true)
+        'responses': true,
+    },
+  );
+  final wire = ResponseWire(endpoint, probeModel);
   Future<({Duration firstText, bool streamed})> probe() async {
     final clock = Stopwatch()..start();
-    final req = await client.postUrl(chatCompletionsUri(endpoint.url));
-    writeStreamingRequest(req, endpoint, {
-      ...probeModel.effort,
-      'messages': [
-        {'role': 'user', 'content': '只回复两个字“收到”'},
-      ],
-    });
+    final req = await client.postUrl(wire.uri);
+    writeSerializedRequest(
+      req,
+      endpoint,
+      wire.encode(
+        serializeStreamingRequest(endpoint, {
+          ...wire.effort,
+          'messages': [
+            {'role': 'user', 'content': '只回复两个字“收到”'},
+          ],
+        }),
+      ),
+    );
     final response = await req.close();
     if (response.statusCode != 200) {
       final body = await response.transform(utf8.decoder).join();
+      if (wire.responses) {
+        if (wire.retry(response.statusCode, body)) {
+          adapter?.rejectResponseEffort();
+          throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
+        }
+        throw completionProblem(response.statusCode, body);
+      }
       if (probeModel.rejectEffort(response.statusCode, body, retry: false)) {
         adapter?.rejectEffort(response.statusCode, body, retry: false);
         throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
@@ -144,7 +168,7 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     Duration? first;
     final answer = await readCompletion(response, (v) {
       if (first == null && v.text.trim().isNotEmpty) first = clock.elapsed;
-    });
+    }, responses: wire.responses);
     if (first == null || answer.calls.isNotEmpty) {
       throw const AiEndpointException('测试没有收到有效正文，请检查模型');
     }
@@ -154,7 +178,11 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
   try {
     // 建连、等待响应和读完正文共用一次超时，流式分块不会重置计时。
     final result = await probe().timeout(const Duration(seconds: 5));
-    adapter?.accepted(probeModel.effort);
+    if (wire.responses) {
+      adapter?.responseConnectionAccepted();
+    } else {
+      adapter?.accepted(probeModel.effort);
+    }
     adapter?.connectionAccepted();
     return result;
   } on TimeoutException {
@@ -226,13 +254,15 @@ class Completion {
   final bool observeUsage;
   String text = '', reasoning = '';
   String summary = '';
+  // 公开的阶段说明与摘要按输出顺序展示，均不混入最终正文。
+  String? progressText;
   // 仅供交付时核验路由，不进入会话。缺报、格式异常和流内型号变化均为未知。
   static final _modelId = RegExp(r'^[a-zA-Z0-9_][a-zA-Z0-9_./:@+-]{0,127}$');
   String? _responseModel;
   bool _ambiguousModel = false;
   String? get responseModel => _ambiguousModel ? null : _responseModel;
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
-  // 原预算只接受 Chat 的完整拆分。其他口径和部分报告仅用于观测。
+  // 两种协议都用完整的输入输出拆分结算预算。部分报告仅用于观测。
   int? contextUsage, chatInputTokens, chatOutputTokens;
   TokenUsage? reportedUsage;
   int? get usage => switch (reportedUsage) {
@@ -374,18 +404,28 @@ Future<Completion> readCompletion(
   void Function()? progress,
   bool Function()? active,
   bool observeUsage = observeTokenUsage,
+  bool responses = false,
+  void Function(List<Data>, Completion)? onOutput,
   void Function(TokenUsage?)? onReport,
 }) async {
   final result = Completion(observeUsage: observeUsage);
   try {
-    return await _readCompletion(
+    final stream = responses ? _ResponsesStream(result) : null;
+    final answer = await _readCompletion(
       bytes,
       update,
       result,
       idleTimeout,
       progress,
       active,
+      stream,
     );
+    if (stream != null &&
+        !answer.interrupted &&
+        answer.finishReason != 'refusal') {
+      onOutput?.call(stream.output, answer);
+    }
+    return answer;
   } finally {
     // 错误、截断或协议拒绝也可能有实报。只交付一次，不在这里结算预算。
     if (observeUsage) onReport?.call(result.reportedUsage);
@@ -399,6 +439,7 @@ Future<Completion> _readCompletion(
   Duration idleTimeout,
   void Function()? progress,
   bool Function()? active,
+  _ResponsesStream? stream,
 ) async {
   void receive(String raw) {
     if (!raw.trimLeft().startsWith('{') && modelBusy(raw)) {
@@ -406,11 +447,20 @@ Future<Completion> _readCompletion(
     }
     final data = jsonDecode(raw);
     final before = result._progressLength;
-    result.add(data);
-    if (result._progressLength > before) progress?.call();
+    final fragments = stream?.progress;
+    if (stream == null) {
+      result.add(data);
+    } else {
+      stream.add(data);
+    }
+    if (result._progressLength > before ||
+        fragments != stream?.progress ||
+        result.calls.isNotEmpty && stream != null) {
+      progress?.call();
+    }
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
-    if (data case {'choices': [{'finish_reason': 'length'}, ...]}) {
+    if (result.finishReason == 'length') {
       throw const AiEndpointException('输出达到限制，请缩短请求');
     }
   }
@@ -432,11 +482,12 @@ Future<Completion> _readCompletion(
     result.streamed = true;
     final data = line.substring(5).trim();
     if (data == '[DONE]') {
-      result.finished = true;
+      if (stream == null) result.finished = true;
       break;
     }
     if (data.isEmpty) continue;
     receive(data);
+    if (stream != null && result.finished) break;
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
     if (active?.call() == false) throw const AiEndpointException('已停止');

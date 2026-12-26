@@ -24,6 +24,7 @@ import 'context_search.dart';
 import 'decision_diagnostics.dart';
 import 'research.dart';
 import 'report.dart';
+import 'responses.dart';
 import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
@@ -290,6 +291,7 @@ Future<Completion> runAgent(
       ? research
       : null;
   final adapter = run?.modelFor(e) ?? ModelAdapter(e);
+  final wire = ResponseWire(e, adapter, conversation: true);
   final feedback = adapter.feedbackWindow;
   var capacity = feedback > 0 && feedback < budget ? feedback : budget;
   final extended = !noTools && capacity >= 4096;
@@ -1173,6 +1175,14 @@ Future<Completion> runAgent(
         );
       }
       // 预算预留不等于发包上限。用户硬限不允许降级，普通问答优先用服务端默认值。
+      if (wire.extraTokens > 0) {
+        final extra = wire.extraTokens;
+        if (size + extra > contextLimit || !limits.canAfford(size + extra, 1)) {
+          wire.discardReasoning();
+        } else {
+          size += extra;
+        }
+      }
       final room = capacity - size;
       final capped = limits.policy.capped;
       final raised = !capped && maxTokens == null
@@ -1206,11 +1216,11 @@ Future<Completion> runAgent(
             'type': 'function',
             'function': {'name': 'web_search'},
           },
-        ...adapter.effort,
+        ...wire.effort,
       };
       var payload = serializeStreamingRequest(e, fields);
       if (first) context.freeze(payload);
-      var bytes = utf8.encode(payload);
+      var bytes = utf8.encode(wire.encode(payload));
       void authorize() {
         authorizeSources();
         if (editing && !edit!.current()) {
@@ -1235,7 +1245,7 @@ Future<Completion> runAgent(
         final sent = answerSources?.prepare(
           prompt,
           earlier: context.earlier,
-          replay: context.reasoning == ReasoningHistory.fill,
+          replay: context.reasoning.replay,
           injected: !story && memorySection.isNotEmpty,
           stateMemories: exposed,
         );
@@ -1262,7 +1272,7 @@ Future<Completion> runAgent(
           fields['messages'] = outgoing = context.outgoing;
           payload = serializeStreamingRequest(e, fields);
           if (first) context.freeze(payload);
-          bytes = utf8.encode(payload);
+          bytes = utf8.encode(wire.encode(payload));
           authorize();
         }
         writeStreamingBytes(req, e, bytes);
@@ -1322,8 +1332,28 @@ Future<Completion> runAgent(
           transientRetry: transientRetry || transportReplan,
         );
         transportReplan = false;
-        adapter.sent(fields);
+        adapter.sent(fields, responses: wire.responses);
         stage('等待模型回复');
+      }
+
+      Completion? resize(ContextRejection rejected) {
+        final limit = rejected.limit;
+        if (limit != null) adapter.reportedWindow(limit);
+        if (limit == null ||
+            resized ||
+            limit >= capacity ||
+            size + (sendMax ? available : 0) <= limit) {
+          if (named != null) {
+            throw const AiEndpointException(AgentContext.skillTooLong);
+          }
+          throw const AiEndpointException(ContextRejection.hint);
+        }
+        // 拒绝也计入本轮预算。只重建本次模型请求，工具历史不重放，用户配置不变。
+        resized = true;
+        capacity = limit;
+        diagnostics?.replan(ReplanReason.providerWindowReduced);
+        adapter.fallback('context', '上下文超限，本轮按 $limit 重新选取历史');
+        return null;
       }
 
       var pendingToolCall = false;
@@ -1341,25 +1371,12 @@ Future<Completion> runAgent(
           if (supplement) throw completionProblem(status, error);
           canSupplement = false;
           final rejected = ContextRejection.parse(status, error);
-          if (rejected != null) {
-            final limit = rejected.limit;
-            if (limit != null) adapter.reportedWindow(limit);
-            if (limit == null ||
-                resized ||
-                limit >= capacity ||
-                size + (sendMax ? available : 0) <= limit) {
-              if (named != null) {
-                throw const AiEndpointException(AgentContext.skillTooLong);
-              }
-              throw const AiEndpointException(ContextRejection.hint);
-            }
-            // 拒绝也计入本轮预算。只重建本次模型请求，工具历史不重放，用户配置不变。
-            resized = true;
-            capacity = limit;
-            diagnostics?.replan(ReplanReason.providerWindowReduced);
-            adapter.fallback('context', '上下文超限，本轮按 $limit 重新选取历史');
+          if (rejected != null) return resize(rejected);
+          if (wire.retry(status, body, tools: schemas.isNotEmpty)) {
+            diagnostics?.replan(ReplanReason.parameterFallback);
             return null;
           }
+          if (wire.responses) throw completionProblem(status, error);
           if ([400, 422].contains(status)) {
             final detail = ModelAdapter.rejectionDetail(error);
             if (adapter.disabled &&
@@ -1437,7 +1454,7 @@ Future<Completion> runAgent(
             (value) {
               if (!active()) throw const AiEndpointException('已停止');
               pendingToolCall = value.calls.isNotEmpty && !value.finished;
-              final reported = value.publicReasoning;
+              final reported = value.progressText ?? value.publicReasoning;
               if (run != null && reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
                 run.reason(publicProgress(reported));
@@ -1467,17 +1484,26 @@ Future<Completion> runAgent(
               }
               if (!forceWeb) partial = value;
             },
+            responses: wire.responses,
+            onOutput: (items, answer) => wire.remember(payload, items, answer),
             progress: exchange.progress,
             active: active,
             observeUsage: limits.observeUsage,
             onReport: limits.observe,
           );
           if (!active()) throw const AiEndpointException('已停止');
-          adapter.accepted(fields);
+          wire.accepted(fields);
           if (!supplement) adapter.confirmWindow(capacity);
           _meter(limits, result);
           return result;
         } on Exception catch (error) {
+          if (!supplement &&
+              !exchange.bodyStarted &&
+              error is ResponsesFailure) {
+            canSupplement = false;
+            if (error.context case final rejection?) return resize(rejection);
+            if (wire.retryRefusal(error.refusal)) return null;
+          }
           // 末片也可能带正文。仅接受没有操作、记忆或工具协议的断点。
           // 调用参数截断时让原错误上抛，绝不进入工具循环。
           final draft = partial;
@@ -1535,9 +1561,11 @@ Future<Completion> runAgent(
       // 重试耗至最后一次时改为仅交付已有结果。
       final result = await exchange.send(
         e,
+        uri: wire.uri,
         write: write,
         read: read,
-        canRetry: () => !supplement && !exchange.bodyStarted && active(),
+        canRetry: () =>
+            !wire.trial && !supplement && !exchange.bodyStarted && active(),
         hasPendingToolCall: () => pendingToolCall,
         connected: round > 0 && !supplement,
         replanRetry: reserve
@@ -1865,6 +1893,7 @@ Future<Completion> runAgent(
   final answer = await limits.withinDeadline(
     () => runtime.execute(messages, finish: finishAnswer),
   );
+  wire.archive(answer);
   // 合并工具前的正文后，末段开头就不再是整条回答的开头了。
   answer.text = stripHostMarker(answer.text);
   // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。
@@ -1949,13 +1978,14 @@ Future<String> repairUiCompletion(
   int maxTokens = 4096,
 }) async {
   final adapter = privacy.adapter ?? ModelAdapter(endpoint);
+  final wire = ResponseWire(endpoint, adapter);
   final limits = budget ?? AgentBudget();
   return limits.withinDeadline(() async {
     var retry = false;
     while (true) {
       if (!active()) return '';
       limits.check(model: true);
-      final effort = adapter.effort;
+      final effort = wire.effort;
       Map<String, dynamic> fields(int output) => {
         ...effort,
         'max_tokens': output,
@@ -1973,7 +2003,7 @@ Future<String> repairUiCompletion(
         throw const RepairDenied();
       }
       final exchange = ModelExchange(client, limits);
-      final request = await exchange.connect(endpoint);
+      final request = await exchange.connect(endpoint, uri: wire.uri);
       if (!active()) {
         request.abort();
         return '';
@@ -1992,14 +2022,21 @@ Future<String> repairUiCompletion(
         request.abort();
         rethrow;
       }
-      writeSerializedRequest(request, endpoint, payload);
-      adapter.sent(effort);
+      writeSerializedRequest(request, endpoint, wire.encode(payload));
+      adapter.sent(effort, responses: wire.responses);
       final result = await exchange.receive<String?>(request, (response) async {
         if (!active()) return '';
         if (response.statusCode != 200) {
           final error = await response.transform(utf8.decoder).join();
           if (limits.observeUsage && active()) {
             limits.observe(TokenUsage.fromErrorBody(error));
+          }
+          if (wire.responses) {
+            return active() &&
+                    wire.retry(response.statusCode, error) &&
+                    !singleRequest
+                ? null
+                : '';
           }
           if (active() &&
               adapter.rejectEffort(
@@ -2015,13 +2052,14 @@ Future<String> repairUiCompletion(
         final answer = await readCompletion(
           response,
           (_) {},
+          responses: wire.responses,
           progress: exchange.progress,
           active: () => limits.active && active(),
           observeUsage: limits.observeUsage,
           onReport: limits.observe,
         );
         if (!active()) return '';
-        adapter.accepted(fields(allocated));
+        wire.accepted(fields(allocated));
         _meter(limits, answer);
         return answer.calls.isEmpty ? answer.text : '';
       });

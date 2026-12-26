@@ -154,6 +154,7 @@ class ModelExchange {
   /// 接收阶段允许服务错误、首字节前断连及工具增量中断。本地检查和写入失败直接上抛。
   Future<T?> send<T>(
     AiEndpoint endpoint, {
+    Uri? uri,
     required FutureOr<void> Function(HttpClientRequest, bool retry) write,
     required Future<T> Function(int status, Stream<List<int>> bytes) read,
     required bool Function() canRetry,
@@ -165,7 +166,7 @@ class ModelExchange {
     while (true) {
       final HttpClientRequest request;
       try {
-        request = await connect(endpoint);
+        request = await connect(endpoint, uri: uri);
       } on IOException {
         // 还没有发出任何内容，重连不会重复计费或重复执行。
         if (!connected ||
@@ -277,11 +278,11 @@ class ModelExchange {
     });
   }
 
-  Future<HttpClientRequest> connect(AiEndpoint e) async {
+  Future<HttpClientRequest> connect(AiEndpoint e, {Uri? uri}) async {
     budget.check(model: true);
     _arm(connectLimit, '模型连接超时');
     try {
-      final req = await _wait(client.postUrl(chatCompletionsUri(e.url)));
+      final req = await _wait(client.postUrl(uri ?? chatCompletionsUri(e.url)));
       budget.check();
       return req;
     } on SocketException catch (error) {

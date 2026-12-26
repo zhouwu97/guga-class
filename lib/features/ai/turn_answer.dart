@@ -25,6 +25,7 @@ import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'reasoning_replay.dart';
+import 'responses_replay.dart';
 import 'reply_protocol.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
@@ -610,7 +611,8 @@ class TurnAnswer {
     _check();
     usage = answer.contextUsage;
     final finalText = answer.text;
-    final toolHistory = answer.toolHistory;
+    final native = ResponsesReplay.take(answer);
+    final toolHistory = native?.tools ?? answer.toolHistory;
     answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
@@ -746,11 +748,16 @@ class TurnAnswer {
       }
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
+    ResponsesReplay.prune(_session.messages);
     ReasoningReplay.save(
       turn.run.adapter,
       _session.messages[_session.messages.length - 2],
       message,
-      answer.reasoning,
+      turn.run.adapter?.usesResponses == true
+          ? (policy.incognito || hadMemory || turn.run.usedUserSkill
+                ? ''
+                : native?.text ?? '')
+          : answer.reasoning,
       turn.sources,
       calendarSource: updates?.calendarSource,
       receivedCalendar: updates?.includesCalendar == true,

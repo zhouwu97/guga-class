@@ -7,16 +7,27 @@ import '../../ai_endpoint.dart';
 import 'reply_intent.dart';
 import 'report.dart';
 
-enum ReasoningHistory { normal, fill, omit }
+enum ReasoningHistory {
+  normal,
+  fill,
+  omit,
+  responses;
+
+  bool get replay => this == fill || this == responses;
+}
 
 /// 本轮只持有白名单字段。索引包括兼容网关的路径，不包括密钥或会话。
 class ModelAdapter {
   ModelAdapter(AiEndpoint endpoint, {Object? saved, this.activity})
     : id = identity(endpoint),
+      _official = officialHost(Uri.parse(endpoint.url.trim()).host),
       _initial = effortFields(endpoint) {
     if (saved is! Map) return;
     for (final key in const [
       ..._flags,
+      'responses',
+      'responseSummary',
+      'responseEffort',
       'reasoning_content',
       'reasoningSpace',
     ]) {
@@ -75,6 +86,27 @@ class ModelAdapter {
   });
   int? firstContentMs;
 
+  static bool officialHost(String host) =>
+      host == 'api.openai.com' || host.endsWith('.api.openai.com');
+
+  final bool _official;
+  bool get usesResponses => _official || _profile['responses'] == true;
+  void confirmResponses() => _profile['responses'] = true;
+
+  void rejectResponseSummary() {
+    _profile['responseSummary'] = false;
+    activity?.call('接口不提供思考摘要，略过摘要后重试');
+  }
+
+  void responseConnectionAccepted() {
+    if (_profile['responseEffort'] == false) _profile['responseEffort'] = true;
+  }
+
+  void rejectResponseEffort() {
+    _profile['responseEffort'] = false;
+    activity?.call('接口拒绝 reasoning.effort，去掉后重试');
+  }
+
   bool offers(String field) => _profile[field] != false;
   // 接口接受过 max_tokens 只说明它识别该字段。只有未带上限的回答被截断，
   // 才记录该接口和型号实际遇到的限制。预留包括推理在内的输出空间。
@@ -101,6 +133,7 @@ class ModelAdapter {
         };
 
   ReasoningHistory get reasoningHistory {
+    if (usesResponses) return ReasoningHistory.responses;
     if (_disabled) return ReasoningHistory.normal;
     if (_profile['reasoning_content'] == false) return ReasoningHistory.omit;
     if (_profile['reasoning_content'] == true ||
@@ -110,7 +143,8 @@ class ModelAdapter {
     return ReasoningHistory.normal;
   }
 
-  bool get rejectsSpace => _profile['reasoningSpace'] == false;
+  bool get rejectsSpace =>
+      !usesResponses && _profile['reasoningSpace'] == false;
 
   void disableThinking() {
     _disabled = true;

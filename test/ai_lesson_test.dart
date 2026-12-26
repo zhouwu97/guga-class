@@ -19,6 +19,7 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/web_search.dart' show SearchSource;
@@ -63,6 +64,7 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart'
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fixtures/responses.dart';
 import 'fake_photo_library.dart';
 import 'fixtures/ai_c2b.dart';
 import 'fixtures/ai_clock.dart';
@@ -107,7 +109,28 @@ class _Chat extends ChatStorage {
   Future<Uint8List?> readImage(String id) async => images[id];
 }
 
-const _profile = {
+bool _responses = false;
+AiEndpoint _runEndpoint(AgentRun run, String model) {
+  final e = AiProfiles([
+    {..._profile, 'model': model},
+  ]).endpoint!;
+  if (_responses) run.modelFor(e).confirmResponses();
+  return e;
+}
+
+Data get _profile => _profileFor();
+Data _profileFor([String? model]) => {
+  if (_responses)
+    'observations': {
+      ModelAdapter.identity((
+        url: 'https://example.org/v1',
+        model: model ?? 'gpt-6.1-sol',
+        effort: null,
+        key: 'local',
+      )): {
+        'responses': true,
+      },
+    },
   'url': 'https://example.org/v1',
   'key': 'local',
   'model': 'gpt-6.1-sol',
@@ -115,7 +138,7 @@ const _profile = {
 };
 void _seed({String? model}) => FlutterSecureStorage.setMockInitialValues({
   'ai.profiles': jsonEncode([
-    {..._profile, if (model != null) 'model': model},
+    {..._profileFor(model), if (model != null) 'model': model},
   ]),
 });
 
@@ -137,6 +160,7 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
   final _Headers headers = _Headers();
   @override
   final int statusCode;
+  bool asResponses = false;
   final events = StreamController<List<int>>();
   void chunk(String text) => events.add(utf8.encode(text));
   void delta(String text) => chunk(
@@ -159,7 +183,7 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
-  }) => events.stream.listen(
+  }) => (asResponses ? events.stream.map(responseChunk) : events.stream).listen(
     onData,
     onError: onError,
     onDone: onDone,
@@ -196,6 +220,10 @@ class _Request extends Fake implements HttpClientRequest {
     if (aborted) throw StateError('请求已终止');
     wire = List.of(bytes);
     body = jsonDecode(utf8.decode(bytes));
+    if (response.asResponses) {
+      expectSync(body['input'], isA<List>());
+      body = logicalRequest(body);
+    }
     onWrite?.call(this);
   }
 
@@ -240,6 +268,7 @@ class _Client extends Fake implements HttpClient {
     ];
     reviewScript = [];
     req.response = _Response(200)
+      ..asResponses = req.response.asResponses
       ..chunk(
         jsonEncode({
           'choices': [
@@ -256,17 +285,20 @@ class _Client extends Fake implements HttpClient {
   Duration? connectionTimeout;
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
-    final path = paths?[requests.length] ?? 'chat/completions';
+    final expected = paths?[requests.length] ?? 'chat/completions';
+    final adapted = _responses && expected == 'chat/completions';
+    final path = adapted ? 'responses' : expected;
     expectSync(
       url,
       Uri.parse(
         path.startsWith('https://') ? path : 'https://example.org/v1/$path',
       ),
     );
+    final response = reviewScript != null && requests.length >= responses.length
+        ? _Response(200)
+        : responses[requests.length];
     final req = _Request(
-      reviewScript != null && requests.length >= responses.length
-          ? _Response(200)
-          : responses[requests.length],
+      response..asResponses = adapted,
       onWrite: respondToReview,
     );
     requests.add(req);
@@ -394,11 +426,28 @@ String _reading(WidgetTester t) => t
     .replaceAll(' ', '');
 
 void main() {
-  _figureHistoryTests();
   _modelTests();
-  _reportTests();
-  if (aiBuiltinEnabled) _chatFlowTests();
-  if (aiBuiltinEnabled) _webRoundTests();
+  _profileTests();
+  if (aiBuiltinEnabled) _profilePageTests();
+  for (final responses in [false, true]) {
+    group(responses ? 'Responses' : 'Chat', () {
+      setUp(() {
+        _responses = responses;
+        addTearDown(() => _responses = false);
+      });
+      _transportTests();
+      _reportTests();
+      _figureHistoryTests();
+      if (aiBuiltinEnabled) {
+        _timedPageTests();
+        _chatFlowTests();
+        _webRoundTests();
+        _memoryFlows();
+        _reportChatTests();
+        _lessonFlows();
+      }
+    });
+  }
   testWidgets(
     'ag-ui1 计算、保存和下一轮请求逐包冻结',
     (t) async {
@@ -521,7 +570,7 @@ void main() {
     },
     skip: !aiBuiltinEnabled || const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
   );
-  if (aiBuiltinEnabled) _memoryFlows();
+
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
     final previous = HttpOverrides.current;
@@ -1363,7 +1412,9 @@ void main() {
     expect((await AiProfiles.load()).items, hasLength(1));
     expect(tester.takeException(), isNull);
   });
+}
 
+void _lessonFlows() {
   testWidgets('同一会话从日程切换到独立知识题，首轮使用同一手册，追问保留该题', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));

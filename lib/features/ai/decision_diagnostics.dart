@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'model_adapter.dart';
+
 enum ReplanReason {
   userCorrection,
   sourceInvalidated,
@@ -49,7 +51,8 @@ class DecisionDiagnostics {
     if (prefixChange != null || key == null) return;
     // 只描述当前聊天协议。中转服务即使沿用上游模型名，也不能据此推断缓存能力。
     cachePolicy = switch (host) {
-      'api.openai.com' || 'api.deepseek.com' => 'implicit',
+      'api.deepseek.com' => 'implicit',
+      _ when ModelAdapter.officialHost(host) => 'implicit',
       'api.anthropic.com' => 'unsupported',
       _ => 'unverified',
     };

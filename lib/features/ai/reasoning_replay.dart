@@ -8,6 +8,7 @@ import 'answer_sources.dart';
 import 'model_adapter.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
+import 'responses_replay.dart';
 import 'session.dart';
 import 'tool_history.dart';
 import 'tools.dart' show queryTerm, toolNames;
@@ -40,7 +41,9 @@ final class ReasoningReplay {
         (calendar is! String || calendar.length != 44)) {
       return false;
     }
-    final size = value.length - (calendar == null ? 0 : 1);
+    final native = value.containsKey('responses');
+    if (native && !validSourceId(value['responses'])) return false;
+    final size = value.length - (calendar == null ? 0 : 1) - (native ? 1 : 0);
     return size == 2 || size == 3 && _ToolReplay.validEnvelope(value['trace']);
   }
 
@@ -135,19 +138,36 @@ final class ReasoningReplay {
     bool allExams = false,
   }) {
     if (adapter == null ||
-        adapter.reasoningHistory != ReasoningHistory.fill ||
+        !adapter.reasoningHistory.replay ||
         sources.replayedWorkspace ||
         receivedCalendar && calendarSource == null ||
         !_valid(text) ||
-        !_allowed(question, answer) ||
-        !RepairPrivacy.permitsFigure(
-          text,
-          credentials: credentials,
-          protected: protected,
-        )) {
+        !_allowed(question, answer)) {
       return;
     }
-    final refs = sources.fields(text);
+    final native = adapter.usesResponses;
+    final visible = native ? ResponsesReplay.visible(text) : text;
+    if (!RepairPrivacy.permitsFigure(
+      visible,
+      credentials: credentials,
+      protected: protected,
+    )) {
+      return;
+    }
+    if (native &&
+        (term == null ||
+            sessionId == null ||
+            !sources.allowsToolReplay ||
+            answer['status'] != null ||
+            answer['content'] is! String ||
+            tools.isEmpty &&
+                (answer['toolNames']?.isNotEmpty == true ||
+                    answer['content'] != finalText ||
+                    ResponsesReplay.unpack(text, answer['content'], const []) ==
+                        null))) {
+      return;
+    }
+    final refs = sources.fields(visible);
     if (refs.containsKey('inheritedWebSources') ||
         refs.containsKey('inheritedLibraryRefs') ||
         refs.containsKey('readChats')) {
@@ -158,6 +178,15 @@ final class ReasoningReplay {
       'text': text,
       if (calendarSource != null) 'calendar': calendarSource,
     };
+    if (native) {
+      replay['responses'] = _ToolReplay._binding(
+        term!.id,
+        sessionId!,
+        question,
+        answer,
+        const {},
+      );
+    }
     if (tools.isEmpty ||
         term == null ||
         sessionId == null ||
@@ -175,14 +204,19 @@ final class ReasoningReplay {
       allExams,
       credentials,
     );
-    if (trace == null) return;
-    final events = trace['events'] as String;
+    if (trace == null) {
+      if (native) answer.remove('replay');
+      return;
+    }
+    final raw = trace['events'] as String;
+    final events = native ? ResponsesReplay.visible(raw, trace: true) : raw;
     if (!RepairPrivacy.permitsFigure(
           events,
           credentials: credentials,
           protected: protected,
         ) ||
         _protectedAnswer(sources.fields(events))) {
+      if (native) answer.remove('replay');
       return;
     }
     replay['trace'] = trace;
@@ -192,6 +226,7 @@ final class ReasoningReplay {
       <
         ({
           Data row,
+          ModelAdapter adapter,
           String text,
           Map<String, int> refs,
           Data question,
@@ -203,6 +238,7 @@ final class ReasoningReplay {
   // 挂在单轮出站副本上。普通历史、回查、手动压缩和按行选窗看不到原生工具轮。
   static final _traces = Expando<_ToolReplay>();
   static final _calendar = Expando<bool>();
+  static final _responseCurrent = Expando<bool Function()>();
 
   static void rebind(Data original, Data copy) {
     if (_traces[original] case final trace?) _traces[copy] = trace;
@@ -251,7 +287,8 @@ final class ReasoningReplay {
     ];
     return () {
       workspace.invalidate();
-      return (!calendar || authorized(const {'get_schedule'})) &&
+      return messages.every((row) => _responseCurrent[row]?.call() != false) &&
+          (!calendar || authorized(const {'get_schedule'})) &&
           traces.every((t) => t.current());
     };
   }
@@ -266,10 +303,11 @@ final class ReasoningReplay {
   }) {
     final value = answer['replay'];
     if (adapter == null ||
-        adapter.reasoningHistory != ReasoningHistory.fill ||
+        !adapter.reasoningHistory.replay ||
         value is! Map ||
         !_shape(value) ||
         value['model'] != adapter.id ||
+        value.containsKey('responses') != adapter.usesResponses ||
         !_allowed(question, answer)) {
       return;
     }
@@ -281,6 +319,7 @@ final class ReasoningReplay {
     }
     _pending.add((
       row: row,
+      adapter: adapter,
       text: text,
       refs: refs,
       question: question,
@@ -316,15 +355,29 @@ final class ReasoningReplay {
         cost = traces = 0;
       }
     }
-    for (final (:row, :text, :refs, :question, :answer, :originalCurrent)
+    for (final (
+          :row,
+          :adapter,
+          :text,
+          :refs,
+          :question,
+          :answer,
+          :originalCurrent,
+        )
         in _pending.skip(start)) {
+      final visible = adapter.usesResponses
+          ? ResponsesReplay.visible(text)
+          : text;
       if (credentials.any((s) => s.isNotEmpty && text.contains(s)) ||
-          !protected.permits(text)) {
+          !protected.permits(visible)) {
         continue;
       }
       if (answer['replay']['trace'] case final Data saved
           when allowTools && term != null && sessionId != null) {
-        final events = saved['events'] as String;
+        final raw = saved['events'] as String;
+        final events = adapter.usesResponses
+            ? ResponsesReplay.visible(raw, trace: true)
+            : raw;
         if (RepairPrivacy.permitsFigure(
           events,
           credentials: credentials,
@@ -354,6 +407,31 @@ final class ReasoningReplay {
               )) &&
           _traces[row] == null) {
         continue;
+      }
+      if (adapter.usesResponses) {
+        if (term == null || sessionId == null || answer['replay'] is! Data) {
+          continue;
+        }
+        final replay = answer['replay'] as Data;
+        final trace = _traces[row];
+        bool current() =>
+            originalCurrent?.call() != false &&
+            identical(answer['replay'], replay) &&
+            _allowed(question, answer) &&
+            replay['responses'] ==
+                _ToolReplay._binding(
+                  term.id,
+                  sessionId,
+                  question,
+                  answer,
+                  const {},
+                );
+        if (!current() ||
+            trace == null && row['content'] != answer['content']) {
+          continue;
+        }
+        _responseCurrent[row] = current;
+        ResponsesReplay.authorize(adapter, replay, trace?.events ?? const []);
       }
       row['reasoning_content'] = text;
       if (answer['replay']['calendar'] != null) _calendar[row] = true;

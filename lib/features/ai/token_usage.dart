@@ -13,10 +13,11 @@ class TokenUsage {
     this.read,
     this.write,
     this.total,
+    this.reasoning,
     this.ambiguous = false,
   });
 
-  final int? input, output, read, write, total;
+  final int? input, output, read, write, total, reasoning;
   final bool ambiguous;
   bool get complete => input != null && output != null;
   bool get abnormal =>
@@ -31,6 +32,7 @@ class TokenUsage {
     if (output != null) 'reportedOutputTokens': output!,
     if (read != null) 'cacheReadTokens': read!,
     if (write != null) 'cacheWriteTokens': write!,
+    if (reasoning != null) 'reasoningTokens': reasoning!,
     if (abnormal)
       'cacheAnomalies': 1
     else if (read == null)
@@ -122,6 +124,8 @@ class TokenUsage {
     var input = chat ? promptInput : splitInput;
     final output = tokens(raw[chat ? 'completion_tokens' : 'output_tokens']);
     final total = tokens(raw['total_tokens']);
+    final outputDetails =
+        raw[chat ? 'completion_tokens_details' : 'output_tokens_details'];
     // 只有分列上报的输入才需要加上读取和创建量。
     if (input != null && separateCache && !ambiguous) {
       if (read != null) input += read;
@@ -140,6 +144,9 @@ class TokenUsage {
       read: read,
       write: write,
       total: total,
+      reasoning: outputDetails is Map
+          ? tokens(outputDetails['reasoning_tokens'])
+          : null,
       ambiguous: ambiguous,
     );
   }
