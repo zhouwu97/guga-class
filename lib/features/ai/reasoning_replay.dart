@@ -98,6 +98,24 @@ final class ReasoningReplay {
     return changed;
   }
 
+  static bool _ids(Object? values, int limit) =>
+      values is List && values.length <= limit && values.every(validSourceId);
+
+  static bool _validDirectory(Object? raw) =>
+      raw is Data &&
+      raw.length == 2 &&
+      _ids(raw['chats'], 8) &&
+      _ids(raw['files'], 20);
+
+  static Iterable<String> listedChats(Data row, String model) {
+    final replay = row['replay'];
+    if (replay is! Data || replay['model'] != model) return const [];
+    final directory = replay['directory'];
+    return _validDirectory(directory)
+        ? (directory['chats'] as List).cast<String>()
+        : const [];
+  }
+
   static bool _shape(Map value) {
     final calendar = value['calendar'];
     if (value.containsKey('calendar') &&
@@ -107,7 +125,7 @@ final class ReasoningReplay {
     final native = value.containsKey('responses');
     if (native && !validSourceId(value['responses'])) return false;
     final directory = value.containsKey('directory');
-    if (directory && (!native || !validSourceId(value['directory']))) {
+    if (directory && (!native || !_validDirectory(value['directory']))) {
       return false;
     }
     final encrypted = value.containsKey('encrypted');
@@ -259,8 +277,12 @@ final class ReasoningReplay {
     final replay = answer['replay'] = <String, dynamic>{
       'model': adapter.id,
       'text': text,
-      if (native && sources.directoryDigest != null)
-        'directory': sources.directoryDigest,
+      if (native &&
+          (sources.listedChats.isNotEmpty || sources.listedFiles.isNotEmpty))
+        'directory': <String, dynamic>{
+          'chats': sources.listedChats.toList(),
+          'files': sources.listedFiles.toList(),
+        },
       if (native && encrypted != null && encrypted.isNotEmpty)
         'encrypted': encrypted,
       if (calendarSource != null) 'calendar': calendarSource,
@@ -424,6 +446,11 @@ final class ReasoningReplay {
     LocalTerm? term,
     String? sessionId,
   }) {
+    // 已撤权的轮次不占回放窗口，发送前仍按原绑定复核。
+    bool directoryCurrent(Map replay) =>
+        replay['directory'] == null ||
+        sources.directoryAllowed?.call(replay['directory']) == true;
+    _pending.removeWhere((item) => !directoryCurrent(item.answer['replay']));
     // 原生工具和末段推理共用批次。顺序累加，越界才整体释放，不逐轮淘汰最旧一项。
     var start = 0, cost = 0, traces = 0;
     for (final (i, item) in _pending.indexed) {
@@ -512,6 +539,7 @@ final class ReasoningReplay {
         bool current() =>
             originalCurrent?.call() != false &&
             identical(answer['replay'], replay) &&
+            directoryCurrent(replay) &&
             _allowed(question, answer) &&
             replay['responses'] ==
                 _ToolReplay._binding(
@@ -524,6 +552,9 @@ final class ReasoningReplay {
         if (!current() ||
             trace == null && row['content'] != answer['content']) {
           continue;
+        }
+        if (replay['directory']?['chats']?.isNotEmpty == true) {
+          sources.replayedTitles = true;
         }
         _responseCurrent[row] = current;
         ResponsesReplay.authorize(

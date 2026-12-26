@@ -155,9 +155,24 @@ class ChatDispatch {
         for (final row in session.messages.skip(from)) ...chatSources(row),
       ],
     }..removeWhere((ref) => ref.$1 == session.id);
+    // 按编号复核原来列过的会话，不受最近八条的排序影响。
+    final adapter = turn.run.adapter;
+    final titles = <String, bool Function()?>{
+      if (!compacting &&
+          adapter != null &&
+          adapter.usesResponses &&
+          decision.recallsChats &&
+          policy.canReferenceChats &&
+          !policy.storeReadOnlyProtected)
+        for (final row in session.messages.skip(start ?? session.historyFrom))
+          for (final id in ReasoningReplay.listedChats(row, adapter.id))
+            if (id != session.id) id: null,
+    };
     final checks = <(String, int), bool Function()>{};
     final deleted = <(String, int)>{};
-    if (wanted.isNotEmpty && archive != null && origin != null) {
+    if ((wanted.isNotEmpty || titles.isNotEmpty) &&
+        archive != null &&
+        origin != null) {
       try {
         checks.addAll(
           await archive!.checkChatSources(
@@ -165,9 +180,11 @@ class ChatDispatch {
             term.id,
             origin,
             deleted: deleted,
+            titles: titles,
           ),
         );
       } on Exception {
+        titles.clear();
         deleted.clear();
       }
       check();
@@ -185,6 +202,25 @@ class ChatDispatch {
 
     bool chatsCurrent(Iterable<(String, int)> refs) =>
         chatsAllowed() && refs.every((r) => checks[r]?.call() == true);
+
+    if (!compacting && adapter?.usesResponses == true) {
+      if (titles.isNotEmpty && !chatsAllowed()) titles.clear();
+      turn.sources.directoryAllowed = (directory) {
+        if (policy.storeReadOnlyProtected || service.store.readOnlyProtected) {
+          return false;
+        }
+        final chats = directory['chats'] as List;
+        if (!chats.every((id) => titles[id]?.call() == true)) return false;
+        final files = directory['files'] as List;
+        if (files.isEmpty) return true;
+        if (!decision.recallsFiles || !policy.canSearchSession) return false;
+        final ids = library
+            ?.available(term.id, origin)
+            .map((f) => f.id)
+            .toSet();
+        return ids != null && ids.containsAll(files);
+      };
+    }
 
     // 只在设置明确关闭时允许按可见原文重建。单轮拒绝或无痕优先保留旧摘要。
     final temporary =
@@ -586,6 +622,7 @@ class ChatDispatch {
         credentials: settings.reservedTokens,
       );
       final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
+      final checkChats = chats.isNotEmpty || turn.sources.replayedTitles;
       final summary = history.summarySources;
       final fromReplay =
           (summary.containsKey('workspaceTools') ||
@@ -594,9 +631,9 @@ class ChatDispatch {
       if (fromReplay && summary.containsKey('workspaceTools')) {
         turn.sources.replayedWorkspace = true;
       }
-      if (fromReplay || chats.isNotEmpty) {
+      if (fromReplay || checkChats) {
         turn.sources.historyCurrent = () =>
-            (chats.isEmpty || loaded.chatsCurrent(chats)) &&
+            (!checkChats || loaded.chatsCurrent(chats)) &&
             (!fromReplay || loaded.current([summary]));
       }
       if (historyStart != null) {

@@ -484,6 +484,7 @@ class ContextSearch {
     final files = _files();
     if (files.isEmpty) return '';
     _listed = files.take(20).toList();
+    answerSources?.listedFiles.addAll(_listed.map((f) => f.id));
     privacy.protectNames([for (final f in _listed) f.name]);
     return [
       '资料库文件目录（用户存在本机的文件，只列出名称，不代表已读）。问题可能涉及其中内容时，'
@@ -546,6 +547,7 @@ class ContextSearch {
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
     _directoryCurrent = unchanged;
+    answerSources?.listedChats.addAll(versions.keys);
     privacy.protectNames(titles);
     onAccess?.call();
     return [

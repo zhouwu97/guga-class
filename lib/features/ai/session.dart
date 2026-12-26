@@ -1707,14 +1707,19 @@ class ChatStorage {
     String term,
     String origin, {
     Set<(String, int)>? deleted,
+    Map<String, bool Function()?>? titles,
   }) async {
     final checks = <(String, int), bool Function()>{};
-    final names = {for (final (id, _) in wanted) '$id.json': id};
+    final conversations = {for (final (id, _) in wanted) id};
+    final names = {
+      for (final id in {...conversations, ...?titles?.keys}) '$id.json': id,
+    };
     await _tail;
     final dir = await directory();
     if (!await dir.exists()) return checks;
     final revision = _lastWrite;
     await for (final file in dir.list(followLinks: false)) {
+      if (names.isEmpty) break;
       final id = names.remove(file.uri.pathSegments.last);
       if (id == null || file is! File) continue;
       final version = versionOf(id);
@@ -1728,7 +1733,8 @@ class ChatStorage {
           continue;
         }
         final rows = source.messages;
-        if (deleted != null &&
+        if (conversations.contains(id) &&
+            deleted != null &&
             source.accessFrom > 0 &&
             !source._legacyTaskNeedsMatch) {
           final cleared = {
@@ -1739,6 +1745,20 @@ class ChatStorage {
           deleted.addAll(wanted.intersection(cleared));
         }
         if (source.provider != origin) continue;
+        // 标题来自首问。清空后即使在同一会话重新对话，也不能再用旧标题。
+        if (titles != null &&
+            titles.containsKey(id) &&
+            source.accessFrom == 0 &&
+            !source.storySummary &&
+            rows.length >= 2 &&
+            rows.first['role'] == 'user' &&
+            rows[1]['role'] == 'assistant' &&
+            !ChatSession.privateInput(rows.first) &&
+            (rows.first['historyOrigin'] ?? rows.first['reviewOrigin']) ==
+                origin) {
+          titles[id] = current;
+        }
+        if (!conversations.contains(id)) continue;
         for (var i = source.accessFrom; i + 1 < rows.length; i++) {
           final q = rows[i], stamp = q['sentAt'];
           if (q['role'] == 'user' &&
@@ -1753,7 +1773,6 @@ class ChatStorage {
       } catch (_) {
         // 无法认证的存档不作依据。
       }
-      if (names.isEmpty) break;
     }
     if (revision == _lastWrite) {
       deleted?.addAll(

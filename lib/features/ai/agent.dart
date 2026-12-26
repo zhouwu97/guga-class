@@ -852,7 +852,6 @@ Future<Completion> runAgent(
       final directory = first && offered.contains(ContextSearch.search)
           ? await contextSearch!.directory(privacy, canLookUp)
           : null;
-      if (first) answerSources?.bindDirectories(directory);
       String layer() {
         context.protocols.clear();
         final task = [
