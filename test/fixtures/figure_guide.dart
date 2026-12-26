@@ -2,8 +2,8 @@ import 'dart:convert';
 
 // 固定两版的差异原文，不从生产手册推导期望值。只还原第一条消息中
 // 手册或修图语法的已知变化，其他字节仍和旧快照逐一核对。
-const guideWireDelta = 4;
-const guideTextDelta = -2;
+const guideWireDelta = -129;
+const guideTextDelta = -136;
 const _oldSyntax = r'''## 语法
 每图独立用 Markdown 围栏，首行 ```guga，末行 ```。只写组件语言，多根上下排列，围栏间变量独立。
 <box gap={8}>内容</box> 或 <divider/>，区分大小写。
@@ -18,6 +18,31 @@ onClick={()=>x=x+1} 只赋值给已声明的 state。
 多次赋值如 onClick={()=>(x=1,k=0)}，从左到右执行。
 ''';
 const _changes = {
+  '- markers = markerStart markerEnd\n': '',
+  'text | value size weight textAlign tabularNums subtitle tag style transform x y dx dy markers paint svgText |':
+      'text | value size weight textAlign tabularNums subtitle tag style transform markerStart markerEnd x y dx dy paint svgText |',
+  'svg | viewBox width height markers paint svgText |':
+      'svg | viewBox width height markerStart markerEnd paint svgText |',
+  'g | transform markers paint svgText |':
+      'g | transform markerStart markerEnd paint svgText |',
+  'rect | x y width height rx ry transform markers paint |':
+      'rect | x y width height rx ry transform markerStart markerEnd paint |',
+  'circle | cx cy r transform markers paint |':
+      'circle | cx cy r transform markerStart markerEnd paint |',
+  'ellipse | cx cy rx ry transform markers paint |':
+      'ellipse | cx cy rx ry transform markerStart markerEnd paint |',
+  'line | x1 x2 y1 y2 transform markers paint |':
+      'line | x1 x2 y1 y2 transform markerStart markerEnd paint |',
+  'polyline | points transform markers paint |':
+      'polyline | points transform markerStart markerEnd paint |',
+  'polygon | points transform markers paint |':
+      'polygon | points transform markerStart markerEnd paint |',
+  'path | d transform markers paint |':
+      'path | d transform markerStart markerEnd paint |',
+  'arrow | from to x1 y1 x2 y2 label transform x y dx dy markers paint svgText |':
+      'arrow | from to x1 y1 x2 y2 label transform markerStart markerEnd x y dx dy paint svgText |',
+  'label | value text at x y dx dy transform markers paint svgText |':
+      'label | value text at x y dx dy transform markerStart markerEnd paint svgText |',
   'plot 的 fn/points 每条线可加 label、width（1–4）和 dashed:true 虚线，line_chart 也可设线宽和虚线。\n':
       '',
   'points width dashed | 折线图': 'points | 折线图',

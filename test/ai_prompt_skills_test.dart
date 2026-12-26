@@ -783,10 +783,15 @@ void main() {
     expect(messages(2).last['content'], contains('只交付最终回答'));
     expect(run.budget.counts['toolAttempts'], 1);
     expect(run.budget.counts['modelRequests'], 9);
-    // 旧参考正文 6880 字节，按钮属性表仅新增一个 ask。
+    // 旧参考正文 6880 字节。计入按钮和线型字段，12 行 SVG 共用一次属性组声明。
     expect(
       run.diagnostics!.skillLoadedBytes,
-      6880 + utf8.encode(' ask').length,
+      6880 +
+          utf8.encode(' ask width dashed').length +
+          utf8.encode('- markers = markerStart markerEnd\n').length -
+          12 *
+              (utf8.encode('markerStart markerEnd').length -
+                  utf8.encode('markers').length),
     );
   });
 }

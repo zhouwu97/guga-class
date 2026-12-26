@@ -9,11 +9,13 @@ const _type = 'value size weight color textAlign tabularNums';
 const _control = 'label value bind:value onChange';
 const _commonPaint =
     'color fill stroke strokeWidth fillOpacity strokeOpacity opacity strokeDasharray strokeLinecap strokeLinejoin';
-const _paint = '$_commonPaint transform markerStart markerEnd';
+const _markers = 'markerStart markerEnd';
+const _paint = '$_commonPaint transform $_markers';
 const _textStyle = 'fontSize fontWeight textAnchor dominantBaseline';
 const _svgText = 'x y dx dy $_textStyle';
 const gugaAttributeGroups = {
   'layout': _boxStyle,
+  'markers': _markers,
   'paint': _commonPaint,
   'svgText': _textStyle,
 };
