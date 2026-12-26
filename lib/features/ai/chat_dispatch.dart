@@ -565,6 +565,9 @@ class ChatDispatch {
             service.store.accessible(id, live, revision: revision);
       };
       final prepared = TurnHistory.prepare(
+        allowCalendarReplay:
+            decision.recallsSession &&
+            decision.allowsQuery('get_schedule', policy.capabilities),
         adapter: run.adapter,
         replayWindow: settings.effectiveWindow,
         allowReplayMemory:

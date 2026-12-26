@@ -869,6 +869,8 @@ class TurnAnswer {
       message,
       answer.reasoning,
       turn.sources,
+      calendarSource: updates?.calendarSource,
+      receivedCalendar: updates?.includesCalendar == true,
       tools:
           !hadMemory &&
               !turn.run.usedUserSkill &&

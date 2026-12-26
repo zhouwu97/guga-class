@@ -1083,6 +1083,36 @@ void main() {
         await f.send(question: '河岸有几座木桥？');
       }
 
+      test('B4 撤下作息时旧推理不随正文重发，恢复后不带失效的时段', () async {
+        configure();
+        f.term.starts[0] = '06:11';
+        const hidden = '推理里记下第一节在06:11开始。';
+        respond('已记下甲。', reasoning: hidden);
+        await f.send(question: '给第一份编号。', appendState: true);
+        expect(utf8.decode(f.model.bytes.single), contains('06:11'));
+        f.session = await f.disk(f.session);
+        respond('已记下乙。');
+        await f.send(question: '给第二份编号。', appendState: true);
+        expect(utf8.decode(f.model.bytes.last), contains(hidden));
+        respond('已记下丙。');
+        await f.send(
+          question: '给第三份编号。',
+          appendState: true,
+          capabilities: const AiCapabilityPolicy(
+            disabled: {AiCapability.readSchedule},
+          ),
+        );
+        final denied = utf8.decode(f.model.bytes.last);
+        expect(denied, contains('已记下甲。'));
+        expect(denied, isNot(contains('06:11')));
+        f.term.starts[0] = '06:22';
+        respond('已记下丁。');
+        await f.send(question: '给第四份编号。', appendState: true);
+        final restored = utf8.decode(f.model.bytes.last);
+        expect(restored, contains('06:22'));
+        expect(restored, isNot(contains('06:11')));
+      });
+
       test('CTX2b 五轮逐字回传最终原文并保持请求前缀', () async {
         configure();
         final prior = <String>[];
@@ -2345,12 +2375,16 @@ void main() {
         });
       }
 
-      for (final change in ['修改', '删除']) {
-        test('CTX2b 工具往返期间$change仅由历史思考带入的记忆', () async {
+      for (final change in ['修改', '删除', '修改无关条目']) {
+        test('CTX2b 仅由历史思考带入的记忆，工具往返期间$change', () async {
           configure();
           f.authorizeHistory();
           final item = await f.remember(
             '我在收集木版年画',
+            category: MemoryCategory.topic,
+          );
+          final other = await f.remember(
+            '我正在整理水彩画',
             category: MemoryCategory.topic,
           );
           final p = f.savedProfiles!;
@@ -2381,12 +2415,14 @@ void main() {
               if (change == '删除') {
                 await f.store.remove(item.id);
               } else {
-                await f.store.updateItem(item.copyWith(text: edited));
+                await f.store.updateItem(
+                  (change == '修改' ? item : other).copyWith(text: edited),
+                );
               }
               changed = true;
             },
           );
-          if (change == '删除') {
+          if (change != '修改无关条目') {
             await expectLater(
               request,
               throwsA(
@@ -4846,6 +4882,38 @@ void main() {
         );
         expect(changed, isTrue);
         expect(f.model.bytes, isEmpty);
+      });
+
+      test('B4 兼容重试前旧推理的来源改版，禁止重发', () async {
+        f.authorizeHistory();
+        final e = f.model.endpoint;
+        final p = f.savedProfiles = EvalProfiles((
+          url: e.url,
+          key: e.key,
+          model: 'deepseek-v4-pro',
+          effort: 'low',
+        ));
+        final m = await f.remember('我在收集木版年画', category: MemoryCategory.topic);
+        const thought = '投影只在推理里的旧版本来源';
+        f.session.record('user', '记录两个读数。');
+        f.session.record('assistant', '分别是三和七。').addAll({
+          'exposedMemories': {m.id: m.revision},
+          'usedMemories': {},
+          'replay': {'model': p.adapterFor(p.endpoint).id, 'text': thought},
+        });
+        f.model.replies.add((r) async {
+          await f.store.updateItem(m.copyWith(text: '我改为收集剪纸'));
+          r.statusCode = 400;
+          r.write('stream_options unsupported');
+        });
+        f.model.reply('不应重发。');
+        await expectLater(
+          f.send(question: '给下一组编号', appendState: true),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(1));
+        expect(utf8.decode(f.model.bytes.single), contains(thought));
+        expect(utf8.decode(f.model.bytes.single), isNot(contains(m.text)));
       });
 
       test('B4 兼容重试后预写仍要核对旧推理接触的版本', () async {

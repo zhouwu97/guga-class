@@ -41,6 +41,9 @@ List<Data> toolsFor(
   ];
 }
 
+String calendarPrompt(LocalTerm t) =>
+    '第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。';
+
 String agentPrompt(
   LocalTerm t,
   bool functions, [
@@ -125,9 +128,7 @@ String agentPrompt(
     if (edit) '修改/删除考试',
   ];
   final scheduled = allowedTools.contains('get_schedule');
-  final calendar = scheduled
-      ? '第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。'
-      : '';
+  final calendar = scheduled ? calendarPrompt(t) : '';
   final web = [
     if (webProtocol.isEmpty) '本轮不能访问网页，涉及实时资料或网址核验时说明限制，不要编造检索结果或引用。',
   ];

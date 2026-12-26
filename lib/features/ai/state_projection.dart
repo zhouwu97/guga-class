@@ -59,6 +59,15 @@ class StateProjection {
     sentRelated |= _candidate.any((u) => u.related.isNotEmpty);
   }
 
+  String? get calendarSource {
+    if (!persistent || !includesCalendar || _accepted == null) return null;
+    final values = [
+      for (final u in _accepted!)
+        if (u.calendar != null) u.calendar,
+    ];
+    return values.isEmpty ? null : StateUpdate.digest(values);
+  }
+
   void accepted() => _accepted ??= List.unmodifiable(_candidate);
   void commit() {
     if (_accepted case final accepted?) {
