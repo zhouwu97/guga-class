@@ -280,7 +280,14 @@ class AgentActions {
     return steps.length == raw.length ? steps : null;
   }
 
-  // 每次发送创建一份 AgentActions。只记原操作对象，不记用户拒绝的目标参数。
+  // 批量入口可能复用回调。只在一轮开始时清理，工具循环和传输重试都不重置。
+  void beginTurn() {
+    _refusals.clear();
+    _unwritten.clear();
+    _applied = false;
+  }
+
+  // 只记原操作对象，不记用户拒绝的目标参数。
   final _refusals = <Record, ActionReply>{};
 
   static Iterable<Record> _targets(AiChange item) sync* {

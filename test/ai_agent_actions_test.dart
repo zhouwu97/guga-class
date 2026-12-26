@@ -855,6 +855,25 @@ void main() {
         final next = _Host(reply);
         await next.change(_move);
         expect(next.asked, hasLength(1));
+        // 批量入口会在不同问题之间复用回调对象。
+        model
+          ..tool('change_schedule', _move)
+          ..reply('这次也未修改。');
+        final again = LoopbackHttp().createHttpClient(null);
+        addTearDown(() => again.close(force: true));
+        await runAgent(
+          again,
+          model.endpoint,
+          host.term,
+          [
+            {'role': 'user', 'content': '请再试一次。'},
+          ],
+          budget: 32000,
+          actions: host.actions,
+          update: (_) {},
+          onTool: (_) {},
+        );
+        expect(host.asked, hasLength(3));
       }, skip: !aiBuiltinEnabled);
     }
 

@@ -166,6 +166,7 @@ Future<Completion> runAgent(
   AgentActions? actions,
   String persona = '',
 }) async {
+  actions?.beginTurn();
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final content = request?['content'];
   // 附件消息的序列化内容不能还原授权。缺少输入框原文时按纯素材处理。
