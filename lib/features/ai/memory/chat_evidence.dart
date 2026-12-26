@@ -6,7 +6,6 @@ import 'memory_filter.dart';
 import 'memory_model.dart';
 import 'memory_protocol.dart';
 import 'memory_recall.dart';
-import 'memory_statement.dart';
 
 /// 只保存来源 ID 和时间。标题仅在本次打开的会话中用于标注，片段只进本轮 L3。
 class ChatEvidence {
@@ -68,9 +67,7 @@ class ChatEvidence {
       if (offTopic != null && !matchesMemoryTopic(item, query)) {
         offTopic.add(normalizeMemoryText(quote ?? item.text));
       }
-      if (quote != null &&
-          quote != item.text &&
-          statedChange(quote)?.current == item.text) {
+      if (quote != null && quote != item.text && item.history.isNotEmpty) {
         removed.add(syncMemoryTextFingerprint(quote));
       }
     }
@@ -151,7 +148,6 @@ class ChatEvidence {
         if (stamp is! int ||
             stamp <= reviewAfter ||
             stamp > now ||
-            isLiveMemory(text) ||
             removed.contains(syncMemoryTextFingerprint(text))) {
           continue;
         }

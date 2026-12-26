@@ -172,6 +172,10 @@ String _original(List rows) {
 String beforeLayers(String raw) {
   // 总览、目录说明替换的固定文案单独核对，保留其余字节与旧请求比较。
   raw = raw
+      .replaceFirst(
+        '正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。',
+        '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。',
+      )
       .replaceFirst('总览不足或需要原话时先搜再读，', '')
       .replaceFirst('总览不够时查已授权的记忆目录和条数，再按需读取具体路径。', '查看当前已保存记忆的目录路径及条目数量。')
       .replaceFirst(

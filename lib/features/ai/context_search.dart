@@ -927,7 +927,6 @@ class ContextSearch {
                     .toLowerCase(),
               ) ||
           containsForbiddenMemory(user) ||
-          isLiveMemory(user) ||
           !safe(user) ||
           declinesMemoryStorage(user)) {
         continue;

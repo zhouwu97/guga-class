@@ -5,21 +5,8 @@ import 'memory_protocol.dart';
 import 'memory_model.dart';
 import 'memory_recall.dart';
 import 'memory_store.dart';
-import 'memory_statement.dart';
 
 typedef ReviewSource = ({int index, int sentAt, String text});
-typedef MemoryProposal = ({
-  MemoryDraft draft,
-  String input,
-  int index,
-  DateTime spokenAt,
-});
-typedef _Origin = ({String input, DateTime spokenAt, String? candidate});
-
-// 隐藏候选一律取本机原句，工具已有的等价表述仍须通过原话核对。
-String _currentText(String quote, {String? toolText}) =>
-    statedChange(quote)?.current ?? toolText ?? quote;
-
 typedef MemoryChange = ({
   MemoryItem item,
   MemoryItem? previous,
@@ -34,7 +21,6 @@ class PendingMemoryConfirmation {
     this._input,
     this._spokenAt,
     this._changes,
-    this._candidates,
     this.summary,
     DateTime now,
   ) : expires = now.add(const Duration(minutes: 5));
@@ -44,7 +30,6 @@ class PendingMemoryConfirmation {
   final String _input;
   final DateTime _spokenAt;
   final Map<String, MemoryItem?> _changes;
-  final Map<String, String> _candidates;
   final String summary;
   final DateTime expires;
   bool _used = false;
@@ -94,15 +79,12 @@ class MemoryService {
     }
     // 旧库或导入的偏好可能把范围单独存在 qualifier，新增的外发字段也要复核。
     final q = m.qualifier;
-    if (m.category != MemoryCategory.preference ||
-        q == null ||
-        !q.startsWith('topic:')) {
+    if (q == null || !q.startsWith('topic:')) {
       return true;
     }
     final scope = q.substring(6);
     return !policy.hasCredential(scope) &&
         !containsForbiddenMemory(scope) &&
-        !isLiveMemory(scope) &&
         !scope.contains(RegExp(r'[\r\n]'));
   }
 
@@ -227,125 +209,10 @@ class MemoryService {
       snapshot: pending._snapshot,
       changes: pending._changes,
       policy: policy,
-      operation: MemoryOperation.explicitWrite,
-      source: (id) => (
-        input: pending._input,
-        spokenAt: pending._spokenAt,
-        candidate: pending._candidates[id],
-      ),
+      input: pending._input,
+      spokenAt: pending._spokenAt,
       current: valid,
       now: now,
-    );
-  }
-
-  /// 模型只能提交候选文本。槽位、路径、替换目标和证据都从本机重新取得。
-  Future<MemoryMutationOutcome> candidates({
-    required MemoryLoadResult snapshot,
-    required Iterable<MemoryProposal> proposals,
-    required MemoryPolicy policy,
-    required bool Function() current,
-    bool periodic = false,
-    int? currentIndex,
-    Set<String>? correctionTargets,
-    DateTime? now,
-  }) async {
-    final operation = periodic
-        ? MemoryOperation.periodicReview
-        : MemoryOperation.autoWrite;
-    final sid = policy.activeSessionId;
-    if (sid == null ||
-        snapshot.readOnlyProtected ||
-        !current() ||
-        !policy.evaluate(operation).isAllowed) {
-      return invalid;
-    }
-    final next = {for (final item in snapshot.items) item.id: item};
-    final changes = <String, MemoryItem?>{};
-    final origins = <String, MemoryProposal>{};
-    for (final p in proposals.take(16)) {
-      final d = p.draft;
-      if (d.source != MemorySource.auto ||
-          d.days != null ||
-          d.category == MemoryCategory.task ||
-          d.category == MemoryCategory.event ||
-          !policy.canAccessScope(
-            scope: d.scope.name,
-            itemWorkspaceId: d.workspaceId,
-            itemSessionId: sid,
-          )) {
-        continue;
-      }
-      final quote = personalEvidence(
-        d.text,
-        p.input,
-        p.spokenAt,
-        verbatim: true,
-      );
-      if (quote == null || !withinMemoryRequest(d.scope, p.input)) continue;
-      final draft = groundedDraft(
-        MemoryDraft(
-          category: d.category,
-          scope: d.scope,
-          workspaceId: d.workspaceId,
-          text: _currentText(quote),
-          confidence: d.confidence,
-          source: MemorySource.auto,
-        ),
-        sid,
-        quote: quote,
-        messageId: 'm${p.index}',
-        periodic: periodic,
-        now: p.spokenAt,
-      );
-      final result = consolidateMemory(
-        next.values.toList(),
-        draft,
-        sessionId: sid,
-        now: now,
-        tombstones: snapshot.tombstones,
-        reviewAfter: snapshot.reviewAfter,
-        freshStatement:
-            !periodic && (currentIndex == null || p.index == currentIndex),
-      );
-      final saved = result.saved;
-      if (saved == null ||
-          origins.containsKey(saved.id) ||
-          correctionTargets != null && !correctionTargets.contains(saved.id) ||
-          result.previous?.text == saved.text ||
-          (result.previous != null && !_editable(result.previous!))) {
-        continue;
-      }
-      // 跨可见范围的重复候选只丢这一条，不能让最终事务把同轮的其他事实一起回滚。
-      final same = normalizeMemoryText(saved.text);
-      if (next.values.any(
-        (m) =>
-            m.id != saved.id &&
-            policy.canAccessScope(
-              scope: m.scope.name,
-              itemWorkspaceId: m.workspaceId,
-              itemSessionId: m.sessionId,
-            ) &&
-            normalizeMemoryText(m.text) == same,
-      )) {
-        continue;
-      }
-      next[saved.id] = saved;
-      changes[saved.id] = saved;
-      origins[saved.id] = p;
-    }
-    return _commit(
-      snapshot: snapshot,
-      changes: changes,
-      operation: operation,
-      policy: policy,
-      current: current,
-      now: now,
-      correctionTargets: correctionTargets,
-      source: (id) => (
-        input: origins[id]!.input,
-        spokenAt: origins[id]!.spokenAt,
-        candidate: origins[id]!.draft.text,
-      ),
     );
   }
 
@@ -392,7 +259,8 @@ class MemoryService {
       if (live.items.any(
         (m) =>
             visible(m) &&
-            m.source == MemorySource.manual &&
+            (m.source == MemorySource.manual ||
+                m.source == MemorySource.explicit) &&
             m.updated >= sentAt &&
             m.history.any((h) => h.text == text),
       )) {
@@ -640,40 +508,33 @@ class MemoryService {
       (item.source == MemorySource.auto ||
           item.source == MemorySource.periodic);
 
-  /// 所有对话写入的唯一提交点。预览也只是一份提案，最终授权以串行事务为准。
+  /// 对话工具提案的提交点。预览也只是一份提案，最终授权以串行事务为准。
   Future<MemoryMutationOutcome> _commit({
     required MemoryLoadResult snapshot,
     required Map<String, MemoryItem?> changes,
     required MemoryPolicy policy,
-    required MemoryOperation operation,
-    Set<String>? correctionTargets,
-    required _Origin Function(String id) source,
+    required String input,
+    required DateTime spokenAt,
     required bool Function() current,
     DateTime? now,
   }) async {
     if (snapshot.readOnlyProtected || changes.isEmpty) return invalid;
     final before = {for (final m in snapshot.items) m.id: m};
-    final automated = operation != MemoryOperation.explicitWrite;
     bool visible(MemoryItem m) => policy.canAccessScope(
       scope: m.scope.name,
       itemWorkspaceId: m.workspaceId,
       itemSessionId: m.sessionId,
     );
     bool authorized() {
-      if (!current() || !policy.evaluate(operation).isAllowed) return false;
+      if (!current() ||
+          !policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
+        return false;
+      }
       for (final entry in changes.entries) {
         final previous = before[entry.key], item = entry.value;
         if (previous != null && !visible(previous)) return false;
-        if (correctionTargets != null &&
-            (!correctionTargets.contains(entry.key) ||
-                previous == null ||
-                item == null ||
-                item.category != previous.category ||
-                item.scope != previous.scope)) {
-          return false;
-        }
         if (item == null) {
-          if (automated || previous == null) return false;
+          if (previous == null) return false;
           continue;
         }
         if (item.id != entry.key ||
@@ -682,56 +543,18 @@ class MemoryService {
             item.revision <= (previous?.revision ?? 0) ||
             policy.hasCredential(item.text) ||
             policy.hasCredential(item.path) ||
-            containsForbiddenMemory(item.text) ||
-            isLiveMemory(item.text)) {
+            containsForbiddenMemory(item.text)) {
           return false;
         }
-        final origin = source(item.id);
-        if (declinesMemoryStorage(origin.input) ||
-            policy.hasCredential(origin.input)) {
-          return false;
-        }
-        if (automated ||
-            item.source == MemorySource.auto && previous?.text != item.text) {
-          if (previous != null && !_editable(previous)) return false;
-          final stamp = origin.spokenAt.millisecondsSinceEpoch;
-          // 重新核对模型原始提案与用户整句，再独立核对落盘正文，防止裁剪句子绕过证据检查。
-          final quote = personalEvidence(
-            origin.candidate ?? item.text,
-            origin.input,
-            origin.spokenAt,
-            verbatim: automated,
-          );
-          if (!policy.evaluate(MemoryOperation.autoWrite).isAllowed ||
-              !usableMemory(item) ||
-              quote == null ||
-              quote != item.evidence?.quote ||
-              item.text !=
-                  _currentText(
-                    quote,
-                    toolText: automated ? null : origin.candidate,
-                  ) ||
-              stamp != item.evidence?.timestamp ||
-              stamp <= snapshot.reviewAfter ||
-              !withinMemoryRequest(item.scope, origin.input, days: null)) {
-            return false;
-          }
-        } else if (origin.input.isNotEmpty && previous?.text != item.text) {
-          // 明确操作只允许用户原话支持的正文。移位与删除由确认过的逐项差异授权。
-          if (!withinMemoryRequest(item.scope, origin.input) ||
-              (explicitMemoryText(
-                        item.text,
-                        origin.input,
-                        spokenAt: origin.spokenAt,
-                      ) !=
-                      item.text &&
-                  personalEvidence(
-                        item.text,
-                        origin.input,
-                        origin.spokenAt,
-                        verbatim: true,
-                      ) ==
-                      null)) {
+        if (previous?.text != item.text) {
+          final proof = confirmedQuote(input, item.text);
+          if (declinesMemoryStorage(input) ||
+              policy.hasCredential(input) ||
+              containsSensitiveMemory(input) ||
+              proof == null ||
+              proof != item.evidence?.quote ||
+              item.evidence?.timestamp != spokenAt.millisecondsSinceEpoch ||
+              spokenAt.millisecondsSinceEpoch <= snapshot.reviewAfter) {
             return false;
           }
         }
@@ -756,11 +579,7 @@ class MemoryService {
       // 遗忘旧偏好与写入新修订必须在同一事务，避免旧历史和恢复快照重新引入它。
       superseded: {
         for (final item in changes.values.whereType<MemoryItem>())
-          if (before.containsKey(item.id) &&
-              before[item.id]!.text != item.text &&
-              (automated || item.source == MemorySource.auto) &&
-              item.category == MemoryCategory.preference &&
-              item.semanticKey?.startsWith('reply_') == true)
+          if (before.containsKey(item.id) && before[item.id]!.text != item.text)
             item.id,
       },
       canCommit: authorized,
@@ -787,8 +606,6 @@ class MemoryService {
     DateTime? spokenAt,
     bool Function()? stillActive,
     bool deleteAll = false,
-    bool requireConfirmation = false,
-    required bool isExplicitUserRequest,
     String? sessionId,
     DateTime? now,
   }) async {
@@ -809,9 +626,13 @@ class MemoryService {
         if (visible(m)) m.id: m,
     };
     final next = {...before};
-    final candidates = <String, String>{};
     final sid = policy.activeSessionId ?? sessionId;
-    bool ask = requireConfirmation || deleteAll;
+    final sent = spokenAt ?? clock;
+    MemoryEvidence basis(String text) => MemoryEvidence(
+      sessionId: sid,
+      quote: confirmedQuote(userText, text),
+      timestamp: sent.millisecondsSinceEpoch,
+    );
     if (deleteAll) next.clear();
     for (final op in operations) {
       final action = op['op'];
@@ -840,35 +661,6 @@ class MemoryService {
             )) {
           return invalid;
         }
-        final quote =
-            !isExplicitUserRequest &&
-                policy.evaluate(MemoryOperation.autoWrite).isAllowed
-            ? personalEvidence(
-                text,
-                userText,
-                spokenAt ?? clock,
-                verbatim: false,
-              )
-            : null;
-        final auto = quote != null;
-        if (!auto && !isExplicitUserRequest) ask = true;
-        if (userText.isNotEmpty) {
-          final withinScope = withinMemoryRequest(
-            scope,
-            userText,
-            days: op['days'] as int?,
-          );
-          final manualMatch =
-              !isExplicitUserRequest ||
-              (explicitMemoryText(
-                        text,
-                        userText,
-                        spokenAt: spokenAt ?? clock,
-                      ) ==
-                      text &&
-                  (path == null || userText.contains(path)));
-          if (!withinScope || !manualMatch) ask = true;
-        }
         final draft = MemoryDraft(
           category: category,
           type: MemoryType.byName(op['type'] as String?),
@@ -876,17 +668,11 @@ class MemoryService {
           workspaceId: scope == MemoryScope.workspace
               ? policy.activeWorkspaceId
               : null,
-          text: auto ? _currentText(quote, toolText: text) : text,
+          text: text,
           path: path,
           days: op['days'] as int?,
-          evidence: auto
-              ? MemoryEvidence(
-                  sessionId: sid,
-                  quote: quote,
-                  timestamp: (spokenAt ?? clock).millisecondsSinceEpoch,
-                )
-              : null,
-          source: auto ? MemorySource.auto : MemorySource.explicit,
+          evidence: basis(text),
+          source: MemorySource.explicit,
         );
         final result = consolidateMemory(
           next.values.toList(),
@@ -895,17 +681,14 @@ class MemoryService {
           now: clock,
           tombstones: load.tombstones,
           reviewAfter: load.reviewAfter,
-          allowOverwriteLocked: !auto,
+          allowOverwriteLocked: true,
         );
         final saved = result.saved;
         if (saved == null || !visible(saved)) return invalid;
-        if (result.previous?.locked == true) ask = true;
-        if (auto) candidates[saved.id] = text;
         next[saved.id] = saved;
         continue;
       }
       // 对已有条目的直接编辑、删除与合并必须展示实际差异。
-      ask = true;
       final ids = action == 'merge' ? op['ids'] : [op['id']];
       if (ids is! List ||
           ids.isEmpty ||
@@ -952,10 +735,7 @@ class MemoryService {
             path: path,
             category: MemoryCategory.byName(op['category'] as String?),
             source: MemorySource.explicit,
-            evidence: MemoryEvidence(
-              sessionId: sid,
-              timestamp: clock.millisecondsSinceEpoch,
-            ),
+            evidence: basis(text),
             updatedAt: clock.millisecondsSinceEpoch,
           );
         default:
@@ -984,21 +764,18 @@ class MemoryService {
       policy,
       load,
       userText,
-      spokenAt ?? clock,
+      sent,
       changes,
-      candidates,
       summary,
       clock,
     );
-    if (ask || operations.length > 3 || changes.length > 3) {
-      return MemoryMutationOutcome(
-        ok: false,
-        message: '等待用户确认',
-        requiresConfirmation: true,
-        pendingConfirmation: pending,
-      );
-    }
-    return confirm(pending, policy: policy, now: now, stillActive: stillActive);
+    if (stillActive?.call() == false) return invalid;
+    return MemoryMutationOutcome(
+      ok: false,
+      message: '等待用户确认',
+      requiresConfirmation: true,
+      pendingConfirmation: pending,
+    );
   }
 
   Future<MemoryMutationOutcome> forget({
@@ -1006,8 +783,6 @@ class MemoryService {
     String? id,
     String? query,
     bool deleteAll = false,
-    bool requireConfirmation = false,
-    required bool isExplicitUserRequest,
     DateTime? now,
     bool Function()? stillActive,
   }) async {
@@ -1034,8 +809,6 @@ class MemoryService {
         for (final id in ids) {'op': 'remove', 'id': id},
       ],
       deleteAll: deleteAll,
-      requireConfirmation: requireConfirmation,
-      isExplicitUserRequest: isExplicitUserRequest,
       now: now,
       stillActive: stillActive,
     );

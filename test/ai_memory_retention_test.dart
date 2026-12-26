@@ -1,3 +1,5 @@
+import 'package:guga_schedule/features/ai/memory/memory_evidence.dart';
+import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -87,14 +89,15 @@ void main() {
       );
 
   Future<MemoryItem> create() async => (await store.upsert(
-    groundedDraft(
-      const MemoryDraft(
-        category: MemoryCategory.preference,
-        text: _old,
-        source: MemorySource.auto,
+    MemoryDraft(
+      category: MemoryCategory.preference,
+      text: _old,
+      source: MemorySource.auto,
+      evidence: MemoryEvidence(
+        sessionId: 'first',
+        quote: _old,
+        timestamp: t0.millisecondsSinceEpoch,
       ),
-      'first',
-      now: t0,
     ),
     sessionId: 'first',
     now: t0,
@@ -149,7 +152,6 @@ void main() {
         {'op': 'add', 'category': 'preference', 'text': _old},
       ],
       userText: '先讨论再决定',
-      isExplicitUserRequest: false,
       now: t1,
     );
     expect(delayed.requiresConfirmation, isTrue);
@@ -213,7 +215,7 @@ void main() {
   test('原句携带私人凭据时不收录，原话在请求中被编辑后也不能写入', () async {
     final s = ChatSession('t');
     const sensitive = '$_old，学号为123456789';
-    expect(evidenceQuote(_old, sensitive), isNull);
+    expect(containsSensitiveMemory(sensitive), isTrue);
     say(s, sensitive, t0);
     say(s, _fresh, t1);
     String? sent;
@@ -243,29 +245,17 @@ void main() {
       unorderedEquals([a, b]),
     );
     expect(
-      evidenceQuote(
-        'I prefer reading to hiking',
-        'I prefer hiking to reading.',
-      ),
+      alignedQuote('I prefer reading to hiking', 'I prefer hiking to reading.'),
       isNull,
     );
     expect(
-      evidenceQuote(
-        'I prefer hiking to reading',
-        'I prefer hiking to reading.',
-      ),
+      alignedQuote('I prefer hiking to reading.', 'I prefer hiking to reading'),
       isNotNull,
     );
-    expect(
-      evidenceQuote('My friend prefers tea', 'My friend prefers tea.'),
-      isNull,
-    );
-    expect(evidenceQuote('我喜欢在图书馆学习', '我的朋友喜欢在图书馆学习。'), isNull);
-    expect(evidenceQuote('我喜欢量子力学', '我喜欢量子力矩。'), isNull);
-    expect(
-      evidenceQuote('I prefer tea', "Don't store this. I prefer tea."),
-      isNull,
-    );
+    expect(alignedQuote('My friend prefers tea.', 'I prefer tea'), isNull);
+    expect(alignedQuote('我喜欢在图书馆学习', '我的朋友喜欢在图书馆学习。'), isNull);
+    expect(alignedQuote('我喜欢量子力学', '我喜欢量子力矩。'), isNull);
+    expect(declinesMemoryStorage("Don't store this. I prefer tea."), isTrue);
   });
 
   test('撤销自动新增也清理快照，旧证据不可复活，新确认允许重新记住', () async {
@@ -280,14 +270,15 @@ void main() {
     );
     expect(await (await store.snapshotFile()).exists(), isFalse);
     final stale = await store.upsert(
-      groundedDraft(
-        const MemoryDraft(
-          category: MemoryCategory.preference,
-          text: '喜欢先听音频再做笔记',
-          source: MemorySource.auto,
+      MemoryDraft(
+        category: MemoryCategory.preference,
+        text: '喜欢先听音频再做笔记',
+        source: MemorySource.auto,
+        evidence: MemoryEvidence(
+          sessionId: 'elsewhere',
+          quote: '喜欢先听音频再做笔记',
+          timestamp: t0.millisecondsSinceEpoch,
         ),
-        'elsewhere',
-        now: t0,
       ),
       now: t2,
     );

@@ -285,10 +285,8 @@ void main() {
           {'op': 'add', 'category': 'preference', 'text': '喜欢深色界面'},
         ],
       },
-      userText: '记住我喜欢深色界面',
+      userText: '记住，喜欢深色界面',
       sessionId: 's',
-      isExplicitUserRequest: true,
-      requireConfirmation: true,
       onPendingConfirmation: pending.add,
     );
     expect(jsonDecode(reply)['requires_confirmation'], isTrue);

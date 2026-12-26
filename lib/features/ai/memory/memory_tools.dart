@@ -81,7 +81,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'function': {
           'name': 'update_memory',
           'description':
-              '提出批量记忆操作（add/replace/move/remove/merge）。严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。',
+              '提出批量记忆操作（add/replace/move/remove/merge）。正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -175,8 +175,6 @@ Future<String> executeMemoryTool({
   required MemoryPolicy policy,
   required String name,
   required Object? rawArgs,
-  required bool isExplicitUserRequest,
-  bool requireConfirmation = false,
   String userText = '',
   DateTime? spokenAt,
   MemoryToolBudget? budget,
@@ -295,8 +293,6 @@ Future<String> executeMemoryTool({
           operations: ops,
           userText: userText,
           spokenAt: spokenAt,
-          requireConfirmation: requireConfirmation,
-          isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           sessionId: sessionId,
           now: now,
@@ -323,8 +319,6 @@ Future<String> executeMemoryTool({
           id: id,
           query: query,
           deleteAll: deleteAll,
-          requireConfirmation: requireConfirmation,
-          isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           now: now,
         );

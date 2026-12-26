@@ -1,3 +1,4 @@
+import 'package:guga_schedule/features/ai/memory/memory_evidence.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -669,21 +670,18 @@ void main() {
   test('本人过敏原话可作证，室友、假设和否定不能通过摘录或原句入库', () {
     const fact = '我对芝麻过敏';
     const input = '$fact，以后选甜品请留意';
-    List<MemoryDraft> authorized(String quote, String user) =>
-        authorizedMemoryPayloads(
-          _candidate(quote),
-          userText: user,
-          allowAuto: true,
-          workspaceId: 'term',
-        ).auto;
-    expect(evidenceQuote(fact, input), contains(fact));
-    final draft = authorized(fact, input).single;
-    expect(consolidateMemory([], draft).saved?.text, fact);
+    expect(alignedQuote(input, fact), fact);
     for (final source in ['我室友对芝麻过敏', '如果我对芝麻过敏', '我不对芝麻过敏', '我对芝麻不过敏']) {
       for (final text in {source, fact, '对芝麻过敏'}) {
-        expect(evidenceQuote(text, source), isNull, reason: '$text / $source');
-        expect(authorized(text, source), isEmpty);
-        expect(personalEvidence(text, source, DateTime.now()), isNull);
+        final bare = parseMemoryPayloads(
+          _candidate(text),
+          allowAuto: true,
+        ).auto.single;
+        expect(
+          consolidateMemory([], bare).rejected,
+          isTrue,
+          reason: '旧协议不是已核对的本人证据',
+        );
       }
       final raw = parseMemoryPayloads(
         _candidate(source),
@@ -9112,16 +9110,18 @@ void main() {
           case '时间不符':
             f.session.messages.first['sentAt'] = 1;
           case '合并':
-            await f.store.upsert(
-              MemoryDraft(
-                category: MemoryCategory.profile,
-                scope: MemoryScope.workspace,
-                workspaceId: f.term.id,
-                source: MemorySource.auto,
-                text: localFact,
+            final merged = m.withNextRevision(
+              text: m.text,
+              source: MemorySource.periodic,
+              updatedAt: m.updated + 1,
+              evidence: MemoryEvidence(
+                quote: localFact,
+                sessionId: ChatSession(f.term.id).id,
+                timestamp: m.updated + 1,
+                additional: [m.evidence!],
               ),
-              sessionId: ChatSession(f.term.id).id,
             );
+            await f.store.commitImported([merged]);
             expect((await f.store.load()).single.revision, greaterThan(1));
         }
         f.model.reply('收到。');
@@ -14965,6 +14965,7 @@ void main() {
         const MemoryDraft(
           category: MemoryCategory.preference,
           text: '我一直喜欢分段练习',
+          evidence: MemoryEvidence(quote: '我一直喜欢分段练习', timestamp: 1),
           source: MemorySource.auto,
           scope: MemoryScope.session,
         ),

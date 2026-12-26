@@ -222,7 +222,6 @@ Future<Completion> runAgent(
   Set<ChangeKind> proposalKinds() => access
       .proposalKinds(question, imported: imported)
       .intersection(skill.scope.changes);
-  final explicitMemory = explicitMemoryIntent(question);
   final diagnostics = run?.diagnostics;
   final context = AgentContext(question, messages.length - 1, diagnostics);
   context.reading = figurePrivacy?.reading;
@@ -517,8 +516,6 @@ Future<Completion> runAgent(
               policy: memoryPolicy,
               name: name,
               rawArgs: args,
-              requireConfirmation: true,
-              isExplicitUserRequest: explicitMemory,
               userText: question,
               spokenAt: spokenAt,
               budget: quota,

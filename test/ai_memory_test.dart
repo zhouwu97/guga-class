@@ -157,7 +157,8 @@ void main() {
       ),
       now: t1,
     );
-    expect(rDup.updatedExisting, isTrue);
+    expect(rDup.rejected, isTrue);
+    expect(rDup.items.single.revision, r1.saved!.revision);
     expect(rDup.items.length, 1);
 
     // 2. 矛盾更新（起床时间主题冲突）
@@ -172,7 +173,8 @@ void main() {
     );
     final rWake2 = consolidateMemory(
       rWake1.items,
-      const MemoryDraft(
+      MemoryDraft(
+        replaces: rWake1.saved!.id,
         category: MemoryCategory.routine,
         text: '现在改成早上 8 点半起床',
         source: MemorySource.manual,

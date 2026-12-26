@@ -959,9 +959,12 @@ void _memoryFlows() {
   testWidgets('M3B S1 S10 记忆工具也不得把本机凭据和实时数据送回模型', (t) async {
     final f = await _memoryFlow(t);
     final samples = [
-      for (final text in ['我是local接口标记', '我上周说过周四有课'])
+      for (final (category, text) in [
+        (MemoryCategory.profile, '我是local接口标记'),
+        (MemoryCategory.event, '我上周说过周四有课'),
+      ])
         MemoryItem.create(
-          category: MemoryCategory.profile,
+          category: category,
           text: text,
           source: MemorySource.manual,
         ),
@@ -1915,18 +1918,18 @@ void _memoryFlows() {
     await f.complete(0, '形状各异。');
   });
 
-  testWidgets('M3B S10 课表、考试与空档查真实工具，不采用错误分类或置顶的旧安排', (t) async {
+  testWidgets('M3B S10 课表、考试与空档查真实工具，禁止把置顶的事件和任务当成长期记忆', (t) async {
     final f = await _memoryFlow(t, requests: 4);
     await t.runAsync(
       () => f.reopen().commitImported([
-        for (final text in [
+        for (final (i, text) in [
           '旧安排周一上午有课',
           '旧安排考试时间是周三',
           '旧安排空档从周四开始',
           '旧安排任务已完成',
-        ])
+        ].indexed)
           MemoryItem.create(
-            category: MemoryCategory.preference,
+            category: i == 3 ? MemoryCategory.task : MemoryCategory.event,
             text: text,
             pinned: true,
             source: MemorySource.manual,
@@ -1935,6 +1938,7 @@ void _memoryFlows() {
     );
     await f.ask(0, '查询我的课表、考试和空档');
     expect(f.system(0), isNot(contains('旧安排')));
+    expect(f.system(0), contains('课表'));
     for (final (i, name) in [
       'get_schedule',
       'get_exams',
