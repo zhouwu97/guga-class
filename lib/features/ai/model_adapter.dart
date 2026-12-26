@@ -13,6 +13,7 @@ enum ReasoningHistory { normal, fill, omit }
 class ModelAdapter {
   ModelAdapter(AiEndpoint endpoint, {Object? saved, this.activity})
     : id = identity(endpoint),
+      _official = officialHost(Uri.parse(endpoint.url.trim()).host),
       _initial = effortFields(endpoint) {
     if (saved is! Map) return;
     for (final key in const [
@@ -78,7 +79,11 @@ class ModelAdapter {
   });
   int? firstContentMs;
 
-  bool get usesResponses => _profile['responses'] == true;
+  static bool officialHost(String host) =>
+      host == 'api.openai.com' || host.endsWith('.api.openai.com');
+
+  final bool _official;
+  bool get usesResponses => _official || _profile['responses'] == true;
   void confirmResponses() => _profile['responses'] = true;
 
   void rejectResponseSummary() {

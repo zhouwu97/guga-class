@@ -11,7 +11,7 @@ import 'session.dart' show Data, estimateTokens;
 class ResponseWire {
   ResponseWire(this.endpoint, this.adapter, {this.conversation = false})
     : responses =
-          Uri.parse(endpoint.url).host == 'api.openai.com' ||
+          ModelAdapter.officialHost(Uri.parse(endpoint.url.trim()).host) ||
           adapter.usesResponses &&
               adapter.id == ModelAdapter.identity(endpoint);
 
@@ -26,14 +26,17 @@ class ResponseWire {
 
   Uri get uri {
     final chat = chatCompletionsUri(endpoint.url);
-    if (!responses) return chat;
+    return responses ? responsesUri(chat) : chat;
+  }
+
+  static Uri responsesUri(Uri chat) {
     final path = chat.path.replaceFirst(RegExp(r'/chat/completions$'), '');
     final base = path.endsWith('/responses')
         ? path.substring(0, path.length - 10)
         : path;
     return chat.replace(
       path:
-          '${base.isEmpty && chat.host == "api.openai.com" ? "/v1" : base}/responses',
+          '${base.isEmpty && ModelAdapter.officialHost(chat.host) ? "/v1" : base}/responses',
     );
   }
 

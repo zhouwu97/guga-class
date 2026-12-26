@@ -13,6 +13,7 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'package:guga_schedule/features/ai/web_search.dart';
 import 'ai_loopback.dart';
 
 const conflict = {
@@ -865,5 +866,46 @@ void main() {
       ),
     );
     expect(server.paths, ['/v1/chat/completions', '/v1/responses']);
+  });
+  test('地区域名直接发往同一主机的 Responses，缺省根路径补上版本', () async {
+    official();
+    e = (
+      url: 'http://eu.api.openai.com',
+      model: 'test',
+      key: 'local',
+      effort: 'low',
+    );
+    run.adapter = ModelAdapter(e);
+    reply(done([message('好')]));
+    expect((await send()).text, '好');
+    expect(server.paths, ['/v1/responses']);
+    expect(ResponseWire(e, run.adapter!).uri.host, 'eu.api.openai.com');
+  });
+  for (final host in [
+    'fakeapi.openai.com',
+    'api.openai.com.example.com',
+    'eu.api.openai.com.example.com',
+    'openai.com',
+  ]) {
+    test('相似域名 $host 保持原协议', () {
+      final relay = (
+        url: 'https://$host/v1',
+        model: 'test',
+        key: 'local',
+        effort: 'low',
+      );
+      expect(
+        ResponseWire(relay, ModelAdapter(relay)).uri.path,
+        '/v1/chat/completions',
+      );
+    });
+  }
+  test('地区域名独立搜索使用相同的版本和根地址', () {
+    for (final path in ['', '/v1', '/v1/responses', '/v1/chat/completions']) {
+      expect(
+        searchResponsesUri('https://EU.api.openai.com$path').toString(),
+        'https://eu.api.openai.com/v1/responses',
+      );
+    }
   });
 }
