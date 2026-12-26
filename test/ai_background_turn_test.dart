@@ -1675,6 +1675,110 @@ void main() {
     });
   }
 
+  ChatSession recoveryHistory(_Flow f) => ChatSession(f.store.book.activeId)
+    ..title = '另一条历史'
+    ..provider = _origin
+    ..record('user', '历史问题')
+    ..record('assistant', '历史回答');
+
+  for (final interrupted in [false, true]) {
+    final kind = interrupted ? '中断问答' : '纯目标';
+    testWidgets('A7 $kind：确认继续后写盘太慢，切走不发包且保留断点', (t) async {
+      final f = _Flow(t);
+      await f.start(recovery: true);
+      const q = '继续讲植物的分类';
+      final target = interrupted ? f.history : recoveryHistory(f);
+      if (interrupted) {
+        await f.select('已有对话');
+        await f.send(q);
+        await f.fresh();
+        await f.finish(0, '');
+      } else {
+        await f.saveGoal(target, q);
+      }
+      final original = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(original.pendingTask?['text'], q);
+      expect(original.pendingTask?['budget']['modelRequests'], 1);
+      expect(original.hasInterruptedTask, interrupted);
+      final sent = f.model.bytes.length;
+      Future<void> openTask() async {
+        await f.select('待继续 · ${original.title}');
+        await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+        expect(f.model.bytes, hasLength(sent));
+      }
+
+      await openTask();
+      final blocked = Completer<Directory>();
+      f.disk.nextDirectory = blocked;
+      try {
+        await f.tap(find.text('继续'));
+        await f.until(() => f.disk.nextDirectory == null);
+        expect(find.text('历史回答'), findsOneWidget);
+        // 侧栏读取会等写队列，直接点顶栏的新对话才能在落盘前切走。
+        await f.fresh();
+        expect(find.text('历史回答'), findsNothing);
+        expect(f.model.bytes, hasLength(sent));
+      } finally {
+        blocked.complete(f.disk.root!);
+      }
+      await f.flush();
+      final saved = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(f.model.bytes, hasLength(sent));
+      expect(saved.id, original.id);
+      expect(saved.messages, original.messages);
+      expect(saved.pendingTask, original.pendingTask);
+      expect(saved.canResumeTask, isTrue);
+
+      // 切回仍须确认，沿用原预算，完成时只留一对有效问答。
+      await openTask();
+      await f.tap(find.text('继续'));
+      await f.until(() => f.model.bytes.length == sent + 1);
+      expect(utf8.decode(f.model.bytes.last), contains(q));
+      await f.finish(sent, '恢复后的回答。');
+      final resumed = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(resumed.pendingTask, isNull);
+      expect(resumed.messages.map((m) => m['content']), [
+        '历史问题',
+        '历史回答',
+        q,
+        '恢复后的回答。',
+      ]);
+      expect(resumed.messages.last['runMetrics']['modelRequests'], 2);
+      expect(f.model.bytes, hasLength(sent + 1));
+    });
+  }
+
+  testWidgets('A7 确认继续的写盘未结束，先重置再切走不能恢复旧任务', (t) async {
+    final f = _Flow(t);
+    await f.start(recovery: true);
+    final target = recoveryHistory(f);
+    await f.saveGoal(target, '继续讲植物的分类');
+    final original = (await f.read()).singleWhere((s) => s.id == target.id);
+    expect(original.canResumeTask, isTrue);
+    await f.select('待继续 · ${original.title}');
+    await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+
+    final blocked = Completer<Directory>();
+    f.disk.nextDirectory = blocked;
+    try {
+      await f.tap(find.text('继续'));
+      await f.until(() => f.disk.nextDirectory == null);
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('上下文'));
+      await f.tap(find.text('清空上下文，保留历史'));
+      await f.fresh();
+      expect(find.text('历史回答'), findsNothing);
+    } finally {
+      blocked.complete(f.disk.root!);
+    }
+    await f.flush();
+    final saved = (await f.read()).singleWhere((s) => s.id == target.id);
+    expect(saved.id, original.id);
+    expect(saved.accessFrom, original.messages.length);
+    expect(saved.pendingTask, isNull);
+    expect(f.model.bytes, isEmpty);
+  });
+
   for (final success in [true, false]) {
     testWidgets('后台任务恢复 · ${success ? "完成后清除" : "失败后保留"}', (t) async {
       final f = _Flow(t);

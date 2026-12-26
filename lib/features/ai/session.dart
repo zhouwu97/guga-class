@@ -1496,6 +1496,7 @@ class ChatStorage {
     ChatSession s, {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
+    bool Function()? cancelBeforeCommit,
   }) {
     if (delete) _historyRevision++;
     _versions[s.id] = ++_lastWrite;
@@ -1519,6 +1520,10 @@ class ChatStorage {
         final encoded = await _encodeEncrypted(id, payload!);
         final pending = File('${f.path}.tmp');
         await pending.writeAsString(encoded, flush: true);
+        if (cancelBeforeCommit?.call() == true) {
+          await pending.delete();
+          return;
+        }
         await pending.rename(f.path);
       }
       _wrote(id);

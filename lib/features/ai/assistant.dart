@@ -2458,9 +2458,39 @@ class _AssistantState extends State<AssistantPage>
       }
       final replace = target.hasInterruptedTask;
       final index = target.messages.length - 2;
+      final before = ChatCheckpoint(target);
       target.pendingTask = null;
       try {
-        await storage.save(target);
+        late final int version;
+        bool left() =>
+            mounted &&
+            !incognito &&
+            session.id != target.id &&
+            _background?.target.id != target.id &&
+            identical(store, originalStore) &&
+            store.revision == revision &&
+            identical(originalSettings, profiles) &&
+            endpoint == e &&
+            before.current &&
+            target.pendingTask == null &&
+            storage.versionOf(target.id) == version;
+
+        var cancelled = false;
+        final write = storage.saveWithSanitizer(
+          target,
+          cancelBeforeCommit: () => cancelled = left(),
+        );
+        // 写入在排队前同步登记版本，期间的重置、删除和新写入优先。
+        version = storage.versionOf(target.id);
+        await write;
+        if (cancelled || left()) {
+          // 切走时还没派发，保留原目标和预算。若已经在替换文件，补回断点。
+          if (before.current && storage.versionOf(target.id) == version) {
+            target.pendingTask = checkpoint;
+            if (!cancelled) await storage.save(target);
+          }
+          return;
+        }
       } catch (_) {
         if (visit == _memoryEpoch) target.pendingTask = checkpoint;
         rethrow;
