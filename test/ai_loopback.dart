@@ -13,6 +13,7 @@ class ModelLoopback {
   ModelLoopback._(this.server);
 
   final HttpServer server;
+  final paths = <String>[];
   final bytes = <List<int>>[];
   final replies = <FutureOr<void> Function(HttpResponse)>[];
   List<Data> get bodies => [
@@ -30,6 +31,7 @@ class ModelLoopback {
     addTearDown(() => server.close(force: true));
     final model = ModelLoopback._(server);
     server.listen((request) async {
+      model.paths.add(request.uri.path);
       model.bytes.add(
         await request.fold<List<int>>([], (a, b) => a..addAll(b)),
       );
