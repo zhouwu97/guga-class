@@ -689,6 +689,10 @@ class TurnAnswer {
         notice('记忆未更新，原话或授权已变化');
       }
     }
+    // 工具返回后才发现整轮需要确认，补登记实际展示的确认卡。
+    for (final action in proposed) {
+      if (action.automatic) turn.run.requestApproval('memory');
+    }
     final memoryWrite = turn.run.state.toolNames.any(
       (name) => name == 'update_memory' || name == 'forget_memory',
     );

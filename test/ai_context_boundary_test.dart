@@ -159,24 +159,35 @@ List<int> _throughQuestion(List<int> bytes, Data question) {
   return utf8.encode(raw.substring(0, offset) + user);
 }
 
-// 首包里只有写入工具换了说明，独立核对增加的字节，其他字段继续逐包比较。
+// 逐项核对写入工具的说明、可选类别和参数产生的字节差，其他字段继续逐包比较。
 int _writeRuleBytes(Data packet) {
   const current =
-      'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。';
+      'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。个人信息、偏好、作息、目标默认 global，主题和项目默认 workspace。仅限本学期或本对话时指定 workspace 或 session。带日期的目标归 goal，用 days 或最后有效日 expires（YYYY-MM-DD）。';
   const previous = '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。';
   final tool = (packet['tools'] as List).singleWhere(
     (tool) => tool['function']['name'] == 'update_memory',
   );
   expect(tool['function']['description'], endsWith(current));
-  expect(
-    tool['function']['parameters']['properties']['operations']['items']['properties']['evidence'],
-    {'type': 'string'},
-  );
+  final props =
+      tool['function']['parameters']['properties']['operations']['items']['properties'];
+  expect(props['evidence'], {'type': 'string'});
+  expect(props['expires'], {'type': 'string'});
+  expect(props['category']['enum'], [
+    'profile',
+    'preference',
+    'routine',
+    'goal',
+    'topic',
+    'project',
+  ]);
   return utf8.encode('工具写入结果以应用回执为准。').length -
       utf8.encode('只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。').length +
       utf8.encode(current).length -
       utf8.encode(previous).length +
-      utf8.encode(',"evidence":{"type":"string"}').length;
+      utf8
+          .encode(',"evidence":{"type":"string"},"expires":{"type":"string"}')
+          .length -
+      utf8.encode(',"task","event"').length;
 }
 
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
@@ -15511,6 +15522,34 @@ void main() {
         expect(f.dispatch.message!['content'], promise);
       });
     }
+
+    test('记忆退回 分次核对后整轮超过三条，转确认卡同步登记等待确认', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      const facts = ['我喜欢晨读', '我喜欢游泳', '我喜欢速写', '我喜欢合唱'];
+      for (final offset in [0, 2]) {
+        f.model.tool('update_memory', {
+          'operations': [
+            for (final fact in facts.skip(offset).take(2))
+              {
+                'op': 'add',
+                'category': 'preference',
+                'text': fact,
+                'evidence': fact,
+              },
+          ],
+        });
+      }
+      f.model.reply('请核对这些偏好。');
+      await f.send(question: '请记住${facts.join('，')}。', autoMemory: true);
+      final proposed = f.dispatch.answer!.proposed;
+      expect(proposed, hasLength(2));
+      expect(proposed.every((p) => p.automatic), isTrue);
+      expect(await f.store.load(), isEmpty);
+      expect(f.turn.run.approvalRequested, isTrue);
+    });
 
     test('本人长期条件实际保存并跨会话召回，已保存或待确认不追加', () async {
       f.consents.record(
