@@ -54,8 +54,10 @@ class _PendingSummary {
     this.valid,
     this.end,
     this.window,
+    this.dispatch,
   );
   final int epoch, statsGeneration, end, window;
+  final ChatDispatch dispatch;
   final bool Function() valid;
   final done = Completer<SummaryDraft?>();
   ChatTurn? worker;
@@ -66,6 +68,17 @@ class _PendingSummary {
       accounted = false;
   int requests = 0, unknownRequests = 0;
   int? reportedTokens, inputTokens, outputTokens;
+  Map<String, int> get runMetrics => {
+    if (prepared) 'summaryPreparedCount': 1,
+    if (used) 'summaryUsedCount': 1,
+    if (discarded && requests > 0) ...{
+      'summaryUnusedRequests': requests,
+      if (reportedTokens != null) 'summaryUnusedTokens': reportedTokens!,
+      if (inputTokens != null) 'summaryUnusedInputTokens': inputTokens!,
+      if (outputTokens != null) 'summaryUnusedOutputTokens': outputTokens!,
+      if (unknownRequests > 0) 'summaryUnusedUnknownRequests': unknownRequests,
+    },
+  };
   void stop() {
     worker?.stop();
     if (!done.isCompleted) done.complete(null);
@@ -75,6 +88,7 @@ class _PendingSummary {
 /// 单个对话页至多持有一份候选。切换会话、失去授权或进后台时直接销毁。
 class SummaryPrecompute {
   _PendingSummary? _held;
+  final _runMetricsByDispatch = Expando<Map<String, int>>();
   int _epoch = 0, _failures = 0, _statsGeneration = 0;
   int _prepared = 0, _used = 0, _unusedRequests = 0, _unusedUnknownRequests = 0;
   int? _unusedTokens, _unusedInputTokens, _unusedOutputTokens;
@@ -91,7 +105,11 @@ class SummaryPrecompute {
   int? get unusedInputTokens => _unusedInputTokens;
   int? get unusedOutputTokens => _unusedOutputTokens;
 
-  /// 只输出数字；接口未返回用量时省略 token 字段，避免把未知记为 0。
+  /// 只输出本轮预写自身产生的增量数字，避免写进多条消息后按消息加总重复计算。
+  Map<String, int> metricsFor(ChatDispatch d) =>
+      _runMetricsByDispatch[d] ?? const {};
+
+  /// 只输出本会话累计数字（仅用于内存诊断）；接口未返回用量时省略 token 字段。
   Map<String, int> get metrics => {
     if (_prepared > 0 || _used > 0) ...{
       'summaryPreparedCount': _prepared,
@@ -165,6 +183,13 @@ class SummaryPrecompute {
       return;
     }
     held.accounted = true;
+    if (!held.used) {
+      _runMetricsByDispatch[held.dispatch] = held.runMetrics;
+    } else {
+      _runMetricsByDispatch[held.dispatch] = {
+        if (held.prepared) 'summaryPreparedCount': 1,
+      };
+    }
     if (held.statsGeneration != _statsGeneration || held.used) return;
     if (held.requests <= 0) return;
     _unusedRequests += held.requests;
@@ -191,12 +216,7 @@ class SummaryPrecompute {
   void _markDiscarded(_PendingSummary held) {
     if (held.used || held.discarded) return;
     held.discarded = true;
-    if (identical(_held, held)) {
-      _epoch++;
-      _held = null;
-      _last = null;
-      held.stop();
-    }
+    // 保持原有占位与去重语义：采用失败后不清空 _held/_last，避免下一轮重复预写同一段。
     _finalize(held);
   }
 
@@ -390,6 +410,7 @@ class SummaryPrecompute {
       valid,
       end,
       seed.window,
+      d,
     );
     _last = original;
     budget.onSent = () {
@@ -506,6 +527,7 @@ class SummaryPrecompute {
             _held = null;
           }
           if (budget.remainingModels < delivered.remainingModels) {
+            _runMetricsByDispatch[held.dispatch] = held.runMetrics;
             account(budget);
           }
         } else {

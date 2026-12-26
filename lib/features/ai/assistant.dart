@@ -3827,7 +3827,7 @@ class _AssistantState extends State<AssistantPage>
             account: (remaining) {
               final runMetrics = message['runMetrics'] as Map;
               runMetrics.addAll(remaining.counts);
-              runMetrics.addAll(summaries.metrics);
+              runMetrics.addAll(summaries.metricsFor(dispatch));
               // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
               if (!busy && !_preparing) unawaited(persist());
             },

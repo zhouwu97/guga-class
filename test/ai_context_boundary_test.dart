@@ -5884,6 +5884,32 @@ void main() {
         expect(summaries.unusedOutputTokens, 40);
       });
 
+      test('P13 采用失败且备选压缩失败后，下一轮不重复预写同一段', () async {
+        await deliver();
+        f.model.reply(prepared);
+        await start();
+        expect(summaries.preparedCount, 1);
+        expect(summaries.metricsFor(saved)['summaryPreparedCount'], 1);
+        final before = f.model.bytes.length;
+        // 开放 web_search 改变工具声明，令投影不一致从而采用候选返回 false；备选同步压缩返回空失败。
+        f.model.reply('');
+        f.model.reply('已回答');
+        await f.send(
+          question: '继续下一轮',
+          autoCompact: true,
+          web: true,
+          at: clock.add(const Duration(minutes: 15)),
+        );
+        final after = f.model.bytes.length;
+        expect(after, greaterThan(before));
+        expect(summaries.usedCount, 0);
+        expect(summaries.unusedRequests, 1);
+        expect(summaries.metricsFor(f.dispatch), isEmpty);
+        // 即使再次用未进入 defer 的原 dispatch 触发预写，同一段历史也不得重复发出摘要请求。
+        await start();
+        expect(f.model.bytes, hasLength(after));
+      });
+
       for (final change in ['修改', '删除', '撤权']) {
         test('B4 预写只从状态接触的画像发生$change，弃用候选并撤下整段旧状态', () async {
           final source = await prepareWithState();
