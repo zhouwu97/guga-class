@@ -173,6 +173,10 @@ String beforeLayers(String raw) {
   // 总览、目录说明替换的固定文案单独核对，保留其余字节与旧请求比较。
   raw = raw
       .replaceFirst(
+        '工具写入结果以应用回执为准。不要输出记忆 JSON',
+        '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON',
+      )
+      .replaceFirst(
         '"text":{"type":"string"},"evidence":{"type":"string"},"subject":',
         '"text":{"type":"string"},"subject":',
       )

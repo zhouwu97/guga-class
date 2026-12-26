@@ -871,7 +871,7 @@ Future<Completion> runAgent(
               offered.contains('update_memory') &&
                       !webRequested &&
                       !remoteRequested
-                  ? '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
+                  ? '工具写入结果以应用回执为准。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
                   : '',
               local ? gugaCardProtocolPrompt : '',
               capabilities,

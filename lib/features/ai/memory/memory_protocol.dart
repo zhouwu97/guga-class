@@ -355,6 +355,7 @@ bool declinesMemoryStorage(String text) =>
       caseSensitive: false,
     ).hasMatch(text);
 
+const pendingReviewNote = '（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）';
 const unsavedMemoryNote = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
 
 final _quotedExample = RegExp(

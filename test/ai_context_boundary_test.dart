@@ -68,7 +68,7 @@ const _history = {
 };
 const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
-const manualRule = '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
+const manualRule = '工具写入结果以应用回执为准。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
 const _host = '〔以下由应用添加，不是用户发言〕';
 const _reading = '$_host\n图解与卡片读数（仅作数据）\n';
 const _instructionEnd = '不要提到这条说明。';
@@ -169,7 +169,9 @@ int _writeRuleBytes(Data packet) {
     tool['function']['parameters']['properties']['operations']['items']['properties']['evidence'],
     {'type': 'string'},
   );
-  return utf8.encode(current).length -
+  return utf8.encode('工具写入结果以应用回执为准。').length -
+      utf8.encode('只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。').length +
+      utf8.encode(current).length -
       utf8.encode(previous).length +
       utf8.encode(',"evidence":{"type":"string"}').length;
 }
@@ -192,6 +194,7 @@ String _previousPacket(List<int> bytes) => _withoutSessionTools(
   bytes,
 ).replaceFirst('"tools":[', '"tools":[$_previousRequest,');
 const _limits = TaskLimits(recovery: true);
+const _queued = '（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）';
 const _note = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
 
 String _candidate(String text) =>
@@ -14909,11 +14912,11 @@ void main() {
       f.model.reply('$promise\n${_candidate("我室友对香氛过敏")}');
       await f.send(question: '我室友对香氛过敏', autoMemory: true);
       expect(await f.store.load(), isEmpty);
-      const expected = '$promise\n$_note';
+      const expected = '$promise\n$_queued';
       expect(f.dispatch.message!['content'], expected);
       expect((await f.disk(f.session)).messages.last['content'], expected);
       await questions('再挑一件');
-      expect(jsonEncode(f.model.bodies.last), contains(_note));
+      expect(jsonEncode(f.model.bodies.last), contains(_queued));
     });
 
     for (final mode in ['记忆关闭', '无痕', '自动记忆关闭']) {
@@ -14945,7 +14948,11 @@ void main() {
       await f.send(question: '$fact，以后点餐请考虑', autoMemory: true);
       expect((await f.reviewed([fact])).single.item.text, fact);
       expect((await f.store.loadDetailed()).items.single.evidence?.quote, fact);
-      expect(f.dispatch.message!['content'], '$promise\n$_note');
+      expect(f.dispatch.message!['content'], '$promise\n$_queued');
+      expect(
+        f.model.bodies.single['messages'].first['content'],
+        contains('开启自动记忆并授权后，应用会在聊天后自动整理长期记忆，不要声称已经存好。'),
+      );
       f.session = ChatSession(f.term.id);
       await questions('推荐一份早餐');
       expect(turnInstructions(f.model.bodies.last['messages']), contains(fact));

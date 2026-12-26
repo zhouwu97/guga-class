@@ -1461,7 +1461,12 @@ void _memoryFlows() {
   testWidgets('整理队列 闲置执行，第二轮等待中不写，交付后只整理新增原话', (t) async {
     final f = await _memoryFlow(t, options: reviewPref, requests: 4);
     await f.ask(0, spoken);
-    await f.complete(0, '好。');
+    await f.complete(0, '我会记住。');
+    expect(
+      f.chat!.saved!.messages.last['content'],
+      contains('（聊完后应用会自动整理，是否存入长期记忆可在「管理记忆」查看。）'),
+    );
+    expect(find.textContaining('已记住 · $summary'), findsNothing);
     await f.flush(20);
     await t.pump(const Duration(minutes: 2));
     expect(f.client.requests, hasLength(1));
@@ -1485,6 +1490,8 @@ void _memoryFlows() {
     await f.until(
       () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
     );
+    expect(find.text('编辑'), findsWidgets);
+    expect(find.text('撤销'), findsWidgets);
     await t.tap(find.textContaining('已记住 · $summary'));
     await f.flush(5);
     expect(find.text('原话依据'), findsOneWidget);

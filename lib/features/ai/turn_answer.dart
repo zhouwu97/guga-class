@@ -19,7 +19,9 @@ import 'context_search.dart';
 import 'files/library_store.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
+import 'memory/memory_filter.dart';
 import 'memory/memory_model.dart';
+import 'memory/periodic_review.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
@@ -724,18 +726,32 @@ class TurnAnswer {
         notice('记忆未更新，原话或授权已变化');
       }
     }
+    final original = PeriodicMemoryReviewer.original(
+      _session.messages.last,
+      policy,
+    );
+    final queued =
+        canReview &&
+        original != null &&
+        original.trim().isNotEmpty &&
+        !containsSensitiveMemory(original) &&
+        !policy.hasCredential(original) &&
+        !turn.run.state.tools.contains(contextRequestLabel);
     var body = content;
     if (body.trim().isEmpty) {
-      body = emptyReplyFallback(
-        savedCount: _savedCount,
-        pendingConfirmations: proposed.length,
-        hadMemoryPayload: hadMemory,
-      );
+      body = queued && hadMemory && _savedCount == 0
+          ? pendingReviewNote
+          : emptyReplyFallback(
+              savedCount: _savedCount,
+              pendingConfirmations: proposed.length,
+              hadMemoryPayload: hadMemory,
+            );
     } else if (_savedCount == 0 &&
         proposed.isEmpty &&
         !body.endsWith(unsavedMemoryNote) &&
+        !body.endsWith(pendingReviewNote) &&
         promisesFutureMemory(body)) {
-      body = '$body\n$unsavedMemoryNote';
+      body = '$body\n${queued ? pendingReviewNote : unsavedMemoryNote}';
     }
     final message = _record(body, hadMemory: hadMemory);
     if (audit.delivered.isNotEmpty) {

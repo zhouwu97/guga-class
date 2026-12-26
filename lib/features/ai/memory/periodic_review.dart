@@ -65,7 +65,7 @@ class PeriodicMemoryReviewer {
   bool get isRunning => _running;
 
   // 有附件时 content 可能混着文件名和附件正文。只取发送前登记的手输段。
-  String? _original(Data m, MemoryPolicy policy) {
+  static String? original(Data m, MemoryPolicy policy) {
     final text = m['content'];
     final size = m['reviewTextLength'];
     final separate =
@@ -96,7 +96,7 @@ class PeriodicMemoryReviewer {
     return text;
   }
 
-  bool _eligible(Data m, MemoryPolicy policy) => _original(m, policy) != null;
+  bool _eligible(Data m, MemoryPolicy policy) => original(m, policy) != null;
   bool _external(Data q, Data a) =>
       q['webQuery'] == true ||
       q['externalTool'] == true ||
@@ -324,7 +324,7 @@ class PeriodicMemoryReviewer {
                 _eligible(m, policy) &&
                 _answered(session, s.index) &&
                 m['sentAt'] == s.sentAt &&
-                _original(m, policy) == s.text;
+                original(m, policy) == s.text;
           });
       final recentSlice = <List<Object>>[];
       final previews = <List<Object>>[];
@@ -345,7 +345,7 @@ class PeriodicMemoryReviewer {
         final m = session.messages[i];
         if (!_eligible(m, policy) || !_answered(session, i)) continue;
         final sentAt = m['sentAt'];
-        final content = _original(m, policy);
+        final content = original(m, policy);
         if (sentAt is! int ||
             sentAt <= snapshot.reviewAfter ||
             sentAt > clock.millisecondsSinceEpoch ||
