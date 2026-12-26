@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/accent.dart';
@@ -12,6 +13,7 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/skill_detail_page.dart';
 import 'package:guga_schedule/features/ai/skill_manager.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
@@ -408,10 +410,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('内置技能 · 1 个工具'), findsOneWidget);
     expect(find.text('get_statistics'), findsOneWidget);
-    expect(
-      find.textContaining('关掉后咕嘎不再自动挑选或点名使用它'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('关掉后咕嘎不再自动挑选或点名使用它'), findsOneWidget);
     // 说明指向真正管读写的能力权限
     expect(find.textContaining('AI 设置 → 能力权限'), findsOneWidget);
     final detailSwitch = find.byKey(
@@ -570,6 +569,67 @@ void main() {
           tester.getSize(find.text('在对话中试用').hitTestable()).height,
           greaterThan(0),
         );
+      }
+    }
+  });
+
+  testWidgets('技能列表与详情在 320 宽、放大字号和深浅色下不溢出、不截断技能名', (tester) async {
+    tester.view.physicalSize = const Size(320, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    for (final brightness in Brightness.values) {
+      for (final scale in [1.3, 2.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('${brightness.name}-$scale'),
+            theme: GugaAccent.blue.theme(brightness),
+            builder: (c, child) => MediaQuery(
+              data: MediaQuery.of(
+                c,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: SkillManagerPage(
+              disabled: const {AiSkill.stats},
+              onChanged: (_) {},
+              onTry: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 技能名完整显示；权限标签随字号长高，字不被裁掉
+        for (final s in AiSkill.values) {
+          final title = tester.renderObject<RenderParagraph>(
+            find.text(s.title).first,
+          );
+          expect(title.didExceedMaxLines, isFalse, reason: s.title);
+        }
+        final tags = find.byType(SkillTag);
+        expect(tags, findsWidgets);
+        for (final e in tags.evaluate()) {
+          final text = find.descendant(
+            of: find.byWidget(e.widget),
+            matching: find.byType(RichText),
+          );
+          final p = tester.renderObject<RenderParagraph>(text);
+          final need = p.getMaxIntrinsicHeight(double.infinity);
+          expect(p.size.height, greaterThanOrEqualTo(need - .5));
+          expect(
+            (e.renderObject! as RenderBox).size.height,
+            greaterThanOrEqualTo(need),
+          );
+        }
+
+        for (final s in AiSkill.values) {
+          await tester.tap(find.text(s.title).first);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: s.title);
+          await tester.tap(find.byTooltip('返回'));
+          await tester.pumpAndSettle();
+        }
       }
     }
   });

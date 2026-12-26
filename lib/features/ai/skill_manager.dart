@@ -372,7 +372,10 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 4,
                             children: [
                               Text(
                                 free.title,
@@ -383,7 +386,6 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                                   color: scheme.onSurface,
                                 ),
                               ),
-                              const SizedBox(width: 6),
                               SkillTag(
                                 '兜底',
                                 background: scheme.primary.withValues(
@@ -533,24 +535,25 @@ class _SkillRow extends IosRow {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Row(
+                            // 技能名放不下时权限标签换行，不把名字挤成省略号。
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 6,
+                              runSpacing: 2,
                               children: [
-                                Flexible(
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 200),
-                                    style: TextStyle(
-                                      fontSize: 16.5,
-                                      height: 1.25,
-                                      color: on ? ink : ios.secondary,
-                                    ),
-                                    child: Text(
-                                      skill.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
+                                AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 200),
+                                  style: TextStyle(
+                                    fontSize: 16.5,
+                                    height: 1.25,
+                                    color: on ? ink : ios.secondary,
+                                  ),
+                                  child: Text(
+                                    skill.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                                 AnimatedOpacity(
                                   opacity: on ? 1 : .65,
                                   duration: const Duration(milliseconds: 200),
