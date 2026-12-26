@@ -171,8 +171,7 @@ class TurnHistory {
         live = (figure: immediate.figures[event.index], frame: event.frame);
       }
     }
-    final source = live?.figure ?? immediate?.figures.singleOrNull;
-    final reply = source == null ? null : immediate;
+    final reply = immediate;
     bool permits(String value) {
       return same &&
           RepairPrivacy.permitsFigure(
@@ -182,6 +181,40 @@ class TurnHistory {
           );
     }
 
+    final originals = <HistoryFigure, int>{};
+    if (reply != null) {
+      final prior = _figureReplies(
+        original,
+        previous,
+        (i) => _visiblePair(
+          original,
+          session.conversationStart(null) ?? session.historyFrom,
+          session.inHistory,
+          i,
+        ),
+        true,
+      );
+      final offset = prior.skip(1).fold<int>(0, (n, r) => n + r.figures.length);
+      var room = replayWindow > 0
+          ? AgentContext.limit(replayWindow) ~/ 2
+          : 17000;
+      var chars = 256 * 1024;
+      for (final f in {
+        if (live != null) live.figure,
+        ...reply.figures.reversed,
+      }) {
+        final raw = reply.text.substring(f.block.start, f.block.end);
+        if (f.checkedSummary(permits: permits) == null ||
+            !permits(raw) ||
+            !permits(f.block.source))
+          continue;
+        final cost = estimateTokens(raw) + 16;
+        if (raw.length > chars || cost > room) continue;
+        originals[f] = offset + f.index + 1;
+        room -= cost;
+        chars -= raw.length;
+      }
+    }
     final rows = <Data>[];
     final replay = ReasoningReplay();
     late final available = {
@@ -197,7 +230,7 @@ class TurnHistory {
       withheld: sources?.withheld,
       start: start,
       live: live,
-      source: source,
+      originals: originals,
       permits: permits,
     )) {
       if (index == null) {
@@ -314,7 +347,7 @@ class TurnHistory {
           figureContext(
             reply.text,
             figures: HistoryFigure.inMessage(a),
-            source: source,
+            originals: originals,
             live: live,
             permits: permits,
             onReading: states.add,
@@ -325,7 +358,9 @@ class TurnHistory {
         states,
       );
     }
-    if (source != null && reply != null && source.initial != null) {
+    if (reply != null &&
+        originals.isNotEmpty &&
+        sources?.withheld.contains(targetRow) != true) {
       final i = reply.index;
       final q = original[i - 1], a = original[i];
       final stamp = q['sentAt'],
@@ -333,22 +368,32 @@ class TurnHistory {
           run = a['runId'],
           version = a['uiLanguage'];
       final row = targetRow?['content'];
-      final b = source.block;
-      if (row is String && row.contains(reply.text.substring(b.start, b.end))) {
-        target = FigureEditTarget(
-          b.source,
-          () =>
-              identical(session.messages.elementAtOrNull(i - 1), q) &&
-              identical(session.messages.elementAtOrNull(i), a) &&
-              q['sentAt'] == stamp &&
-              q['content'] == input &&
-              a['content'] == reply.text &&
-              a['runId'] == run &&
-              a['uiLanguage'] == version &&
-              visible(i - 1) &&
-              visible(i),
-          historyContent: row,
-        );
+      if (row is String) {
+        final sent = {
+          for (final f in reply.figures)
+            if (originals[f] case final n?
+                when row.contains(
+                  '〔图 $n 原件〕\n' +
+                      reply.text.substring(f.block.start, f.block.end),
+                ))
+              n: f.block.source,
+        };
+        if (sent.isNotEmpty)
+          target = FigureEditTarget(
+            sent.values.first,
+            () =>
+                identical(session.messages.elementAtOrNull(i - 1), q) &&
+                identical(session.messages.elementAtOrNull(i), a) &&
+                q['sentAt'] == stamp &&
+                q['content'] == input &&
+                a['content'] == reply.text &&
+                a['runId'] == run &&
+                a['uiLanguage'] == version &&
+                visible(i - 1) &&
+                visible(i),
+            historyContent: row,
+            originals: Map.unmodifiable(sent),
+          );
       }
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。

@@ -623,7 +623,10 @@ class TurnAnswer {
             protected: turn.research?.privacy,
             resent: [
               if (turn.reply.edit case final edit? when edit.current()) ...[
-                edit.source,
+                if (edit.originals.isEmpty)
+                  edit.source
+                else
+                  ...edit.originals.values,
                 jsonEncode(question),
               ],
             ],

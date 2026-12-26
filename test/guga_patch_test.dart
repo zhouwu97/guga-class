@@ -24,6 +24,7 @@ void main() {
   Future<String> check(
     String body, {
     String? edit = source,
+    Map<int, String> originals = const {},
     String response = '',
     String? reject,
   }) async {
@@ -35,6 +36,7 @@ void main() {
       contextLimit: 32000,
       question: '把读数增大',
       editSource: edit,
+      originals: originals,
       active: () => true,
       plain: false,
       renderCheck: (s, _) {
@@ -81,6 +83,46 @@ void main() {
       expect(message, isNot(contains('坏片段')));
       expect(message, isNot(contains('不存在')));
     }
+  });
+  test('两图时即使第一张有操作帧，也按原文改第二张，公共片段不误改', () async {
+    final second = source.replaceFirst('aaa', 'bbb');
+    final raw = '```guga\n$source```\n```guga\n$second```';
+    final figs = HistoryFigure.inMessage({
+      'role': 'assistant',
+      'content': raw,
+      'uiLanguage': 'v2',
+    });
+    expect(figs, hasLength(2));
+    for (final moved in [false, true]) {
+      final shown = figureContext(
+        raw,
+        figures: figs,
+        originals: {figs[0]: 1, figs[1]: 2},
+        live: moved ? (figure: figs.first, frame: figs.first.initial!) : null,
+      );
+      expect(shown, contains('图 1 原件'));
+      expect(shown, contains('图 2 原件'));
+      expect(shown, contains(source));
+      expect(shown, contains(second));
+      final candidates = {1: source, 2: second};
+      final fixed = await check(
+        patch([
+          ['bbb', 'blue'],
+        ]),
+        originals: candidates,
+      );
+      expect(fixed, contains('blue'));
+      expect(fixed, isNot(contains('aaa')));
+    }
+    expect(calls, isEmpty);
+    final rejected = await check(
+      patch([
+        ['{2}', '{7}'],
+      ]),
+      originals: {1: source, 2: second},
+    );
+    expect(calls, hasLength(1));
+    expect(rejected, isNot(contains('{7}')));
   });
   test('只换一条线的线型，合并后的整图通过核对和渲染，不请求重写', () async {
     const before = '<plot curves={[{fn:x=>x,color:"blue"},x=>-x]}/>\n';

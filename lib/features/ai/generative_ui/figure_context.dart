@@ -14,7 +14,13 @@ import 'tree_layout.dart';
 
 /// 本轮批准的唯一原件。历史消息可能被选窗整体裁掉，只有写出后才可对照。
 class FigureEditTarget {
-  FigureEditTarget(this.source, this.current, {this.historyContent});
+  FigureEditTarget(
+    this.source,
+    this.current, {
+    this.historyContent,
+    this.originals = const {},
+  });
+  final Map<int, String> originals;
 
   final String source;
   final bool Function() current;
@@ -199,6 +205,7 @@ String figureContext(
   List<HistoryFigure>? figures,
   bool hideFigures = false,
   HistoryFigure? source,
+  Map<HistoryFigure, int> originals = const {},
   ({HistoryFigure figure, GugaFigureSummary frame})? live,
   bool Function(String)? permits,
   Map<String, num> Function(int index)? current,
@@ -226,11 +233,12 @@ String figureContext(
         continue;
       }
       final current = live?.figure == f ? live?.frame : null;
+      final original = f == source || originals.containsKey(f);
       var projection = f.checkedSummary(
-        current: f == source ? null : current,
+        current: original ? null : current,
         permits: permits,
       );
-      if (projection != null && f == source) {
+      if (projection != null && original) {
         final raw = text.substring(b.start, b.end);
         final safe = permits?.call(raw) ?? RepairPrivacy.permitsFigure(raw);
         final snapshot = safe && current != null
@@ -248,7 +256,11 @@ String figureContext(
         if (!safe) {
           projection = null;
         } else {
-          final original = annotated(raw, f.initial);
+          final number = originals[f];
+          final original = annotated(
+            number == null ? raw : '〔图 $number 原件〕\n$raw',
+            f.initial,
+          );
           projection = snapshot == null
               ? original
               : withReading(annotated(snapshot, current), original);

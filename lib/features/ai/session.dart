@@ -761,6 +761,7 @@ class ChatSession {
     Data m,
     _HistoryAccess access, {
     required String prefix,
+    Map<HistoryFigure, int> originals = const {},
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
@@ -771,6 +772,7 @@ class ChatSession {
             text,
             figures: HistoryFigure.inMessage(m),
             hideFigures: access == _HistoryAccess.proseOnly,
+            originals: originals,
             source: source,
             live: live,
             permits: permits,
@@ -825,6 +827,7 @@ class ChatSession {
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
+    Map<HistoryFigure, int> originals = const {},
     bool includePairs = true,
   }) sync* {
     start ??= legacySceneFrom();
@@ -887,6 +890,7 @@ class ChatSession {
           messages[i],
           access,
           prefix: toolHistoryPrefix(tools),
+          originals: originals,
           source: source,
           live: live,
           permits: permits,

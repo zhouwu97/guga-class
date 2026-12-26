@@ -147,7 +147,11 @@ class AgentReply {
     final body = _presentation(() => patch = true);
     if (!patch) return body;
     final target = edit ?? pendingEdit?.call();
-    if (target == null || !target.sent || !target.current()) return '';
+    if (target == null ||
+        !target.sent ||
+        !target.current() ||
+        target.originals.length > 1)
+      return '';
     return originalGugaBlock(target.source, forceFence: true);
   }
 
@@ -285,6 +289,7 @@ class AgentReply {
       contextLimit: budget,
       audit: audit,
       editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
+      originals: edit?.originals ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
