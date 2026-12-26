@@ -5,12 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/token_usage.dart';
 
 import '../tool/eval_csv.dart';
 import '../tool/eval_session.dart';
 import 'ai_loopback.dart';
+import 'fixtures/ai_clock.dart';
+import 'fixtures/ai_layers.dart';
 
 String _plot(int i) =>
     '''```guga
@@ -163,7 +166,17 @@ void main() {
         );
         expect(previous, contains(charts.last));
         final rows = model.bodies.last['messages'] as List;
-        expect(rows.last['content'], endsWith(last));
+        if (stateProtocol(rows)) {
+          final temporary = temporaryInstructions(rows);
+          expect(temporary, contains('历史按时间顺序节选'));
+          expect(rows.last, hostMessage('本轮说明\n$temporary'));
+          expect(rows[rows.length - 2], {
+            'role': 'user',
+            'content': sentText(last),
+          });
+        } else {
+          expect(rows.last['content'], endsWith(last));
+        }
         final history = rows
             .where((m) => m['role'] == 'assistant')
             .map((m) => m['content'] as String)
