@@ -680,6 +680,41 @@ void main() {
     }
   });
   group('问答接线', () {
+    test('仅正文的联网回答保留卡片问答，整行受限时不带', () {
+      final s = ChatSession('term')..record('user', '查一下开放时间');
+      final a = s.record('assistant', '网上公布了开放时间。')
+        ..['runId'] = 'q'
+        ..['webSources'] = [
+          {'url': 'https://example.org/', 'title': '开放时间', 'snippet': '隐去的原文'},
+        ];
+      s.recordQuestion(
+        'q',
+        AskRequest.parse({
+          'questions': [
+            {
+              'id': 'place',
+              'question': '哪所学校？',
+              'options': ['甲大学', '乙大学'],
+            },
+          ],
+        }).submit([
+          const AskAnswer('place', selected: ['甲大学']),
+        ]),
+      );
+      expect(s.inHistory(1), isFalse);
+      for (final session in [s, s.originalHistory()]) {
+        final content = session.historyRows().last.row['content'];
+        expect(content, contains('哪所学校？'));
+        expect(content, contains('甲大学'));
+        expect(content, isNot(contains('乙大学')));
+        expect(content, isNot(contains('隐去的原文')));
+      }
+      a['externalTool'] = true;
+      expect(
+        s.historyRows(memoryAllowed: (_) => false).last.row['content'],
+        isNot(contains('甲大学')),
+      );
+    });
     for (final otherChat in [false, true]) {
       testWidgets('位置：${otherChat ? "切到其他会话" : "应用后台"}收到提问，回来可答，重开后正文分列两侧', (
         t,

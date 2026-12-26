@@ -841,7 +841,9 @@ class ChatSession {
     bool Function(String)? permits,
   }) {
     final text = m['content'].toString();
-    final answer = access == _HistoryAccess.full && m['role'] == 'assistant'
+    final answer =
+        (access == _HistoryAccess.full || access == _HistoryAccess.proseOnly) &&
+            m['role'] == 'assistant'
         ? questionOf(m['runId'])
         : null;
     final note = answer == null ? '' : '${answer.historyLine}\n';
