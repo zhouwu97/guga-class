@@ -1076,6 +1076,9 @@ class _StepButton extends StatelessWidget {
             ),
             child: Container(
               height: 38,
+              padding: iconOnly
+                  ? null
+                  : const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
                 color: gugaCellFill(dark),
                 borderRadius: BorderRadius.circular(19),
