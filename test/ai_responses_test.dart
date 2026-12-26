@@ -769,4 +769,101 @@ void main() {
     expect((await send()).text, '这件事我无法帮忙。');
     expect(server.paths, ['/v1/responses']);
   });
+
+  for (final type in ['error', 'response.failed']) {
+    Data failure(Data error) => type == 'error'
+        ? {'type': type, ...error}
+        : {
+            'type': type,
+            'response': {'status': 'failed', 'error': error},
+          };
+    for (final code in [
+      'insufficient_quota',
+      'credit_balance_exhausted',
+      'invalid_request_error',
+      'invalid_api_key',
+      'authentication_error',
+      'content_policy_violation',
+      'project_spend_limit_exceeded',
+      'permission_denied',
+      'invalid_prompt',
+      'model_not_found',
+    ]) {
+      test('$type 明确的 $code 不重试，不归因于思考参数', () async {
+        remembered();
+        server.replies.add((res) {
+          res.headers.set('Retry-After', '0');
+          res.write(
+            sse(failure({'code': code, 'message': 'busy SECRET-BLOB'})),
+          );
+        });
+        await expectLater(
+          send(),
+          throwsA(
+            isA<AiEndpointException>().having(
+              (e) => e.message,
+              'message',
+              isNot(matches('.*(SECRET|思考参数).*')),
+            ),
+          ),
+        );
+        expect(server.paths, ['/v1/responses']);
+      });
+    }
+    test('$type 嵌套的确定错误类型也不重试', () async {
+      await expectLater(
+        parse([
+          {
+            'type': type,
+            if (type == 'response.failed')
+              'response': {
+                'error': {'type': 'invalid_request_error'},
+              }
+            else
+              'error': {'type': 'invalid_request_error'},
+          },
+        ]),
+        throwsA(
+          isA<AiEndpointException>().having((e) => e.busy, 'retry', false),
+        ),
+      );
+    });
+    for (final code in [
+      'server_error',
+      'rate_limit_exceeded',
+      'server_is_overloaded',
+      'unknown_error',
+    ]) {
+      test('$type 暂时性 $code 复用当前传输重试', () async {
+        remembered();
+        server.replies.add((res) {
+          res.headers.set('Retry-After', '0');
+          res.write(sse(failure({'code': code})));
+        });
+        reply(done([message('重试成功')]));
+        expect((await send()).text, '重试成功');
+        expect(server.paths, ['/v1/responses', '/v1/responses']);
+      });
+    }
+  }
+  test('中转切换后服务端明确拒绝，保留真实错误类别', () async {
+    switchRoute();
+    reply({
+      'error': {
+        'param': 'reasoning_effort',
+        'message': 'unsupported reasoning_effort',
+      },
+    }, status: 400);
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          'message',
+          isNot(contains('模型拒绝了思考参数')),
+        ),
+      ),
+    );
+    expect(server.paths, ['/v1/chat/completions', '/v1/responses']);
+  });
 }

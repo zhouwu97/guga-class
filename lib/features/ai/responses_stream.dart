@@ -16,6 +16,103 @@ class ResponsesFailure extends AiEndpointException {
         busy: problem.busy,
         modelMissing: problem.modelMissing,
       );
+
+  /// 两种错误帧只信任结构化类型和编号。回显正文既不能成为重试依据，也不进提示。
+  factory ResponsesFailure.from(Map envelope) {
+    final error = envelope['error'] is Map
+        ? envelope['error'] as Map
+        : envelope;
+    final ids = {
+      for (final field in ['code', 'type'])
+        if (error[field] case final String id) id.toLowerCase(),
+    };
+    bool matches(Set<String> values) => ids.any(values.contains);
+    ResponsesFailure stop(String message, {bool missing = false}) =>
+        ResponsesFailure(
+          AiEndpointException(message, statusCode: 200, modelMissing: missing),
+          null,
+          null,
+        );
+    if (matches(const {
+      'insufficient_quota',
+      'credit_balance_exhausted',
+      'usage_not_included',
+      'api_key_spend_limit_exceeded',
+      'project_spend_limit_exceeded',
+      'organization_spend_limit_exceeded',
+      'billing_hard_limit_reached',
+      'budget_reached',
+    })) {
+      return stop('接口额度不足或已达到消费上限，请检查账户和预算');
+    }
+    if (matches(const {
+      'authentication_error',
+      'invalid_api_key',
+      'invalid_authentication',
+      'unauthorized',
+      'permission_denied',
+      'permission_error',
+      'forbidden',
+      'account_deactivated',
+      'strong_session_required',
+      'access_program_not_enabled',
+      'inference_hook_denied',
+    })) {
+      return stop('接口拒绝访问，请检查 API Key 和模型权限');
+    }
+    if (matches(const {'model_not_found', 'not_found_error'})) {
+      return stop('未找到接口或模型，请检查地址和模型名称', missing: true);
+    }
+    if (matches(const {
+      'misalignment_policy_violation',
+      'content_policy_violation',
+      'content_filter',
+      'cyber_policy',
+      'bio_policy',
+      'invalid_prompt',
+    })) {
+      return stop('服务拒绝了请求内容，请调整问题后重试');
+    }
+    final context = ContextRejection.parse(400, jsonEncode({'error': error}));
+    final issue = ResponsesRefusal.parse(envelope);
+    if (context != null || issue != null) {
+      return ResponsesFailure(
+        const AiEndpointException('接口拒绝了本次请求，请检查请求内容和模型设置', statusCode: 200),
+        context,
+        issue,
+      );
+    }
+    if (matches(const {
+      'invalid_request_error',
+      'bad_request',
+      'invalid_request',
+      'invalid_value',
+      'invalid_access_program',
+      'unsupported_access_program',
+      'unsupported_parameter',
+      'missing_required_parameter',
+      'invalid_parameter',
+      'invalid_type',
+      'unsupported_value',
+    })) {
+      return stop('请求内容或格式无效，请检查模型和请求设置');
+    }
+    final limited = matches(const {
+      'rate_limit_exceeded',
+      'slow_down',
+      'rate_limit_error',
+    });
+    return ResponsesFailure(
+      AiEndpointException(
+        limited ? '请求过于频繁，请稍后再试' : '模型服务中断了回答，请重试',
+        statusCode: 200,
+        busy: true,
+      ),
+      null,
+      null,
+    );
+  }
+
   final ContextRejection? context;
   final ResponsesRefusal? refusal;
 }
@@ -114,24 +211,7 @@ class _ResponsesStream {
         type == 'response.failed' ||
         status == 'failed' ||
         response is Map && response['error'] != null) {
-      final failure = response is Map ? response : raw;
-      final rejected = ContextRejection.parse(400, jsonEncode(failure));
-      final issue = ResponsesRefusal.parse(failure);
-      // failed 是明确失败；只有 error 进入传输重试。不要从回显正文猜测繁忙。
-      final problem = completionProblem(
-        200,
-        type == 'error' ? failure : const {},
-      );
-      throw ResponsesFailure(
-        type == 'error' &&
-                rejected == null &&
-                issue == null &&
-                endpointTimeout(200, failure) == null
-            ? AiEndpointException(problem.message, statusCode: 200, busy: true)
-            : problem,
-        rejected,
-        issue,
-      );
+      throw ResponsesFailure.from(response is Map ? response : raw);
     }
     final incomplete = type == 'response.incomplete' || status == 'incomplete';
     final terminal = type == 'response.completed' || incomplete || plain;
