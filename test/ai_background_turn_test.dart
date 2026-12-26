@@ -21,6 +21,7 @@ import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
@@ -32,6 +33,7 @@ import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
+import 'fixtures/responses.dart';
 
 // 正式配置只接受 HTTPS。只把这个测试地址映射到本机回环服务。
 const _origin = 'https://model.invalid';
@@ -58,8 +60,9 @@ class _LocalClient extends Fake implements HttpClient {
   Duration? connectionTimeout;
   @override
   Future<HttpClientRequest> postUrl(Uri url) {
-    expectSync(url, Uri.parse('$_origin/v1/chat/completions'));
-    return inner.postUrl(Uri.parse('${model.endpoint.url}/chat/completions'));
+    final path = model.responses ? 'responses' : 'chat/completions';
+    expectSync(url, Uri.parse('$_origin/v1/$path'));
+    return inner.postUrl(Uri.parse('${model.endpoint.url}/$path'));
   }
 
   @override
@@ -151,6 +154,7 @@ class _Flow {
   );
 
   Future<void> start({
+    bool responses = false,
     bool recovery = false,
     bool auto = false,
     bool prompt = false,
@@ -185,7 +189,8 @@ class _Flow {
             'chatMemory': {_origin: 'allowAlways'},
           },
       });
-      model = await ModelLoopback.start();
+      model = await ModelLoopback.start()
+        ..responses = responses;
       for (var i = 0; i < 2; i++) {
         final answer = Completer<String>();
         answers.add(answer);
@@ -194,7 +199,7 @@ class _Flow {
           if (text.isEmpty) {
             res.statusCode = 400;
           } else {
-            res.write(jsonEncode(ModelLoopback.answer(text)));
+            res.write(model.encode(ModelLoopback.answer(text)));
           }
         });
       }
@@ -205,6 +210,17 @@ class _Flow {
           'url': '$_origin/v1',
           'key': model.endpoint.key,
           'model': 'test',
+          if (responses)
+            'observations': {
+              ModelAdapter.identity((
+                url: '$_origin/v1',
+                key: model.endpoint.key,
+                model: 'test',
+                effort: null,
+              )): {
+                'responses': true,
+              },
+            },
           'taskLimits': {
             'test': {'recovery': recovery},
           },
@@ -344,7 +360,8 @@ class _Flow {
           {'delta': delta},
         ],
       };
-      response.write('data: ${jsonEncode(chunk)}\n\n');
+      final bytes = utf8.encode('data: ${jsonEncode(chunk)}\n\n');
+      response.add(model.responses ? responseChunk(bytes) : bytes);
       await response.flush();
     });
     await flush();
@@ -989,23 +1006,28 @@ void main() {
     expect(find.textContaining('忽略迟到回答'), findsNothing);
   });
 
-  testWidgets('后台流式超时保存问题和已接收的正文', (t) async {
-    final f = _Flow(t);
-    await f.start();
-    await f.stream('收到的正文');
-    await f.fresh();
-    ErrorLog.instance.clear();
-    await t.pump(const Duration(seconds: 181));
-    await f.flush();
-    expect(ErrorLog.instance.entries.single.message, contains('超时'));
-    expect(f.http.clients.single.closed, isTrue);
-    final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
-    expect(row.messages.first['content'], '谈谈星空');
-    expect(row.messages.last['content'], contains('收到的正文'));
-    expect(row.messages.last['content'], contains('超时'));
-    expect(row.messages.last['failed'], isTrue);
-    expect(find.textContaining('超时'), findsNothing);
-  });
+  for (final responses in [false, true]) {
+    testWidgets('后台流式超时保存问题和已接收的正文 responses=$responses', (t) async {
+      final f = _Flow(t);
+      await f.start(responses: responses);
+      await f.stream('收到的正文');
+      await f.fresh();
+      ErrorLog.instance.clear();
+      await t.pump(const Duration(seconds: 181));
+      await f.flush();
+      // 总时限到期仍可交付已有正文。后台任务与前台采用同一规则。
+      await f.until(() => f.http.clients.single.closed);
+      expect(ErrorLog.instance.entries, isEmpty);
+      expect(f.model.bytes, hasLength(1));
+      await f.finish(0, '迟到的尾句');
+      final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(row.messages.first['content'], '谈谈星空');
+      expect(row.messages.last['content'], '收到的正文');
+      expect(row.messages.last['activities'].join(), contains('已保留收到的正文'));
+      expect(row.messages.last['failed'], isNot(true));
+      expect(find.textContaining('超时'), findsNothing);
+    });
+  }
 
   testWidgets('后台课表提案不进入待应用列表，切回点按过期提示不改课表', (t) async {
     final f = _Flow(t);
@@ -1584,6 +1606,9 @@ void main() {
       final visible = conversationRows(rows).length - 2;
       expect(visible, compact ? 5 : 8);
       await f.finish(compact ? 1 : 0, '好的。');
+      // 客户端关闭早于加密文件替换，排空写队列后再清理临时目录。
+      final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+      expect(saved.messages.last['content'], '好的。');
       expect(label, '$visible 条（含摘要）');
     });
   }
