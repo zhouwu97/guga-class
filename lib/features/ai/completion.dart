@@ -85,6 +85,35 @@ class ContextRejection {
   }
 }
 
+bool _structuredRejection(Object? data) {
+  if (data is! Map) return false;
+  final error = data['error'] is Map ? data['error'] as Map : data;
+  for (final field in [error['code'], error['type']]) {
+    if (field is! String) continue;
+    switch (field.toLowerCase()) {
+      case 'authentication_error' ||
+          'invalid_api_key' ||
+          'invalid_authentication' ||
+          'unauthorized' ||
+          'permission_denied' ||
+          'permission_error' ||
+          'forbidden' ||
+          'account_deactivated' ||
+          'insufficient_quota' ||
+          'content_policy_violation' ||
+          'content_filter' ||
+          'invalid_prompt' ||
+          'invalid_request_error' ||
+          'bad_request' ||
+          'invalid_request' ||
+          'model_not_found' ||
+          'not_found_error':
+        return true;
+    }
+  }
+  return false;
+}
+
 /// 接口返回的数据可能含密钥或原始请求，只显示本地定义的原因。
 AiEndpointException completionProblem(int status, Object payload) {
   Object? data = payload;
@@ -110,7 +139,11 @@ AiEndpointException completionProblem(int status, Object payload) {
     },
     statusCode: status,
     busy: busy,
-    kind: status == 429 || status >= 500 || status == 200 || busy
+    kind:
+        status == 429 ||
+            status >= 500 ||
+            (status == 200 && !_structuredRejection(data)) ||
+            busy
         ? AiErrorKind.interrupted
         : AiErrorKind.rejected,
     modelMissing:
@@ -417,7 +450,8 @@ class Completion {
 
 /// 流结束时缺少完整回答，区别于服务端明确拒绝或输出达到限制。
 class IncompleteCompletion extends AiEndpointException {
-  const IncompleteCompletion() : super('未收到完整回答，请重试');
+  const IncompleteCompletion()
+    : super('未收到完整回答，请重试', kind: AiErrorKind.interrupted);
 }
 
 Future<Completion> readCompletion(

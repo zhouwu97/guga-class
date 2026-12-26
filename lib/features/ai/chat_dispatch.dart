@@ -17,7 +17,6 @@ import 'agent_budget.dart';
 import 'reasoning_replay.dart';
 import 'agent_runtime.dart' show AgentTool, ToolSource;
 import 'companion.dart';
-import 'completion.dart' show IncompleteCompletion;
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
@@ -750,14 +749,10 @@ class ChatDispatch {
       failed['applicationNote'] = note;
     }
     failed.addAll(turn.sources.fields(kept.text));
-    // 仅常规运行时中断保留可见正文；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
+    // 仅常规运行时中断保留中断轮次（含首字前中断）；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
     final keepInterrupted = switch (error) {
-      AiEndpointException(:final kind) =>
-        kind == AiErrorKind.interrupted && partial.isNotEmpty,
-      TimeoutException() ||
-      SocketException() ||
-      HttpException() ||
-      IncompleteCompletion() => true,
+      AiEndpointException(:final kind) => kind == AiErrorKind.interrupted,
+      TimeoutException() || SocketException() || HttpException() => true,
       _ => partial.isNotEmpty,
     };
     if (keepInterrupted) {

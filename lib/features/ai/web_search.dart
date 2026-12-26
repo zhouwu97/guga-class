@@ -274,7 +274,7 @@ class TavilySearchProvider implements SearchProvider {
     final req = await client.postUrl(Uri.https(host, '/search'));
     if (!active()) {
       req.abort();
-      throw const AiEndpointException('已停止');
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
     }
     req.followRedirects = false;
     req.headers.contentType = ContentType.json;
@@ -354,7 +354,7 @@ Future<WebSearchResult> searchWeb(
   final req = await client.postUrl(uri);
   if (!active()) {
     req.abort();
-    throw const AiEndpointException('已停止');
+    throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
   }
   beforeSend?.call();
   writeStreamingRequest(req, endpoint, {

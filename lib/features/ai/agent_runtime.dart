@@ -284,7 +284,10 @@ class AgentRuntime {
   final void Function(bool success)? toolResult;
   final AgentRun? run;
 
-  static const _stuck = AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+  static const _stuck = AiEndpointException(
+    '工具请求连续失败，请调整问题或检查权限',
+    kind: AiErrorKind.interrupted,
+  );
 
   void _checkActive() {
     if (!active()) {
@@ -675,7 +678,10 @@ class AgentRuntime {
         if ((f['arguments'] as String).trim().isEmpty) f['arguments'] = '{}';
         final id = call['id'] ??= 'call_${round}_$i';
         if (id is! String || id.isEmpty || !ids.add(id)) {
-          throw const AiEndpointException('工具调用编号不合法');
+          throw const AiEndpointException(
+            '工具调用编号不合法',
+            kind: AiErrorKind.interrupted,
+          );
         }
         final name = f['name'] as String;
         final tool = _registry[name];

@@ -7,6 +7,8 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/completion.dart'
+    show IncompleteCompletion, completionProblem;
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
@@ -44,15 +46,19 @@ class _Profiles extends AiProfiles {
 }
 
 enum _Kind {
-  timeout(true),
-  requestLimit(true),
-  server5xx(true),
-  unauthorized(false),
-  status401(false),
-  forbiddenProposal(false);
+  timeout(true, true),
+  requestLimit(true, true),
+  server5xx(true, true),
+  streamDisconnect(true, true),
+  empty5xx(true, false),
+  empty401(false, false),
+  unauthorized(false, true),
+  status401(false, true),
+  forbiddenProposal(false, true);
 
-  const _Kind(this.kept);
+  const _Kind(this.kept, this.withPartial);
   final bool kept;
+  final bool withPartial;
 }
 
 const _question = '请先说明今天的安排。';
@@ -119,7 +125,11 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
   )!;
 
   final budget = AgentBudget(
-    requestLimit: scenario == _Kind.requestLimit ? 2 : AgentBudget.maxModels,
+    requestLimit: switch (scenario) {
+      _Kind.requestLimit => 2,
+      _Kind.streamDisconnect => 1,
+      _ => AgentBudget.maxModels,
+    },
   );
   var sessionRef = session;
   ChatSession? timedOutCopy;
@@ -158,6 +168,47 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
     endpoint.replies.add(
       (res) => res.write(endpoint.encode(ModelLoopback.answer(_proposal))),
     );
+  } else if (scenario == _Kind.streamDisconnect) {
+    // 正文后带未闭合业务卡，使 usable(draft) 为 false，让真实的 IncompleteCompletion 直达 ChatDispatch.fail。
+    const broken = '$_partial\n```guga-card\n{"type":"free_time"';
+    void sendPartialSse(HttpResponse res) {
+      res.statusCode = 200;
+      res.headers.contentType = ContentType(
+        'text',
+        'event-stream',
+        charset: 'utf-8',
+      );
+      if (responses) {
+        res.add(
+          utf8.encode(
+            'data: ${jsonEncode({'type': 'response.output_text.delta', 'delta': broken})}\n\n',
+          ),
+        );
+      } else {
+        res.add(
+          utf8.encode(
+            'data: ${jsonEncode({
+              'choices': [
+                {
+                  'delta': {'content': broken},
+                },
+              ],
+            })}\n\n',
+          ),
+        );
+      }
+      // 故意不写 [DONE] 或 response.completed，直接关闭流以走真实 readCompletion 断线路径。
+    }
+
+    endpoint.replies.add(sendPartialSse);
+  } else if (scenario == _Kind.empty5xx) {
+    endpoint.replies.addAll([
+      (res) => _httpError(res, 500),
+      (res) => _httpError(res, 500),
+      (res) => _httpError(res, 500),
+    ]);
+  } else if (scenario == _Kind.empty401) {
+    endpoint.replies.add((res) => _httpError(res, 401));
   } else {
     endpoint.replies.add((res) {
       if (scenario == _Kind.requestLimit) {
@@ -222,12 +273,17 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
     isA<AiEndpointException>().having((e) => e.kind, 'kind', switch (scenario) {
       _Kind.timeout ||
       _Kind.requestLimit ||
-      _Kind.server5xx => AiErrorKind.interrupted,
+      _Kind.server5xx ||
+      _Kind.streamDisconnect ||
+      _Kind.empty5xx => AiErrorKind.interrupted,
       _Kind.unauthorized => AiErrorKind.unauthorized,
-      _Kind.status401 => AiErrorKind.rejected,
+      _Kind.status401 || _Kind.empty401 => AiErrorKind.rejected,
       _Kind.forbiddenProposal => AiErrorKind.forbidden,
     }),
   );
+  if (scenario == _Kind.streamDisconnect) {
+    expect(thrown, isA<IncompleteCompletion>());
+  }
   if (timedOutCopy != null) sessionRef = timedOutCopy!;
 
   // 恢复政策后发送下一轮，核对哪些中断原因进入历史。
@@ -293,16 +349,43 @@ Future<void> _runScenario(_Kind scenario, bool responses) async {
   if (scenario.kept) {
     expect(rows.map((m) => m['role']), ['system', 'user', 'assistant', 'user']);
     expect(clockBody(rows[1]['content']), _question);
-    expect(rows[2]['content'], '$_partial\n〔应用说明：这一轮中断，内容未写完〕');
+    expect(rows[2]['content'], switch (scenario) {
+      _Kind.streamDisconnect => '$_partial\n\n〔应用说明：这一轮中断，内容未写完〕',
+      _ when scenario.withPartial => '$_partial\n〔应用说明：这一轮中断，内容未写完〕',
+      _ => '〔应用说明：这一轮中断，内容未写完〕',
+    });
+    expect(rows[2]['content'], isNot(contains('guga-card')));
     expect(clockBody(rows[3]['content']), '继续写');
   } else {
     expect(rows.map((m) => m['role']), ['system', 'user']);
     expect(jsonEncode(sent), isNot(contains(_partial)));
+    if (!scenario.withPartial) {
+      expect(jsonEncode(sent), isNot(contains(_question)));
+    }
     expect(clockBody(rows[1]['content']), '继续写');
   }
 }
 
 void main() {
+  test('HTTP 200 结构化鉴权与内容拒绝不误归为常规中断', () {
+    expect(const IncompleteCompletion().kind, AiErrorKind.interrupted);
+    expect(
+      completionProblem(200, '{"error":{"type":"authentication_error"}}').kind,
+      AiErrorKind.rejected,
+    );
+    expect(
+      completionProblem(
+        200,
+        '{"error":{"code":"content_policy_violation"}}',
+      ).kind,
+      AiErrorKind.rejected,
+    );
+    expect(
+      completionProblem(200, '{"error":{"type":"server_error"}}').kind,
+      AiErrorKind.interrupted,
+    );
+  });
+
   for (final responses in [false, true]) {
     group(responses ? 'Responses' : 'Chat', () {
       for (final scenario in _Kind.values) {
