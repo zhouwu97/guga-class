@@ -253,7 +253,8 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(36, 14, 36, 0),
           child: Text(
-            '关掉的技能咕嘎不会再调用。自由对话始终开启，负责兜底。',
+            '关掉的技能不会再被自动挑选或点名使用，相关提问交给始终开启的自由对话。'
+            '要禁止读取课表、考试或提出改动，请到 AI 设置 → 能力权限。',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.45,
@@ -378,7 +379,10 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 4,
                             children: [
                               Text(
                                 free.title,
@@ -389,7 +393,6 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                                   color: scheme.onSurface,
                                 ),
                               ),
-                              const SizedBox(width: 6),
                               SkillTag(
                                 '兜底',
                                 background: scheme.primary.withValues(
@@ -539,24 +542,25 @@ class _SkillRow extends IosRow {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Row(
+                            // 技能名放不下时权限标签换行，不把名字挤成省略号。
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 6,
+                              runSpacing: 2,
                               children: [
-                                Flexible(
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 200),
-                                    style: TextStyle(
-                                      fontSize: 16.5,
-                                      height: 1.25,
-                                      color: on ? ink : ios.secondary,
-                                    ),
-                                    child: Text(
-                                      skill.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
+                                AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 200),
+                                  style: TextStyle(
+                                    fontSize: 16.5,
+                                    height: 1.25,
+                                    color: on ? ink : ios.secondary,
+                                  ),
+                                  child: Text(
+                                    skill.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                                 AnimatedOpacity(
                                   opacity: on ? 1 : .65,
                                   duration: const Duration(milliseconds: 200),

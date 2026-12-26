@@ -401,6 +401,12 @@ class _AssistantState extends State<AssistantPage>
   bool _photosOpen = false, _photosInstant = false, _photosYield = false;
   bool _originalImages = false;
   double _keyboardMemory = 0;
+  // 上一次收到的键盘高度，用来认出一帧跳到位的输入法。
+  double _lastKeyboard = 0;
+  // 这次输入用紧凑版还是常规版输入卡，收回底栏后清掉。
+  bool? _compactLocked;
+  // 上一帧显示的会话：换会话时欢迎区和对话直接切换，不做淡入淡出。
+  String? _pageSession;
   double _sheetSpace = 1;
   final _sheetPx = ValueNotifier(0.0);
   // 已发图片：本机加密保存，临时对话只放内存。
@@ -1616,19 +1622,60 @@ class _AssistantState extends State<AssistantPage>
     bottom(force: true);
   }
 
+  /// 键盘打开程度：0 在底栏下沿或更低，1 到达记住的键盘高度。
+  double _keyboardProgress(double keyboard) {
+    final from = math.max(0.0, widget.bottomInset - GugaDock.height);
+    final to = _keyboardMemory;
+    if (to <= from + 1) return keyboard > from ? 1 : 0;
+    return ((keyboard - from) / (to - from)).clamp(0.0, 1.0);
+  }
+
+  /// 键盘逐帧变化时，输入卡轮廓跟着键盘走，不再与固定时长的动画错位。
+  /// 底栏也在监听 dock.expansion，所以在这里而不是 build 里改控制器。
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted || !docked || !widget.active) return;
+    final view = View.of(context);
+    final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
+    final jump = (keyboard - _lastKeyboard).abs();
+    _lastKeyboard = keyboard;
+    // 还没量到键盘、抽屉或菜单开着、减弱动态、一帧跳了大半段（不逐帧上报的输入法）：
+    // 交给固定时长的动画。
+    if (_keyboardMemory <= 120 ||
+        jump > _keyboardMemory * .6 ||
+        _photosOpen ||
+        menuOpen ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
+    final p = _keyboardProgress(keyboard);
+    if (typing) {
+      // 键盘一动就接管，只进不退，输入法回弹不会让卡片来回抖。
+      _composerMotion.stop();
+      _composerMotion.value = math.max(_composerMotion.value, p);
+    } else if (_awaitKeyboard?.isActive == true) {
+      // 收回时随键盘一起收窄，落到底栏下沿就收拢。
+      _composerMotion.stop();
+      _composerMotion.value = math.min(_composerMotion.value, p);
+      if (p == 0) _foldComposer();
+    }
+  }
+
   void _moveComposer() {
     _awaitKeyboard?.cancel();
     if (!widget.active || MediaQuery.disableAnimationsOf(context)) {
       _composerMotion.value = typing && widget.active ? 1 : 0;
     } else if (typing) {
+      // 键盘开始逐帧上报后由 didChangeMetrics 接管；外接键盘时这段动画照常跑完。
       _composerMotion.animateTo(1, curve: Curves.easeInOut);
     } else {
       final view = View.of(context);
       if (view.viewInsets.bottom / view.devicePixelRatio > widget.bottomInset) {
-        // 点空白处会先失焦。输入卡随键盘下降，接近底栏后才收窄。
-        // 切到其他输入框时键盘可能一直显示，仍要结束这次过渡。
+        // 点空白处会先失焦。输入卡随键盘下降逐帧收窄（didChangeMetrics），
+        // 这里的计时只兜底：切到其他输入框时键盘可能一直显示，仍要结束这次过渡。
         _awaitKeyboard = Timer(
-          const Duration(milliseconds: 360),
+          const Duration(milliseconds: 600),
           _foldComposer,
         );
       } else {
@@ -1642,7 +1689,7 @@ class _AssistantState extends State<AssistantPage>
     _awaitKeyboard = null;
     if (!mounted || typing || !docked) return;
     await _composerMotion.animateBack(0, curve: const Cubic(.25, .08, .38, 1));
-    if (mounted && !typing) setState(() {});
+    if (mounted && !typing) setState(() => _compactLocked = null);
   }
 
   void beginTyping() {
@@ -5740,45 +5787,72 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ],
                 const Spacer(flex: 4),
-                for (final (i, (icon, label, onTap)) in suggestions.indexed)
-                  AiRise(
-                    key: ValueKey('sug-${session.id}-$i'),
-                    delay: Duration(milliseconds: 60 + 40 * i),
-                    child: AiPressable(
-                      scale: .985,
-                      onTap: busy ? null : onTap,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          children: [
-                            AiIcon(
-                              icon,
-                              size: 21,
-                              color: ink.withValues(alpha: .8),
-                            ),
-                            const SizedBox(width: 15),
-                            Expanded(
-                              child: Text(
-                                label,
-                                style: const TextStyle(fontSize: 16),
-                              ),
-                            ),
-                          ],
+                // 打字时问候语留在原处，建议项和数据去向说明随输入卡展开淡出，
+                // 不会在输入卡上沿被切掉一半。只重建这一段的透明度和位移。
+                AnimatedBuilder(
+                  animation: _composerMotion,
+                  builder: (context, child) {
+                    final t = docked ? _shape.value : 0.0;
+                    final fade = 1 - const Interval(0, .5).transform(t);
+                    return IgnorePointer(
+                      ignoring: t > .5,
+                      child: Opacity(
+                        key: const ValueKey('guga-welcome-suggestions'),
+                        opacity: fade,
+                        child: Transform.translate(
+                          offset: Offset(0, 8 * (1 - fade)),
+                          child: child,
                         ),
                       ),
-                    ),
+                    );
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (i, (icon, label, onTap))
+                          in suggestions.indexed)
+                        AiRise(
+                          key: ValueKey('sug-${session.id}-$i'),
+                          delay: Duration(milliseconds: 60 + 40 * i),
+                          child: AiPressable(
+                            scale: .985,
+                            onTap: busy ? null : onTap,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  AiIcon(
+                                    icon,
+                                    size: 21,
+                                    color: ink.withValues(alpha: .8),
+                                  ),
+                                  const SizedBox(width: 15),
+                                  Expanded(
+                                    child: Text(
+                                      label,
+                                      style: const TextStyle(fontSize: 16),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
+                      if (!external) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
+                          style: TextStyle(color: ios.secondary, fontSize: 12),
+                        ),
+                      ],
+                    ],
                   ),
-                // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
-                if (!external) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-                    style: TextStyle(color: ios.secondary, fontSize: 12),
-                  ),
-                ],
+                ),
               ],
             ),
           ),
@@ -5940,6 +6014,10 @@ class _AssistantState extends State<AssistantPage>
     _sheetSpace = height - top;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
     final empty = session.messages.isEmpty && _turn == null && !hasStopped;
+    // 换了会话（新对话、打开历史）时直接切换；同一会话发出第一条消息才淡化。
+    final sessionChanged = _pageSession != null && _pageSession != session.id;
+    _pageSession = session.id;
+    final still = MediaQuery.disableAnimationsOf(context);
     final livePet = this.livePet;
     // 屏幕太矮时，对话里不放她。
     final petRoom = livePet != null && (empty || height >= 600);
@@ -5969,7 +6047,8 @@ class _AssistantState extends State<AssistantPage>
     // 输入卡收到底栏时高度刚好是 base，移除它时补回相同的留白。
     final reserve = withComposer ? 0.0 : base;
     final pad = empty
-        ? EdgeInsets.fromLTRB(18, top + 64, 18, reserve + (showPet ? 74 : 22))
+        // 欢迎区本身已从 top + 56 开始，这里只补上原来多出的 8。
+        ? EdgeInsets.fromLTRB(18, 8, 18, reserve + (showPet ? 74 : 22))
         : EdgeInsets.fromLTRB(
             18,
             petRoom ? 38 : 12,
@@ -6009,7 +6088,12 @@ class _AssistantState extends State<AssistantPage>
                     final bottom = _photosOpen
                         ? math.max(keyboard, math.min(sheet, drawerHeight))
                         : math.max(base, keyboard);
-                    final content = height - keyboard < 450 ? compact : regular;
+                    // 底栏模式量到键盘高度后，一次输入只选一次，键盘升到一半时
+                    // 不再换一套内边距和行数。
+                    final small = docked && _keyboardMemory > 120
+                        ? _compactLocked ??= height - _keyboardMemory < 450
+                        : height - keyboard < 450;
+                    final content = small ? compact : regular;
                     if (docked) {
                       return _dockedComposer(
                         ios,
@@ -6096,9 +6180,46 @@ class _AssistantState extends State<AssistantPage>
                       onTap: _tapBlank,
                       child: petRoom
                           ? const SizedBox.expand()
-                          : empty
-                          ? welcome(pad)
-                          : messages(),
+                          // 欢迎区和对话的内容区上沿都在 top + 56，发出第一条消息时
+                          // 两者在原位交叉淡化，容器不跳。
+                          : Padding(
+                              padding: EdgeInsets.only(
+                                top: empty ? top + 56 : 0,
+                              ),
+                              child: AnimatedSwitcher(
+                                duration: sessionChanged || still
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 220),
+                                switchInCurve: Curves.easeOut,
+                                switchOutCurve: Curves.easeIn,
+                                layoutBuilder: (current, previous) => Stack(
+                                  fit: StackFit.expand,
+                                  children: [...previous, ?current],
+                                ),
+                                transitionBuilder: (child, animation) =>
+                                    FadeTransition(
+                                      opacity: animation,
+                                      child: SlideTransition(
+                                        position: Tween(
+                                          begin: const Offset(0, -.015),
+                                          end: Offset.zero,
+                                        ).animate(animation),
+                                        child: child,
+                                      ),
+                                    ),
+                                child: empty
+                                    ? KeyedSubtree(
+                                        key: ValueKey('welcome-${session.id}'),
+                                        child: welcome(pad),
+                                      )
+                                    : KeyedSubtree(
+                                        // 对话列表只能有一份：它的滚动控制器和内部 GlobalKey 不能同时挂两次，
+                                        // 换会话时由 ChatTimeline 自己按会话重建。
+                                        key: const ValueKey('chat'),
+                                        child: messages(),
+                                      ),
+                              ),
+                            ),
                     ),
                   ),
                   if (petRoom)

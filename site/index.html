@@ -3,13 +3,43 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>咕嘎课程表：不用注册的本机课程表与 AI 校园学习工具</title>
-  <meta name="description" content="咕嘎课程表是开源、免注册的课程表 App，课表只存在你手机上。内置 333 个高校教务入口，列表外的学校填教务网址也能导入。完整版还提供咕嘎 AI：互动图解、课件研读和复习规划。">
+  <title>咕嘎课程表 Guga Class｜大学生课程表与 AI 学习助手</title>
+  <meta name="description" content="咕嘎课程表（Guga Class / guga-class）是基于 Flutter 开发、公开源码的大学生课程表 App。免注册，课表本地保存，支持高校教务与 WakeUp 课表导入、考试安排；完整版配置模型接口后可使用 AI Agent、互动图解、课件研读、长期记忆和复习规划。">
+  <link rel="canonical" href="https://zhouwu97.github.io/guga-class/">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "@id": "https://zhouwu97.github.io/guga-class/#app",
+      "name": "咕嘎课程表",
+      "alternateName": [
+        "Guga Class",
+        "guga-class"
+      ],
+      "url": "https://zhouwu97.github.io/guga-class/",
+      "description": "咕嘎课程表（Guga Class / guga-class）是基于 Flutter 开发、公开源码的大学生课程表 App。免注册，课表本地保存，支持高校教务与 WakeUp 课表导入、考试安排；完整版配置模型接口后可使用 AI Agent、互动图解、课件研读、长期记忆和复习规划。",
+      "applicationCategory": "EducationalApplication",
+      "operatingSystem": "Android, iOS (unsigned IPA requires signing)",
+      "image": "https://zhouwu97.github.io/guga-class/assets/icon.png",
+      "downloadUrl": "https://github.com/zhouwu97/guga-class/releases/latest",
+      "sameAs": [
+        "https://github.com/zhouwu97/guga-class",
+        "https://gitee.com/chunhezi/guga-class"
+      ],
+      "license": "https://github.com/zhouwu97/guga-class/blob/main/LICENSE",
+      "featureList": [
+        "高校教务与 WakeUp 课表导入",
+        "课表本地存储",
+        "考试安排",
+        "完整版：自备模型接口的 AI Agent、互动图解、课件研读、长期记忆和复习规划"
+      ]
+    }
+  </script>
   <link rel="icon" type="image/png" href="./assets/icon.png">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="咕嘎课程表">
-  <meta property="og:title" content="咕嘎课程表：开源、免注册的本机课程表">
-  <meta property="og:description" content="咕嘎课程表是开源、免注册的课程表 App，课表只存在你手机上。内置 333 个高校教务入口，列表外的学校填教务网址也能导入。">
+  <meta property="og:site_name" content="咕嘎课程表 Guga Class">
+  <meta property="og:title" content="咕嘎课程表 Guga Class｜大学生课程表与 AI 学习助手">
+  <meta property="og:description" content="咕嘎课程表（Guga Class / guga-class）是基于 Flutter 开发、公开源码的大学生课程表 App。免注册，课表本地保存，支持高校教务与 WakeUp 课表导入、考试安排；完整版配置模型接口后可使用 AI Agent、互动图解、课件研读、长期记忆和复习规划。">
   <meta property="og:url" content="https://zhouwu97.github.io/guga-class/">
   <meta property="og:image" content="https://zhouwu97.github.io/guga-class/assets/icon.png">
   <meta name="twitter:card" content="summary">
@@ -68,7 +98,7 @@
             <img class="hero-app-icon" id="hero-app-icon" src="./assets/icon.png" alt="咕嘎课程表应用图标" width="112" height="112">
             <div class="hero-icon-meta">
               <h1 id="hero-title">咕嘎课程表</h1>
-              <span class="hero-icon-tag">开源 · 免注册 · 课表只存在你手机里</span>
+              <span class="hero-icon-tag">Guga Class · 免注册 · 课表本地保存</span>
             </div>
           </div>
 
@@ -223,7 +253,7 @@
         <div class="section-head" data-reveal>
           <div>
             <h2 id="learning-title">咕嘎 AI，带着课表一起学</h2>
-            <p class="section-desc">完整版提供，需填入自己的模型接口。拖动图解看变化，读完课件出题自测，按考试时间找空档复习。选一个场景试试。</p>
+            <p class="section-desc">完整版提供 AI Agent，需填入自己的模型接口和 API Key。拖动互动图解看变化、读课件出题自测、按考试时间找空档复习，也支持长期记忆和生成式 UI。选一个场景试试。</p>
           </div>
           <a class="inline-link" href="./docs.html#ai-study">配置模型与使用指南 →</a>
         </div>
@@ -657,7 +687,7 @@
             <img class="footer-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="40" height="40">
             <span class="footer-brand-title">咕嘎课程表</span>
           </div>
-          <p class="footer-brand-desc">课表保存在本机，无需注册。基于 Flutter 开发，按 MITNC-1.0 许可开源。</p>
+          <p class="footer-brand-desc">Guga Class 是基于 Flutter 开发的大学生课程表与 AI 学习助手。课表本地保存，无需注册；源码按 MITNC-1.0 许可公开。</p>
         </div>
 
         <div class="footer-col">
@@ -680,7 +710,7 @@
         </div>
 
         <div class="footer-col">
-          <h3>开源仓库</h3>
+          <h3>源码仓库</h3>
           <ul>
             <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">GitHub 源码仓库</a></li>
             <li><a href="https://gitee.com/chunhezi/guga-class" target="_blank" rel="noopener noreferrer">Gitee 镜像仓库</a></li>
@@ -698,7 +728,7 @@
       </div>
 
       <div class="footer-bottom">
-        <span>咕嘎课程表开源项目</span>
+        <span>咕嘎课程表 Guga Class</span>
         <span>截图取自 Android 演示课表，页面零埋点、不收集访问统计</span>
       </div>
     </div>

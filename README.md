@@ -2,9 +2,15 @@
 
 <img src="docs/icon/guga-icon-1024.png" width="112" alt="咕嘎课程表图标">
 
-# 咕嘎课程表
+# 咕嘎课程表（Guga Class）
 
 **打开就知道下一节在哪上。无需注册，课表保存在手机上。完整版还可以用互动图解学知识、读课件、排复习计划。**
+
+咕嘎课程表（Guga Class / guga-class）是基于 Flutter 开发的大学生课程表与 AI 学习助手，支持高校教务导入、自定义教务网址、WakeUp 文件导入和考试安排。源码公开，当前版本采用 [MITNC-1.0](LICENSE) 许可。
+
+Guga Class is a source-available, local-first university timetable and student learning assistant for Android and iOS (iOS releases require signing). The full edition supports AI tool calling, interactive diagrams, document study, long-term memory and study planning with a user-configured model API. The store edition does not include built-in model calls.
+
+[官方网站 / Official website](https://zhouwu97.github.io/guga-class/) · [使用文档](https://zhouwu97.github.io/guga-class/docs.html)
 
 [![Release](https://img.shields.io/github/v/release/zhouwu97/guga-class?label=%E4%B8%8B%E8%BD%BD&color=4c8bf5)](https://github.com/zhouwu97/guga-class/releases)
 ![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Android%20%7C%20iOS-6aa84f)
@@ -109,7 +115,7 @@
 
 文档在本机解析，接口先收到文件名与结构，再按需读取片段。小文件可能一次读完。图片会发给接口。附件轮次禁用联网搜索、远程 MCP 和自动记忆。
 
-「··· → 技能」可以分别控制读课表、查考试、找空档、提出变更和读写记忆。新版首次安装默认开启自动记忆，首次向服务商发送记忆前会询问授权。临时对话不读写记忆、不保留聊天记录，提问仍会发送到所选接口。默认自动联网，说「不要联网」可关闭本轮，在 AI 设置里选择「禁止联网」可持续关闭，点按段落旁的来源标签可核对出处。
+「AI 设置 → 能力权限」可以分别控制读课表、查考试、找空档、提出变更和读写记忆，自由对话同样受限。「··· → 技能」只决定哪些技能会被自动挑选或点名使用，关掉技能后同类提问交给自由对话，不会因此禁止读取或改动。新版首次安装默认开启自动记忆，首次向服务商发送记忆前会询问授权。临时对话不读写记忆、不保留聊天记录，提问仍会发送到所选接口。默认自动联网，说「不要联网」可关闭本轮，在 AI 设置里选择「禁止联网」可持续关闭，点按段落旁的来源标签可核对出处。
 
 [助手使用指南](docs/ai-user-guide.md) · [文档读取范围](docs/ai-file-tools.md) · [远程 MCP 工具](docs/ai-mcp.md) · [对话架构](docs/ai-architecture.md) · [验收规范](docs/ai-acceptance.md)
 
@@ -311,6 +317,10 @@ adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga
 | `site/` | 项目静态官网与在线使用文档 |
 | `tool/` | 打包、APK 审计和适配脚本审计工具 |
 | [`docs/`](docs/README.md) | 文档索引、助手使用与架构说明、学校适配维护和历次验收记录 |
+
+## 相关项目
+
+- [沈理校园 SYLUlive](https://github.com/zhouwu97/SYLUlive)：作者参与开发的沈阳理工大学校园综合服务 App，提供课表、成绩、学业、食堂和校园社区。[官网](https://sylulive.online/)
 
 ## 致谢与许可
 

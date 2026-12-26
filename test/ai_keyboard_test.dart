@@ -58,6 +58,72 @@ void main() {
     expect(find.text('多行草稿 下周考试'), findsOneWidget);
   });
 
+  testWidgets('输入卡轮廓跟着键盘逐帧变化，收回时随键盘收窄，欢迎区建议项随之淡出', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 890);
+    addTearDown(tester.view.reset);
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = WorkspaceStore(File('unused'))..book = Workbook.initial();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(home: SchedulePage(store)));
+    await tester.pumpAndSettle();
+    for (final key in ['guga-dock-ai', 'guga-dock-action', 'guga-ai-input']) {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+    }
+    final card = find.byKey(const ValueKey('guga-composer-region'));
+    final suggestions = find.byKey(const ValueKey('guga-welcome-suggestions'));
+    double fade() => tester.widget<Opacity>(suggestions).opacity;
+    // 第一次一帧打开到位：还不知道键盘多高，走固定时长的动画，并记住键盘高度。
+    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
+    await tester.pumpAndSettle();
+    final open = tester.getRect(card);
+    expect(fade(), 0);
+    tester.view.resetViewInsets();
+    await tester.tapAt(const Offset(200, 200));
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(fade(), 1);
+
+    // 第二次键盘逐帧升起：宽度只增不减，右边缘不动，到顶时和第一次一样宽。
+    await tester.tap(find.byKey(const ValueKey('guga-ai-input')));
+    await tester.pump();
+    var last = 0.0;
+    var lastFade = 1.0;
+    for (final h in [40.0, 80.0, 120.0, 165.0, 210.0, 250.0, 290.0, 330.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: h);
+      await tester.pump(const Duration(milliseconds: 16));
+      final rect = tester.getRect(card);
+      expect(rect.width, greaterThanOrEqualTo(last - .01));
+      expect(rect.right, closeTo(open.right, .5));
+      expect(fade(), lessThanOrEqualTo(lastFade + .001));
+      last = rect.width;
+      lastFade = fade();
+    }
+    expect(last, closeTo(open.width, .5));
+    expect(fade(), 0);
+
+    // 收回：键盘逐帧落下，宽度只减不增，落到底后不必等兜底计时就收回底栏。
+    await tester.tapAt(const Offset(200, 200));
+    await tester.pump();
+    for (final h in [290.0, 250.0, 210.0, 165.0, 120.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: h);
+      await tester.pump(const Duration(milliseconds: 16));
+      final width = tester.getRect(card).width;
+      expect(width, lessThanOrEqualTo(last + .01));
+      last = width;
+    }
+    expect(last, lessThan(open.width - 1));
+    for (final h in [80.0, 40.0, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: h);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(card, findsNothing);
+    expect(fade(), 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('完整版冷启动分享先于首页就绪时也能进入 AI，附件只接收一次并能预览', (tester) async {
     if (!aiBuiltinEnabled) return;
     tester.view.devicePixelRatio = 1;
