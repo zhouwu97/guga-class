@@ -765,7 +765,23 @@ class ChatTurn {
   bool get sent => _questionIndex != null;
   bool keepInterrupted = false;
 
-  /// 仅供当前页面展示，不加入下轮历史。联网未审查的片段不对外展示。
+  // 快照和断线失败共用来源标记。只存已确认的写入数量，不把参数当成回答。
+  int committedChanges = 0, committedPlans = 0;
+  Data Function(String)? interruptedSources;
+  Data interruption(String partial) => {
+    'interrupted': true,
+    'runId': run.runId,
+    'excludeFromReview': true,
+    if (committedChanges > 0) 'committedChanges': committedChanges,
+    if (committedPlans > 0) 'committedPlans': committedPlans,
+    if (research?.attempted == true || run.state.sources.isNotEmpty)
+      'unverifiedWeb': true,
+    if (run.state.toolNames.isNotEmpty) 'toolNames': run.state.toolNames,
+    if (run.state.tools.isNotEmpty) 'tools': run.state.tools,
+    ...?interruptedSources?.call(partial),
+  };
+
+  /// 本页保留重发和修改入口；历史只取本轮已保存的中断副本。
   StoppedTurn? captureStopped() {
     if (!historyCurrent) return null;
     final index = _questionIndex ?? _before.length;
@@ -779,6 +795,7 @@ class ChatTurn {
       return null;
     }
     return StoppedTurn(
+      runId: run.runId,
       edit: MessageEdit.fromMessage(target, first),
       sentAt: first['sentAt'] is int ? first['sentAt'] as int : null,
       hasImages: first['hasImages'] == true,
@@ -829,6 +846,8 @@ class ChatTurn {
     }
     final copy = committedCopy();
     if (index < copy.messages.length) copy.messages.length = index;
+    // 本轮已过接收方授权，回滚暂存行时也保留实际接收方，换域名仍须重新确认。
+    if (sent) copy.provider = target.provider;
     final partial = interruptedReply(reply.visible).text;
     if (copy.title.isEmpty) {
       copy.title = text.trim().isEmpty
@@ -846,7 +865,7 @@ class ChatTurn {
           'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
         if (reply.disclosure case final note?) 'applicationNote': note,
         ...sources.fields(partial),
-        'runId': run.runId,
+        if (sent) ...interruption(partial),
         ...run.state.processRecord(interrupted: true),
         if (run.state.processSteps.any((s) => !s.thought)) ...{
           'runMetrics': run.metrics,
@@ -903,6 +922,7 @@ class ChatTurn {
 class StoppedTurn {
   const StoppedTurn({
     required this.edit,
+    required this.runId,
     required this.sentAt,
     required this.hasImages,
     this.images = const [],
@@ -916,6 +936,7 @@ class StoppedTurn {
   });
 
   final MessageEdit edit;
+  final String runId;
   final int? sentAt;
   final bool hasImages;
   final List<ChatImageRef> images;

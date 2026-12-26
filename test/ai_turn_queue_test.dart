@@ -97,7 +97,7 @@ void main() {
         ChatStorage(root: root, keyProvider: () async => List.filled(32, 97));
     session.record('user', '现有问题');
     final a = queue.enqueue('待发甲')!;
-    final b = queue.enqueue('待发乙')!;
+    final b = queue.enqueue('待发乙', skill: 'adjust')!;
     final edited = queue.edit(b, '待发乙修改后')!;
     expect(jsonEncode(session.toJson()), isNot(contains('待发')));
     expect(session.messages, hasLength(1));
@@ -114,6 +114,9 @@ void main() {
     expect(copy.claim(), isNull);
     expect(copy.items.map((e) => e.text), ['待发甲', '待发乙修改后']);
     expect(copy.items.last.revision, edited.revision);
+    expect(copy.items.last.skill, 'adjust');
+    copy.resume();
+    expect(copy.claim(immediate: copy.items.last)!.skill, 'adjust');
     expect(copy.items.first.owner, a.owner);
     await disk().save(restored, delete: true);
     expect(await disk().list(null), isEmpty);

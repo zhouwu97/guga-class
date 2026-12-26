@@ -463,6 +463,24 @@ class _AssistantState extends State<AssistantPage>
   int _resolvingMemory = 0;
   ChatTurn? get _turn => _foreground?.turn;
   StoppedTurn? _stopped;
+  Data? _restoredQuestion;
+
+  bool _replacesStopped(StoppedTurn stopped) {
+    final last = session.messages.lastOrNull;
+    return session.messages.length >= session.historyFrom + 2 &&
+        last?['interrupted'] == true &&
+        last?['runId'] == stopped.runId;
+  }
+
+  MessageEdit _stoppedEdit(StoppedTurn stopped) {
+    if (!_replacesStopped(stopped)) return stopped.edit;
+    final index = session.messages.length - 2;
+    return MessageEdit.fromMessage(
+      session.forkBefore(index, inPlace: true),
+      session.messages[index],
+    );
+  }
+
   bool saving = false;
   bool get busy => _turn != null || saving;
 
@@ -603,6 +621,7 @@ class _AssistantState extends State<AssistantPage>
     bool rebuild = false,
     bool deleting = false,
     bool preserveSummary = false,
+    bool userStop = false,
   }) {
     if (!preserveSummary) _summaries.cancel();
     if (cancelBudget) {
@@ -612,11 +631,15 @@ class _AssistantState extends State<AssistantPage>
     final running = _foreground;
     if (running == null) return;
     _foreground = null;
-    _cancel(running, deleting: deleting);
+    _cancel(running, deleting: deleting, userStop: userStop);
     if (rebuild && mounted) setState(() {});
   }
 
-  void _cancel(_PageTurn running, {bool deleting = false}) {
+  void _cancel(
+    _PageTurn running, {
+    bool deleting = false,
+    bool userStop = false,
+  }) {
     final turn = running.turn;
     final question = running.question;
     if (question != null && !question.result.isCompleted) {
@@ -626,7 +649,7 @@ class _AssistantState extends State<AssistantPage>
     }
     final recovery = running.recovery;
     // 回滚暂存消息之前先截取安全片段。队列已转为用户消息，不能随回滚消失。
-    final keep = !deleting && running.keepRow && turn.sent
+    final keep = !deleting && (userStop || running.keepRow) && turn.sent
         ? turn.interruptedCopy(reason: '已停止')
         : null;
     if (keep != null) {
@@ -644,6 +667,7 @@ class _AssistantState extends State<AssistantPage>
     if (keep != null) {
       running.target
         ..messages = keep.messages
+        ..provider = keep.provider
         ..title = keep.title
         ..pendingTask = null;
       if (!running.temporary) unawaited(_persistSession(running.target));
@@ -923,6 +947,7 @@ class _AssistantState extends State<AssistantPage>
     });
     input.addListener(() {
       if (!input.text.startsWith(_suggestion)) _draftSkill = null;
+      if (input.text.isEmpty) _restoredQuestion = null;
       widget.dock?.refresh();
       livePet?.sync(mood, typed: input.text.characters.length);
     });
@@ -2074,6 +2099,7 @@ class _AssistantState extends State<AssistantPage>
               ))
                 '${tag ?? '新增'} · $title  $detail',
             ]);
+          owner.turn.committedChanges = owner.written.length;
           return (reply: ActionReply.applied, applied: applied, term: read());
         } catch (error, stack) {
           ErrorLog.instance.report(
@@ -2131,10 +2157,12 @@ class _AssistantState extends State<AssistantPage>
                         detectStudyPlanConflicts(next, read()).isEmpty,
                   );
                   owner.saved.add('复习计划「${next.title}」已改好，在侧栏可以查看。');
+                  owner.turn.committedPlans = owner.saved.length;
                   return (reply: ActionReply.applied, plan: next);
                 }
                 await confirmation.confirm(answer, studyPlans!);
                 owner.saved.add('复习计划「${plan.title}」已保存，在侧栏可以查看。');
+                owner.turn.committedPlans = owner.saved.length;
                 return (
                   reply: ActionReply.applied,
                   plan: studyPlans!.byId(plan.id) ?? answer,
@@ -2749,6 +2777,7 @@ class _AssistantState extends State<AssistantPage>
       notice('部分原图无法恢复，已添加 ${images.length} 张图片');
     }
     input.text = text;
+    _restoredQuestion = source;
     _items.addAll(
       images.map((f) => ComposerItem.ready(f, key: const Uuid().v4())),
     );
@@ -2839,7 +2868,7 @@ class _AssistantState extends State<AssistantPage>
   void stop() {
     _queue.pause();
     final captured = _captureRunning();
-    _abortTurn();
+    _abortTurn(userStop: true);
     if (mounted) setState(() => _stopped = captured);
   }
 
@@ -2867,7 +2896,7 @@ class _AssistantState extends State<AssistantPage>
     } else if (images.length < stopped.images.length) {
       notice('部分原图已不在本机，将重发剩余 ${images.length} 张图片');
     }
-    await request(edit: stopped.edit.withImages(images));
+    await request(edit: _stoppedEdit(stopped).withImages(images));
   }
 
   Future<void> _editStopped(StoppedTurn stopped) async {
@@ -2914,7 +2943,9 @@ class _AssistantState extends State<AssistantPage>
         _stopped != stopped) {
       return;
     }
-    await request(edit: stopped.edit.withText(text).withImages(images));
+    await request(
+      edit: _stoppedEdit(stopped).withText(text).withImages(images),
+    );
   }
 
   Future<void> resumeTask() async {
@@ -3139,9 +3170,28 @@ class _AssistantState extends State<AssistantPage>
         );
       }
       if (search && webQuery == null) return false;
+      // 恢复输入绑定到原消息。排队、重试或后来追加的轮次不替换它。
+      final index = session.messages.length - 2;
+      final replacing =
+          queued == null &&
+          !fromCard &&
+          !compress &&
+          retryExplanation == null &&
+          edit == null &&
+          index >= session.historyFrom &&
+          identical(session.messages[index], _restoredQuestion) &&
+          session.messages.last['interrupted'] == true;
+      final requestSession = replacing
+          ? session.forkBefore(index, inPlace: true)
+          : session;
+      final skill = queued == null ? _draftSkill : _queuedSkill(queued);
+      if (queued?.skill != null && skill == null) {
+        notice('找不到这条消息选的技能，已暂停排队。请撤回后重新选择');
+        return false;
+      }
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
-      if (queued == null &&
+      if (!replacing &&
           edit == null &&
           webQuery == null &&
           !compress &&
@@ -3159,16 +3209,15 @@ class _AssistantState extends State<AssistantPage>
       final prepared = TurnInput.prepare(
         userSkills: skills,
         selectedSkill:
-            queued == null &&
-                edit == null &&
+            edit == null &&
                 !compress &&
                 retryExplanation == null &&
                 webQuery == null &&
                 !fromCard &&
                 !custom
-            ? _draftSkill
+            ? skill
             : null,
-        session: session,
+        session: requestSession,
         input: original,
         files: attachments,
         profiles: profiles,
@@ -3288,7 +3337,7 @@ class _AssistantState extends State<AssistantPage>
       }
       providerConsents.clearOnce();
     }
-    if (prepared.edited && !identical(target, session)) {
+    if (!identical(target, session)) {
       if (!active()) return;
       switchSession(
         target,
@@ -3431,6 +3480,7 @@ class _AssistantState extends State<AssistantPage>
       budget: budget,
       isCurrent: valid,
       onTimeout: () {
+        if (turn.sent) turn.keepInterrupted = true;
         if (!visible()) return;
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
         if (owner.keepRow && turn.sent) return;
@@ -3682,9 +3732,10 @@ class _AssistantState extends State<AssistantPage>
       }
       if (interrupted != null) {
         interrupted.pendingTask = owner.recovery?.pending;
-        if (background || owner.keepRow) {
+        if (background || owner.keepRow || turn.run.budget.stopReason != null) {
           target
             ..messages = interrupted.messages
+            ..provider = interrupted.provider
             ..title = interrupted.title
             ..pendingTask = interrupted.pendingTask;
         }
@@ -6279,6 +6330,9 @@ class _AssistantState extends State<AssistantPage>
     final drawerHeight = _drawerHeight(height, safe.bottom);
     _sheetSpace = height - top;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
+    final storedCount =
+        session.messages.length -
+        (hasStopped && _replacesStopped(_stopped!) ? 2 : 0);
     final empty = session.messages.isEmpty && _turn == null && !hasStopped;
     // 换了会话（新对话、打开历史）时直接切换；同一会话发出第一条消息才淡化。
     final sessionChanged = _pageSession != null && _pageSession != session.id;
@@ -6407,9 +6461,8 @@ class _AssistantState extends State<AssistantPage>
             key: ValueKey(session.id),
             controller: scroll,
             padding: pad,
-            count:
-                session.messages.length + (_turn != null || hasStopped ? 1 : 0),
-            buildEntry: (_, i) => i < session.messages.length
+            count: storedCount + (_turn != null || hasStopped ? 1 : 0),
+            buildEntry: (_, i) => i < storedCount
                 ? message(i)
                 : (_turn != null ? streaming() : _stoppedEntry(_stopped!)),
           ),

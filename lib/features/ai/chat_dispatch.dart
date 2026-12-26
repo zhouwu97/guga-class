@@ -17,6 +17,7 @@ import 'agent_budget.dart';
 import 'reasoning_replay.dart';
 import 'agent_runtime.dart' show AgentTool, ToolSource;
 import 'companion.dart';
+import 'completion.dart' show IncompleteCompletion;
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
@@ -747,6 +748,13 @@ class ChatDispatch {
       failed['applicationNote'] = note;
     }
     failed.addAll(turn.sources.fields(kept.text));
+    if (partial.isNotEmpty ||
+        error is TimeoutException ||
+        error is SocketException ||
+        error is HttpException ||
+        error is IncompleteCompletion) {
+      failed.addAll(turn.interruption(kept.text));
+    }
     failed['uiLanguage'] = 'v2';
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;

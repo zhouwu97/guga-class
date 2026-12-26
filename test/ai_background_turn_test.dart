@@ -501,6 +501,110 @@ void main() {
       await f.read();
     }
 
+    testWidgets('中断历史：停止后手打继续，保留原问和可见片段，压缩可读但不能引用原件', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.stream('先看行列式。', question: '线代复习计划');
+      await f.tap(find.byTooltip('停止'));
+      f.answers.first.complete('迟到');
+      await f.send('继续');
+      final body = jsonEncode(f.model.bodies.last['messages']);
+      expect(
+        body,
+        allOf(
+          contains('线代复习计划'),
+          contains('先看行列式。'),
+          contains('这一轮被用户中途停止，内容未写完'),
+          isNot(contains('迟到')),
+        ),
+      );
+      await f.finish(1, '再看矩阵。');
+      await done(f, 2);
+      final s = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(s.inHistory(1), isFalse);
+      expect(s.canRecallPair(0), isFalse);
+      expect(
+        s.originalHistory().historyRows().elementAt(1).row['content'],
+        contains('内容未写完'),
+      );
+    });
+    for (final reopen in [true, false]) {
+      testWidgets('中断历史：${reopen ? "重开恢复输入" : "当场重发"}替换旧轮，问题只出现一次', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        await f.send('复习线代');
+        await f.tap(find.byTooltip('停止'));
+        f.answers.first.complete('迟到');
+        await f.read();
+        if (reopen) {
+          await f.fresh();
+          await f.select('复习线代');
+          await f.tap(find.text('恢复输入'));
+          expect(t.widget<TextField>(input()).controller!.text, '复习线代');
+          await f.tap(find.byTooltip('发送'));
+        } else {
+          await f.tap(find.text('重新发送'));
+        }
+        await f.until(() => f.model.bytes.length == 2);
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(
+          rows.where(
+            (m) =>
+                m['role'] == 'user' && m['content'].toString().contains('复习线代'),
+          ),
+          hasLength(1),
+        );
+        expect(jsonEncode(rows), isNot(contains('内容未写完')));
+        await f.finish(1, '好的');
+        await done(f, 2);
+        expect(
+          (await f.read()).firstWhere((s) => s.id != f.history.id).messages,
+          hasLength(2),
+        );
+      });
+    }
+    test('中断历史：保留写入数量，联网未审片段、私密资料和工具参数不能发出', () {
+      final s = ChatSession('学期');
+      s.record('user', '帮我调整')['failed'] = true;
+      final a = s.record('assistant', '未审内容')
+        ..addAll({
+          'failed': true,
+          'interrupted': true,
+          'stopped': true,
+          'committedChanges': 2,
+          'committedPlans': 1,
+          'unverifiedWeb': true,
+          'webSources': [
+            {'url': 'https://example.org/', 'title': '源标题'},
+          ],
+          'toolSteps': [
+            {'args': '原始参数'},
+          ],
+        });
+      final rows = s.historyRows().toList();
+      expect(rows.first.row['content'], '帮我调整');
+      expect(
+        rows.last.row['content'],
+        allOf(
+          contains('已写入课表'),
+          contains('已保存'),
+          contains('内容未写完'),
+          isNot(contains('未审内容')),
+          isNot(contains('源标题')),
+          isNot(contains('原始参数')),
+        ),
+      );
+      a
+        ..remove('unverifiedWeb')
+        ..remove('webSources')
+        ..['exposedMemories'] = {'private': 1};
+      expect(
+        s.historyRows(memoryAllowed: (_) => false).last.row['content'],
+        unavailableAnswer,
+      );
+      a.remove('interrupted');
+      expect(s.historyRows(memoryAllowed: (_) => true), isEmpty);
+    });
     testWidgets('首轮真正写盘，编辑中的队首等保存，逐条发送不动后来的草稿', (t) async {
       final f = _Flow(t);
       await f.start();
@@ -545,7 +649,18 @@ void main() {
       await f.tap(find.text('立即发送'));
       await f.until(() => f.model.bytes.length == 2);
       expect(find.textContaining('先从月球说起'), findsWidgets);
-      expect(jsonEncode(f.model.bodies[1]), isNot(contains('先从月球说起')));
+      final history = f.model.bodies[1]['messages'] as List;
+      expect(
+        history.where(
+          (m) =>
+              m['role'] == 'user' && m['content'].toString().contains('谈谈星空'),
+        ),
+        hasLength(1),
+      );
+      expect(
+        history.where((m) => m['role'] == 'assistant').single['content'],
+        allOf(contains('先从月球说起。'), contains('这一轮被用户中途停止，内容未写完')),
+      );
       f.answers[0].complete('迟到');
       await f.finish(1, '木星。');
       await done(f, 4);
@@ -960,6 +1075,22 @@ void main() {
     await f.flush();
   }
 
+  testWidgets('排队接线 追问与手动发送一样沿用授权的上一轮原图', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    await insertPhoto(f);
+    await f.send('请看这道题', consent: '继续');
+    await t.enterText(find.byType(TextField).last, '第二小题呢');
+    await t.pump();
+    await f.tap(find.text('排队'));
+    await f.finish(0, '第一题很简单。');
+    await f.until(() => f.model.bytes.length == 2);
+    expect(
+      jsonEncode((f.model.bodies.last['messages'] as List).last),
+      allOf(contains('第二小题呢'), contains(base64Encode(tinyPng))),
+    );
+    await f.finish(1, '先看已知条件。');
+  });
   for (final pet in ['off', 'live']) {
     testWidgets('上一轮带图，接着追问能发出去并带上原图 · $pet', (t) async {
       LivePetController.debugLoad = () async => _StillRig();
@@ -1688,6 +1819,11 @@ void main() {
         final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
         expect(row.messages.first['content'], '谈谈星空');
         expect(row.messages.last['content'], '收到的正文');
+        expect(
+          row.originalHistory().historyRows().last.row['content'],
+          allOf(contains('收到的正文'), contains('这一轮中断，内容未写完')),
+        );
+        expect(row.inHistory(1), isFalse);
         expect(row.messages.last['activities'], contains('回复中断，已保留收到的正文'));
         expect(row.messages.last['failed'], isNot(isTrue));
         expect(find.textContaining('超时'), findsNothing);

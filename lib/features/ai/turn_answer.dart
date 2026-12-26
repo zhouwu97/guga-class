@@ -319,6 +319,22 @@ class TurnAnswer {
                 candidate = FigureEditTarget(source, historyCurrent),
           );
     _search = search;
+    turn.interruptedSources = (partial) {
+      final refs = search?.libraryRefs(partial) ?? const [];
+      return {
+        if (_remote) 'externalTool': true,
+        if (search?.usedArchive == true) 'contextRead': true,
+        if (refs.isNotEmpty) 'libraryRefs': refs,
+        if (_recalled.isNotEmpty || turn.sources.hasMemory) ...{
+          'memoryOrigin': policy.providerOrigin,
+          'memoryAt': spokenAt.millisecondsSinceEpoch,
+          'memoryRevisions': {
+            for (final item in _recalled) item.id: item.revision,
+            ...sourceRevisions(turn.sources.fields(partial)['exposedMemories']),
+          },
+        },
+      };
+    };
     if (search != null) {
       checks.add(
         () =>
@@ -709,6 +725,10 @@ class TurnAnswer {
       );
     }
     final message = _record(content, hadMemory: hadMemory);
+    if (answer.interrupted) {
+      message.addAll(turn.interruption(content));
+      if (_researched && !_insufficient) message.remove('unverifiedWeb');
+    }
     if (audit.delivered.isNotEmpty) {
       if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
         message['privateFigures'] = true;
@@ -718,7 +738,9 @@ class TurnAnswer {
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
     ResponsesReplay.prune(_session.messages, turn.run.adapter);
-    if (turn.run.budget.attempted('ask_user')) return message;
+    if (answer.interrupted || turn.run.budget.attempted('ask_user')) {
+      return message;
+    }
     ReasoningReplay.save(
       turn.run.adapter,
       _session.messages[_session.messages.length - 2],

@@ -13,10 +13,12 @@ class QueuedMessage {
     this.text,
     this.revision,
     this.state,
+    this.skill,
   );
 
   final QueueOwner owner;
   final String id, text;
+  final String? skill;
   final int order, revision;
   final QueueState state;
 
@@ -28,6 +30,7 @@ class QueuedMessage {
         text ?? this.text,
         revision + 1,
         state ?? this.state,
+        skill,
       );
 
   Map<String, dynamic> _record() => {
@@ -36,6 +39,7 @@ class QueuedMessage {
     'order': order,
     'revision': revision,
     'state': state.name,
+    if (skill != null) 'skill': skill,
   };
 }
 
@@ -70,6 +74,7 @@ class ChatQueue {
   QueuedMessage? enqueue(
     String text, {
     String? id,
+    String? skill,
     bool Function(String)? containsCredential,
   }) {
     if (full || !_allowed(text, containsCredential)) return null;
@@ -82,6 +87,7 @@ class ChatQueue {
       text,
       0,
       QueueState.pending,
+      skill,
     );
     _items.add(item);
     return item;
@@ -260,7 +266,19 @@ class ChatQueue {
         continue;
       }
       if (order > queue._order) queue._order = order;
-      final item = QueuedMessage._(owner, id, order, text, revision, state);
+      final item = QueuedMessage._(
+        owner,
+        id,
+        order,
+        text,
+        revision,
+        state,
+        row['skill'] == null
+            ? null
+            : _validId(row['skill'])
+            ? row['skill'] as String
+            : '',
+      );
       queue._items.add(
         state == QueueState.sending
             ? item._update(state: QueueState.uncertain)

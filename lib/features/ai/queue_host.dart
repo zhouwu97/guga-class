@@ -44,6 +44,9 @@ extension _QueueHost on _AssistantState {
     if (mounted) setState(() {});
   }
 
+  AiSkill? _queuedSkill(QueuedMessage item) =>
+      AiSkill.values.where((skill) => skill.name == item.skill).firstOrNull;
+
   Future<void> _enqueue() async {
     if (!_canDispatch || _turn == null || _addingQueue) return;
     if (_shown.isNotEmpty) return notice('带附件的消息不能排队，请等回复结束再发');
@@ -51,7 +54,8 @@ extension _QueueHost on _AssistantState {
     if (q.full) return notice('最多排三条，草稿已保留');
     final text = input.text;
     if (_invalidQueuedText(text) case final reason?) return notice(reason);
-    final item = q.enqueue(text.trim());
+    final selected = _draftSkill;
+    final item = q.enqueue(text.trim(), skill: selected?.name);
     if (item == null) return;
     setState(() => _addingQueue = true);
     final saved = await _saveQueued();
@@ -61,7 +65,9 @@ extension _QueueHost on _AssistantState {
       if (!saved) {
         q.withdraw(item);
         q.pause();
-      } else if (input.text == text) {
+      } else if (input.text == text && _draftSkill == selected) {
+        _draftSkill = null;
+        _suggestion = '';
         input.clear();
       }
     });
@@ -108,6 +114,9 @@ extension _QueueHost on _AssistantState {
         selection: TextSelection.collapsed(offset: text.length),
       ),
     );
+    if (draft.isEmpty) {
+      if (_queuedSkill(item) case final skill?) _selectSuggestion(skill);
+    }
     final saved = await _saveQueued();
     if (!mounted || !identical(q, _queue)) return;
     if (!saved) return _pauseQueue();
@@ -130,6 +139,13 @@ extension _QueueHost on _AssistantState {
       waitingForCard: _waitingForCard,
     );
     if (claim == null) return;
+    if (claim.skill != null && _queuedSkill(claim) == null) {
+      q.returnUnsent(claim);
+      _pauseQueue();
+      await _saveQueued();
+      if (mounted && identical(q, _queue)) notice('找不到这条消息选的技能，已暂停排队。请撤回后重新选择');
+      return;
+    }
     final route = endpoint;
     final epoch = _memoryEpoch;
     bool current() =>
@@ -150,7 +166,7 @@ extension _QueueHost on _AssistantState {
             !previous.turn.active()) {
           return;
         }
-        _abortTurn(rebuild: true);
+        _abortTurn(rebuild: true, userStop: true);
         providerConsents.clearOnce();
         await previous.finished.future;
         if (!current() || busy) return;

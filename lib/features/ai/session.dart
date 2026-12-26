@@ -702,17 +702,26 @@ class ChatSession {
   ) {
     if (index < from || index >= messages.length) return _HistoryAccess.hidden;
     final m = messages[index];
-    if (m['failed'] == true) return _HistoryAccess.hidden;
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') {
       return inConversation(m) ? _HistoryAccess.full : _HistoryAccess.hidden;
     }
     final a = messages[i], q = i > from ? messages[i - 1] : null;
+    // 只有宿主标记、成对保存的中断轮可以作正文。旧失败行、单边失败仍隔离。
+    final interrupted =
+        a['interrupted'] == true &&
+        q?['role'] == 'user' &&
+        (q?['failed'] == true) == (a['failed'] == true);
+    if (!interrupted && m['failed'] == true) return _HistoryAccess.hidden;
     final paired =
         q != null &&
         q['role'] == 'user' &&
-        q['failed'] != true &&
-        a['failed'] != true;
+        (interrupted || q['failed'] != true && a['failed'] != true);
+    bool conversational(Data row) => interrupted
+        ? row['webQuery'] != true &&
+              row['webSources'] == null &&
+              row['externalTool'] != true
+        : inConversation(row);
     final chats = a['chatReferences'] != null || a['readChats'] != null;
     final oneShot =
         a['tools'] is List &&
@@ -735,17 +744,21 @@ class ChatSession {
         (a['inheritedWebSources'] is List ||
             a['webSources'] is List && (a['webSources'] as List).isNotEmpty ||
             a['webQuery'] == true && a['insufficientEvidence'] == true);
-    if (!web && !inConversation(m)) return _HistoryAccess.hidden;
+    if (!web &&
+        !conversational(m) &&
+        !(interrupted && a['unverifiedWeb'] == true)) {
+      return _HistoryAccess.hidden;
+    }
     final restrictedPair =
         q == null ||
         q['role'] != 'user' ||
-        !web && !inConversation(q) ||
+        !web && !conversational(q) ||
         privateInput(q) ||
         q['status'] != null ||
         q['story'] == true ||
         q['scene'] == 'enter' ||
         q['scene'] == 'story' ||
-        !web && !inConversation(a) ||
+        !web && !conversational(a) ||
         privateInput(a) ||
         a['story'] == true ||
         a['status'] != null;
@@ -765,6 +778,7 @@ class ChatSession {
       }
       return _HistoryAccess.userOnly;
     }
+    if (interrupted) return _HistoryAccess.proseOnly;
     // 网页只能作正文，不能提供可编辑原件、实时读数或工具成功记录。
     if (web && a['webSources'] is List) return _HistoryAccess.proseOnly;
     // 没有图时沿用正文口径。只有图源受限时，保留原问和图块之外的回答。
@@ -779,7 +793,10 @@ class ChatSession {
   int get estimatedMessageCount =>
       historyRows(memoryAllowed: _allAvailable).length;
   bool get hasContext =>
-      summary.isNotEmpty || messages.skip(compactedTo).any(inConversation);
+      summary.isNotEmpty ||
+      messages
+          .skip(compactedTo)
+          .any((m) => inConversation(m) || m['interrupted'] == true);
 
   /// 同一会话可接续尚未退出的旧剧情。跨会话取材只看最后一段之后的内容。
   int? legacySceneFrom({int? end, bool forRecall = false}) {
@@ -858,6 +875,22 @@ class ChatSession {
             permits: permits,
           )
         : _withImages(m, text);
+    if (m['role'] == 'assistant' && m['interrupted'] == true) {
+      final status = [
+        m['stopped'] == true ? '这一轮被用户中途停止，内容未写完' : '这一轮中断，内容未写完',
+        if (m['committedChanges'] case final int n when n > 0) '已写入课表 $n 项修改',
+        if (m['committedPlans'] case final int n when n > 0) '已保存 $n 份复习计划',
+      ].join('。');
+      return {
+        'role': 'assistant',
+        'content': [
+          if (note.isNotEmpty) note.trimRight(),
+          if (m['unverifiedWeb'] != true && prose.isNotEmpty)
+            hasWebHistory(m) ? webHistoryText(m, prose) : prose,
+          '〔应用说明：$status〕',
+        ].join('\n'),
+      };
+    }
     if (m['role'] == 'assistant' && hasWebHistory(m)) {
       return {
         'role': 'assistant',
@@ -966,7 +999,9 @@ class ChatSession {
         yield (index: i, row: row, tools: const <String>{});
         continue;
       }
-      final tools = completedToolLabels(messages[i]);
+      final tools = messages[i]['interrupted'] == true
+          ? const <String>{}
+          : completedToolLabels(messages[i]);
       yield (
         index: i,
         tools: tools,
@@ -1037,6 +1072,7 @@ class ChatSession {
     final prefix = toolHistoryPrefix(completedToolLabels(m));
     if (role is! String ||
         body is! String ||
+        m['interrupted'] == true ||
         questionOf(m['runId']) != null ||
         m['status'] != null ||
         m['hasImages'] == true ||
