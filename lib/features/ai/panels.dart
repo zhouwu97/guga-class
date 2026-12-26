@@ -254,7 +254,6 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
-    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
     await Navigator.push(

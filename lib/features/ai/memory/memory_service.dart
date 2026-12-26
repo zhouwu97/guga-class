@@ -572,7 +572,11 @@ class MemoryService {
                   clearExpires: fresh.expires == null,
                   reason: op == 'merge' ? '整理合并' : '整理更新',
                 )
-                .copyWith(important: fresh.important, clearSlots: true);
+                .copyWith(
+                  important: fresh.important,
+                  clearSlots: true,
+                  undoItems: prior,
+                );
       seen.add(key);
       changes[item.id] = item;
       if (previous != null) superseded.add(previous.id);

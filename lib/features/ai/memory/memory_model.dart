@@ -224,23 +224,27 @@ class MemoryTombstone {
     required this.id,
     required this.textHash,
     required this.deletedAt,
+    this.review = false,
   });
 
   factory MemoryTombstone.fromJson(Map<String, dynamic> data) =>
       MemoryTombstone(
         id: '${data['id'] ?? ''}',
         textHash: '${data['textHash'] ?? ''}',
+        review: data['review'] == true,
         deletedAt: (data['deletedAt'] as num?)?.toInt() ?? 0,
       );
 
   final String id;
   final String textHash;
   final int deletedAt;
+  final bool review;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'textHash': textHash,
     'deletedAt': deletedAt,
+    if (review) 'review': true,
   };
 }
 
@@ -273,6 +277,7 @@ class MemoryItem {
     this.revision = 1,
     this.status = MemoryStatus.active,
     this.history = const [],
+    this.undoItems = const [],
   }) : type = type ?? category.defaultType,
        path = path ?? category.defaultPath;
 
@@ -461,6 +466,8 @@ class MemoryItem {
   final int revision;
   final MemoryStatus status;
   final List<MemoryRevisionEntry> history;
+  // 只跟随本机加密库保存一层，绝不放进导出、请求或对话。
+  final List<MemoryItem> undoItems;
 
   bool get isActive => status == MemoryStatus.active;
 
@@ -507,6 +514,7 @@ class MemoryItem {
     bool? pinned,
     bool? important,
     bool clearSlots = false,
+    List<MemoryItem>? undoItems,
     bool? locked,
     int? revision,
     MemoryStatus? status,
@@ -548,6 +556,11 @@ class MemoryItem {
       revision: revision ?? this.revision,
       status: status ?? this.status,
       history: history ?? this.history,
+      undoItems:
+          undoItems ??
+          (revision == null || revision == this.revision
+              ? this.undoItems
+              : const []),
     );
   }
 

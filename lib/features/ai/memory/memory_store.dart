@@ -436,7 +436,17 @@ class MemoryStore {
     final items = <MemoryItem>[];
     for (final entry in doc['items'] as List) {
       if (entry is! Map) continue;
-      final item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      var item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      if (raw['enc'] == 'aes-256-gcm' &&
+          entry['undo'] is List &&
+          item.source == MemorySource.periodic) {
+        item = item.copyWith(
+          undoItems: [
+            for (final old in (entry['undo'] as List).whereType<Map>().take(8))
+              MemoryItem.fromJson(Map<String, dynamic>.from(old)),
+          ],
+        );
+      }
       if (item.id.isNotEmpty &&
           item.text.isNotEmpty &&
           item.isActive &&
@@ -452,7 +462,7 @@ class MemoryStore {
       for (final entry in doc['tombstones'] as List) {
         if (entry is! Map) continue;
         final t = MemoryTombstone.fromJson(Map<String, dynamic>.from(entry));
-        reviewAfter = max(reviewAfter, t.deletedAt);
+        if (!t.review) reviewAfter = max(reviewAfter, t.deletedAt);
         if (t.textHash.isNotEmpty && t.deletedAt >= cutoff) {
           tombstones.add(t);
         }
@@ -499,7 +509,14 @@ class MemoryStore {
       jsonEncode({
         'v': _maxSupportedDocVersion,
         if (reviewAfter > 0) 'reviewAfter': reviewAfter,
-        'items': [for (final item in active) item.toJson()],
+        'items': [
+          for (final item in active)
+            {
+              ...item.toJson(),
+              if (item.undoItems.isNotEmpty)
+                'undo': [for (final m in item.undoItems) m.toJson()],
+            },
+        ],
         if (trimmedTombstones.isNotEmpty)
           'tombstones': [for (final t in trimmedTombstones) t.toJson()],
       }),
@@ -771,6 +788,7 @@ class MemoryStore {
             id: item.id,
             textHash: syncMemoryTextFingerprint(item.text),
             deletedAt: clock.millisecondsSinceEpoch,
+            review: review,
           ),
         );
       }

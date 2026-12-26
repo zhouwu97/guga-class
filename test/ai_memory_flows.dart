@@ -1149,8 +1149,166 @@ void _memoryFlows() {
     await f.until(() => find.textContaining('无法撤销旧变更').evaluate().isNotEmpty);
     expect((await f.records()).single.text, '新指示');
   });
+  const reviewPref = {'periodic_review_turns': 1};
+  const spoken = '请记一下我的绘图习惯，回复时把线型也标出来。';
+  const summary = '希望图例同时标出线型。';
+  final operation = {
+    'op': 'add',
+    'category': 'preference',
+    'text': summary,
+    'important': true,
+    'scope': 'workspace',
+    'expires': null,
+    'targets': <int>[],
+    'evidence': [
+      {'message': 0, 'quote': '回复时把线型也标出来'},
+    ],
+  };
+  void reviewed(_ChatFlow f, int index, String body) {
+    final response = f.client.responses[index]
+      ..chunk(
+        jsonEncode({
+          'usage': {'prompt_tokens': 590, 'completion_tokens': 81},
+          'choices': [
+            {
+              'message': {'content': body},
+            },
+          ],
+        }),
+      );
+    unawaited(response.events.close());
+  }
+
+  testWidgets('整理队列 加密重启补做、失败退避、删除原会话后不提交', (t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final root = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('review-resume-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    ChatStorage disk() => ChatStorage(
+      root: Directory('${root.path}/chat'),
+      keyProvider: () async => List.filled(32, 8),
+    );
+    final mem = MemoryStore(
+      root: root,
+      keyProvider: () async => List.filled(32, 3),
+    );
+    final workspace = _Store();
+    final storage = disk();
+    await t.runAsync(
+      () => storage.savePrefs(_MemoryChat(reviewPref).preferences),
+    );
+    final f = _ChatFlow(
+      t,
+      List.generate(4, (_) => _Response(200)),
+      disk: storage,
+      workspace: workspace,
+      memory: mem,
+    );
+    await f.start();
+    await f.ask(0, spoken);
+    await f.complete(0, '好。');
+    await f.drainChatWrites();
+    Future<ChatSession> saved() async =>
+        (await t.runAsync(() => disk().list(null)))!.single;
+    final first = await saved();
+    expect(first.reviewJob, isNotNull);
+    expect(f.client.requests, hasLength(1));
+    Future<void> restart() async {
+      await t.pumpWidget(const SizedBox());
+      await f.mount();
+      await f.flush();
+    }
+
+    await restart();
+    await f.until(() => f.client.requests.length == 2);
+    reviewed(f, 1, '{');
+    await f.flush(20);
+    await f.drainChatWrites();
+    final failed = await saved();
+    expect(failed.reviewedMessages, 0);
+    expect(failed.reviewJob?['failures'], 1);
+    expect(failed.messages.last['runMetrics']['reviewRequests'], 1);
+    await restart();
+    await f.flush(80);
+    expect(f.client.requests, hasLength(2));
+    failed.reviewJob!['after'] = 0;
+    await t.runAsync(() => storage.save(failed));
+    await restart();
+    await f.until(() => f.client.requests.length == 3);
+    await t.runAsync(() => storage.save(failed, delete: true));
+    reviewed(f, 2, jsonEncode([operation]));
+    await f.flush(20);
+    await f.drainChatWrites();
+    expect(await f.records(), isEmpty);
+    expect(await t.runAsync(() => disk().list(null)), isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('整理队列 闲置执行，第二轮等待中不写，交付后只整理新增原话', (t) async {
+    final f = await _memoryFlow(t, options: reviewPref, requests: 4);
+    await f.ask(0, spoken);
+    await f.complete(0, '好。');
+    await f.until(() => f.client.requests.length == 2);
+    expect(f.client.requests[1].body['max_tokens'], 1024);
+    expect(
+      f.client.requests[1].body['messages'].single['content'],
+      contains(spoken),
+    );
+    await f.ask(2, '我也喜欢手写草稿');
+    reviewed(f, 1, jsonEncode([operation]));
+    await f.flush(10);
+    expect(await f.records(), isEmpty);
+    expect(find.byTooltip('停止'), findsOneWidget);
+    await f.complete(2, '第二轮已交付');
+    await f.until(
+      () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
+    );
+    expect((await f.records()).single.text, summary);
+    await f.until(() => f.client.requests.length == 4);
+    final next =
+        f.client.requests.last.body['messages'].single['content'] as String;
+    expect(next, contains('我也喜欢手写草稿'));
+    expect(next, isNot(contains(spoken)));
+    reviewed(f, 3, '[]');
+    await f.until(() => f.chat!.saved?.reviewedMessages == 4);
+    final saved = f.chat!.saved!;
+    expect(saved.messages.last['content'], '第二轮已交付');
+    final metrics = saved.messages[1]['runMetrics'];
+    expect(metrics['reviewRequests'], 1);
+    expect(metrics['reviewInputTokens'], 590);
+    expect(metrics['reviewOutputTokens'], 81);
+    expect(saved.messages[3]['runMetrics']['reviewRequests'], 1);
+    await f.tap('撤销');
+    await f.waitForUndo();
+    expect(await f.records(), isEmpty);
+  });
+
+  testWidgets('整理队列 切走立即触发，原会话记录进度，新对话不打扰', (t) async {
+    final f = await _memoryFlow(t, options: reviewPref);
+    await f.ask(0, spoken);
+    await f.complete(0, '收到。');
+    expect(f.client.requests, hasLength(1));
+    await f.fresh();
+    await f.until(() => f.client.requests.length == 2);
+    reviewed(f, 1, jsonEncode([operation]));
+    await f.until(() => f.chat!.saved?.reviewedMessages == 2);
+    expect((await f.records()).single.text, summary);
+    expect(find.textContaining(summary), findsNothing);
+    f.chat!.initial = f.chat!.saved;
+    await t.tap(find.byTooltip('对话列表'));
+    await t.pumpAndSettle();
+    await f.tap(f.chat!.initial!.title);
+    await f.until(
+      () => find.textContaining('已记住 · $summary').evaluate().isNotEmpty,
+    );
+    await f.tap('撤销');
+    await f.waitForUndo();
+    expect(await f.records(), isEmpty);
+  });
+
   for (final cancel in [false, true]) {
-    testWidgets('M3B S9 S5 交付后整理只纠正自动项，退后台丢弃迟到写入 cancel=$cancel', (t) async {
+    testWidgets('M3B S9 S5 交付后整理纠正自动项并新增，退后台仍完成 pause=$cancel', (t) async {
       final f = await _memoryFlow(t, options: {'periodic_review_turns': 1});
       const old = '我工作日早上七点起床',
           replacement = '我工作日早上八点起床',
@@ -1187,38 +1345,46 @@ void _memoryFlows() {
           t.binding.handleAppLifecycleStateChanged(state);
         }
       }
-      final reply = jsonEncode({
-        'memory_candidates': [
-          {'category': 'routine', 'text': replacement},
-          {'category': 'preference', 'text': other},
-        ],
-      });
-      final res = f.client.responses[1]
-        ..chunk(
-          jsonEncode({
-            'choices': [
-              {
-                'message': {'content': reply},
-              },
+      reviewed(
+        f,
+        1,
+        jsonEncode([
+          {
+            ...operation,
+            'category': 'routine',
+            'op': 'update',
+            'targets': [0],
+            'scope': 'global',
+            'text': replacement,
+            'evidence': [
+              {'message': 0, 'quote': replacement},
             ],
-          }),
-        );
-      unawaited(res.events.close());
+          },
+          {
+            ...operation,
+            'text': other,
+            'evidence': [
+              {'message': 0, 'quote': other},
+            ],
+          },
+        ]),
+      );
+      await f.until(() => f.chat!.saved?.reviewedMessages == 2);
+      expect(f.chat!.saved!.messages.last['runMetrics']['modelRequests'], 2);
+      final items = await f.records();
+      expect(items.map((m) => m.text), unorderedEquals([replacement, other]));
+      expect(items.singleWhere((m) => m.text == replacement).revision, 2);
       if (!cancel) {
         await f.until(
           () => find.textContaining('已更新 · $replacement').evaluate().isNotEmpty,
         );
-        expect(f.chat!.saved!.messages.last['runMetrics']['modelRequests'], 2);
-      }
-      await f.flush(10);
-      final item = (await f.records()).single;
-      expect(item.text, cancel ? old : replacement);
-      expect(item.revision, cancel ? 1 : 2);
-      if (!cancel) {
-        await f.tap('撤销');
+        await t.tap(find.text('撤销').first);
         await f.waitForUndo();
         await f.flush(6);
-        expect((await f.records()).single.text, old);
+        expect(
+          (await f.records()).map((m) => m.text),
+          unorderedEquals([old, other]),
+        );
       } else {
         for (final state in [
           AppLifecycleState.hidden,

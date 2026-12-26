@@ -58,6 +58,7 @@ class PeriodicMemoryReviewer {
   AgentBudget? _remaining;
   HttpClient? _client;
   void cancel() {
+    _pending.clear();
     _idle?.cancel();
     _idle = null;
     _remaining?.cancel();
@@ -103,7 +104,6 @@ class PeriodicMemoryReviewer {
 
   /// 检查当前会话是否满足周期审查触发条件。
   bool shouldTrigger(ChatSession session, MemoryPolicy policy) {
-    if (_running) return false;
     final decision = policy.evaluate(MemoryOperation.periodicReview);
     if (!decision.isAllowed) return false;
     final interval = policy.periodicReviewTurns;
@@ -118,48 +118,35 @@ class PeriodicMemoryReviewer {
     return unreviewedValidUsers >= interval;
   }
 
-  /// 正式聊天只整理已有的自动条目。复用已交付任务的剩余时间、次数和费用额度。
-  void schedule({
-    required ChatSession session,
-    required AiEndpoint endpoint,
-    required MemoryPolicy policy,
-    required MemoryPolicy? Function() currentPolicy,
-    required AgentBudget delivered,
-    required ModelAdapter adapter,
-    required void Function(PeriodicReviewResult result, AgentBudget budget)
-    finished,
-  }) {
-    if (!shouldTrigger(session, policy) || currentPolicy() == null) return;
+  // 每个会话只保留最新的待办。即使同时切页、回到前台也只有一个消费方。
+  final _pending = <String, Future<void> Function()>{};
+  bool _draining = false;
+  void schedule(String id, Future<void> Function() action) {
+    _pending[id] = action;
     _idle?.cancel();
-    final generation = store.generation;
-    _idle = Timer(const Duration(milliseconds: 400), () async {
-      if (currentPolicy() == null || generation != store.generation) return;
-      late final AgentBudget budget;
-      try {
-        budget = AgentBudget.restore(delivered.snapshot, delivered.policy);
-      } on Exception {
-        return;
-      }
-      _remaining = budget;
-      try {
-        final result = await runIfDue(
-          session: session,
-          endpoint: endpoint,
-          policy: policy,
-          currentPolicy: currentPolicy,
-          adapter: adapter,
-          budget: budget,
-          existingOnly: true,
-          maxOutput: budget.policy.capped ? 4096 : null,
-        );
-        if (identical(_remaining, budget) && currentPolicy() != null) {
-          finished(result, budget);
+    _idle = Timer(const Duration(seconds: 8), flush);
+  }
+
+  void flush() {
+    _idle?.cancel();
+    _idle = null;
+    if (!_draining && _pending.isNotEmpty) unawaited(_drain());
+  }
+
+  Future<void> _drain() async {
+    _draining = true;
+    try {
+      while (_pending.isNotEmpty && _idle == null) {
+        final task = _pending.remove(_pending.keys.first)!;
+        try {
+          await task();
+        } catch (_) {
+          // 未保存的游标和待办保留在原会话里。单个存档异常不影响下一个。
         }
-      } finally {
-        budget.cancel();
-        if (identical(_remaining, budget)) _remaining = null;
       }
-    });
+    } finally {
+      _draining = false;
+    }
   }
 
   /// 对尚未审查的近期消息执行一次轻量记忆归纳。
@@ -170,13 +157,16 @@ class PeriodicMemoryReviewer {
     required MemoryPolicy policy,
     required MemoryPolicy? Function() currentPolicy,
     void Function()? beforeSend,
+    bool Function()? canCommit,
+    Future<void> Function()? waitForIdle,
     AgentBudget? budget,
     ModelAdapter? adapter,
     int? maxOutput,
     bool existingOnly = false,
     DateTime? now,
   }) async {
-    if (policy.activeWorkspaceId != session.term ||
+    if (_running ||
+        policy.activeWorkspaceId != session.term ||
         policy.activeSessionId != session.id ||
         policy.providerUrl != endpoint.url ||
         !shouldTrigger(session, policy)) {
@@ -186,6 +176,7 @@ class PeriodicMemoryReviewer {
       );
     }
     final limits = budget ?? AgentBudget();
+    _remaining = limits;
     final initial = limits.counts;
     Map<String, int> usage() => {
       for (final e in limits.counts.entries)
@@ -196,8 +187,11 @@ class PeriodicMemoryReviewer {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     _client = client;
+    var received = false;
     bool valid() {
-      if (_client != client || budget?.active == false) return false;
+      if (_client != client || !received && budget?.active == false) {
+        return false;
+      }
       final live = currentPolicy();
       return live != null &&
           session.term == live.activeWorkspaceId &&
@@ -381,7 +375,10 @@ class PeriodicMemoryReviewer {
               budget: limits,
               adapter: adapter,
               inputTokens: estimateTokens(material) + 32,
-              maxOutput: maxOutput ?? 1024,
+              maxOutput: limits.allocation(
+                estimateTokens(material) + 32,
+                (maxOutput ?? 1024).clamp(1, 1024),
+              ),
               beforeSend: () {
                 if (!unchanged() || !sourceCurrent()) {
                   throw const AiEndpointException('已停止');
@@ -393,16 +390,40 @@ class PeriodicMemoryReviewer {
       if (!sourceCurrent()) return cancelled;
       final operations = jsonDecode(reply);
       if (operations is! List) throw const FormatException();
-      final result = await service.applyReview(
-        snapshot: snapshot,
-        sources: sources,
-        targets: targets,
-        operations: operations,
-        policy: policy,
-        existingOnly: existingOnly,
-        current: sourceCurrent,
-        now: now ?? DateTime.now(),
-      );
+      received = true;
+      late MemoryMutationOutcome result;
+      while (true) {
+        var deferred = false;
+        bool writable() {
+          if (!sourceCurrent()) return false;
+          if (canCommit?.call() == false) deferred = true;
+          return !deferred;
+        }
+
+        try {
+          if (writable()) {
+            result = await service.applyReview(
+              snapshot: snapshot,
+              sources: sources,
+              targets: targets,
+              operations: operations,
+              policy: policy,
+              existingOnly: existingOnly,
+              current: writable,
+              now: now ?? DateTime.now(),
+            );
+
+            if (!deferred) break;
+          }
+        } on StateError {
+          if (!deferred) rethrow;
+        }
+        if (!deferred || waitForIdle == null || !sourceCurrent()) {
+          return cancelled;
+        }
+        // 模型已答复。等前台交付后仅重做本地事务，不再发请求。
+        await waitForIdle();
+      }
       if (!result.ok || !sourceCurrent()) return cancelled;
       session.reviewedMessages = endCursor;
       return PeriodicReviewResult(
@@ -419,6 +440,7 @@ class PeriodicMemoryReviewer {
         skippedReason: '整理请求失败，稍后再试',
       );
     } finally {
+      _remaining = null;
       if (budget == null) limits.cancel();
       client.close(force: true);
       _client = null;

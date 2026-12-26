@@ -368,6 +368,7 @@ class ChatSession {
       pendingTask = data['pendingTask'] is Data
           ? data['pendingTask'] as Data
           : null,
+      reviewJob = data['reviewJob'] is Data ? data['reviewJob'] as Data : null,
       reviewedMessages = (data['reviewedMessages'] as num?)?.toInt() ?? 0 {
     // 与旧版一样保留所有对象。跳过非对象会使原下标失去依据，整段只供本地查看。
     final rows = data['messages'] as List? ?? const [];
@@ -519,6 +520,7 @@ class ChatSession {
 
   /// 已完成周期性记忆审查的消息游标，防止重复上传或重复审查历史消息。
   int reviewedMessages = 0;
+  Data? reviewJob;
 
   List<Data> messages = [];
 
@@ -1076,6 +1078,7 @@ class ChatSession {
 
   void reset() {
     pendingTask = null;
+    reviewJob = null;
     reviewedMessages = messages.length;
     _accessFrom = _compactedTo = messages.length;
     lastLessonRunId = null;
@@ -1158,6 +1161,7 @@ class ChatSession {
     if (canResumeTask) 'pendingTask': pendingTask,
     if (pinned) 'pinned': true,
     if (reviewedMessages > 0) 'reviewedMessages': reviewedMessages,
+    if (reviewJob != null) 'reviewJob': reviewJob,
   };
 }
 

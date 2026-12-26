@@ -67,6 +67,7 @@ import 'memory/memory_page.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'memory/periodic_review.dart';
+import 'model_adapter.dart';
 import 'model_picker.dart';
 import 'plans/plan_confirmation.dart';
 import 'plans/study_plan_model.dart';
@@ -540,7 +541,6 @@ class _AssistantState extends State<AssistantPage>
     bool preserveSummary = false,
   }) {
     if (!preserveSummary) _summaries.cancel();
-    _periodicReviewer?.cancel();
     if (cancelBudget) {
       _activeBudget?.cancel();
       _activeBudget = null;
@@ -577,8 +577,12 @@ class _AssistantState extends State<AssistantPage>
     bool cancelBudget = true,
     bool rebuild = false,
     bool includeBackground = true,
+    bool keepReviews = false,
     bool preserveSummary = false,
   }) {
+    if (!keepReviews) {
+      _periodicReviewer?.cancel();
+    }
     _memoryEpoch++;
     _abortTurn(
       cancelBudget: cancelBudget,
@@ -596,17 +600,25 @@ class _AssistantState extends State<AssistantPage>
         state == AppLifecycleState.hidden) {
       _summaries.stopWriting();
     }
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _periodicReviewer?.flush();
+    }
     if (state == AppLifecycleState.paused) unawaited(_saveGuide());
     if (state == AppLifecycleState.paused &&
         (_turn != null || _background != null)) {
       // 已发出的一轮在后台继续，回到前台照常显示。只撤销待确认的记忆写入，
       // 并先把问题落盘，系统在后台回收进程时不会连问题带会话一起丢掉。
-      _periodicReviewer?.cancel();
       _rejectConfirmations();
       if (_foreground case final running?) {
         unawaited(_saveInterrupted(running));
       } else {
-        _invalidateMemory(includeBackground: false, preserveSummary: true);
+        _invalidateMemory(
+          includeBackground: false,
+          preserveSummary: true,
+          keepReviews: true,
+        );
       }
       if (_background case final running?) {
         unawaited(_saveInterrupted(running));
@@ -617,10 +629,9 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory(
         rebuild: true,
         preserveSummary: state == AppLifecycleState.paused,
+        keepReviews: state == AppLifecycleState.paused,
       );
       if (kept != null && mounted) setState(() => _stopped = kept);
-    } else if (state != AppLifecycleState.resumed) {
-      _periodicReviewer?.cancel();
     }
   }
 
@@ -809,6 +820,7 @@ class _AssistantState extends State<AssistantPage>
         ? loadSettings(initial: true)
         : Future.value();
     _preferencesReady = _loadPreferences();
+    if (aiBuiltinEnabled) unawaited(_recoverReviews());
     library?.load();
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
@@ -899,6 +911,7 @@ class _AssistantState extends State<AssistantPage>
         _memoryById
           ..clear()
           ..addAll({for (final m in list) m.id: m});
+        _restoreNotices();
         for (final changes in savedMemories.values) {
           changes.removeWhere(
             (n) => !n.undone && !_memoryById.containsKey(n.item.id),
@@ -908,22 +921,220 @@ class _AssistantState extends State<AssistantPage>
     } catch (_) {}
   }
 
-  MemoryPolicy _buildMemoryPolicy({String? providerUrl, _PageTurn? owner}) =>
-      MemoryPolicy(
-        builtinEnabled: aiBuiltinEnabled,
-        incognito: incognito,
-        memoryEnabled: memoryEnabled,
-        autoMemory: autoMemory,
-        referenceChats: referenceChats,
-        credentials: profiles.reservedTokens,
-        periodicReviewTurns: periodicReviewTurns,
-        providerUrl: providerUrl ?? endpoint?.url,
-        consents: owner?.consents ?? providerConsents,
-        capabilities: capabilityPolicy,
-        activeWorkspaceId: termId,
-        activeSessionId: owner?.target.id ?? session.id,
-        storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  bool get _reviewIdle =>
+      _foreground == null && !_preparing && _background == null;
+  Completer<void>? _reviewWait;
+
+  void _wakeReview() {
+    if (!_reviewIdle) return;
+    _reviewWait?.complete();
+    _reviewWait = null;
+  }
+
+  Future<void> _awaitDelivery() async {
+    if (!mounted || _reviewIdle) return;
+    await (_reviewWait ??= Completer<void>()).future;
+  }
+
+  Future<void> _recoverReviews() async {
+    try {
+      await Future.wait([_preferencesReady, _profilesReady]);
+      if (!mounted ||
+          !_buildMemoryPolicy()
+              .evaluate(MemoryOperation.periodicReview)
+              .isAllowed) {
+        return;
+      }
+      await for (final record in storage.newestEncrypted()) {
+        if (!mounted || incognito) return;
+        if (record.term != termId ||
+            record.reviewJob == null ||
+            record.id == session.id) {
+          continue;
+        }
+        _queueReview(record);
+      }
+    } catch (_) {
+      // 解不开的会话没有整理资格，不能为此读取旧明文存档。
+    }
+  }
+
+  void _queueReview(ChatSession target, {ModelAdapter? adapter}) {
+    final reviewer = periodicReviewer;
+    final e = endpoint;
+    final job = target.reviewJob;
+    if (reviewer == null ||
+        e == null ||
+        job == null ||
+        job['route'] != ModelAdapter.identity(e)) {
+      return;
+    }
+    final version = storage.versionOf(target.id);
+    MemoryPolicy? current() {
+      if (!mounted ||
+          incognito ||
+          endpoint != e ||
+          term.id != target.term ||
+          (!identical(session, target) &&
+              (session.id == target.id ||
+                  storage.versionOf(target.id) != version))) {
+        return null;
+      }
+      final policy = _buildMemoryPolicy(reviewSession: target.id);
+      return policy.evaluate(MemoryOperation.periodicReview).isAllowed
+          ? policy
+          : null;
+    }
+
+    reviewer.schedule(target.id, () async {
+      await _awaitDelivery();
+      final policy = current();
+      if (policy == null ||
+          !identical(job, target.reviewJob) ||
+          job['budget'] is! Map ||
+          !reviewer.shouldTrigger(target, policy) ||
+          (job['after'] as int? ?? 0) > DateTime.now().millisecondsSinceEpoch) {
+        return;
+      }
+      final index = job['answer'];
+      if (index is! int ||
+          index < target.historyFrom ||
+          index >= target.messages.length) {
+        return;
+      }
+      final answer = target.messages[index];
+      final remaining = AgentBudget.restore(
+        job['budget'] as Map,
+        profiles.taskLimits,
       );
+      try {
+        final result = await reviewer.runIfDue(
+          session: target,
+          endpoint: e,
+          policy: policy,
+          currentPolicy: current,
+          adapter: adapter,
+          budget: remaining,
+          canCommit: () => _reviewIdle,
+          waitForIdle: _awaitDelivery,
+        );
+        await _awaitDelivery();
+        if (current() == null ||
+            !identical(target.messages.elementAtOrNull(index), answer)) {
+          return;
+        }
+        final metrics = answer['runMetrics'];
+        final delta = result.usage;
+        if (metrics is Map && delta.isNotEmpty) {
+          metrics.addAll(remaining.counts);
+          for (final (key, label) in const [
+            ('modelRequests', 'reviewRequests'),
+            ('inputTokens', 'reviewInputTokens'),
+            ('outputTokens', 'reviewOutputTokens'),
+          ]) {
+            if (delta[key] != null) {
+              metrics[label] = (metrics[label] ?? 0) + delta[key]!;
+            }
+          }
+        }
+        if (identical(target.reviewJob, job)) {
+          if (result.executed && !reviewer.shouldTrigger(target, policy)) {
+            target.reviewJob = null;
+          } else {
+            job['budget'] = remaining.snapshot;
+            if (!result.executed) {
+              final failures = ((job['failures'] as int? ?? 0) + 1).clamp(1, 6);
+              job['failures'] = failures;
+              job['after'] = DateTime.now()
+                  .add(Duration(minutes: 5 << (failures - 1)))
+                  .millisecondsSinceEpoch;
+            }
+          }
+        }
+        if (result.changes.isNotEmpty) {
+          setState(() {
+            for (final change in result.changes) {
+              for (final old in change.merged) {
+                _memoryById.remove(old.id);
+              }
+              _memoryById[change.item.id] = change.item;
+            }
+            if (identical(session, target)) _restoreNotices();
+          });
+        }
+        // 只写原会话。切走后不在新页面发消息，也不保存尚未提交的新提问。
+        await storage.save(target);
+        if (result.executed && identical(target.reviewJob, job)) {
+          _queueReview(target);
+        }
+      } finally {
+        remaining.cancel();
+      }
+    });
+  }
+
+  void _restoreNotices() {
+    if (incognito || !memoryEnabled) return;
+    final rows = session.messages;
+    for (final item in _memoryById.values) {
+      final ev = item.evidence;
+      if (item.source != MemorySource.periodic ||
+          ev == null ||
+          ev.sessionId != session.id ||
+          !_buildMemoryPolicy().canAccessScope(
+            scope: item.scope.name,
+            itemWorkspaceId: item.workspaceId,
+            itemSessionId: item.sessionId,
+          )) {
+        continue;
+      }
+      final id = ev.messageId;
+      final i = id != null && id.startsWith('m')
+          ? int.tryParse(id.substring(1))
+          : null;
+      if (i == null ||
+          i < session.accessFrom ||
+          i + 1 >= rows.length ||
+          rows[i]['sentAt'] != ev.timestamp ||
+          rows[i]['role'] != 'user' ||
+          rows[i + 1]['role'] != 'assistant' ||
+          ev.quote == null ||
+          !(rows[i]['content'] as String).contains(ev.quote!)) {
+        continue;
+      }
+      if (item.revision > 1 && item.undoItems.isEmpty) continue;
+      final list = savedMemories[rows[i + 1]] ??= [];
+      if (list.any((n) => n.item.id == item.id)) continue;
+      list.add(
+        SavedMemoryNotice(
+          item: item,
+          previous: item.undoItems.firstOrNull,
+          merged: item.undoItems.skip(1).toList(),
+          updatedExisting: item.undoItems.isNotEmpty,
+        ),
+      );
+    }
+  }
+
+  MemoryPolicy _buildMemoryPolicy({
+    String? providerUrl,
+    _PageTurn? owner,
+    String? reviewSession,
+  }) => MemoryPolicy(
+    builtinEnabled: aiBuiltinEnabled,
+    incognito: incognito,
+    memoryEnabled: memoryEnabled,
+    autoMemory: autoMemory,
+    referenceChats: referenceChats,
+    credentials: profiles.reservedTokens,
+    periodicReviewTurns: periodicReviewTurns,
+    providerUrl: providerUrl ?? endpoint?.url,
+    consents: owner?.consents ?? providerConsents,
+    capabilities: capabilityPolicy,
+    activeWorkspaceId: termId,
+    activeSessionId: reviewSession ?? owner?.target.id ?? session.id,
+    storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  );
 
   @override
   void setState(VoidCallback fn) {
@@ -979,7 +1190,8 @@ class _AssistantState extends State<AssistantPage>
         });
       }
       final kept = _captureRunning();
-      _invalidateMemory(preserveSummary: true);
+      _invalidateMemory(preserveSummary: true, keepReviews: true);
+      _periodicReviewer?.flush();
       if (kept != null) _stopped = kept;
       focus.unfocus();
       typing = false;
@@ -1021,6 +1233,8 @@ class _AssistantState extends State<AssistantPage>
     _releaseDockGlass();
     WidgetsBinding.instance.removeObserver(this);
     _awaitKeyboard?.cancel();
+    _reviewWait?.complete();
+    _reviewWait = null;
     _composerMotion.dispose();
     store.removeListener(_workspaceChanged);
     _invalidateMemory();
@@ -1316,7 +1530,11 @@ class _AssistantState extends State<AssistantPage>
       _foreground = null;
       _activeBudget = null;
     }
-    _invalidateMemory(cancelBudget: !keepBudget, includeBackground: !normal);
+    _invalidateMemory(
+      cancelBudget: !keepBudget,
+      includeBackground: !normal,
+      keepReviews: normal,
+    );
     if (returning != null) _background = null;
     if (leaving != null) _background = leaving;
     setState(() {
@@ -1348,7 +1566,12 @@ class _AssistantState extends State<AssistantPage>
       _answers.clear();
       savedMemories.clear();
       _chatTitles.clear();
+      _restoreNotices();
     });
+    if (normal) {
+      if (next.reviewJob != null) _queueReview(next);
+      _periodicReviewer?.flush();
+    }
     bottom(force: true);
   }
 
@@ -2535,7 +2758,6 @@ class _AssistantState extends State<AssistantPage>
     MessageEdit? edit,
   }) async {
     if (busy || _preparing || !widget.active) return false;
-    _periodicReviewer?.cancel();
     var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
     final requestProfile = profiles;
     _activeBudget = budget;
@@ -2655,6 +2877,7 @@ class _AssistantState extends State<AssistantPage>
         providerConsents.clearOnce();
         _activeBudget = null;
       }
+      _wakeReview();
     }
   }
 
@@ -2840,7 +3063,6 @@ class _AssistantState extends State<AssistantPage>
       isCurrent: valid,
       onTimeout: () {
         if (!visible()) return;
-        _periodicReviewer?.cancel();
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
         final kept = turn.captureStopped();
         if (kept != null) setState(() => _stopped = kept);
@@ -3080,6 +3302,23 @@ class _AssistantState extends State<AssistantPage>
           target.messages.last['runId'] = turn.run.runId;
         }
         final visit = _memoryEpoch;
+        final message = dispatch.message;
+        final reviewDue =
+            ok &&
+            message != null &&
+            dispatch.answer?.canReview == true &&
+            periodicReviewer?.shouldTrigger(target, dispatch.policy) == true;
+        if (reviewDue) {
+          final previous = target.reviewJob;
+          target.reviewJob = {
+            'route': ModelAdapter.identity(e),
+            'budget': budget.snapshot,
+            'answer': target.messages.indexOf(message),
+            if (previous?['after'] != null) 'after': previous!['after'],
+            if (previous?['failures'] != null)
+              'failures': previous!['failures'],
+          };
+        }
         final saved = await _persistSession(target);
         bool reviewing() =>
             mounted &&
@@ -3093,36 +3332,15 @@ class _AssistantState extends State<AssistantPage>
             identical(session, target) &&
             !busy &&
             !incognito;
-        final message = dispatch.message;
-        final reviewDue =
-            ok &&
-            message != null &&
-            dispatch.answer?.canReview == true &&
-            reviewing() &&
-            periodicReviewer?.shouldTrigger(target, dispatch.policy) == true;
-        // 后台任务不能同时消费一轮的同一份剩余额度。定期整理到期时优先沿用原流程。
-        if (reviewDue) {
-          periodicReviewer!.schedule(
-            session: target,
-            endpoint: e,
-            policy: dispatch.policy,
-            delivered: budget,
-            adapter: turn.run.modelFor(e),
-            currentPolicy: () =>
-                reviewing() &&
-                    WidgetsBinding.instance.lifecycleState ==
-                        AppLifecycleState.resumed &&
-                    ModalRoute.of(context)?.isCurrent != false
-                ? _buildMemoryPolicy(owner: owner)
-                : null,
-            finished: (result, remaining) {
-              setState(() {
-                (message['runMetrics'] as Map).addAll(remaining.counts);
-                _showChanges(message, result.changes);
-              });
-              unawaited(persist());
-            },
-          );
+        // 同一份剩余额度仅分配一次，预写与整理不并发消费。
+        if (reviewDue && saved && mounted) {
+          _queueReview(target, adapter: turn.run.modelFor(e));
+          if (background ||
+              !widget.active ||
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed) {
+            _periodicReviewer?.flush();
+          }
         } else if (ok &&
             saved &&
             message != null &&
@@ -4408,6 +4626,11 @@ class _AssistantState extends State<AssistantPage>
                 if (metrics is Map) ...[
                   if (metrics['modelRequests'] case final int n when n > 0)
                     Text('模型请求 $n 次', style: style),
+                  if (metrics['reviewRequests'] case final int n when n > 0)
+                    Text(
+                      '其中后台整理记忆 $n 次${metrics['reviewInputTokens'] != null ? ' · 输入 ${metrics['reviewInputTokens']}、输出 ${metrics['reviewOutputTokens']} token' : ''}',
+                      style: style,
+                    ),
                   if (metrics['compatibilityRetries'] case final int n
                       when n > 0)
                     Text('其中兼容重试 $n 次', style: style),
