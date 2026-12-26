@@ -368,17 +368,6 @@ Future<Completion> runAgent(
     ToolSource.reference => false,
     _ => true,
   };
-  bool prohibited(String name) =>
-      stable &&
-      (noTools ||
-          webRequested &&
-              switch (AgentTool.sourceFor(name)) {
-                ToolSource.workspace ||
-                ToolSource.memory ||
-                ToolSource.oneShot ||
-                ToolSource.action => true,
-                _ => false,
-              });
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
   bool canLookUp() =>
@@ -648,7 +637,6 @@ Future<Completion> runAgent(
   bool canOffer(String name, bool forceWeb) {
     final tool = byName[name];
     if (tool == null ||
-        prohibited(name) ||
         blocked(name) != null ||
         tool.remoteInfo?.current() == false ||
         limits.remainingTools <= 0 ||
@@ -783,7 +771,7 @@ Future<Completion> runAgent(
       final next = {for (final s in schemas) s['function']['name'] as String};
       final none = stable && (noTools || finalRound);
       if (none && adapter.offers('tool_choice') && (functions || noTools)) {
-        for (final s in previousSheet?.tools ?? declared ?? availableSchemas) {
+        for (final s in previousSheet?.tools ?? declared ?? const <Data>[]) {
           if (builtin(s['function']['name'])) schemas.add(s);
         }
       } else if (stable &&
@@ -792,9 +780,22 @@ Future<Completion> runAgent(
           !remoteRequested &&
           !imported) {
         // 动态目录和外部声明始终重算。只稳定不含会话资料的内置定义。
-        if (declared != null && webRequested) {
+        if (!webRequested && !forceWeb && web != null) {
+          // 有来源后才开放的读页等工具也随首包声明，能否执行只看 next。
+          for (final s in availableSchemas) {
+            final name = s['function']['name'] as String;
+            if (AgentTool.sourceFor(name) == ToolSource.publicWeb &&
+                !next.contains(name)) {
+              schemas.add(s);
+            }
+          }
+        } else if (declared != null && webRequested) {
           final dynamicSchemas = schemas
-              .where((s) => !builtin(s['function']['name']))
+              .where(
+                (s) => !declared!.any(
+                  (v) => v['function']['name'] == s['function']['name'],
+                ),
+              )
               .toList();
           schemas
             ..clear()
@@ -873,6 +874,7 @@ Future<Completion> runAgent(
                 calendar = parts.calendar;
                 accessText = parts.access;
               },
+              stable && !automaticCandidates,
             ),
         ];
         final role = [if (persona.isNotEmpty && !story) persona];
@@ -914,7 +916,6 @@ Future<Completion> runAgent(
             ].join('\n')
             ..task = [...task, if (story) ...base, ...role].join('\n')
             ..temporary = [
-              if (webRequested) '联网后禁止读写个人资料、申请授权、查询课表和计划。只使用公开资料和本机计算。',
               if (noTools) '本轮禁止调用所有工具，不得输出操作指令或记忆提议，只回答问题。',
               if (updates.evidence.isNotEmpty) updates.evidence,
               ...fileAdvice,
@@ -942,11 +943,20 @@ Future<Completion> runAgent(
       if (retainRules && changed) {
         updates.temporary = [
           if (updates.temporary.isNotEmpty) updates.temporary,
-          '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。联网后禁止读写个人资料、申请授权、查询课表和计划。只使用公开资料和本机计算。',
+          '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。工具清单中的本步禁用项不得调用。',
         ].join('\n');
       }
+      final inactive = [
+        if (stable && !none)
+          for (final s in schemas)
+            if (!offered.contains(s['function']['name']))
+              s['function']['name'] as String,
+      ];
       context.assemble(
         history,
+        restricted: inactive.isEmpty
+            ? ''
+            : '本步禁止调用：${inactive.join('、')}。即使清单中仍列出也不可使用。',
         canSearch: offered.contains(ContextSearch.search),
         layer:
             first ||
@@ -1783,7 +1793,9 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
-    prohibited: prohibited,
+    prohibited: (name) =>
+        noTools ||
+        functions && byName.containsKey(name) && !offered.contains(name),
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
       if (context.replayedToolCalls > 0 ||

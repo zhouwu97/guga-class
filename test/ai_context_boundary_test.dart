@@ -1113,6 +1113,236 @@ void main() {
         expect(restored, isNot(contains('06:11')));
       });
 
+      test('复核0 联网后查空档再确认存计划，阻止修改与照抄外发', () async {
+        f.authorizeHistory();
+        _LocalSearch.sent.clear();
+        final date = calendarDate(schoolToday().add(const Duration(days: 1)));
+        var saved = 0;
+        final actions = AgentActions(
+          read: () => f.term,
+          plans: () => [],
+          confirmChanges: (_) async => fail('禁止修改课表'),
+          confirmPlan: (plan) async {
+            saved++;
+            expect(plan.tasks.single.date, date);
+            return (reply: ActionReply.applied, plan: plan);
+          },
+        );
+        void calls(Map<String, Data> jobs) {
+          f.model.replies.add(
+            (r) => r.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'tool_calls': [
+                        for (final e in jobs.entries)
+                          {
+                            'id': e.key,
+                            'type': 'function',
+                            'function': {
+                              'name': e.key,
+                              'arguments': jsonEncode(e.value),
+                            },
+                          },
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+          );
+        }
+
+        calls({
+          'web_search': {'query': '竹编 工艺'},
+        });
+        calls({
+          'find_free_time': {'from': date, 'to': date},
+          'change_schedule': {
+            'exams': [
+              {
+                'op': 'add',
+                'name': '小测',
+                'date': date,
+                'start': '08:30',
+                'end': '09:20',
+              },
+            ],
+          },
+          'update_memory': {
+            'operations': [
+              {'op': 'add', 'category': 'preference', 'text': '喜欢原色'},
+            ],
+          },
+          'forget_memory': {'delete_all': true},
+          'search_context': {'query': '竹编'},
+          'request_context': {'source': 'courses', 'basis': '竹编'},
+        });
+        calls({
+          'save_study_plan': {
+            'title': '复习技法',
+            'days': 3,
+            'tasks': [
+              {
+                'subject': '工艺',
+                'title': '竹编',
+                'minutes': 30,
+                'date': date,
+                'start': '16:00',
+              },
+            ],
+          },
+          'web_search': {'query': '$date 08:00–22:00 竹编'},
+        });
+        f.model.reply('已保存。[1]');
+        await f.send(
+          question: '安排一份竹编复习计划',
+          appendState: true,
+          web: true,
+          actions: actions,
+          referenceChats: true,
+        );
+        final bodies = f.model.bodies;
+        expect(bodies, hasLength(4));
+        final first = bodies.first['tools'];
+        for (final b in bodies.skip(1)) {
+          expect(b['tools'], first);
+        }
+        final rows = (bodies[2]['messages'] as List).where(
+          (r) => r['role'] == 'tool',
+        );
+        final slots = jsonDecode(
+          rows.singleWhere(
+            (r) => r['tool_call_id'] == 'find_free_time',
+          )['content'],
+        );
+        expect(slots[date], contains('08:00–22:00'));
+        for (final name in [
+          'change_schedule',
+          'update_memory',
+          'forget_memory',
+          'search_context',
+          'request_context',
+        ]) {
+          expect(
+            jsonDecode(
+              rows.singleWhere((r) => r['tool_call_id'] == name)['content'],
+            ),
+            {
+              'error': name == 'request_context'
+                  ? '当前未授权该工具。请仅使用允许的工具或直接回答。'
+                  : '当前步骤禁止此操作，未执行，请直接回答。',
+            },
+            reason: name,
+          );
+          expect(f.turn.run.budget.attempts(name), 0);
+        }
+        expect(f.approvals, isEmpty);
+        expect(f.dispatch.answer!.proposed, isEmpty);
+        expect(saved, 1);
+        final results = (bodies.last['messages'] as List).where(
+          (r) => r['role'] == 'tool',
+        );
+        expect(
+          jsonDecode(
+            results.singleWhere(
+              (r) => r['tool_call_id'] == 'save_study_plan',
+            )['content'],
+          )['status'],
+          'saved',
+        );
+        expect(_LocalSearch.sent, ['竹编 工艺']);
+        expect(results.last['content'], contains('未发出'));
+      });
+
+      test('复核0 开关两侧联网前后、额度耗尽、远程后与收尾每包可执行集合相同', () async {
+        f.authorizeHistory();
+        Future<List<Set<String>>> play(bool append) async {
+          final start = f.model.bytes.length;
+          f.session = ChatSession(f.term.id);
+          f.model.batch('web_search', 3, (i) => {'query': '竹编技法 $i'});
+          f.model.tool('web_search', {'query': '检索额度之外'});
+          f.model.reply('完成。[1]');
+          await f.send(
+            question: '竹编技法',
+            web: true,
+            referenceChats: true,
+            appendState: append,
+          );
+          expect(f.turn.run.budget.attempts('web_search'), 3);
+          expect(
+            jsonDecode(f.model.bodies.last['messages'].last['content']),
+            contains('error'),
+          );
+          f.session = ChatSession(f.term.id);
+          f.model.tool('discover_tools', {'query': '馆藏'});
+          f.model.tool('mcp_000000000001_0', {'query': '云台工艺'});
+          f.model.reply('查询完成。');
+          await f.send(
+            question: '调查云台工艺',
+            mcp: true,
+            referenceChats: true,
+            appendState: append,
+          );
+          f.session = ChatSession(f.term.id);
+          final budget = AgentBudget(policy: _limits);
+          for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+            budget.model();
+          }
+          f.model.tool('get_exams', {});
+          f.model.reply('没有安排。');
+          await f.send(
+            question: '考试安排',
+            continued: budget,
+            appendState: append,
+          );
+          final packets = f.model.bodies.skip(start).toList();
+          expect(packets, hasLength(8));
+          if (append) {
+            expect(packets.last['tool_choice'], 'none');
+            expect(packets.last['tools'], packets[6]['tools']);
+          }
+          Set<String> active(Data b) {
+            if (b['tool_choice'] == 'none') return {};
+            final names = {
+              for (final s in b['tools'] as List? ?? [])
+                s['function']['name'] as String,
+            };
+            final note = turnInstructions(b['messages']);
+            if (note.contains('本步禁止调用：')) {
+              final disabled = note
+                  .split('本步禁止调用：')
+                  .last
+                  .split('。')
+                  .first
+                  .split('、');
+              expect(names, containsAll(disabled));
+              names.removeAll(disabled);
+            }
+            return names;
+          }
+
+          return packets.map(active).toList();
+        }
+
+        final off = await play(false);
+        expect(off.first, contains('web_search'));
+        expect(off[1], isNot(contains('web_search')));
+        expect(
+          off[1],
+          containsAll([
+            'get_schedule',
+            'find_free_time',
+            'get_exams',
+            'fetch_url',
+          ]),
+        );
+        expect(off[5], isNot(contains('search_context')));
+        expect(off.last, isEmpty);
+        expect(await play(true), off);
+      });
+
       for (final web in [false, true]) {
         test('补4 拦截越权读写并正常收尾 web=$web', () async {
           configure(ordinary: true);
@@ -1137,7 +1367,10 @@ void main() {
                     'message': {
                       'content': '',
                       'tool_calls': [
-                        for (final name in ['get_schedule', 'change_schedule'])
+                        for (final name in [
+                          web ? 'search_context' : 'get_schedule',
+                          'change_schedule',
+                        ])
                           {
                             'id': 'call-$name',
                             'type': 'function',
@@ -1186,7 +1419,7 @@ void main() {
             (r) =>
                 r['role'] == 'tool' &&
                 [
-                  'call-get_schedule',
+                  web ? 'call-search_context' : 'call-get_schedule',
                   'call-change_schedule',
                 ].contains(r['tool_call_id']),
           );

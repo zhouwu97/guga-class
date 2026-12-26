@@ -62,6 +62,7 @@ class AgentContext {
   }
 
   late String _layer;
+  String _restricted = '';
   late List<Data> prompt;
   bool get initial => _consumed == 0;
   StateProjection? updates;
@@ -345,7 +346,8 @@ class AgentContext {
         : HistoryWindow.notice;
     return {
       'role': 'user',
-      'content': '$layerPrefix$_layer${_selected ? '\n$notice' : ''}',
+      'content':
+          '$layerPrefix$_layer${_restricted.isEmpty ? '' : '\n$_restricted'}${_selected ? '\n$notice' : ''}',
     };
   }
 
@@ -354,13 +356,16 @@ class AgentContext {
     String? layer,
     String? control,
     String? directory,
+    String restricted = '',
     String? guidance,
     bool forceControl = false,
     bool canSearch = false,
   }) {
     _excerpt = '';
     earlier = const [];
-    final refreshNotice = _selected && _canSearch != canSearch;
+    final refreshNotice =
+        _selected && _canSearch != canSearch || _restricted != restricted;
+    _restricted = restricted;
     _canSearch = canSearch;
     if (layer != null) _layer = updates?.temporary ?? layer;
     final append = !initial && history.length > _consumed;
