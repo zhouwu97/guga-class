@@ -45,6 +45,8 @@ import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/glass.dart' show AiPressable;
+import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
@@ -57,13 +59,13 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart'
-    show AiCapability;
+    show AiCapability, AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
 import 'fixtures/responses.dart';
 import 'fake_photo_library.dart';
-import 'fixtures/ai_c2b.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart' show AgentContext;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 import 'fixtures/tcp_reassembly.dart';
@@ -786,7 +788,7 @@ void main() {
     ]);
   });
 
-  test('明示禁用工具不带业务协议，首字先于 DONE，兼容被拒的思考档', () async {
+  test('口头要求不用工具仍带工具和已授权记忆，首字先于 DONE，兼容被拒的思考档', () async {
     _seed();
     final denied = _Response(422)
       ..chunk('unsupported parameter reasoning_effort');
@@ -825,27 +827,114 @@ void main() {
     expect(req.body['stream'], isTrue);
     expect(req.body['reasoning_effort'], 'low');
     expect(client.requests.last.body, isNot(contains('reasoning_effort')));
-    expect(req.body, isNot(contains('tools')));
+    expect(
+      req.body['tools'],
+      isA<List>().having((l) => l, 'tools', isNotEmpty),
+    );
     expect(req.headers.values['accept'], contains('text/event-stream'));
     expect(req.headers.values['accept-encoding'], 'identity');
     final rows = req.body['messages'] as List;
     final instructions = combinedInstructions(rows);
+    expect(instructions, contains('用户喜欢例子'));
+    expect(instructions, isNot(contains('不可泄露')));
+    expect(instructions, startsWith('# 咕嘎图解手册'));
+    const lookupHint = '无法核实的旧资料请用户定位，不断言从没说过。';
+    expect(rows.first['content'], contains(lookupHint));
+    expect(turnInstructions(rows), isNot(contains(lookupHint)));
+  });
+
+  test('设置禁用对应能力时请求不带对应工具和资料', () async {
+    _seed();
+    final blocked = _Response(200)..delta('收到');
+    unawaited(blocked.finish());
+    final client = _Client([blocked]);
+    await runAgent(
+      client,
+      (await AiProfiles.load()).endpoint!,
+      LocalTerm.create('不可泄露'),
+      [
+        {'role': 'user', 'content': '不要用工具，你知道动态规划吗'},
+      ],
+      budget: 12000,
+      // 由宿主明确关闭技能，不能把自然语言当作权限开关。
+      decision: TurnAccess.resolve(
+        text: '不要用工具，你知道动态规划吗',
+        skill: AiSkill.agenda,
+        disabled: const {AiSkill.agenda},
+      ),
+      update: (_) {},
+      memorySection: '用户喜欢例子',
+      onTool: (_) => fail('unexpected tool'),
+    );
+    final req = client.requests.single;
+    expect(req.body, isNot(contains('tools')));
+    final rows = req.body['messages'] as List;
+    final instructions = combinedInstructions(rows);
     expect(instructions, isNot(contains('用户喜欢例子')));
-    expect(instructions, isNot(contains('```guga-card')));
+    // 固定前缀含卡片语法，本轮权限层不再声明任何业务卡片。
+    expect(rows.first['content'], endsWith(AgentContext.standing));
+    expect(
+      instructions.replaceFirst(AgentContext.standing, ''),
+      isNot(contains('```guga-card')),
+    );
+    expect(turnInstructions(rows), contains('只读任务，禁止输出变更 JSON 或声称执行了修改。'));
     expect(instructions, isNot(contains('课程用 {"courses":')));
     expect(instructions, isNot(contains('考试用 {"exams":')));
     expect(instructions, isNot(contains('不可泄露')));
     expect(instructions, isNot(contains('"kind"')));
     expect(instructions, startsWith('# 咕嘎图解手册'));
-    // 精确核对新增信封与权限概览，原提示扣除 C2b 公共说明后仍受 9600 字符上限约束。
+    // 精确核对新增信封与权限概览，原提示仍受 9600 字符上限约束。
     debugPrint('不启用工具的系统与本轮说明 ${instructions.length} 字符');
+    const lookupHint = '无法核实的旧资料请用户定位，不断言从没说过。';
     expect(rows.first['content'], contains(lookupHint));
     expect(turnInstructions(rows), isNot(contains(lookupHint)));
     expect(turnInstructions(rows), contains('本轮开放的格式与操作：HTML。'));
-    final original = beforeLayers(utf8.decode(req.wire));
-    expect(req.wire.length, utf8.encode(original).length + layerBytes(rows));
-    final String previous = jsonDecode(original)['messages'].first['content'];
-    expect(previous.replaceFirst(lookupHint, '').length, lessThan(9600));
+    expect((rows.first['content'] as String).length, lessThan(9600));
+
+    final capDisabled = _Response(200)..delta('收到');
+    unawaited(capDisabled.finish());
+    final capClient = _Client([capDisabled]);
+    await runAgent(
+      capClient,
+      (await AiProfiles.load()).endpoint!,
+      LocalTerm.create('不可泄露'),
+      [
+        {'role': 'user', 'content': '你知道动态规划吗'},
+      ],
+      budget: 12000,
+      capabilities: const AiCapabilityPolicy(
+        disabled: {
+          AiCapability.readSchedule,
+          AiCapability.readExams,
+          AiCapability.findFreeTime,
+          AiCapability.proposeChanges,
+          AiCapability.readMemory,
+          AiCapability.writeMemory,
+        },
+      ),
+      update: (_) {},
+      memorySection: '用户喜欢例子',
+      onTool: (_) => fail('unexpected tool'),
+    );
+    final capReq = capClient.requests.single;
+    final capRows = capReq.body['messages'] as List;
+    final capTools = ((capReq.body['tools'] as List?) ?? const [])
+        .map((t) => (t as Map)['function']['name'] as String)
+        .toSet();
+    expect(
+      capTools,
+      isNot(
+        anyOf(
+          contains('get_schedule'),
+          contains('get_exams'),
+          contains('find_free_time'),
+          contains('check_conflicts'),
+          contains('get_statistics'),
+        ),
+      ),
+    );
+    expect(combinedInstructions(capRows), isNot(contains('用户喜欢例子')));
+    expect(combinedInstructions(capRows), isNot(contains('不可泄露')));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();
