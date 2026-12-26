@@ -160,7 +160,11 @@ class AgentReply {
         target.originals.length > 1) {
       return '';
     }
-    return originalGugaBlock(target.source, forceFence: true);
+    return originalFigureBlock(
+      target.source,
+      language: target.isHtml ? 'html' : 'guga',
+      forceFence: true,
+    );
   }
 
   String _presentation(void Function() onPatch) {
@@ -250,10 +254,15 @@ class AgentReply {
   }
 
   void _checkCurrent() {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (historyCurrent?.call() == false) {
       run.present('');
-      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+      throw const AiEndpointException(
+        '本次授权或历史资料已变化，请重新发送',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 
@@ -298,6 +307,7 @@ class AgentReply {
       audit: audit,
       editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
       originals: edit?.originals ?? const {},
+      htmlOriginals: edit?.htmlKeys ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),

@@ -19,8 +19,13 @@ class FigureEditTarget {
     this.current, {
     this.historyContent,
     this.originals = const {},
+    this.htmlKeys = const {},
   });
   final Map<int, String> originals;
+  final Set<int> htmlKeys;
+  bool get isHtml =>
+      htmlKeys.isNotEmpty &&
+      (originals.isEmpty || htmlKeys.length == originals.length);
 
   final String source;
   final bool Function() current;

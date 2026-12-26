@@ -35,7 +35,10 @@ Uri searchResponsesUri(String url) {
 
 const _unavailable = AiEndpointException('此接口或模型未提供联网搜索。可以切换接口，或直接发送普通问题。');
 const _noProof = AiEndpointException('接口没有返回可核验的搜索记录和来源，本次未采用它的回答。');
-const _interrupted = AiEndpointException('没有收到完整的搜索结果，请稍后再试');
+const _interrupted = AiEndpointException(
+  '没有收到完整的搜索结果，请稍后再试',
+  kind: AiErrorKind.interrupted,
+);
 
 class SearchSource {
   const SearchSource(this.title, this.uri);
@@ -257,7 +260,9 @@ class TavilySearchProvider implements SearchProvider {
     required void Function(String) onStage,
     required bool Function() active,
   }) async {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (!key.startsWith('tvly-') || RegExp(r'\s').hasMatch(key)) {
       throw const AiEndpointException('请在接口设置中配置独立的 Tavily 搜索密钥');
     }
@@ -269,7 +274,7 @@ class TavilySearchProvider implements SearchProvider {
     final req = await client.postUrl(Uri.https(host, '/search'));
     if (!active()) {
       req.abort();
-      throw const AiEndpointException('已停止');
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
     }
     req.followRedirects = false;
     req.headers.contentType = ContentType.json;
@@ -286,7 +291,9 @@ class TavilySearchProvider implements SearchProvider {
     }
     final bytes = <int>[];
     await for (final block in response.timeout(const Duration(seconds: 20))) {
-      if (!active()) throw const AiEndpointException('已停止');
+      if (!active()) {
+        throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+      }
       if (bytes.length + block.length > 512 * 1024) throw _interrupted;
       bytes.addAll(block);
     }
@@ -341,11 +348,13 @@ Future<WebSearchResult> searchWeb(
   final uri = searchResponsesUri(endpoint.url);
   final effort = effortFields(endpoint)['reasoning_effort'];
   onStage('正在连接搜索服务');
-  if (!active()) throw const AiEndpointException('已停止');
+  if (!active()) {
+    throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+  }
   final req = await client.postUrl(uri);
   if (!active()) {
     req.abort();
-    throw const AiEndpointException('已停止');
+    throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
   }
   beforeSend?.call();
   writeStreamingRequest(req, endpoint, {
@@ -417,7 +426,9 @@ Future<WebSearchResult> readSearchEvents(
           .transform(utf8.decoder)
           .transform(const LineSplitter())
           .timeout(const Duration(seconds: 90))) {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     received += line.length;
     if (received > 4000000) throw _interrupted;
     if (line.startsWith(':') ||

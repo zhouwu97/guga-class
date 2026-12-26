@@ -39,10 +39,8 @@ List<Data> _applicationRows(List rows) {
       rows.first['role'] != 'system' ||
       rows.first.length != 2 ||
       !HandbookLevel.values.any(
-        (level) => [false, true].any(
-          (hybrid) => (rows.first['content'] as String).startsWith(
-            level.compose(AgentContext.standing, hybrid: hybrid),
-          ),
+        (level) => (rows.first['content'] as String).startsWith(
+          level.compose(AgentContext.standing),
         ),
       )) {
     throw StateError('应用说明或系统协议结构不符');
@@ -72,10 +70,8 @@ int _layerIndex(List rows) {
       rows.first['role'] != 'system' ||
       rows.first.length != 2 ||
       !HandbookLevel.values.any(
-        (level) => [false, true].any(
-          (hybrid) => (rows.first['content'] as String).startsWith(
-            level.compose(AgentContext.standing, hybrid: hybrid),
-          ),
+        (level) => (rows.first['content'] as String).startsWith(
+          level.compose(AgentContext.standing),
         ),
       )) {
     throw StateError('主请求应有固定系统说明和唯一一条本轮说明');
@@ -136,11 +132,11 @@ String _original(List rows) {
   final date = dynamicRows.indexWhere(
     (line) => line.startsWith('你是咕嘎 AI。今天是 '),
   );
-  if (date < 0 || date >= permission || rules.isEmpty) {
+  if (date < 0 || date >= permission) {
     throw StateError('冻结包缺少正式对话字段');
   }
   final common = [
-    rules.removeAt(0),
+    if (rules.isNotEmpty) rules.removeAt(0),
     if (rules.isNotEmpty && rules.first.startsWith('网页生成完整自包含的 html '))
       rules.removeAt(0),
     if (rules.isNotEmpty && rules.first == researchPrompt) rules.removeAt(0),

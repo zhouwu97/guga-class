@@ -1824,7 +1824,16 @@ void main() {
     await f.tap(find.byTooltip('停止'));
     expect(f.http.clients.single.closed, isTrue);
     expect(find.text('已停止'), findsOneWidget);
-    expect(find.text('谈谈星空'), findsOneWidget);
+    final question = find.text('谈谈星空');
+    expect(question, findsNWidgets(2));
+    expect(
+      find.descendant(of: find.byType(ChatTimeline), matching: question),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byType(AiGlass), matching: question),
+      findsOneWidget,
+    );
     await f.finish(0, '忽略迟到回答');
     expect(ErrorLog.instance.entries, isEmpty, reason: '自己停的不是错误');
     expect(find.textContaining('忽略迟到回答'), findsNothing);

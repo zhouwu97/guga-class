@@ -194,7 +194,7 @@ class ContextSearch {
         toolSchema(
           search,
           [
-            '查找历史资料，返回候选编号。省略 sources 查全部可用来源。',
+            '查找历史资料，返回候选编号。对话里已经看得到的内容不用查。省略 sources 查全部可用来源。',
             if (otherChats)
               'history 是以前各会话的问答原文，包括未保存成记忆的内容。figure 是以前回答里的图解。目录里的条目可以直接按标题检索。'
             else
@@ -231,7 +231,7 @@ class ContextSearch {
       AgentTool(
         toolSchema(
           read,
-          '用本轮候选编号读取原文或图解原件，长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
+          '用本轮候选编号读取原文或图解原件，对话里已经看得到的内容不用查。长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
           {
             'id': {'type': 'string'},
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 80},

@@ -6,7 +6,8 @@ import 'features/ai/agent_budget.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/model_exchange.dart';
 import 'features/ai/responses.dart';
-import 'features/ai/completion.dart' show readResponseObject, completionProblem;
+import 'features/ai/completion.dart'
+    show readResponseObject, completionProblem, isStructuredRejection;
 import 'features/ai/token_usage.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
@@ -35,10 +36,18 @@ AiEndpointException? endpointTimeout(int status, Object? data) {
   const upstream = '上游服务响应超时，请稍后重试';
   const request = '接口报告请求超时，请稍后重试';
   if (status == HttpStatus.gatewayTimeout) {
-    return AiEndpointException(upstream, statusCode: status);
+    return AiEndpointException(
+      upstream,
+      statusCode: status,
+      kind: AiErrorKind.interrupted,
+    );
   }
   if (status == HttpStatus.requestTimeout) {
-    return AiEndpointException(request, statusCode: status);
+    return AiEndpointException(
+      request,
+      statusCode: status,
+      kind: AiErrorKind.interrupted,
+    );
   }
   // 保留鉴权、余额、模型不存在及限流等明确的状态。
   if (const {401, 402, 403, 404, 429}.contains(status)) return null;
@@ -50,9 +59,17 @@ AiEndpointException? endpointTimeout(int status, Object? data) {
     if (field is! String) continue;
     switch (field.toLowerCase()) {
       case 'upstream_timeout' || 'gateway_timeout':
-        return AiEndpointException(upstream, statusCode: status);
+        return AiEndpointException(
+          upstream,
+          statusCode: status,
+          kind: AiErrorKind.interrupted,
+        );
       case 'timeout' || 'timeout_error' || 'request_timeout':
-        return AiEndpointException(request, statusCode: status);
+        return AiEndpointException(
+          request,
+          statusCode: status,
+          kind: AiErrorKind.interrupted,
+        );
     }
   }
   return null;
@@ -235,6 +252,9 @@ Future<String> askAiEndpoint(
               // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
               if (status == 200 && usage.complete) {
                 limits.usage(usage.input!, usage.output!);
+              } else if (status == 200 && usage.total != null) {
+                limits.reserveReported(usage);
+                limits.totalUsage(usage.total);
               } else {
                 limits.reserveReported(usage);
               }
@@ -252,6 +272,9 @@ Future<String> askAiEndpoint(
                 answer.text.trim().isEmpty) {
               throw AiEndpointException(
                 summarizing ? '摘要未完整生成，已保留上下文' : 'AI 服务没有返回完整文字',
+                kind: answer.finishReason == 'refusal'
+                    ? AiErrorKind.rejected
+                    : AiErrorKind.interrupted,
               );
             }
             if (!settleBeforeValidation &&
@@ -291,6 +314,12 @@ Future<String> askAiEndpoint(
               },
               statusCode: status,
               busy: modelBusy(body),
+              kind:
+                  (status == 429 && !isStructuredRejection(data)) ||
+                      status >= 500 ||
+                      modelBusy(body)
+                  ? AiErrorKind.interrupted
+                  : AiErrorKind.rejected,
             );
           }
           if (data case {
@@ -306,7 +335,10 @@ Future<String> askAiEndpoint(
               }) {
                 limits.usage(input, output);
               }
-              throw const AiEndpointException('整理结果不完整');
+              throw const AiEndpointException(
+                '整理结果不完整',
+                kind: AiErrorKind.interrupted,
+              );
             }
           }
           // 摘要是对后续历史的替代。被截断、拒绝或没有有效文字时不能提交。
@@ -325,7 +357,10 @@ Future<String> askAiEndpoint(
                 message is Map &&
                     (message['function_call'] != null ||
                         message['refusal'] != null)) {
-              throw const AiEndpointException('摘要未完整生成，已保留上下文');
+              throw const AiEndpointException(
+                '摘要未完整生成，已保留上下文',
+                kind: AiErrorKind.interrupted,
+              );
             }
           }
           // 少数兼容接口把内容拆成多段 {type: text}。
@@ -357,13 +392,15 @@ Future<String> askAiEndpoint(
             throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
           }
           model.accepted(effort);
-          if (data case {
-            'usage': {
-              'prompt_tokens': final int input,
-              'completion_tokens': final int output,
-            },
-          } when !summarizing) {
-            limits.usage(input, output);
+          if (!summarizing && data is Map) {
+            final usage = TokenUsage.parse(data['usage']);
+            if (usage != null) {
+              if (usage.complete) {
+                limits.usage(usage.input!, usage.output!);
+              } else if (usage.total != null) {
+                limits.totalUsage(usage.total);
+              }
+            }
           }
           return content;
         }
@@ -380,7 +417,10 @@ Future<String> askAiEndpoint(
       }
     });
   } on SocketException {
-    throw const AiEndpointException('连不上 AI 服务，请检查网络');
+    throw const AiEndpointException(
+      '连不上 AI 服务，请检查网络',
+      kind: AiErrorKind.interrupted,
+    );
   } on HandshakeException {
     throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
   } on FormatException {
@@ -388,7 +428,10 @@ Future<String> askAiEndpoint(
   } on ArgumentError {
     throw const AiEndpointException('请检查接口地址和 API Key 格式');
   } on IOException {
-    throw const AiEndpointException('与 AI 服务的连接中断，请稍后重试');
+    throw const AiEndpointException(
+      '与 AI 服务的连接中断，请稍后重试',
+      kind: AiErrorKind.interrupted,
+    );
   }
 }
 
@@ -422,16 +465,35 @@ String _redact(String message, String key) {
   return safe.length > 160 ? '${safe.substring(0, 160)}…' : safe;
 }
 
+/// 结构化错误类别，由抛出点明确标注，供中断历史等策略区分。
+/// 默认取 [rejected]（fail-closed）：未显式标记为常规中断的异常不回放进后续历史。
+enum AiErrorKind {
+  /// 常规运行时中断（用户停止、超时、预算或次数耗尽、网络/连接中断、服务端 5xx/429/繁忙、输出达限）。
+  /// 已有可见正文时可保留进中断历史并附带中断说明。
+  interrupted,
+
+  /// 授权、身份、资料来源或本轮请求已失效。不得进中断历史。
+  unauthorized,
+
+  /// 越权操作、被拒提案或违反安全/外发边界。不得进中断历史。
+  forbidden,
+
+  /// 接口明确拒绝请求（鉴权失败、参数错误、内容被拒等）。不得进中断历史。
+  rejected,
+}
+
 class AiEndpointException implements Exception {
   const AiEndpointException(
     this.message, {
     this.statusCode,
     this.modelMissing = false,
     this.busy = false,
+    this.kind = AiErrorKind.rejected,
   });
   final int? statusCode;
   final bool modelMissing;
   final bool busy;
+  final AiErrorKind kind;
   final String message;
   @override
   String toString() => message;

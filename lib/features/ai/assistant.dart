@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'decision_diagnostics.dart';
 import 'files/composer_attachments.dart';
 import 'files/document.dart' show SelectedDocument;
 import 'files/library_page.dart';
@@ -1187,12 +1188,25 @@ class _AssistantState extends State<AssistantPage>
             ('modelRequests', 'reviewRequests'),
             ('inputTokens', 'reviewInputTokens'),
             ('outputTokens', 'reviewOutputTokens'),
+            ('reportedTokens', 'reviewTokens'),
           ]) {
             if (delta[key] != null) {
               metrics[label] = (metrics[label] ?? 0) + delta[key]!;
             }
           }
+          if (result.unknownRequests > 0) {
+            metrics['reviewUnknownRequests'] =
+                (metrics['reviewUnknownRequests'] ?? 0) +
+                result.unknownRequests;
+          }
         }
+        DecisionDiagnostics.logMemoryReview(
+          requests: delta['modelRequests'] ?? 0,
+          totalTokens: result.reportedTokens,
+          inputTokens: delta['inputTokens'],
+          outputTokens: delta['outputTokens'],
+          unknownRequests: result.unknownRequests,
+        );
         if (identical(target.reviewJob, job)) {
           if (result.executed && !reviewer.shouldTrigger(target, policy)) {
             target.reviewJob = null;
@@ -3593,7 +3607,10 @@ class _AssistantState extends State<AssistantPage>
           if (queued != null) {
             if (!_queue.sent(queued, target.messages.last)) {
               budget.cancel();
-              throw const AiEndpointException('待发消息已变化');
+              throw const AiEndpointException(
+                '待发消息已变化',
+                kind: AiErrorKind.unauthorized,
+              );
             }
             turn.keepInterrupted = true;
             unawaited(_saveInterrupted(owner));
@@ -3808,7 +3825,9 @@ class _AssistantState extends State<AssistantPage>
                 ? _buildMemoryPolicy()
                 : null,
             account: (remaining) {
-              (message['runMetrics'] as Map).addAll(remaining.counts);
+              final runMetrics = message['runMetrics'] as Map;
+              runMetrics.addAll(remaining.counts);
+              runMetrics.addAll(summaries.metricsFor(dispatch));
               // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
               if (!busy && !_preparing) unawaited(persist());
             },

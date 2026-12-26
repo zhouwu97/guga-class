@@ -85,6 +85,35 @@ class ContextRejection {
   }
 }
 
+bool isStructuredRejection(Object? data) {
+  if (data is! Map) return false;
+  final error = data['error'] is Map ? data['error'] as Map : data;
+  for (final field in [error['code'], error['type']]) {
+    if (field is! String) continue;
+    switch (field.toLowerCase()) {
+      case 'authentication_error' ||
+          'invalid_api_key' ||
+          'invalid_authentication' ||
+          'unauthorized' ||
+          'permission_denied' ||
+          'permission_error' ||
+          'forbidden' ||
+          'account_deactivated' ||
+          'insufficient_quota' ||
+          'content_policy_violation' ||
+          'content_filter' ||
+          'invalid_prompt' ||
+          'invalid_request_error' ||
+          'bad_request' ||
+          'invalid_request' ||
+          'model_not_found' ||
+          'not_found_error':
+        return true;
+    }
+  }
+  return false;
+}
+
 /// 接口返回的数据可能含密钥或原始请求，只显示本地定义的原因。
 AiEndpointException completionProblem(int status, Object payload) {
   Object? data = payload;
@@ -110,6 +139,13 @@ AiEndpointException completionProblem(int status, Object payload) {
     },
     statusCode: status,
     busy: busy,
+    kind:
+        (status == 429 && !isStructuredRejection(data)) ||
+            status >= 500 ||
+            (status == 200 && !isStructuredRejection(data)) ||
+            busy
+        ? AiErrorKind.interrupted
+        : AiErrorKind.rejected,
     modelMissing:
         status == 404 ||
         RegExp(
@@ -414,7 +450,8 @@ class Completion {
 
 /// 流结束时缺少完整回答，区别于服务端明确拒绝或输出达到限制。
 class IncompleteCompletion extends AiEndpointException {
-  const IncompleteCompletion() : super('未收到完整回答，请重试');
+  const IncompleteCompletion()
+    : super('未收到完整回答，请重试', kind: AiErrorKind.interrupted);
 }
 
 Future<Completion> readCompletion(
@@ -484,7 +521,10 @@ Future<Completion> _readCompletion(
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
     if (result.finishReason == 'length') {
-      throw const AiEndpointException('输出达到限制，请缩短请求');
+      throw const AiEndpointException(
+        '输出达到限制，请缩短请求',
+        kind: AiErrorKind.interrupted,
+      );
     }
   }
 
@@ -492,7 +532,9 @@ Future<Completion> _readCompletion(
   final lines = bytes.transform(utf8.decoder).transform(const LineSplitter());
   await for (final line
       in progress == null ? lines.timeout(idleTimeout) : lines) {
-    if (active?.call() == false) throw const AiEndpointException('已停止');
+    if (active?.call() == false) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (!line.startsWith('data:')) {
       if (!result.streamed &&
           line.isNotEmpty &&
@@ -513,7 +555,9 @@ Future<Completion> _readCompletion(
     if (stream != null && result.finished) break;
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
-    if (active?.call() == false) throw const AiEndpointException('已停止');
+    if (active?.call() == false) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     receive(plain.toString());
   }
   if (result.text.trim().isEmpty && result._refusal.isNotEmpty) {

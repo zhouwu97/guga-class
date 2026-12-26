@@ -137,21 +137,6 @@ Future<void> render(WidgetTester t, String source) async {
 }
 
 void main() {
-  testWidgets('M4-07 B 零加载五个常驻例子均可渲染，步进会改变焦点', (t) async {
-    final samples = gugaQuickFigures.split('\n');
-    expect(samples, hasLength(5));
-    for (final source in samples) {
-      for (final level in HandbookLevel.values) {
-        expect(level.handbook(hybrid: true), contains(source));
-      }
-      await render(t, source);
-    }
-    final first = GugaParser().parse(samples[2]).evaluate();
-    expect(first.drivesOutput(first.nodes.last), isTrue);
-    final next = first.nodes.last.events['onChange']!(1);
-    expect(next.nodes.first.props['focus'], 1);
-  });
-
   testWidgets('每个手册属性都有经过实际渲染的样例', (t) async {
     final seen = <String, Set<String>>{};
     for (final sample in samples) {

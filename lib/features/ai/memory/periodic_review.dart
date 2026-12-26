@@ -20,6 +20,8 @@ class PeriodicReviewResult {
     this.savedCount = 0,
     this.skippedCount = 0,
     this.usage = const {},
+    this.reportedTokens,
+    this.unknownRequests = 0,
     this.changes = const [],
     this.skippedReason,
   });
@@ -29,6 +31,9 @@ class PeriodicReviewResult {
   int get addedCount => changes.where((e) => e.previous == null).length;
   int get updatedCount => savedCount - addedCount;
   final Map<String, int> usage;
+  // 接口未返回用量时为 null，绝不记 0。
+  final int? reportedTokens;
+  final int unknownRequests;
   final List<MemoryChange> changes;
   final String? skippedReason;
 }
@@ -227,11 +232,30 @@ class PeriodicMemoryReviewer {
     final limits = budget ?? smallBudget(const TaskLimits())!;
     _remaining = limits;
     final initial = limits.counts;
+    final initialObserved = limits.usageCounts['reportedRequests'] ?? 0;
     Map<String, int> usage() => {
       for (final e in limits.counts.entries)
         if (e.value > (initial[e.key] ?? 0))
           e.key: e.value - (initial[e.key] ?? 0),
     };
+    (Map<String, int>, int?, int) usageSummary() {
+      final delta = usage();
+      final req = delta['modelRequests'] ?? 0;
+      final observed =
+          (limits.usageCounts['reportedRequests'] ?? 0) - initialObserved;
+      final reported = delta['reportedTokens'];
+      final hasTokens =
+          reported != null ||
+          delta['inputTokens'] != null ||
+          delta['outputTokens'] != null;
+      final unknown = limits.observeUsage
+          ? (req - observed).clamp(0, req)
+          : hasTokens
+          ? 0
+          : req;
+      return (delta, reported, unknown);
+    }
+
     _running = true;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
@@ -452,7 +476,10 @@ class PeriodicMemoryReviewer {
               ),
               beforeSend: () {
                 if (!unchanged() || !sourceCurrent()) {
-                  throw const AiEndpointException('已停止');
+                  throw const AiEndpointException(
+                    '已停止',
+                    kind: AiErrorKind.interrupted,
+                  );
                 }
                 beforeSend?.call();
               },
@@ -524,17 +551,23 @@ class PeriodicMemoryReviewer {
         }
       }
       session.reviewedMessages = endCursor;
+      final (delta, total, unknown) = usageSummary();
       return PeriodicReviewResult(
         executed: true,
         savedCount: result.savedCount,
         skippedCount: operations.length - result.savedCount,
-        usage: usage(),
+        usage: delta,
+        reportedTokens: total,
+        unknownRequests: unknown,
         changes: result.saved,
       );
     } catch (_) {
+      final (delta, total, unknown) = usageSummary();
       return PeriodicReviewResult(
         executed: false,
-        usage: usage(),
+        usage: delta,
+        reportedTokens: total,
+        unknownRequests: unknown,
         skippedReason: '整理请求失败，稍后再试',
       );
     } finally {

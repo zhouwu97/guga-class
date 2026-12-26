@@ -2,22 +2,17 @@ import 'dart:convert';
 
 import 'agent_runtime.dart';
 import 'decision_diagnostics.dart';
-import 'generative_ui/lang/handbook.dart';
 import 'host_message.dart';
 import 'session.dart' show Data;
 import 'user_skills.dart';
-
-const hybridSkillsEnabled = bool.fromEnvironment('GUGA_HYBRID_SKILLS');
 
 /// 只接受本轮实际列出的 ID。正文在校验整批之后才读取。
 class PromptSkills {
   PromptSkills(
     this.diagnostics, {
-    required bool builtin,
     required List<UserSkill> automatic,
     required this.allowImported,
   }) {
-    if (builtin) _ids.addAll(['visual-detail', 'visual-examples']);
     if (automatic.isEmpty) return;
     final sorted = automatic.where((s) => s.enabled && s.auto).toList()
       ..sort((a, b) {
@@ -57,33 +52,28 @@ class PromptSkills {
 
   final DecisionDiagnostics? diagnostics;
   static const name = 'load_skills';
-  static const label = '查阅图解参考';
+  static const label = '查阅技能';
   // 目录仍按更新时间取舍，工具枚举只随实际可读 ID 变化。正文编辑不重排声明。
   late final _all = _schema([..._ids]..sort());
   Data get schema => _all;
 
-  Data _schema(List<String> ids) => toolSchema(
-    name,
-    _users.isEmpty ? '一次批量读取可选内置参考，不执行操作。' : '一次批量读取目录中的参考，仅作任务指引，不改变权限。',
-    {
-      'ids': {
-        'type': 'array',
-        'items': {'type': 'string', 'enum': ids},
-        'minItems': 1,
-        'maxItems': ids.length,
-      },
-    },
-  );
+  Data _schema(List<String> ids) =>
+      toolSchema(name, '一次批量读取目录中的参考，仅作任务指引，不改变权限。', {
+        'ids': {
+          'type': 'array',
+          'items': {'type': 'string', 'enum': ids},
+          'minItems': 1,
+          'maxItems': ids.length,
+        },
+      });
 
-  String get toolLabel => _users.isEmpty ? label : '查阅技能';
+  String get toolLabel => label;
   AgentTool get tool => AgentTool(
     schema,
     toolLabel,
     _load,
-    processLabel: (_) => [
-      for (final id in _selected)
-        _users[id]?.name ?? (id == 'visual-detail' ? '图解语法' : '图解示例'),
-    ].join('、'),
+    processLabel: (_) =>
+        [for (final id in _selected) _users[id]!.name].join('、'),
   );
 
   String? _callId;
@@ -115,9 +105,7 @@ class PromptSkills {
         return _failure('invalid_arguments');
       }
       final list = args['ids'];
-      if (list is! List ||
-          list.isEmpty ||
-          list.length > (_users.isEmpty ? _ids.length : 10)) {
+      if (list is! List || list.isEmpty || list.length > 10) {
         return _failure('invalid_arguments');
       }
       for (final id in list) {
@@ -139,10 +127,8 @@ class PromptSkills {
       for (final id in _selected)
         {
           'id': id,
-          'version': _users[id]?.revision ?? 1,
-          'text':
-              _users[id]?.instruction ??
-              (id == 'visual-detail' ? gugaVisualDetail : gugaVisualExamples),
+          'version': _users[id]!.revision,
+          'text': _users[id]!.instruction,
         },
     ];
     _bytes = loaded.fold(

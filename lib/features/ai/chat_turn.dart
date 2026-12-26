@@ -157,7 +157,9 @@ class ChatTurn {
 
   Future<void> searchOnce(String query) async {
     if (!aiBuiltinEnabled) throw const AiEndpointException('当前发行版不提供内置联网');
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     final web = research;
     if (web == null || !await web.prepareSearch(query, direct: true)) {
       throw const AiEndpointException('未发送检索，请仅使用简短公开关键词');
@@ -167,7 +169,9 @@ class ChatTurn {
     final result = await run.budget.wait(
       _provider.search(query, onStage: reply.stage, active: active),
     );
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (result.text.trim().isEmpty || result.sources.isEmpty) {
       throw const AiEndpointException('没有可核验来源');
     }
@@ -225,7 +229,10 @@ class ChatTurn {
   }) async {
     bool paused() {
       if (!manual) return false;
-      throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
+      throw const AiEndpointException(
+        '部分回答依据的资料暂时不可用，已保留上下文',
+        kind: AiErrorKind.unauthorized,
+      );
     }
 
     var current = sceneFrom ?? target.legacySceneFrom();
@@ -586,14 +593,22 @@ class ChatTurn {
                 beforeSend: () {
                   remainingBeforeWrite = run.budget.remainingModels;
                   prefix?.authorize();
-                  if (!active()) throw const AiEndpointException('已停止');
+                  if (!active()) {
+                    throw const AiEndpointException(
+                      '已停止',
+                      kind: AiErrorKind.interrupted,
+                    );
+                  }
                   if (replayed.entries.any(
                         (e) =>
                             sources.replayAllowed?.call(e.key, e.value) != true,
                       ) ||
                       currentSources?.call(originals) == false ||
                       !active()) {
-                    throw const AiEndpointException('资料授权已变化，请重新发送');
+                    throw const AiEndpointException(
+                      '资料授权已变化，请重新发送',
+                      kind: AiErrorKind.unauthorized,
+                    );
                   }
                 },
               ),
@@ -641,11 +656,16 @@ class ChatTurn {
         }
       }
     }
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (reload != null) {
       final valid = await reload();
       if (!valid(originals) || !active()) {
-        throw const AiEndpointException('部分回答依据的资料暂时不可用，已保留上下文');
+        throw const AiEndpointException(
+          '部分回答依据的资料暂时不可用，已保留上下文',
+          kind: AiErrorKind.unauthorized,
+        );
       }
     }
     if (prepared != null &&
@@ -663,7 +683,10 @@ class ChatTurn {
             (pair) =>
                 included(pair.$1) && pair.$2?.update.matches(view) == false,
           )) {
-        throw const AiEndpointException('资料授权已变化，已保留上下文');
+        throw const AiEndpointException(
+          '资料授权已变化，已保留上下文',
+          kind: AiErrorKind.unauthorized,
+        );
       }
     }
     if (replay || withState) sharedHistory.authorize();
@@ -702,7 +725,10 @@ class ChatTurn {
         throw const AiEndpointException('摘要没有节省空间，已保留上下文');
       }
       if (!active() || currentSources?.call(originals) == false) {
-        throw const AiEndpointException('资料授权已变化，请重新发送');
+        throw const AiEndpointException(
+          '资料授权已变化，请重新发送',
+          kind: AiErrorKind.unauthorized,
+        );
       }
       run.budget.allocation(1, 1);
       run.activity('自动压缩未完成，保留原文继续回答');

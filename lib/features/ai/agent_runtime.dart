@@ -263,7 +263,7 @@ class AgentRuntime {
   final bool Function(String name)? offered;
   final String? Function(String name)? prohibited;
   final AgentTool? Function(String name)? unopened;
-  final void Function()? beforeTool;
+  final void Function({bool checkWorkspace})? beforeTool;
   final int Function()? stepLimit;
 
   /// 该做的写入没做成时返回要退给模型的话。每轮最多退一次。
@@ -284,10 +284,15 @@ class AgentRuntime {
   final void Function(bool success)? toolResult;
   final AgentRun? run;
 
-  static const _stuck = AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+  static const _stuck = AiEndpointException(
+    '工具请求连续失败，请调整问题或检查权限',
+    kind: AiErrorKind.interrupted,
+  );
 
   void _checkActive() {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
   }
 
   Future<Completion> execute(
@@ -373,7 +378,9 @@ class AgentRuntime {
               await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
-            beforeTool?.call();
+            beforeTool?.call(
+              checkWorkspace: tool.source != ToolSource.workspace,
+            );
             // 只隔离工具本身的异常。权限、来源、任务截止与检查点失败仍立即停止。
             final String value;
             try {
@@ -472,7 +479,10 @@ class AgentRuntime {
           } on TimeoutException {
             run?.toolError('timeout');
             limits.cancel(reason: '工具等待超时，已停止');
-            throw const AiEndpointException('工具等待超时，已停止');
+            throw const AiEndpointException(
+              '工具等待超时，已停止',
+              kind: AiErrorKind.interrupted,
+            );
           } on FormatException {
             run?.toolError('invalid_output');
             run?.activity('$action返回格式无效');
@@ -606,7 +616,12 @@ class AgentRuntime {
           lc.AgentFinish(returnValues: {'output': answer}),
         ];
       }
-      if (calls.length > 6) throw const AiEndpointException('一次查询过多，请缩小范围');
+      if (calls.length > 6) {
+        throw const AiEndpointException(
+          '一次查询过多，请缩小范围',
+          kind: AiErrorKind.interrupted,
+        );
+      }
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
       if (round >= (stepLimit?.call() ?? maxSteps)) {
         // 收尾轮仍要调用工具就到此为止，不再多发请求。
@@ -663,7 +678,10 @@ class AgentRuntime {
         if ((f['arguments'] as String).trim().isEmpty) f['arguments'] = '{}';
         final id = call['id'] ??= 'call_${round}_$i';
         if (id is! String || id.isEmpty || !ids.add(id)) {
-          throw const AiEndpointException('工具调用编号不合法');
+          throw const AiEndpointException(
+            '工具调用编号不合法',
+            kind: AiErrorKind.interrupted,
+          );
         }
         final name = f['name'] as String;
         final tool = _registry[name];
@@ -767,6 +785,9 @@ class AgentRuntime {
       }
       return delivered;
     }
-    throw const AiEndpointException('已达到连续查询上限，请缩小范围');
+    throw const AiEndpointException(
+      '已达到连续查询上限，请缩小范围',
+      kind: AiErrorKind.interrupted,
+    );
   }
 }

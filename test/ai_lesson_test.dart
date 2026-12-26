@@ -44,11 +44,14 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
-import 'package:guga_schedule/features/ai/glass.dart' show AiPressable;
+import 'package:guga_schedule/features/ai/glass.dart' show AiGlass, AiPressable;
+import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
-import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
+import 'package:guga_schedule/features/ai/user_message.dart'
+    show SentImages, UserMessage;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_portability.dart';
@@ -57,13 +60,13 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart'
-    show AiCapability;
+    show AiCapability, AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
 import 'fixtures/responses.dart';
 import 'fake_photo_library.dart';
-import 'fixtures/ai_c2b.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart' show AgentContext;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 import 'fixtures/tcp_reassembly.dart';
@@ -357,6 +360,18 @@ String _reading(WidgetTester t) => t
     .join()
     .replaceAll(' ', '');
 
+void _expectStoppedQuestion(_Chat chat, String text) {
+  final rows = chat.saved!.messages;
+  expect(rows, hasLength(2));
+  expect(rows.first['role'], 'user');
+  expect(rows.first['content'], text);
+  expect(rows.first['failed'], isTrue);
+  expect(rows.last['role'], 'assistant');
+  expect(rows.last['content'], '');
+  expect(rows.last['stopped'], isTrue);
+  expect(rows.last['interrupted'], isTrue);
+}
+
 void main() {
   _modelTests();
   _profileTests();
@@ -380,61 +395,54 @@ void main() {
       }
     });
   }
-  testWidgets(
-    'ag-ui1 计算、保存和下一轮请求逐包冻结',
-    (t) async {
-      AgentActions.enabled = false;
-      addTearDown(() => AgentActions.enabled = true);
-      final chat = _Chat();
-      final f = _ChatFlow(t, [
-        for (var i = 0; i < 3; i++) _Response(200),
-      ], chat: chat);
-      f.store.book.active.start = DateTime(2025, 1, 6);
-      await f.start();
-      await f.send('请计算 2+3');
-      await f.query(0, 'calculate', {
-        'expr': {
-          'op': 'add',
-          'args': [2, 3],
-        },
-      });
-      await f.reply(1, '五');
-      await f.waitForFigure();
-      await t.pumpAndSettle();
-      await f.send('再加一呢？');
-      await f.reply(2, '六');
-      await t.pumpAndSettle();
-      const prefix =
-          '[[GUGA_TOOLS 已成功执行：计算表达式。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n';
-      final follow = f.client.requests.last;
-      final rows = follow.body['messages'] as List;
-      expect(
-        rows.singleWhere((m) => m['role'] == 'assistant')['content'],
-        '$prefix五',
-      );
-      // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
-      for (final req in f.client.requests) {
-        final packet = jsonDecode(utf8.decode(req.wire)),
-            first = f.client.requests.first.body;
-        expect(packet['tools'], first['tools']);
-        expect(packet['messages'].first, first['messages'].first);
-        expect(packet, isNot(contains('max_tokens')));
-        expect(packet['messages'].first['content'], contains('guga-card'));
-        expect(packet['messages'].first['content'], isNot(contains('今天是 ')));
-        expect(jsonEncode(packet['tools']), contains('calculate'));
-      }
-      expect(f.client.requests[1].body['messages'].last['role'], 'tool');
-      expect(
-        chat.saved!.messages[1]['processSteps'].single['summary'],
-        '2 + 3',
-      );
-      expect(
-        jsonEncode(f.client.requests.last.body),
-        isNot(contains('processSteps')),
-      );
-    },
-    skip: !aiBuiltinEnabled || const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
-  );
+  testWidgets('ag-ui1 计算、保存和下一轮请求逐包冻结', (t) async {
+    AgentActions.enabled = false;
+    addTearDown(() => AgentActions.enabled = true);
+    final chat = _Chat();
+    final f = _ChatFlow(t, [
+      for (var i = 0; i < 3; i++) _Response(200),
+    ], chat: chat);
+    f.store.book.active.start = DateTime(2025, 1, 6);
+    await f.start();
+    await f.send('请计算 2+3');
+    await f.query(0, 'calculate', {
+      'expr': {
+        'op': 'add',
+        'args': [2, 3],
+      },
+    });
+    await f.reply(1, '五');
+    await f.waitForFigure();
+    await t.pumpAndSettle();
+    await f.send('再加一呢？');
+    await f.reply(2, '六');
+    await t.pumpAndSettle();
+    const prefix =
+        '[[GUGA_TOOLS 已成功执行：计算表达式。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n';
+    final follow = f.client.requests.last;
+    final rows = follow.body['messages'] as List;
+    expect(
+      rows.singleWhere((m) => m['role'] == 'assistant')['content'],
+      '$prefix五',
+    );
+    // 单独核对本轮说明在历史之后、问题之前，移除新增信封与时间后沿用旧哈希。
+    for (final req in f.client.requests) {
+      final packet = jsonDecode(utf8.decode(req.wire)),
+          first = f.client.requests.first.body;
+      expect(packet['tools'], first['tools']);
+      expect(packet['messages'].first, first['messages'].first);
+      expect(packet, isNot(contains('max_tokens')));
+      expect(packet['messages'].first['content'], contains('guga-card'));
+      expect(packet['messages'].first['content'], isNot(contains('今天是 ')));
+      expect(jsonEncode(packet['tools']), contains('calculate'));
+    }
+    expect(f.client.requests[1].body['messages'].last['role'], 'tool');
+    expect(chat.saved!.messages[1]['processSteps'].single['summary'], '2 + 3');
+    expect(
+      jsonEncode(f.client.requests.last.body),
+      isNot(contains('processSteps')),
+    );
+  }, skip: !aiBuiltinEnabled);
 
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
@@ -786,7 +794,7 @@ void main() {
     ]);
   });
 
-  test('明示禁用工具不带业务协议，首字先于 DONE，兼容被拒的思考档', () async {
+  test('口头要求不用工具仍带工具和已授权记忆，首字先于 DONE，兼容被拒的思考档', () async {
     _seed();
     final denied = _Response(422)
       ..chunk('unsupported parameter reasoning_effort');
@@ -825,27 +833,117 @@ void main() {
     expect(req.body['stream'], isTrue);
     expect(req.body['reasoning_effort'], 'low');
     expect(client.requests.last.body, isNot(contains('reasoning_effort')));
-    expect(req.body, isNot(contains('tools')));
+    expect(
+      req.body['tools'],
+      isA<List>().having((l) => l, 'tools', isNotEmpty),
+    );
     expect(req.headers.values['accept'], contains('text/event-stream'));
     expect(req.headers.values['accept-encoding'], 'identity');
     final rows = req.body['messages'] as List;
     final instructions = combinedInstructions(rows);
+    expect(instructions, contains('用户喜欢例子'));
+    expect(instructions, isNot(contains('不可泄露')));
+    expect(instructions, startsWith('# 咕嘎图解手册'));
+    const lookupHint = '无法核实的旧资料请用户定位，不断言从没说过。';
+    expect(rows.first['content'], contains(lookupHint));
+    expect(turnInstructions(rows), isNot(contains(lookupHint)));
+  });
+
+  test('设置禁用对应能力时请求不带对应工具和资料', () async {
+    _seed();
+    final blocked = _Response(200)..delta('收到');
+    unawaited(blocked.finish());
+    final client = _Client([blocked]);
+    await runAgent(
+      client,
+      (await AiProfiles.load()).endpoint!,
+      LocalTerm.create('不可泄露'),
+      [
+        {'role': 'user', 'content': '不要用工具，你知道动态规划吗'},
+      ],
+      budget: 12000,
+      // 由宿主明确关闭技能，不能把自然语言当作权限开关。
+      decision: TurnAccess.resolve(
+        text: '不要用工具，你知道动态规划吗',
+        skill: AiSkill.agenda,
+        disabled: const {AiSkill.agenda},
+      ),
+      update: (_) {},
+      memorySection: '用户喜欢例子',
+      onTool: (_) => fail('unexpected tool'),
+    );
+    final req = client.requests.single;
+    expect(req.body, isNot(contains('tools')));
+    final rows = req.body['messages'] as List;
+    final instructions = combinedInstructions(rows);
     expect(instructions, isNot(contains('用户喜欢例子')));
-    expect(instructions, isNot(contains('```guga-card')));
+    // 固定前缀含卡片语法，本轮权限层不再声明任何业务卡片。
+    expect(rows.first['content'], endsWith(AgentContext.standing));
+    expect(
+      instructions.replaceFirst(AgentContext.standing, ''),
+      isNot(contains('```guga-card')),
+    );
+    expect(turnInstructions(rows), contains('只读任务，禁止输出变更 JSON 或声称执行了修改。'));
     expect(instructions, isNot(contains('课程用 {"courses":')));
     expect(instructions, isNot(contains('考试用 {"exams":')));
     expect(instructions, isNot(contains('不可泄露')));
     expect(instructions, isNot(contains('"kind"')));
     expect(instructions, startsWith('# 咕嘎图解手册'));
-    // 精确核对新增信封与权限概览，原提示扣除 C2b 公共说明后仍受 9600 字符上限约束。
+    // 精确核对新增信封与权限概览，原提示仍受 9600 字符上限约束。
     debugPrint('不启用工具的系统与本轮说明 ${instructions.length} 字符');
+    const lookupHint = '无法核实的旧资料请用户定位，不断言从没说过。';
     expect(rows.first['content'], contains(lookupHint));
     expect(turnInstructions(rows), isNot(contains(lookupHint)));
     expect(turnInstructions(rows), contains('本轮开放的格式与操作：HTML。'));
     final original = beforeLayers(utf8.decode(req.wire));
     expect(req.wire.length, utf8.encode(original).length + layerBytes(rows));
     final String previous = jsonDecode(original)['messages'].first['content'];
-    expect(previous.replaceFirst(lookupHint, '').length, lessThan(9600));
+    expect(previous.length, lessThan(9600));
+
+    final capDisabled = _Response(200)..delta('收到');
+    unawaited(capDisabled.finish());
+    final capClient = _Client([capDisabled]);
+    await runAgent(
+      capClient,
+      (await AiProfiles.load()).endpoint!,
+      LocalTerm.create('不可泄露'),
+      [
+        {'role': 'user', 'content': '你知道动态规划吗'},
+      ],
+      budget: 12000,
+      capabilities: const AiCapabilityPolicy(
+        disabled: {
+          AiCapability.readSchedule,
+          AiCapability.readExams,
+          AiCapability.findFreeTime,
+          AiCapability.proposeChanges,
+          AiCapability.readMemory,
+          AiCapability.writeMemory,
+        },
+      ),
+      update: (_) {},
+      memorySection: '用户喜欢例子',
+      onTool: (_) => fail('unexpected tool'),
+    );
+    final capReq = capClient.requests.single;
+    final capRows = capReq.body['messages'] as List;
+    final capTools = ((capReq.body['tools'] as List?) ?? const [])
+        .map((t) => (t as Map)['function']['name'] as String)
+        .toSet();
+    expect(
+      capTools,
+      isNot(
+        anyOf(
+          contains('get_schedule'),
+          contains('get_exams'),
+          contains('find_free_time'),
+          contains('check_conflicts'),
+          contains('get_statistics'),
+        ),
+      ),
+    );
+    expect(combinedInstructions(capRows), isNot(contains('用户喜欢例子')));
+    expect(combinedInstructions(capRows), isNot(contains('不可泄露')));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();
@@ -2063,7 +2161,7 @@ void _lessonFlows() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('正式入口停止时丢弃迟到的工具指令，后续对话不能把中止轮次保存下来', (tester) async {
+  testWidgets('正式入口停止时丢弃迟到的工具指令，后续仅带原问和停止说明', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 900));
     _seed();
@@ -2082,19 +2180,27 @@ void _lessonFlows() {
       await tester.pump(const Duration(milliseconds: 450));
     }
 
-    await send('本轮应丢弃');
+    await send('中止的原问');
     await tester.tap(find.byTooltip('停止'));
     lateReply.chunk(
-      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w","function":{"name":"web_search","arguments":"{}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"late-search","function":{"name":"web_search","arguments":"{\\"query\\":\\"迟到检索暗号\\"}"}}]}}]}\n\n',
     );
     unawaited(lateReply.finish());
     await tester.pumpAndSettle();
     expect(client.requests, hasLength(1));
-    expect(chat.saved, isNull);
+    _expectStoppedQuestion(chat, '中止的原问');
     expect(find.text('确认检索词'), findsNothing);
     await send('第二轮');
     expect(client.requests, hasLength(2));
-    expect(jsonEncode(client.requests.last.body), isNot(contains('本轮应丢弃')));
+    final body = client.requests.last.body;
+    final rows = conversationRows(body['messages']);
+    expect(rows.map((m) => m['role']), ['system', 'user', 'assistant', 'user']);
+    expect(clockBody(rows[1]['content']), '中止的原问');
+    expect(rows[2]['content'], '〔应用说明：这一轮被用户中途停止，内容未写完〕');
+    expect(clockBody(rows.last['content']), '第二轮');
+    for (final value in ['late-search', '迟到检索暗号', '"tool_calls"']) {
+      expect(jsonEncode(body['messages']), isNot(contains(value)));
+    }
     next.delta('收到');
     unawaited(next.finish());
     for (var i = 0; i < 3; i++) {
@@ -2102,8 +2208,10 @@ void _lessonFlows() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     }
     await tester.pumpAndSettle();
-    expect(chat.saved!.messages, hasLength(2));
-    expect(chat.saved!.messages.first['content'], '第二轮');
+    expect(chat.saved!.messages, hasLength(4));
+    expect(chat.saved!.messages[2]['content'], '第二轮');
+    expect(chat.saved!.messages.last['content'], '收到');
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到检索暗号')));
   });
 
   testWidgets('自动搜索、接收方告知、密钥隔离、查空档、推理折叠、预览与确认保存计划', (tester) async {
@@ -2537,15 +2645,24 @@ void _lessonFlows() {
     await tester.pump(const Duration(milliseconds: 450));
     expect(find.byTooltip('停止'), findsOneWidget);
 
-    // 1. 点击停止：提问文字保留在页面上，不退回空白欢迎页，且不落盘。
+    // 1. 点击停止：保存中断问答，标题和用户气泡各显示一次。
     await tester.tap(find.byTooltip('停止'));
     unawaited(first.finish());
     await tester.pumpAndSettle();
     expect(find.text('今天想学点什么?'), findsNothing);
-    expect(find.text('动态规划'), findsOneWidget);
+    final question = find.text('动态规划');
+    expect(question, findsNWidgets(2));
+    expect(
+      find.descendant(of: find.byType(UserMessage), matching: question),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byType(AiGlass), matching: question),
+      findsOneWidget,
+    );
     expect(find.text('已停止'), findsOneWidget);
     expect(find.text('重新发送'), findsOneWidget);
-    expect(chat.saved, isNull);
+    _expectStoppedQuestion(chat, '动态规划');
 
     // 2. 复制停止的提问。
     await tester.tap(find.byTooltip('复制消息'));

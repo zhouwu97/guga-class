@@ -17,10 +17,10 @@ import 'agent_budget.dart';
 import 'reasoning_replay.dart';
 import 'agent_runtime.dart' show AgentTool, ToolSource;
 import 'companion.dart';
-import 'completion.dart' show IncompleteCompletion;
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
+import 'decision_diagnostics.dart';
 import 'files/library_store.dart';
 import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
@@ -94,7 +94,10 @@ class ChatDispatch {
         policy.activeSessionId != session.id ||
         policy.activeWorkspaceId != term.id ||
         policy.providerUrl != endpoint.url) {
-      throw const AiEndpointException('本轮请求已失效');
+      throw const AiEndpointException(
+        '本轮请求已失效',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 
@@ -405,6 +408,7 @@ class ChatDispatch {
     );
     reply.refresh();
     precompute?._checkSession(this, autoCompact && !input.compress);
+    precompute?.applyDiagnostics(run.diagnostics);
     final automatic =
         query == null &&
         !input.compress &&
@@ -439,8 +443,16 @@ class ChatDispatch {
       );
       if (draft != null && held!.valid() && precompute?._epoch == held.epoch) {
         compressed = await attempt(draft);
-        if (compressed) run.diagnostics?.usedPreparedSummary = true;
+        if (compressed) {
+          precompute?._markUsed(held);
+          run.diagnostics?.usedPreparedSummary = true;
+        } else {
+          precompute?._markDiscarded(held);
+        }
+      } else if (held != null) {
+        precompute?._markDiscarded(held);
       }
+      precompute?.applyDiagnostics(run.diagnostics);
       _check();
       if (!compressed) compressed = await attempt(null);
       _check();
@@ -747,11 +759,13 @@ class ChatDispatch {
       failed['applicationNote'] = note;
     }
     failed.addAll(turn.sources.fields(kept.text));
-    if (partial.isNotEmpty ||
-        error is TimeoutException ||
-        error is SocketException ||
-        error is HttpException ||
-        error is IncompleteCompletion) {
+    // 仅常规运行时中断保留中断轮次（含首字前中断）；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
+    final keepInterrupted = switch (error) {
+      AiEndpointException(:final kind) => kind == AiErrorKind.interrupted,
+      TimeoutException() || SocketException() || HttpException() => true,
+      _ => partial.isNotEmpty,
+    };
+    if (keepInterrupted) {
       failed.addAll(turn.interruption(kept.text));
     }
     failed['uiLanguage'] = 'v2';

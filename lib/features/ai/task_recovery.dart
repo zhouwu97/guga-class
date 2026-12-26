@@ -118,27 +118,39 @@ class TaskRecovery {
         v['text'] is! String ||
         v['budget'] is! Map ||
         v['at'] is! int) {
-      throw const AiEndpointException('请检查原接口、模型和任务恢复设置');
+      throw const AiEndpointException(
+        '请检查原接口、模型和任务恢复设置',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     final age = DateTime.now().difference(
       DateTime.fromMillisecondsSinceEpoch(v['at']),
     );
     if (age.isNegative || age > const Duration(days: 1)) {
-      throw const AiEndpointException('任务已过期，请重新提问');
+      throw const AiEndpointException(
+        '任务已过期，请重新提问',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     if (v['schedule'] != await _digest(term)) {
-      throw const AiEndpointException('课表或考试已变化，请按最新安排重新提问');
+      throw const AiEndpointException(
+        '课表或考试已变化，请按最新安排重新提问',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     final refs = namedSkillRefs(v);
     if (refs != null) {
       try {
         resolveSkillRefs(refs, await skills?.list() ?? const []);
       } on FormatException catch (e) {
-        throw AiEndpointException(e.message);
+        throw AiEndpointException(e.message, kind: AiErrorKind.unauthorized);
       }
     }
     if (!identical(session.pendingTask, v) || !session.canResumeTask) {
-      throw const AiEndpointException('任务来源已失效，请重新提问');
+      throw const AiEndpointException(
+        '任务来源已失效，请重新提问',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     final budget = AgentBudget.restore(v['budget'], limits);
     return (

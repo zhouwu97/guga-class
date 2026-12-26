@@ -157,7 +157,9 @@ class AgentContext {
       question,
       pool.length,
     ).select(pool, remaining: budget, excerpt: true);
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (picked.isEmpty) return size;
     if (approved != null &&
         picked.any((row) => !approved(positions[row]!, row))) {
@@ -547,7 +549,9 @@ $gugaCardProtocolPrompt''';
           capacity: room,
           padded: reasoning == ReasoningHistory.fill,
         );
-        if (!active()) throw const AiEndpointException('已停止');
+        if (!active()) {
+          throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+        }
         final adapter = replayAdapter;
         if (adapter != null && reasoning == ReasoningHistory.responses) {
           final tail = Set<Data>.identity()

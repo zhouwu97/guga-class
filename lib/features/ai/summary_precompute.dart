@@ -48,11 +48,37 @@ class _SummarySeed {
 }
 
 class _PendingSummary {
-  _PendingSummary(this.epoch, this.valid, this.end, this.window);
-  final int epoch, end, window;
+  _PendingSummary(
+    this.epoch,
+    this.statsGeneration,
+    this.valid,
+    this.end,
+    this.window,
+    this.dispatch,
+  );
+  final int epoch, statsGeneration, end, window;
+  final ChatDispatch dispatch;
   final bool Function() valid;
   final done = Completer<SummaryDraft?>();
   ChatTurn? worker;
+  bool prepared = false,
+      used = false,
+      discarded = false,
+      settled = false,
+      accounted = false;
+  int requests = 0, unknownRequests = 0;
+  int? reportedTokens, inputTokens, outputTokens;
+  Map<String, int> get runMetrics => {
+    if (prepared) 'summaryPreparedCount': 1,
+    if (used) 'summaryUsedCount': 1,
+    if (discarded && requests > 0) ...{
+      'summaryUnusedRequests': requests,
+      if (reportedTokens != null) 'summaryUnusedTokens': reportedTokens!,
+      if (inputTokens != null) 'summaryUnusedInputTokens': inputTokens!,
+      if (outputTokens != null) 'summaryUnusedOutputTokens': outputTokens!,
+      if (unknownRequests > 0) 'summaryUnusedUnknownRequests': unknownRequests,
+    },
+  };
   void stop() {
     worker?.stop();
     if (!done.isCompleted) done.complete(null);
@@ -62,11 +88,137 @@ class _PendingSummary {
 /// 单个对话页至多持有一份候选。切换会话、失去授权或进后台时直接销毁。
 class SummaryPrecompute {
   _PendingSummary? _held;
-  int _epoch = 0, _failures = 0;
+  final _runMetricsByDispatch = Expando<Map<String, int>>();
+  int _epoch = 0, _failures = 0, _statsGeneration = 0;
+  int _prepared = 0, _used = 0, _unusedRequests = 0, _unusedUnknownRequests = 0;
+  int? _unusedTokens, _unusedInputTokens, _unusedOutputTokens;
   ChatSession? _session;
   int? _boundary, _start;
   String? _last;
   AiEndpoint? _endpoint;
+
+  int get preparedCount => _prepared;
+  int get usedCount => _used;
+  int get unusedRequests => _unusedRequests;
+  int get unusedUnknownRequests => _unusedUnknownRequests;
+  int? get unusedTokens => _unusedTokens;
+  int? get unusedInputTokens => _unusedInputTokens;
+  int? get unusedOutputTokens => _unusedOutputTokens;
+
+  /// 只输出本轮预写自身产生的增量数字，避免写进多条消息后按消息加总重复计算。
+  Map<String, int> metricsFor(ChatDispatch d) =>
+      _runMetricsByDispatch[d] ?? const {};
+
+  /// 只输出本会话累计数字（仅用于内存诊断）；接口未返回用量时省略 token 字段。
+  Map<String, int> get metrics => {
+    if (_prepared > 0 || _used > 0) ...{
+      'summaryPreparedCount': _prepared,
+      'summaryUsedCount': _used,
+    },
+    if (_unusedRequests > 0) 'summaryUnusedRequests': _unusedRequests,
+    if (_unusedTokens != null) 'summaryUnusedTokens': _unusedTokens!,
+    if (_unusedInputTokens != null)
+      'summaryUnusedInputTokens': _unusedInputTokens!,
+    if (_unusedOutputTokens != null)
+      'summaryUnusedOutputTokens': _unusedOutputTokens!,
+    if (_unusedUnknownRequests > 0)
+      'summaryUnusedUnknownRequests': _unusedUnknownRequests,
+  };
+
+  void applyDiagnostics(DecisionDiagnostics? diagnostics) {
+    if (diagnostics == null) return;
+    if (_prepared > 0 || _used > 0) {
+      diagnostics.summaryPreparedCount = _prepared;
+      diagnostics.summaryUsedCount = _used;
+    }
+    if (_unusedRequests > 0) {
+      diagnostics.summaryUnusedRequests = _unusedRequests;
+    }
+    diagnostics.summaryUnusedTokens = _unusedTokens;
+    diagnostics.summaryUnusedInputTokens = _unusedInputTokens;
+    diagnostics.summaryUnusedOutputTokens = _unusedOutputTokens;
+    if (_unusedUnknownRequests > 0) {
+      diagnostics.summaryUnusedUnknownRequests = _unusedUnknownRequests;
+    }
+  }
+
+  void _resetStats() {
+    _statsGeneration++;
+    _prepared = _used = _unusedRequests = _unusedUnknownRequests = 0;
+    _unusedTokens = _unusedInputTokens = _unusedOutputTokens = null;
+  }
+
+  void _recordUsage(
+    _PendingSummary held,
+    AgentBudget budget,
+    Map<String, int> priorCounts,
+    int priorObserved,
+  ) {
+    final now = budget.counts;
+    final reqDelta =
+        (now['modelRequests'] ?? 0) - (priorCounts['modelRequests'] ?? 0);
+    if (reqDelta <= 0) return;
+    held.requests = reqDelta;
+    final inDelta =
+        (now['inputTokens'] ?? 0) - (priorCounts['inputTokens'] ?? 0);
+    final outDelta =
+        (now['outputTokens'] ?? 0) - (priorCounts['outputTokens'] ?? 0);
+    final totalDelta =
+        (now['reportedTokens'] ?? 0) - (priorCounts['reportedTokens'] ?? 0);
+    final observedDelta =
+        (budget.usageCounts['reportedRequests'] ?? 0) - priorObserved;
+    final hasTokens = totalDelta > 0 || inDelta > 0 || outDelta > 0;
+    if (inDelta > 0) held.inputTokens = inDelta;
+    if (outDelta > 0) held.outputTokens = outDelta;
+    if (totalDelta > 0) held.reportedTokens = totalDelta;
+    held.unknownRequests = budget.observeUsage
+        ? (reqDelta - observedDelta).clamp(0, reqDelta)
+        : hasTokens
+        ? 0
+        : reqDelta;
+  }
+
+  void _finalize(_PendingSummary held) {
+    if (held.accounted || !held.settled || (!held.used && !held.discarded)) {
+      return;
+    }
+    held.accounted = true;
+    if (!held.used) {
+      _runMetricsByDispatch[held.dispatch] = held.runMetrics;
+    } else {
+      _runMetricsByDispatch[held.dispatch] = {
+        if (held.prepared) 'summaryPreparedCount': 1,
+      };
+    }
+    if (held.statsGeneration != _statsGeneration || held.used) return;
+    if (held.requests <= 0) return;
+    _unusedRequests += held.requests;
+    _unusedUnknownRequests += held.unknownRequests;
+    if (held.reportedTokens != null) {
+      _unusedTokens = (_unusedTokens ?? 0) + held.reportedTokens!;
+    }
+    if (held.inputTokens != null) {
+      _unusedInputTokens = (_unusedInputTokens ?? 0) + held.inputTokens!;
+    }
+    if (held.outputTokens != null) {
+      _unusedOutputTokens = (_unusedOutputTokens ?? 0) + held.outputTokens!;
+    }
+  }
+
+  void _markUsed(_PendingSummary held) {
+    if (held.used || held.discarded) return;
+    held.used = true;
+    if (held.statsGeneration == _statsGeneration) _used++;
+    if (identical(_held, held)) _held = null;
+    _finalize(held);
+  }
+
+  void _markDiscarded(_PendingSummary held) {
+    if (held.used || held.discarded) return;
+    held.discarded = true;
+    // 保持原有占位与去重语义：采用失败后不清空 _held/_last，避免下一轮重复预写同一段。
+    _finalize(held);
+  }
 
   /// 退到系统后台只中止网络请求。已完成的候选仍须经过采用前的完整复核。
   void stopWriting() {
@@ -80,16 +232,24 @@ class SummaryPrecompute {
     _session = null;
     _endpoint = null;
     _last = null;
-    held?.stop();
+    if (held != null && !held.used) {
+      held.discarded = true;
+      held.stop();
+      _finalize(held);
+    } else {
+      held?.stop();
+    }
   }
 
   void _checkSession(ChatDispatch d, bool enabled) {
     final session = d.session;
-    if (!identical(session, _session) ||
+    final switched =
+        !identical(session, _session) ||
         _endpoint != d.endpoint ||
-        session.compactedTo != _boundary ||
-        session.accessFrom != _start) {
+        session.accessFrom != _start;
+    if (switched || session.compactedTo != _boundary) {
       cancel();
+      if (switched) _resetStats();
       _session = session;
       _endpoint = d.endpoint;
       _boundary = session.compactedTo;
@@ -242,9 +402,19 @@ class SummaryPrecompute {
     }
 
     if (!valid()) return;
-    final held = _held = _PendingSummary(epoch, valid, end, seed.window);
+    final priorCounts = budget.counts;
+    final priorObserved = budget.usageCounts['reportedRequests'] ?? 0;
+    final held = _held = _PendingSummary(
+      epoch,
+      _statsGeneration,
+      valid,
+      end,
+      seed.window,
+      d,
+    );
     _last = original;
     budget.onSent = () {
+      _recordUsage(held, budget, priorCounts, priorObserved);
       if (identical(_held, held) && valid()) account(budget);
     };
     void memoryChanged() {
@@ -287,7 +457,10 @@ class SummaryPrecompute {
       );
       void check() {
         if (!worker.active() || !guard()) {
-          throw const AiEndpointException('后台整理已失效');
+          throw const AiEndpointException(
+            '后台整理已失效',
+            kind: AiErrorKind.unauthorized,
+          );
         }
       }
 
@@ -322,7 +495,10 @@ class SummaryPrecompute {
             }
           }
           if (!ids.every(versions.containsKey)) {
-            throw const AiEndpointException('后台整理已失效');
+            throw const AiEndpointException(
+              '后台整理已失效',
+              kind: AiErrorKind.unauthorized,
+            );
           }
         },
         onPrepared: (value) {
@@ -338,20 +514,31 @@ class SummaryPrecompute {
       budget.onSent = null;
       held.worker?.finish(success: draft != null);
       held.worker = null;
+      _recordUsage(held, budget, priorCounts, priorObserved);
+      held.settled = true;
       if (identical(_held, held)) {
         if (valid()) {
-          if (budget.remainingModels < delivered.remainingModels) {
-            account(budget);
-          }
-          if (draft == null) {
+          if (draft != null) {
+            held.prepared = true;
+            if (held.statsGeneration == _statsGeneration) _prepared++;
+          } else {
+            held.discarded = true;
             _failures++;
             _held = null;
           }
+          if (budget.remainingModels < delivered.remainingModels) {
+            _runMetricsByDispatch[held.dispatch] = held.runMetrics;
+            account(budget);
+          }
         } else {
           draft = null;
+          held.discarded = true;
           _held = null;
         }
+      } else if (!held.used) {
+        held.discarded = true;
       }
+      _finalize(held);
       if (!held.done.isCompleted) held.done.complete(draft);
     }
   }

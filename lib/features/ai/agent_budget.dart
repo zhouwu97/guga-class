@@ -142,7 +142,10 @@ class AgentBudget {
   Future<T> wait<T>(Future<T> work) => Future.any([
     work,
     whenCancelled.then<T>(
-      (_) => throw AiEndpointException(stopReason ?? '已停止'),
+      (_) => throw AiEndpointException(
+        stopReason ?? '已停止',
+        kind: AiErrorKind.interrupted,
+      ),
     ),
   ]);
 
@@ -160,15 +163,33 @@ class AgentBudget {
   }
 
   void check({bool model = false, bool search = false, bool page = false}) {
-    if (_cancelled) throw AiEndpointException(stopReason ?? '已停止');
-    if (expired) throw AiEndpointException(timeoutMessage);
+    if (_cancelled) {
+      throw AiEndpointException(
+        stopReason ?? '已停止',
+        kind: AiErrorKind.interrupted,
+      );
+    }
+    if (expired) {
+      throw AiEndpointException(timeoutMessage, kind: AiErrorKind.interrupted);
+    }
     if (model && remainingModels <= 0) {
-      throw const AiEndpointException('模型请求次数已达上限');
+      throw const AiEndpointException(
+        '模型请求次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
     }
     if (search && searchesExhausted) {
-      throw const AiEndpointException('搜索次数已达上限');
+      throw const AiEndpointException(
+        '搜索次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
     }
-    if (page && pagesExhausted) throw const AiEndpointException('读页次数已达上限');
+    if (page && pagesExhausted) {
+      throw const AiEndpointException(
+        '读页次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
   }
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
@@ -193,14 +214,22 @@ class AgentBudget {
   void tool(String name, int maximum) {
     check();
     if (toolExhausted(name, maximum)) {
-      throw const AiEndpointException('本轮工具调用已达上限');
+      throw const AiEndpointException(
+        '本轮工具调用已达上限',
+        kind: AiErrorKind.interrupted,
+      );
     }
     _tools[name] = attempts(name) + 1;
   }
 
   void mcp() {
     check();
-    if (mcpExhausted) throw const AiEndpointException('本轮远程工具请求已达上限');
+    if (mcpExhausted) {
+      throw const AiEndpointException(
+        '本轮远程工具请求已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
     _mcp++;
   }
 
@@ -210,7 +239,10 @@ class AgentBudget {
     if (input < 0 ||
         requested <= 0 ||
         policy.input > 0 && _input + input > policy.input) {
-      throw const AiEndpointException('本轮输入 Token 预算不足');
+      throw const AiEndpointException(
+        '本轮输入 Token 预算不足',
+        kind: AiErrorKind.interrupted,
+      );
     }
     var out = policy.output > 0
         ? math.min(requested, policy.output - _output)
@@ -226,7 +258,12 @@ class AgentBudget {
             .floor(),
       );
     }
-    if (out < 1) throw const AiEndpointException('本轮输出或费用预算不足');
+    if (out < 1) {
+      throw const AiEndpointException(
+        '本轮输出或费用预算不足',
+        kind: AiErrorKind.interrupted,
+      );
+    }
     return out;
   }
 
@@ -238,12 +275,20 @@ class AgentBudget {
     bool compatibility = false,
     bool deferObservation = false,
   }) {
-    if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
+    if (repair && _repairs != 0) {
+      throw const AiEndpointException('本轮已发起修订', kind: AiErrorKind.interrupted);
+    }
     if (continuation != null && !canContinue(continuation)) {
-      throw const AiEndpointException('本轮续写次数已用完');
+      throw const AiEndpointException(
+        '本轮续写次数已用完',
+        kind: AiErrorKind.interrupted,
+      );
     }
     if (allocation(input, output) < output) {
-      throw const AiEndpointException('本轮模型预算不足');
+      throw const AiEndpointException(
+        '本轮模型预算不足',
+        kind: AiErrorKind.interrupted,
+      );
     }
     _models++;
     if (repair) _repairs++;
@@ -318,7 +363,10 @@ class AgentBudget {
   void search({required bool responses}) {
     check(model: responses, search: true);
     if (responses && reserveAnswer && remainingModels <= 1) {
-      throw const AiEndpointException('剩余请求仅供最终回答');
+      throw const AiEndpointException(
+        '剩余请求仅供最终回答',
+        kind: AiErrorKind.interrupted,
+      );
     }
     if (responses) model();
     _searches++;
