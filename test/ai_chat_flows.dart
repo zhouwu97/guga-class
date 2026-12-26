@@ -877,7 +877,7 @@ void _draftSuggestionTests() {
     const b = '```guga\n<text>乙实验</text>\n```';
     await flow.reply(0, '$a\n$b');
     await flow.waitForFigure();
-    final hint = find.textContaining('请求补全');
+    final hint = find.text('这里有一处内容没能显示 · 点此补全');
     await tester.ensureVisible(hint);
     await tester.tap(hint);
     await flow.flush();
@@ -885,7 +885,7 @@ void _draftSuggestionTests() {
         .widget<TextField>(find.byType(TextField).first)
         .controller!
         .text;
-    expect(input, contains('第1张图'));
+    expect(input, '请修改第1张图，把没显示出来的那处补上，其他不变。');
     expect(flow.client.requests, hasLength(1));
     await tester.tap(find.byTooltip('发送'));
     await flow.flush();
@@ -894,6 +894,9 @@ void _draftSuggestionTests() {
       (m) => m['role'] == 'assistant',
     )['content'];
     expect(prior, contains(a));
+    expect(prior, contains('第 1 行'));
+    expect(prior, contains('未知组件'));
+    expect(messages.last['content'], isNot(contains('未知组件')));
     expect(prior, isNot(contains(b)));
     await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
   });

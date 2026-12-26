@@ -241,11 +241,23 @@ String figureContext(
         final snapshot = safe && current != null
             ? f.checkedSummary(current: current, permits: permits)
             : null;
-        projection = !safe
-            ? null
-            : snapshot == null
-            ? raw
-            : withReading(snapshot, raw);
+        // 定位只随获准原件提供，不写入用户原话、摘要或磁盘。
+        String annotated(String value, GugaFigureSummary? frame) {
+          if (frame == null || frame.omissions.isEmpty) return value;
+          final note = '〔图解未显示的位置，按画面顺序：${frame.omissions.join('、')}〕';
+          return (permits?.call(note) ?? RepairPrivacy.permitsFigure(note))
+              ? '$value\n$note'
+              : value;
+        }
+
+        if (!safe) {
+          projection = null;
+        } else {
+          final original = annotated(raw, f.initial);
+          projection = snapshot == null
+              ? original
+              : withReading(annotated(snapshot, current), original);
+        }
       } else if (projection != null && current != null) {
         projection = withReading(projection);
       }

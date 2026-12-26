@@ -32,6 +32,33 @@ Future<void> _feed(
 );
 
 void main() {
+  testWidgets('同一处错误从流式到结束和重开保持原位，滑块继续联动', (t) async {
+    const src =
+        '{@state x=1}<card><slider min={0} max={4} bind:value={x}/>'
+        '<odd/><text>读数 {x*2}</text>';
+    for (final phase in [0, 1, 2]) {
+      if (phase == 2) await t.pumpWidget(const SizedBox());
+      final open = phase == 0;
+      await _feed(t, open ? '$src<cap' : '$src</card>', open: open, live: open);
+      await t.pumpAndSettle();
+      final hint = find.text('这里有一处内容没能显示');
+      expect(hint, findsOneWidget);
+      expect(find.textContaining('odd'), findsNothing);
+      final slider = find.byType(Slider);
+      expect(t.getCenter(hint).dy, greaterThan(t.getCenter(slider).dy));
+      expect(t.getCenter(hint).dy, lessThan(t.getCenter(find.text('读数 2')).dy));
+      final change = t.widget<Slider>(slider).onChanged;
+      if (open) {
+        expect(change, isNull);
+      } else {
+        change!(3);
+        await t.pumpAndSettle();
+        expect(find.text('读数 6'), findsOneWidget);
+        expect(hint, findsOneWidget);
+      }
+    }
+  });
+
   final parser = GugaParser();
   const start = '<card><title>A</title>';
   for (final tail in [

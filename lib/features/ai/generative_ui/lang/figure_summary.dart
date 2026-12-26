@@ -9,9 +9,11 @@ class GugaFigureSummary {
     this.values,
     this.readings,
     this.shapes,
+    this.omissions,
   );
 
   final String title;
+  final List<String> omissions;
   final List<String> readings;
   final Map<String, ({String spec, String value, String? id})> controls;
   final Map<String, num> values;
@@ -32,6 +34,7 @@ class GugaFigureSummary {
     final controls = <String, ({String spec, String value, String? id})>{};
     final values = <String, num>{};
     final readings = <String>{};
+    final omissions = <String>[];
     void count(String name, [int n = 1]) {
       if (n > 0) counts[name] = (counts[name] ?? 0) + n;
     }
@@ -42,7 +45,10 @@ class GugaFigureSummary {
 
     void visit(GugaNode node) {
       final type = node.type, p = node.props;
-      if (type == '#omitted') return;
+      if (type == '#omitted') {
+        if (omissions.length < 16) omissions.add(p['location'] as String);
+        return;
+      }
       if (type == 'defs' || type == 'marker' || p['opacity'] == 0) return;
       final text = _short(
         node.text.isNotEmpty ? node.text : p['value'] ?? p['text'],
@@ -191,6 +197,7 @@ class GugaFigureSummary {
       values,
       readings.toList(),
       counts,
+      List.unmodifiable(omissions),
     );
   }
 }

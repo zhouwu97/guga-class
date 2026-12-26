@@ -211,9 +211,9 @@ class _Parser extends _Lexer {
   // 先继续读完语法。只有完整、可独立展示的兄弟节点才能建立恢复边界。
   final _issues = <int, _Issue>{};
   int? _owner;
-  void _issue(int at, String reason) {
+  void _issue(int at, String reason, [String category = '不支持的成员']) {
     if (_owner == null) fail(reason, at);
-    _issues.putIfAbsent(_owner!, () => _Issue(at, reason));
+    _issues.putIfAbsent(_owner!, () => _Issue(at, reason, category));
   }
 
   GugaTemplate parse() {
@@ -264,7 +264,9 @@ class _Parser extends _Lexer {
       }
     }
     if (state) fail('只能绑定或赋值给已声明的 state：$name', at);
-    if (!_globals.contains(name)) _issue(at, '未声明的标识符 $name，不支持访问全局对象');
+    if (!_globals.contains(name)) {
+      _issue(at, '未声明的标识符 $name，不支持访问全局对象', '变量未声明');
+    }
   }
 
   List<_Block> _nested({List<String> names = const [], bool element = false}) {
@@ -424,7 +426,7 @@ class _Parser extends _Lexer {
 
   _Element _element(int at) {
     final name = tagName();
-    if (!known.contains(name)) _issue(at, '未知组件 <$name>');
+    if (!known.contains(name)) _issue(at, '未知组件 <$name>', '未知组件');
     final props = <String, _Expr>{};
     Map<String, Map<String, _Expr>>? groupedStyles;
     final events = <String, _Event>{};

@@ -391,12 +391,16 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   Widget _omitted(BuildContext context, GugaNode n) {
-    final line = n.props['line'];
+    const hint = '这里有一处内容没能显示';
+    final canComplete =
+        _canDraft &&
+        (widget.figureNumber == null ||
+            widget.figureNumber!(widget.source) != null);
     return Semantics(
-      button: _canDraft,
+      button: canComplete,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: _canDraft
+        onTap: canComplete
             ? () {
                 final number = widget.figureNumber?.call(widget.source);
                 if (widget.figureNumber != null && number == null) {
@@ -404,13 +408,19 @@ class _GugaLangViewState extends State<GugaLangView>
                   return;
                 }
                 final target = number == null ? '这张图' : '第$number张图';
-                _draft(n, '请修改$target，补全第 $line 行未显示的部分，保留其他内容。');
+                final gaps = result!.allNodes
+                    .where((v) => v.type == '#omitted')
+                    .toList();
+                final which = gaps.length > 1
+                    ? '第${gaps.indexOf(n) + 1}处'
+                    : '那处';
+                _draft(n, '请修改$target，把没显示出来的$which补上，其他不变。');
               }
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Text(
-            _canDraft ? '${n.text} · 请求补全' : n.text,
+            canComplete ? '$hint · 点此补全' : hint,
             style: TextStyle(
               fontSize: 12,
               color: IosColors.of(context).secondary,

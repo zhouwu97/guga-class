@@ -110,8 +110,8 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(questions, isEmpty);
-    await t.tap(find.textContaining('未显示'));
-    expect(questions.single, contains('补全'));
+    await t.tap(find.text('这里有一处内容没能显示 · 点此补全'));
+    expect(questions.single, '请修改这张图，把没显示出来的那处补上，其他不变。');
   });
   for (final mode in Brightness.values) {
     testWidgets('窄屏大字提示和重开 $mode', (t) async {
@@ -133,7 +133,7 @@ void main() {
           ),
         );
         await t.pumpAndSettle();
-        expect(find.textContaining('未显示'), findsOneWidget);
+        expect(find.text('这里有一处内容没能显示'), findsOneWidget);
         expect(find.text('图解暂时无法显示'), findsNothing);
         expect(t.takeException(), isNull);
       }

@@ -2,7 +2,8 @@ part of 'guga_lang.dart';
 
 // 只记录三种可定位的错误。类型、越界、安全和资源限制仍沿原路径抛出。
 class _Issue {
-  const _Issue(this.at, this.reason);
+  const _Issue(this.at, this.reason, [this.category = '不支持的成员']);
+  final String category;
   final int at;
   final String reason;
 }
@@ -88,13 +89,18 @@ extension _Omissions on _Runtime {
       fail(issue.at, issue.reason);
     }
     _omissions.add((tag, issue));
-    final line = template._source.error(issue.at, issue.reason).line;
+    final location = template._source.error(issue.at, issue.reason);
+    final line = location.line;
     final name = tag.type.length <= 24 ? tag.type : '组件';
     return GugaNode._(
       '#omitted',
       tag.at,
       path,
-      {'reason': issue.reason, 'line': line},
+      {
+        'reason': issue.reason,
+        'line': line,
+        'location': '第 $line 行第 ${location.column} 列（${issue.category}）',
+      },
       const [],
       '第 $line 行的 $name 未显示',
       const {},
