@@ -1314,6 +1314,7 @@ void main() {
     _Flow f, {
     bool triggerNext = false,
     bool memory = false,
+    bool withFigures = false,
   }) async {
     await f.start(auto: memory);
     final s = ChatSession(f.store.book.activeId)
@@ -1321,7 +1322,18 @@ void main() {
       ..provider = _origin;
     for (var i = 0; i < 12; i++) {
       s.record('user', '材料编号$i');
-      s.record('assistant', '第$i份资料${'甲' * 750}');
+      final body = '第$i份资料${'甲' * 750}';
+      if (withFigures && i < 2) {
+        final title = i == 0 ? '样本甲图' : '受限乙图';
+        s
+            .record(
+              'assistant',
+              '$body\n```guga\n<card title="$title"><metric label="读数" value={7}/></card>\n```',
+            )
+            .addAll({'uiLanguage': 'v2', if (i == 1) 'privateFigures': true});
+      } else {
+        s.record('assistant', body);
+      }
     }
     var ready = false;
     unawaited(f.disk.save(s).then((_) => ready = true));
@@ -1346,6 +1358,38 @@ void main() {
       contains('按时间顺序压缩'),
     );
   }
+
+  testWidgets('合流 历史回放和后台预整理投影相同，受限图只留占位', (t) async {
+    final f = _Flow(t);
+    await startPrecompute(f, triggerNext: true, withFigures: true);
+    List<String> figures(Data packet) => [
+      for (final row in packet['messages'] as List)
+        if (row['role'] == 'assistant' &&
+            (row['content'] as String).contains('份资料'))
+          row['content'] as String,
+    ];
+    final front = figures(f.model.bodies.first).take(2).toList();
+    final background = figures(f.model.bodies.last).take(2).toList();
+    expect(front, hasLength(2));
+    expect(background, front);
+    expect(front.first, contains('〔图解初始数据'));
+    expect(front.first, contains('样本甲图'));
+    expect(front.last, endsWith('〔图解〕'));
+    for (final packet in f.model.bodies) {
+      expect(jsonEncode(packet), isNot(contains('受限乙图')));
+      expect(jsonEncode(packet), isNot(contains('<card title=')));
+    }
+    const candidate = '两份样本已整理。';
+    await f.finish(1, candidate);
+    await f.flush();
+    f.model.reply('沿用前文。');
+    await f.send('继续。');
+    await f.until(() => f.http.clients.last.closed);
+    await f.flush();
+    expect(f.model.bytes, hasLength(3));
+    expect(jsonEncode(f.model.bodies.last), contains(candidate));
+    expect(jsonEncode(f.model.bodies.last), isNot(contains('受限乙图')));
+  });
 
   for (final mode in ['写好后切后台', '写时失焦', '写时切课表', '写好后查看接口', '写好后查看记忆']) {
     testWidgets('后台预计算 · $mode，下一轮直接采用', (t) async {

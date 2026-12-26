@@ -1536,6 +1536,49 @@ void _modelTests() {
       );
     });
   }
+  testWidgets('合流 图中断点补到公式尾文才到期，落盘和下一轮都只保留一份', (t) async {
+    const before = '见图 1，拖动滑块。';
+    const after = '若 x < 3，y = {a + b}。';
+    final chat = _Chat();
+    final first = _Response(200);
+    final next = _Response(200);
+    final flow = _ChatFlow(t, [first, next, _ok()], chat: chat);
+    await flow.start();
+    await flow.send('解释惯性');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    first.delta('$before\n```guga\n<metric label="值" value={');
+    await flow.flush();
+    await t.pump(const Duration(seconds: 61));
+    await flow.flush();
+    expect(flow.client.requests, hasLength(2));
+    next.delta('2}/>\n$after');
+    await flow.flush();
+    for (var i = 0; i < 11; i++) {
+      await t.pump(const Duration(seconds: 10));
+      next.chunk(': ping\n\n');
+      await t.pump();
+    }
+    expect(find.byTooltip('停止'), findsOneWidget);
+    await t.pump(const Duration(seconds: 10));
+    await flow.waitForFigure();
+    expect(flow.client.requests, hasLength(2));
+    final saved = chat.saved!.messages.last;
+    expect(saved['failed'], isNot(true));
+    expect(saved['content'], '$before\n${failedFigure()}\n$after');
+    await flow.reply(0, '迟到首稿');
+    await flow.reply(1, '迟到补写');
+    await flow.send('请接着写');
+    await flow.until(() => chat.saved?.messages.length == 4);
+    expect(flow.client.requests, hasLength(3));
+    final rows = flow.client.requests.last.body['messages'] as List;
+    final text =
+        rows.where((m) => m['role'] == 'assistant').single['content'] as String;
+    expect(before.allMatches(text), hasLength(1));
+    expect(after.allMatches(text), hasLength(1));
+    expect(text, isNot(contains('<metric')));
+    expect(text, isNot(contains('迟到')));
+  });
+
   for (final resume in [false, true]) {
     testWidgets('总时限到时保留正文并可接着写，${resume ? "续写未出首字" : "原连接持续有心跳"}', (t) async {
       final chat = _Chat();
