@@ -252,7 +252,7 @@ void _modelTests() {
     }
   }
 
-  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒忽略', (tester) async {
+  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒停止', (tester) async {
     const delay = HttpHeaders.retryAfterHeader;
     for (final custom in [false, true]) {
       final failures = _gatewayFailures(502, 'Bad Gateway', count: 2);
@@ -268,22 +268,29 @@ void _modelTests() {
       final client = _Client([...failures, success]);
       final run = AgentRun('backoff')..start();
       addTearDown(run.finish);
-      Completion? answer;
-      final result = _sendModel(
-        client,
-        run,
-        question: '简述潮汐',
-      ).then((v) => answer = v);
+      final result = expectLater(
+        _sendModel(client, run, question: '简述潮汐'),
+        custom
+            ? throwsA(
+                isA<AiEndpointException>().having(
+                  (e) => e.message,
+                  '等待',
+                  contains('6 秒'),
+                ),
+              )
+            : completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
+      );
       await flushModel(tester);
-      for (final (i, seconds) in [custom ? 5 : 1, 3].indexed) {
+      for (final (i, seconds) in (custom ? [5] : [1, 3]).indexed) {
         await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
         expect(client.requests, hasLength(i + 1));
         await tester.pump(const Duration(milliseconds: 1));
         expect(client.requests, hasLength(i + 2));
       }
       await flushModel(tester);
-      expect(answer?.text, '恢复正常');
       await result;
+      await tester.pump(const Duration(seconds: 6));
+      expect(client.requests, hasLength(custom ? 2 : 3));
     }
   });
 
