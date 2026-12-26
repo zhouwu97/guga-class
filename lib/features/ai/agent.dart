@@ -1826,7 +1826,11 @@ Future<Completion> runAgent(
     offered: (name) => offered.contains(name),
     prohibited: (name) {
       if (!noTools &&
-          (!functions || !byName.containsKey(name) || offered.contains(name))) {
+          (!functions ||
+              !byName.containsKey(name) ||
+              offered.contains(name) ||
+              // 未开放的远程名称只转成本机目录查找。派发器丢弃参数并另查目录额度。
+              unopened(name) != null)) {
         return null;
       }
       if (missingStep(name) case final step? when !noTools) {
