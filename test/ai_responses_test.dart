@@ -908,4 +908,20 @@ void main() {
       );
     }
   });
+  test('内容过滤后只交付服务端已给的正文，截断工具不执行', () async {
+    final answer = await parse([
+      {
+        'type': 'response.incomplete',
+        'response': {
+          ...done([message('保留这部分。'), call(1)]),
+          'status': 'incomplete',
+          'incomplete_details': {'reason': 'content_filter'},
+        },
+      },
+    ]);
+    expect(answer.text, '保留这部分。');
+    expect(answer.calls, isEmpty);
+    expect(answer.finishReason, 'refusal');
+    expect(answer.usage, 130);
+  });
 }

@@ -249,6 +249,7 @@ class _ResponsesStream {
       default:
         if (!terminal) return;
     }
+    var refused = false;
     if (terminal) {
       if (response is! Map ||
           status != null && status != 'completed' && !incomplete) {
@@ -262,17 +263,20 @@ class _ResponsesStream {
       }
       if (incomplete) {
         final reason = response['incomplete_details']?['reason'];
-        if (reason != 'max_output_tokens' && reason != 'max_tokens') {
+        if (reason == 'content_filter') {
+          // 保留此前已公开的文字，不再请求续写或执行被截住的调用。
+          refused = true;
+        } else if (reason == 'max_output_tokens' || reason == 'max_tokens') {
+          result.finishReason = 'length';
+        } else {
           throw completionProblem(200, const {});
         }
-        result.finishReason = 'length';
       }
     }
     final delta = raw['delta'];
     if (delta is String) progress += delta.length;
     final text = StringBuffer(), summary = <String>[], updates = <String>[];
     String? lastComment;
-    var refused = false;
     result.calls.clear();
     for (final i in _items.keys.toList()..sort()) {
       final item = _items[i]!;
@@ -331,6 +335,9 @@ class _ResponsesStream {
     if (refused) {
       result.calls.clear();
       result.finishReason = 'refusal';
+      if (terminal && text.toString().trim().isEmpty) {
+        throw const AiEndpointException('服务拒绝了请求内容，请调整问题后重试');
+      }
     }
     result.text = text.toString();
     result.summary = summary.join('\n');
