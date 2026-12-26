@@ -128,10 +128,9 @@ class _TurnAsk {
     bool external,
   ) : plan = null,
       chosen = items.where((c) => !external || !c.deleting).toSet();
-  _TurnAsk.plan(StudyPlan this.plan)
+  _TurnAsk.plan(StudyPlan this.plan, this.attachment)
     : items = const [],
       webInContext = false,
-      attachment = false,
       chosen = const {},
       revision = 0;
   final List<AiChange> items;
@@ -488,6 +487,12 @@ class _AssistantState extends State<AssistantPage>
 
   Set<AiSkill> disabledSkills = const {};
   AiSkill? _draftSkill;
+  String _suggestion = '';
+  void _selectSuggestion(AiSkill skill) {
+    _suggestion = input.text;
+    _draftSkill = skill;
+  }
+
   bool memoryEnabled = true;
   bool autoMemory = false;
   bool referenceChats = false;
@@ -817,7 +822,7 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
-      if (input.text.isEmpty) _draftSkill = null;
+      if (!input.text.startsWith(_suggestion)) _draftSkill = null;
       widget.dock?.refresh();
       livePet?.sync(mood, typed: input.text.characters.length);
     });
@@ -1895,7 +1900,10 @@ class _AssistantState extends State<AssistantPage>
                 allowSave: true,
                 current: authorized,
               );
-              final answer = await _askInTurn(owner, _TurnAsk.plan(plan));
+              final answer = await _askInTurn(
+                owner,
+                _TurnAsk.plan(plan, attachment),
+              );
               if (answer == false) {
                 return (reply: ActionReply.declined, plan: null);
               }
@@ -2918,7 +2926,7 @@ class _AssistantState extends State<AssistantPage>
           !fromCard &&
           retryExplanation == null &&
           current != null &&
-          attachments.isEmpty) {
+          !attachments.any((f) => f.image != null)) {
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
@@ -5426,6 +5434,11 @@ class _AssistantState extends State<AssistantPage>
               ),
             ],
           ),
+          if (ask.attachment)
+            Text(
+              '依据附件内容，请核对计划和时间。',
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
           for (final MapEntry(key: date, value: tasks) in byDay.entries) ...[
             const SizedBox(height: 10),
             Text(
@@ -5614,7 +5627,7 @@ class _AssistantState extends State<AssistantPage>
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
-                _draftSkill = AiSkill.scan;
+                _selectSuggestion(AiSkill.scan);
                 attach();
               },
             ),
@@ -5623,7 +5636,7 @@ class _AssistantState extends State<AssistantPage>
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
-                _draftSkill = AiSkill.freeTime;
+                _selectSuggestion(AiSkill.freeTime);
                 beginTyping();
               },
             ),
@@ -5632,7 +5645,7 @@ class _AssistantState extends State<AssistantPage>
               '按通知调整课程',
               () {
                 input.text = '我收到一条调课通知：';
-                _draftSkill = AiSkill.adjust;
+                _selectSuggestion(AiSkill.adjust);
                 beginTyping();
               },
             ),
@@ -5643,7 +5656,7 @@ class _AssistantState extends State<AssistantPage>
                 '按考试安排复习计划',
                 () {
                   input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
-                  _draftSkill = AiSkill.study;
+                  _selectSuggestion(AiSkill.study);
                   beginTyping();
                 },
               ),

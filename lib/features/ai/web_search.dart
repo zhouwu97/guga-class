@@ -18,6 +18,8 @@ enum WebSearchMode {
       values.where((m) => m.name == value).firstOrNull ?? auto;
 }
 
+/// 独立的一次性网页查询。只发送通过隐私检查的公开关键词。
+/// 不接受会话、记忆、附件、工作区、通用工具或模型指定的请求地址。
 Uri searchResponsesUri(String url) {
   final root = chatCompletionsUri(url);
   if (root.scheme != 'https' ||

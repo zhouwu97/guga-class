@@ -436,7 +436,7 @@ Future<Completion> runAgent(
       access.explicitSkill?.scope.changes.isEmpty != true &&
       !selected.any((s) => s.external);
   // 排计划会读取空档和已有计划，须满足本轮授权，而非仅检查全局能力开关。
-  final plansAllowed = !hasAttachments && queries.containsKey('find_free_time');
+  final plansAllowed = queries.containsKey('find_free_time');
   var acted = false;
   bool canAct(String name) =>
       functions &&

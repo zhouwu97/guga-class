@@ -235,7 +235,7 @@ extension _Panels on _AssistantState {
           userSkillStore: _skillStore,
           onChanged: saveDisabledSkills,
           // 试用技能：回到对话，把示例问题填进输入框，等用户自己发送。
-          onSelect: (skill) => _draftSkill = skill,
+          onSelect: _selectSuggestion,
           onTry: (text) {
             _draftSkill = null;
             Navigator.popUntil(context, (r) => r == here || r.isFirst);

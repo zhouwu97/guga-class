@@ -89,6 +89,7 @@ class MessageEdit {
     this.text,
     this.searchOnly,
     this.attached,
+    this.fromCard,
     this._originalCommand,
     this._skillRefs, [
     this.images = const [],
@@ -107,6 +108,7 @@ class MessageEdit {
       text ?? original,
       !attached && (source['singleSearch'] == true || storedSearch),
       attached,
+      source['fromCard'] == true,
       customCommand(original)?.toLowerCase(),
       namedSkillRefs(source),
     );
@@ -114,7 +116,7 @@ class MessageEdit {
 
   final ChatSession target;
   final String text;
-  final bool searchOnly, attached;
+  final bool searchOnly, attached, fromCard;
   final String? _originalCommand;
   final Object? _skillRefs;
   Object? get skillRefs =>
@@ -131,6 +133,7 @@ class MessageEdit {
     value,
     searchOnly,
     attached,
+    fromCard,
     _originalCommand,
     _skillRefs,
     images,
@@ -141,6 +144,7 @@ class MessageEdit {
     text,
     searchOnly,
     attached,
+    fromCard,
     _originalCommand,
     _skillRefs,
     List.unmodifiable(value),
@@ -242,6 +246,7 @@ class TurnInput {
     List<UserSkill> userSkills = const [],
   }) {
     final target = edit?.target ?? session;
+    fromCard = fromCard || edit?.fromCard == true;
     final attachedEdit = edit?.attached == true;
     final rows = target.messages;
     final end = rows.length - (retry == null ? 0 : 2);
@@ -339,7 +344,7 @@ class TurnInput {
               edit == null &&
               webQuery == null &&
               profiles.webMode != WebSearchMode.required &&
-              attachments.isEmpty
+              !attachments.any((f) => f.image != null)
           ? carried.where((f) => f.image != null)
           : const <ChatAttachment>[],
     );
@@ -367,8 +372,7 @@ class TurnInput {
         : ConversationScene.resolve(target, compress ? '' : question, end: end);
     final decision = TurnDecision.resolve(
       text: question,
-      userAttachment:
-          attachments.isNotEmpty && edit == null && !fromCard && carry.isEmpty,
+      userAttachment: contextual && !fromCard,
       disabled: disabled,
       skill: selectedSkill,
       image: carry.isNotEmpty || attachments.any((f) => f.image != null),
