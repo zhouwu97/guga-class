@@ -10,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'chat_queue.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 import 'message_time.dart';
@@ -472,6 +473,36 @@ class ChatSession {
   }
 
   final String id, term;
+  ChatQueue? _queue;
+
+  /// 会话创建时由页面明确传入是否无痕，不能把同一队列切换成可落盘。
+  ChatQueue queueFor({required bool incognito}) {
+    final queue = _queue ??= ChatQueue(
+      sessionId: id,
+      term: term,
+      incognito: incognito,
+    );
+    if (queue.incognito != incognito) throw StateError('待发消息所属的对话已变化');
+    return queue;
+  }
+
+  // 通用导出、模型历史和旧明文档都不读写待发文字。
+  Data _archive() => {...toJson(), 'messageQueue': ?_queue?.archive()};
+
+  void _readQueue(Object? raw) {
+    if (raw == null || _invalidBounds) return;
+    _queue = ChatQueue.restore(
+      raw,
+      sessionId: id,
+      term: term,
+      sentIds: {
+        for (final m in messages)
+          if (m['role'] == 'user' && m['queueId'] is String)
+            m['queueId'] as String,
+      },
+    );
+  }
+
   List<StateUpdate> stateUpdates = const [];
   String title = '', summary = '';
   Data summarySources = const {};
@@ -557,6 +588,7 @@ class ChatSession {
       .._compactedTo = min(index, compactedTo)
       ..provider = index < compactedTo ? null : provider
       ..reviewedMessages = index;
+    if (inPlace) target._queue = _queue?.newVersion();
     if (inPlace && stateUpdates.isNotEmpty) {
       // 只保留切点之前的完整问答，沿用读档的顺序、原问绑定与整批核对。
       final retained = stateUpdates.where((u) => u.index + 1 < index).toList();
@@ -1105,6 +1137,7 @@ class ChatSession {
   }
 
   void reset() {
+    _queue = _queue?.newVersion();
     pendingTask = null;
     reviewJob = null;
     reviewedMessages = messages.length;
@@ -1227,7 +1260,8 @@ class ChatCheckpoint {
   bool get current => _source._resetEpoch == _resetEpoch;
 
   ChatSession committedCopy() {
-    final copy = ChatSession.read(_source.toJson());
+    final copy = ChatSession.read(_source.toJson())
+      .._queue = _source._queue?.snapshot();
     if (current) _restore(copy);
     return copy;
   }
@@ -1305,7 +1339,7 @@ Future<ChatSession?> _openSession(Data envelope, List<int> key, bool large) {
     );
     final data = jsonDecode(utf8.decode(bytes));
     if (data is! Map<String, dynamic> || data['id'] != id) return null;
-    return ChatSession.read(data);
+    return ChatSession.read(data).._readQueue(data['messageQueue']);
   }
 
   return large ? Isolate.run(open) : open();
@@ -1573,13 +1607,14 @@ class ChatStorage {
     // 加密和写盘会排队。队列只持有此刻的快照，后续未提交的轮次不能混进来。
     final id = s.id;
     _forget('$id.json');
-    final payload = delete ? null : utf8.encode(jsonEncode(s.toJson()));
+    final payload = delete ? null : utf8.encode(jsonEncode(s._archive()));
     final task = _tail.then((_) async {
       final dir = await directory();
       await dir.create(recursive: true);
       final f = File('${dir.path}/$id.json');
       if (delete) {
         if (await f.exists()) await f.delete();
+        s._queue = null;
       } else {
         final encoded = await _encodeEncrypted(id, payload!);
         final pending = File('${f.path}.tmp');
@@ -1635,7 +1670,7 @@ class ChatStorage {
               s._cleanedSourcesOnRead) {
             final encoded = await _encodeEncrypted(
               s.id,
-              utf8.encode(jsonEncode(s.toJson())),
+              utf8.encode(jsonEncode(s._archive())),
             );
             final pending = File('${f.path}.tmp');
             await pending.writeAsString(encoded, flush: true);
