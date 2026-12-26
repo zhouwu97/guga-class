@@ -37,7 +37,11 @@ class ReplyProtocol {
     }
   }
 
-  String present(String text, {required bool streaming}) {
+  String present(
+    String text, {
+    required bool streaming,
+    void Function()? onPatch,
+  }) {
     final out = StringBuffer();
     int start = 0;
     var bound = false;
@@ -52,8 +56,16 @@ class ReplyProtocol {
     for (final block in replyBlocks(text, streaming: streaming)) {
       final language = block.language.replaceAll('_', '-');
       String? replacement;
-      if (language == 'guga-patch' && (plain || streaming) ||
-          language == 'guga' && plain) {
+      final partialPatch =
+          streaming &&
+          block.incomplete &&
+          block.sourceStart == text.length &&
+          language.length > 4 &&
+          'guga-patch'.startsWith(language);
+      if (partialPatch || block.isPatch && (plain || streaming)) {
+        if (!plain) onPatch?.call();
+        replacement = '';
+      } else if (language == 'guga' && plain) {
         replacement = '';
       } else if (language == 'guga-ui' || language == 'svg') {
         replacement = language == 'svg' && svgSource

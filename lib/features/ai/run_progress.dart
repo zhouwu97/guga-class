@@ -65,13 +65,15 @@ class _RunProgressState extends State<RunProgress> {
     };
     final thought = steps.any((s) => s.thought);
     final tools = steps.where((s) => !s.thought).length;
-    final active = live && (steps.isEmpty || (v.body.isEmpty && expanded));
+    final active =
+        live &&
+        (v.figurePending || steps.isEmpty || (v.body.isEmpty && expanded));
     final countSteps =
         !active && !waiting && (verbs.length > 3 || tools > verbs.length);
     final label = waiting
         ? '等待你确认 · ${v.seconds} 秒'
         : active
-        ? '${v.thinking ? "正在思考" : v.stage} · ${v.seconds} 秒'
+        ? '${v.thinking && !v.figurePending ? "正在思考" : v.stage} · ${v.seconds} 秒'
         : [
             ?widget.notice,
             if (thought) '思考 ${(v.thinkingMs / 1000).round()} 秒',

@@ -1,4 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:guga_schedule/features/ai/agent_reply.dart';
+import 'package:guga_schedule/features/ai/completion.dart';
+import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/preview_examples.dart';
+import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
@@ -27,6 +34,7 @@ void main() {
       body,
       run: run,
       contextLimit: 32000,
+      question: '把读数增大',
       editSource: edit,
       active: () => true,
       plain: false,
@@ -42,6 +50,138 @@ void main() {
     );
   }
 
+  test('回退整图带语法、用户要求和固定原因，不发补丁片段', () async {
+    for (final (reason, edits) in [
+      (
+        '重复',
+        [
+          ['aa', '坏片段'],
+        ],
+      ),
+      (
+        '找不到',
+        [
+          ['不存在', '坏片段'],
+        ],
+      ),
+      (
+        '交叠',
+        [
+          ['aaa', '坏片段'],
+          ['aaa</', '2'],
+        ],
+      ),
+    ]) {
+      calls.clear();
+      await check(patch(edits));
+      final message = calls.single;
+      expect(message, contains(gugaSyntax));
+      expect(message, contains('把读数增大'));
+      expect(message, contains(reason));
+      expect(message, contains(source));
+      expect(message, isNot(contains('坏片段')));
+      expect(message, isNot(contains('不存在')));
+    }
+  });
+  test('片段无变化和等价属性均保留原图，不发整图请求', () async {
+    for (final e in [
+      [
+        ['aaa', 'aaa'],
+      ],
+      [
+        ['{2}', '{ 2 }'],
+      ],
+      [
+        ['aaa', 'aaa'],
+        ['{2}', '{2}'],
+      ],
+    ]) {
+      final result = await check(patch(e));
+      expect(calls, isEmpty);
+      expect(result, contains('图没有变化'));
+      expect(result, contains(source));
+    }
+  });
+  test('流式修改和校验显示进度，停止快照只保留获准原图', () async {
+    var allowed = true;
+    final run = AgentRun('edit')..start();
+    final stages = <String>[];
+    final reply =
+        AgentReply(
+            run: run,
+            active: () => true,
+            publish: (v) => stages.add(v.stage),
+          )
+          ..configure(question: '修改图1')
+          ..edit = (FigureEditTarget(source, () => allowed)..sent = true);
+    addTearDown(() {
+      reply.close();
+      run.finish();
+    });
+    final text = patch([
+      ['aaa', '替换'],
+    ]);
+    for (final prefix in [
+      for (var i = 1; i < 14; i++) text.substring(0, i),
+      text.substring(0, text.length - 3),
+      text,
+    ]) {
+      reply.update(Completion()..text = prefix);
+      reply.refresh();
+      expect(run.view.body, isEmpty);
+      expect(stages.last, '正在修改图解');
+      expect(reply.visible, '```guga\n$source```');
+      allowed = false;
+      expect(reply.visible, isEmpty);
+      allowed = true;
+    }
+    final result = await reply.finalize(
+      Completion()..text = text,
+      question: '修改图1',
+      budget: 32000,
+      repair: (_) async => fail('不应送修'),
+    );
+    expect(stages, contains('正在核对图解'));
+    expect(result, contains('替换'));
+  });
+  test('例图改动按完整输出围栏核算', () async {
+    final examples = gugaPreviewExamples.toList()
+      ..sort(
+        (a, b) => estimateTokens(a.source).compareTo(estimateTokens(b.source)),
+      );
+    for (final (index, color, value) in [
+      (0, ['<text>', '<text color="blue">'], ['m = 5', 'm = 6']),
+      (
+        examples.length ~/ 2,
+        ['stroke="#3b82f6"', 'stroke="#7c3aed"'],
+        ['2.8', '3.2'],
+      ),
+      (
+        examples.length - 1,
+        ['st.i===i?"#2563eb"', 'st.i===i?"#7c3aed"'],
+        ['idx=3', 'idx=4'],
+      ),
+    ]) {
+      final sample = examples[index];
+      for (final changes in [
+        [color],
+        [value],
+        [color, value],
+      ]) {
+        var next = sample.source;
+        for (final pair in changes) {
+          expect(pair.first.allMatches(sample.source), hasLength(1));
+          next = next.replaceFirst(pair.first, pair.last);
+        }
+        final whole = '```guga\n$next```', delta = patch(changes);
+        expect(await check(delta, edit: sample.source), whole);
+        expect(calls, isEmpty);
+        stdout.writeln(
+          'cost ${sample.name} ${estimateTokens(whole)}/${estimateTokens(delta)}',
+        );
+      }
+    }
+  });
   test('先定位后替换，允许交换、删除，原样保留上下文', () async {
     final result = await check(
       '前\n${patch([

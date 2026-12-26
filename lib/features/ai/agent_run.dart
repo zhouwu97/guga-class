@@ -14,6 +14,10 @@ import 'process_step.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
+  static const editingFigure = '正在修改图解';
+  static const checkingFigure = '正在核对图解';
+  bool get figurePending => stage == editingFigure || stage == checkingFigure;
+
   const AgentRunView({
     this.body = '',
     this.stage = '正在准备',

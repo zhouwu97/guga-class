@@ -10722,7 +10722,8 @@ void main() {
       final prompt = request['messages'].single['content'] as String;
       expect(prompt, contains(original));
       expect(prompt, contains('修改图1，换颜色'));
-      expect(prompt, isNot(contains('red')));
+      expect(prompt, contains(gugaSyntax));
+      expect(prompt.replaceFirst(gugaSyntax, ''), isNot(contains('red')));
       expect(f.dispatch.message!['content'], full);
     });
 

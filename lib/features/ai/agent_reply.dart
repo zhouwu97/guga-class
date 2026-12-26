@@ -27,6 +27,7 @@ class AgentReply {
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
   FigureEditTarget? edit;
+  FigureEditTarget? Function()? pendingEdit;
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
@@ -133,24 +134,53 @@ class AgentReply {
         : text;
   }
 
+  // 停止、失败和后台快照保留获准的原图，进度中的视图只显示正文。
   String get visible {
+    var patch = false;
+    final body = _presentation(() => patch = true);
+    if (!patch) return body;
+    final target = edit ?? pendingEdit?.call();
+    if (target == null || !target.sent || !target.current()) return '';
+    return originalGugaBlock(target.source, forceFence: true);
+  }
+
+  String _presentation(void Function() onPatch) {
     if (historyCurrent?.call() == false) return '';
     final tail = stripStreamingMemoryProtocol(
       stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
     );
-    final text = _join(withhold?.call(tail) == true ? '' : tail);
+    var text = _join(withhold?.call(tail) == true ? '' : tail);
+    if ((edit ?? pendingEdit?.call())?.sent == true) {
+      // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
+      final start = text.lastIndexOf('\n') + 1;
+      final line = text
+          .substring(start)
+          .trimLeft()
+          .toLowerCase()
+          .replaceAll('_', '-');
+      if (line.isNotEmpty &&
+          ('```guga-patch'.startsWith(line) ||
+              '~~~guga-patch'.startsWith(line)) &&
+          !replyBlocks(text).any((b) => b.start < start && b.end > start)) {
+        onPatch();
+        text = text.substring(0, start);
+      }
+    }
     return _shown(
-      _protocol?.present(text, streaming: true) ?? text,
+      _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text,
       streaming: true,
     );
   }
 
   void refresh() {
     if (!active() || run.state.ended) return;
-    final body = visible;
+    var patch = false;
+    final body = _presentation(() => patch = true);
     _thinking = run.state.thinking;
     run.stage(
-      body.isNotEmpty && _partial?.text.isNotEmpty == true
+      patch
+          ? AgentRunView.editingFigure
+          : body.isNotEmpty && _partial?.text.isNotEmpty == true
           ? '正在回复'
           : run.state.thinking && !run.pendingWeb
           ? '正在思考'
@@ -235,7 +265,10 @@ class AgentReply {
     );
     _checkCurrent();
     // 合并前不向视图、停止快照和事件流暴露补丁。
-    if (!replyBlocks(body).any((b) => b.isPatch)) {
+    if (replyBlocks(body).any((b) => b.isPatch)) {
+      run.stage(AgentRunView.checkingFigure);
+      publish(run.view);
+    } else {
       run.present(body);
     }
     final checked = await checkGugaReply(
@@ -251,7 +284,7 @@ class AgentReply {
       plain: protocol.plain,
       question: question,
       review: (prompt) {
-        run.stage('正在核对图解');
+        run.stage(AgentRunView.checkingFigure);
         publish(run.view);
         return repair(prompt);
       },

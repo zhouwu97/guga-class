@@ -254,6 +254,7 @@ class TurnAnswer {
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {
     final reply = turn.reply;
     var candidate = history.edit;
+    reply.pendingEdit = () => candidate;
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
     if (turn.sources.historyCurrent case final valid?) {
