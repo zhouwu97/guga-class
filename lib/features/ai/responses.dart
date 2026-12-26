@@ -56,8 +56,9 @@ class ResponseWire {
   }
 
   bool retry(int status, String body, {bool tools = false}) {
-    if (status != 400 && status != 422 && !(responses && status == 403))
+    if (status != 400 && status != 422 && !(responses && status == 403)) {
       return false;
+    }
     Object? data;
     try {
       data = jsonDecode(body);
@@ -74,14 +75,16 @@ class ResponseWire {
     if (error is! Map ||
         error['type'] != 'invalid_request_error' ||
         error['param'] != 'reasoning_effort' ||
-        error['message'] is! String)
+        error['message'] is! String) {
       return false;
+    }
     final message = (error['message'] as String).toLowerCase();
     if (!message.contains('function tools') ||
         !message.contains('conflict') ||
         !message.contains('reasoning_effort') ||
-        !message.contains('/responses'))
+        !message.contains('/responses')) {
       return false;
+    }
     responses = _trial = true;
     adapter.activity?.call('接口提示工具和思考强度冲突，尝试同一地址的 Responses');
     return true;
@@ -131,8 +134,9 @@ class ResponseWire {
       switch (item['type']) {
         case 'reasoning':
           final ciphertext = item['encrypted_content'];
-          if (_discarded || ciphertext is! String || ciphertext.isEmpty)
+          if (_discarded || ciphertext is! String || ciphertext.isEmpty) {
             continue;
+          }
           items.add({
             'type': 'reasoning',
             if (item['id'] is String) 'id': item['id'],
@@ -154,13 +158,14 @@ class ResponseWire {
               .whereType<String>()
               .join();
           if (item['phase'] != 'commentary') text.write(value);
-          if (value.isNotEmpty)
+          if (value.isNotEmpty) {
             items.add({
               'type': 'message',
               'role': 'assistant',
               'content': value,
               if (item['phase'] is String) 'phase': item['phase'],
             });
+          }
         case 'function_call':
           final call = {
             'id': item['call_id'],

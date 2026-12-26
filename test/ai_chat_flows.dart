@@ -53,7 +53,7 @@ class _ChatFlow {
       FlutterSecureStorage.setMockInitialValues({
         'ai.profiles': jsonEncode([
           {
-            ..._profile,
+            ..._profileFor(model),
             ...?profile,
             if (model != null) 'model': model,
             if (limit != null) 'limit': limit,
@@ -383,6 +383,16 @@ void _contextRequestTests() {
             turnInstructions(req.body['messages']),
             turnInstructions(first['messages']),
           );
+        }
+        // 哈希只描述旧 Chat 信封。另一格式直接核对线上工具和稳定输入段。
+        if (_responses) {
+          final packet = jsonDecode(raw);
+          final previous = jsonDecode(
+            utf8.decode(flow.client.requests.first.wire),
+          );
+          expect(packet['tools'], previous['tools']);
+          expect(packet['input'].first, previous['input'].first);
+          continue;
         }
         final wire = utf8.encode(
           beforeCursor(
@@ -1898,7 +1908,9 @@ void _turnLifecycleTests() {
           publish: (_) {},
           onTimeout: () => fail('unexpected deadline'),
         )..start(
-          profiles: AiProfiles([_profile]),
+          profiles: AiProfiles([
+            {..._profileFor(endpoint.model), 'model': endpoint.model},
+          ]),
           question: '',
           allowTavily: false,
           enableResearch: false,
@@ -2241,7 +2253,11 @@ void _chatFlowTests() {
     ], chat: chat);
     await flow.start();
     await flow.send('展示两个变化过程');
-    flow.client.responses.first.chunk('unsupported stream_options');
+    flow.client.responses.first.chunk(
+      _responses
+          ? '{"error":{"param":"reasoning.summary"}}'
+          : 'unsupported stream_options',
+    );
     unawaited(flow.client.responses.first.events.close());
     await flow.until(() => flow.client.requests.length == 2);
     const a = '{@state n=3}{@const rate=7}';

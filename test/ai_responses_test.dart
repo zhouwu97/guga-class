@@ -8,11 +8,10 @@ import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/workspaces/workspace.dart';
-
 import 'package:guga_schedule/features/ai/responses.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
 
@@ -470,7 +469,7 @@ void main() {
     }
   });
   test('域名不能靠后缀猜测，未命中画像时 Chat 字节不变', () async {
-    final relay = (
+    const relay = (
       url: 'https://api.openai.com.example.org/v1',
       model: 'test',
       key: 'local',
@@ -564,5 +563,147 @@ void main() {
       ]);
       expect(b['input'][1]['content'].single['type'], 'input_file');
     }
+  });
+
+  test('省略强度时明确的默认强度冲突也切换，画像只在成功后复用', () async {
+    e = server.endpoint;
+    run.adapter = ModelAdapter(e);
+    final error = conflict['error']!;
+    reply({
+      'error': {
+        ...error,
+        'message': (error['message'] as String).replaceFirst(
+          'requested',
+          'default',
+        ),
+      },
+    }, status: 400);
+    reply(done([message('好')]));
+    await send();
+    expect(server.bodies.first.containsKey('reasoning_effort'), false);
+    final restored = ModelAdapter(
+      e,
+      saved: jsonDecode(jsonEncode(run.adapter!.snapshot)),
+    );
+    reply(done([message('继续')]));
+    expect(await askAiEndpoint(client, e, '摘要', adapter: restored), '继续');
+    expect(server.paths, [
+      '/v1/chat/completions',
+      '/v1/responses',
+      '/v1/responses',
+    ]);
+  });
+  test('中转试探遇到 503 不再探测，也不反跳', () async {
+    switchRoute();
+    reply({
+      'error': {'message': 'busy'},
+    }, status: 503);
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having((v) => v.statusCode, 'status', 503),
+      ),
+    );
+    expect(server.paths, ['/v1/chat/completions', '/v1/responses']);
+    expect(run.adapter!.usesResponses, false);
+  });
+  test('不能通过格式损坏的密文或非公开内容伪造摘要', () async {
+    remembered();
+    reply(
+      done([
+        {
+          ...thought,
+          'encrypted_content': {'payload': 'SECRET'},
+          'summary': [],
+        },
+        call(1),
+      ]),
+    );
+    reply(done([message('已完成')]));
+    expect((await send()).text, '已完成');
+    expect(jsonEncode(server.bodies.last), isNot(contains('SECRET')));
+    expect(run.state.reasoning, isEmpty);
+  });
+  test('仅收到摘要完成段也可显示，重复完成事件不重复显示', () async {
+    final result = await parse([
+      for (var i = 0; i < 2; i++)
+        {
+          'type': 'response.reasoning_summary_part.done',
+          'output_index': 0,
+          'summary_index': 0,
+          'part': {'type': 'summary_text', 'text': '检查结果'},
+        },
+      {'type': 'response.output_text.delta', 'output_index': 1, 'delta': '好'},
+      {'type': 'response.completed', 'response': done([])},
+    ]);
+    expect(result.publicReasoning, '检查结果');
+  });
+  test('显式失败不能因错误回显了繁忙或密文而变成重试', () async {
+    remembered();
+    server.replies.add((res) {
+      res.headers.set('Retry-After', '0');
+      res.write(
+        sse({
+          'type': 'response.failed',
+          'response': {
+            'status': 'failed',
+            'error': {
+              'code': 'invalid_request_error',
+              'message': 'busy SECRET-BLOB',
+            },
+          },
+        }),
+      );
+    });
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (v) => v.message,
+          'redacted',
+          isNot(contains('SECRET')),
+        ),
+      ),
+    );
+    expect(server.paths, ['/v1/responses']);
+  });
+  test('流内拒绝密文只重发一次，第二次拒绝如实失败', () async {
+    remembered();
+    reply(done([thought, call(1)]));
+    for (var i = 0; i < 2; i++) {
+      server.replies.add(
+        (res) => res.write(
+          sse({
+            'type': 'response.failed',
+            'response': {
+              'error': {
+                'code': 'invalid_encrypted_content',
+                'message': 'bad SECRET-BLOB',
+              },
+            },
+          }),
+        ),
+      );
+    }
+    await expectLater(send(), throwsA(isA<AiEndpointException>()));
+    expect(server.paths, hasLength(3));
+    expect(jsonEncode(server.bodies[1]), contains('SECRET-BLOB'));
+    expect(jsonEncode(server.bodies.last), isNot(contains('SECRET-BLOB')));
+  });
+  test('非流式拒答不能被当作完成的摘要', () async {
+    remembered();
+    final output = message('部分文字');
+    (output['content'] as List).add({'type': 'refusal', 'refusal': '拒答'});
+    reply(done([output]));
+    await expectLater(
+      askAiEndpoint(
+        client,
+        e,
+        '压缩',
+        adapter: run.adapter,
+        summaryHistory: () => (rows: <Data>[], tokens: 88),
+      ),
+      throwsA(isA<AiEndpointException>()),
+    );
   });
 }

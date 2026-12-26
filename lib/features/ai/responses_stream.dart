@@ -47,8 +47,9 @@ enum ResponsesRefusal {
     }
     if (param == 'reasoning.effort' ||
         param == 'reasoning' ||
-        detail.contains('reasoning.effort') && rejectsParameter(detail))
+        detail.contains('reasoning.effort') && rejectsParameter(detail)) {
       return effort;
+    }
     return null;
   }
 }
@@ -115,7 +116,11 @@ class _ResponsesStream {
       final failure = response is Map ? response : raw;
       final rejected = ContextRejection.parse(400, jsonEncode(failure));
       final issue = ResponsesRefusal.parse(failure);
-      final problem = completionProblem(200, failure);
+      // failed 是明确失败；只有 error 进入传输重试。不要从回显正文猜测繁忙。
+      final problem = completionProblem(
+        200,
+        type == 'error' ? failure : const {},
+      );
       throw ResponsesFailure(
         type == 'error' &&
                 rejected == null &&
@@ -136,6 +141,19 @@ class _ResponsesStream {
         if (raw['item'] case final Data item) _item(index, item);
       case 'response.output_text.delta' || 'response.output_text.done':
         _fragment(index, raw, 'message', 'content', 'output_text');
+      case 'response.reasoning_summary_part.done':
+        if (raw['part'] case {
+          'type': 'summary_text',
+          'text': final String value,
+        }) {
+          _fragment(
+            index,
+            {...raw, 'text': value},
+            'reasoning',
+            'summary',
+            'summary_text',
+          );
+        }
       case 'response.reasoning_summary_text.delta' ||
           'response.reasoning_summary_text.done':
         _fragment(index, raw, 'reasoning', 'summary', 'summary_text');
@@ -177,13 +195,21 @@ class _ResponsesStream {
         case 'message':
           if (item['phase'] == 'commentary') continue;
           for (final part in (item['content'] as List? ?? const [])) {
-            if (part case {'type': 'output_text', 'text': final String value})
+            if (part case {'type': 'refusal'}) {
+              throw const AiEndpointException('模型拒绝了请求，请调整问题后重试');
+            }
+            if (part case {'type': 'output_text', 'text': final String value}) {
               text.write(value);
+            }
           }
         case 'reasoning':
           for (final part in (item['summary'] as List? ?? const [])) {
-            if (part case {'type': 'summary_text', 'text': final String value})
+            if (part case {
+              'type': 'summary_text',
+              'text': final String value,
+            }) {
               summary.add(value);
+            }
           }
         case 'function_call':
           final id = item['call_id'],

@@ -236,8 +236,9 @@ Future<String> askAiEndpoint(
               }
             }
           }
-          if (wire.retry(status, body, tools: summaryTools.isNotEmpty))
+          if (wire.retry(status, body, tools: summaryTools.isNotEmpty)) {
             return null;
+          }
           if (wire.responses) {
             if (status != 200) throw completionProblem(status, body);
             final answer = readResponseObject(data);

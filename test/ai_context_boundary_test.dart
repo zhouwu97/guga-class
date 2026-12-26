@@ -121,11 +121,13 @@ void _expectFixed(List rows, String protocol) {
 // 从 HTTP 字节零开始，包括上轮的每条消息，不删除任何层或重新拼接历史。
 List<int> _rawPrefix(List<int> bytes, {int? count}) {
   final raw = utf8.decode(bytes);
-  final rows = jsonDecode(raw)['messages'] as List;
-  final first = raw.indexOf('"messages":[');
+  final packet = jsonDecode(raw);
+  final key = packet.containsKey('input') ? 'input' : 'messages';
+  final rows = packet[key] as List;
+  final first = raw.indexOf('"$key":[');
   expect(first, greaterThan(0));
   final value = jsonEncode(rows.take(count ?? rows.length).toList());
-  final start = first + '"messages":'.length;
+  final start = first + '"$key":'.length;
   expect(raw.startsWith(value.substring(0, value.length - 1), start), isTrue);
   return bytes
       .take(utf8.encode(raw.substring(0, start + value.length - 1)).length)
@@ -336,6 +338,12 @@ class _Fixture {
         (web
             ? _LocalSearch(endpoint)
             : EvalProfiles(endpoint, mcpMode: mcp ? 'discover' : null));
+    if ((provider ?? model).responses) {
+      await profiles.remember(
+        endpoint,
+        profiles.adapterFor(endpoint)..confirmResponses(),
+      );
+    }
     final wire = mcp ? EvalMcp(Uri.parse(endpoint.url), padKB: 32) : null;
     final carried = <ChatAttachment>[];
     if (carry) {
@@ -4659,7 +4667,8 @@ void main() {
       }
     });
 
-    group('B3 追加协议', () {
+    void appendTests(bool responses) {
+      setUp(() => f.model.responses = responses);
       Future<List> next(
         String question, {
         DateTime? at,
@@ -4870,8 +4879,14 @@ void main() {
         final recovered = await next('再算一遍');
         expect(recovered[recovered.length - 2]['content'], contains('06:33'));
       });
-    });
+    }
 
+    for (final responses in [false, true]) {
+      group(
+        responses ? 'B3 追加协议 Responses' : 'B3 追加协议',
+        () => appendTests(responses),
+      );
+    }
     group('B3 逐轮记忆', () {
       for (final after in [false, true]) {
         test('作息在${after ? '答复返回前' : '等待清盘时'}撤权', () async {

@@ -54,6 +54,12 @@ List<Data> _pairs(int n, int width) => [
 ];
 
 void main() {
+  for (final responses in [false, true]) {
+    group(responses ? 'Responses' : 'Chat', () => _suite(responses));
+  }
+}
+
+void _suite(bool responses) {
   late ModelLoopback model;
   late HttpClient client;
   late AgentRun run;
@@ -62,12 +68,14 @@ void main() {
   AgentRun start({bool observe = true}) {
     final r = AgentRun('continuity', budget: AgentBudget(observeUsage: observe))
       ..start();
+    if (responses) r.adapter = ModelAdapter(model.endpoint)..confirmResponses();
     addTearDown(r.finish);
     return r;
   }
 
   setUp(() async {
     model = await ModelLoopback.start();
+    model.responses = responses;
     client = HttpOverrides.runWithHttpOverrides(HttpClient.new, LoopbackHttp());
     addTearDown(() => client.close(force: true));
     term = LocalTerm.create('测试')..start = DateTime(2025, 1, 6);
@@ -133,11 +141,15 @@ void main() {
     final after = rows(b);
     expect(after.length, greaterThanOrEqualTo(before.length));
     // 校验接收端原始 JSON 字节，包含转义、字段顺序和多字节字符。
-    final part = '"messages":${jsonEncode(before)}';
+    final key = responses ? 'input' : 'messages';
+    final wireBefore = responses
+        ? jsonDecode(utf8.decode(model.bytes[a]))[key]
+        : before;
+    final part = '"$key":${jsonEncode(wireBefore)}';
     final expected = utf8.encode(part.substring(0, part.length - 1));
     for (final i in [a, b]) {
       final bytes = model.bytes[i];
-      final offset = utf8.decode(bytes).indexOf('"messages":');
+      final offset = utf8.decode(bytes).indexOf('"$key":');
       expect(offset, greaterThan(0));
       expect(
         listEquals(bytes.sublist(offset, offset + expected.length), expected),
@@ -170,11 +182,16 @@ void main() {
     model.reply('三');
   }
 
+  // 字节快照和 stream_options 等拒绝只存在于 Chat。
+  void chatTest(String name, Future<void> Function() body) {
+    if (!responses) test(name, body);
+  }
+
   for (final (i, text, input) in [
     (1, '不要用工具，解释一下这个概念', 4947),
     (2, '你好', 6482),
   ]) {
-    test(
+    chatTest(
       'C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求只增加 C2b 提示和说明分层',
       () async {
         // 004dfb7 的原始字节保留。日期和星期照常替换，C2b 新增 80 个全角字符。
@@ -259,7 +276,7 @@ void main() {
       prefix(1, 2);
     });
   }
-  for (final fill in [false, true]) {
+  for (final fill in [false, if (!responses) true]) {
     test('C1-02 ${fill ? "fill" : "普通"} 协议连续 30 轮仅在成批裁剪时移动历史前缀', () async {
       const capacity = 32000;
       final dir = await Directory.systemTemp.createTemp('history-window-');
@@ -273,7 +290,10 @@ void main() {
       final session = ChatSession(term.id);
       final adapter = ModelAdapter(
         model.endpoint,
-        saved: {if (fill) 'reasoning_content': true},
+        saved: {
+          if (fill) 'reasoning_content': true,
+          if (responses) 'responses': true,
+        },
       );
       String question(int i) => '第 $i 号样本有什么特征？';
       String answer(int i) => '样本 $i 的记录\n${'春' * 680}';
@@ -329,7 +349,7 @@ void main() {
         chat.messages.removeLast();
         final raw = utf8.decode(model.bytes.last);
         final packet = jsonDecode(raw) as Data;
-        final sent = (packet['messages'] as List).cast<Data>();
+        final sent = (model.bodies.last['messages'] as List).cast<Data>();
         final layer = sent[sent.length - 2];
         final kept = sent.sublist(1, sent.length - 2);
         final offset = expected.length - kept.length;
@@ -350,8 +370,19 @@ void main() {
         schemas ??= jsonEncode(packet['tools']);
         expect(raw.contains('"tools":$schemas'), isTrue);
         // 接收端的原始 JSON 字节必须与完整后缀一致，含时间、转义和实际回传的思考。
-        final prefix =
-            '"messages":[${[sent.first, ...expected.skip(offset)].map(jsonEncode).join(',')},';
+        final key = responses ? 'input' : 'messages';
+        final prefixRows = [
+          for (final row in [sent.first, ...expected.skip(offset)])
+            if (responses)
+              {
+                'type': 'message',
+                'role': row['role'] == 'system' ? 'developer' : row['role'],
+                'content': row['content'],
+              }
+            else
+              row,
+        ];
+        final prefix = '"$key":[${prefixRows.map(jsonEncode).join(',')},';
         expect(
           raw.contains(prefix),
           isTrue,
@@ -509,7 +540,7 @@ void main() {
   test('C1-07 多工具批次的调用编号、参数、推理和结果完整保序', () async {
     model.replies.add(
       (r) => r.write(
-        jsonEncode({
+        model.encode({
           'choices': [
             {
               'message': {
@@ -537,7 +568,7 @@ void main() {
     });
     model.reply('二');
     await send();
-    expect(rows(1)[3]['reasoning_content'], '推导过程');
+    expect(rows(1)[3]['reasoning_content'], responses ? null : '推导过程');
     expect(
       rows(1)[3]['tool_calls'].first['function']['arguments'],
       jsonEncode(_calc),
@@ -546,7 +577,7 @@ void main() {
     prefix(0, 1);
     prefix(1, 2);
   });
-  test('C1-08 文本协议保留查询与数据配对', () async {
+  chatTest('C1-08 文本协议保留查询与数据配对', () async {
     error('tools');
     const query = '{"tool":"get_exams"}';
     model.reply(query);
@@ -579,7 +610,7 @@ void main() {
   test('C1-10 工具轮助手正文不能触发图解历史规则', () async {
     model.replies.add(
       (r) => r.write(
-        jsonEncode({
+        model.encode({
           'choices': [
             {
               'message': {
@@ -729,7 +760,7 @@ void main() {
     expect(getReasons()['providerWindowReduced'], 1);
     expect(run.budget.requestUsage, hasLength(3));
   });
-  test('C1-22 参数回退不重新选窗，拒绝逐次计数', () async {
+  chatTest('C1-22 参数回退不重新选窗，拒绝逐次计数', () async {
     for (final key in ['reasoning_effort', 'stream_options', 'max_tokens']) {
       error(key);
     }
@@ -753,7 +784,7 @@ void main() {
     ('stream_options', 1),
     ('max_tokens', lastTool),
   ]) {
-    test('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
+    chatTest('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
       // 最后一次工具返回后进入末轮交付，回退时不重复追加。
       for (var i = 0; i < rounds; i++) {
         model.tool('calculate', _calc);
@@ -793,7 +824,7 @@ void main() {
       expect(retry, rows(rounds));
     });
   }
-  test('C1-23 原生工具降级只替换相应协议', () async {
+  chatTest('C1-23 原生工具降级只替换相应协议', () async {
     error('tools');
     model.reply('好');
     await send(old: _pairs(2, 12));
@@ -836,7 +867,7 @@ void main() {
     expect(getReasons(), isEmpty);
     prefix(0, 2);
   });
-  test('C1-27 用量观测开关不改变请求，重规划原因不含原文', () async {
+  chatTest('C1-27 用量观测开关不改变请求，重规划原因不含原文', () async {
     for (final observe in [true, false]) {
       if (!observe) run = start(observe: false);
       error('stream_options');

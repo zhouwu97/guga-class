@@ -418,8 +418,9 @@ Future<Completion> readCompletion(
       active,
       stream,
     );
-    if (stream != null && answer.calls.isNotEmpty)
+    if (stream != null && answer.calls.isNotEmpty) {
       onOutput?.call(stream.output);
+    }
     return answer;
   } finally {
     // 错误、截断或协议拒绝也可能有实报。只交付一次，不在这里结算预算。
@@ -450,8 +451,9 @@ Future<Completion> _readCompletion(
     }
     if (result._progressLength > before ||
         fragments != stream?.progress ||
-        result.calls.isNotEmpty && stream != null)
+        result.calls.isNotEmpty && stream != null) {
       progress?.call();
+    }
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
     if (result.finishReason == 'length') {

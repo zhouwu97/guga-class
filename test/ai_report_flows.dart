@@ -106,7 +106,7 @@ void _reportTests() {
       expect(run.metrics['toolAttempts'], isNull);
     }
   });
-  if (aiBuiltinEnabled) _reportChatTests();
+
   test('R4 简答、纯文字、寒暄、事实和明确拒绝长答既不续写也不注入', () async {
     for (final q in [
       '一句话复盘期末成绩',
