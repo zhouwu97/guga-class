@@ -902,7 +902,10 @@ void main() {
     expect(rows.first['content'], contains(lookupHint));
     expect(turnInstructions(rows), isNot(contains(lookupHint)));
     expect(turnInstructions(rows), contains('本轮开放的格式与操作：HTML。'));
-    expect((rows.first['content'] as String).length, lessThan(9600));
+    final original = beforeLayers(utf8.decode(req.wire));
+    expect(req.wire.length, utf8.encode(original).length + layerBytes(rows));
+    final String previous = jsonDecode(original)['messages'].first['content'];
+    expect(previous.length, lessThan(9600));
 
     final capDisabled = _Response(200)..delta('收到');
     unawaited(capDisabled.finish());

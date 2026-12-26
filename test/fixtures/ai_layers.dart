@@ -136,11 +136,11 @@ String _original(List rows) {
   final date = dynamicRows.indexWhere(
     (line) => line.startsWith('你是咕嘎 AI。今天是 '),
   );
-  if (date < 0 || date >= permission || rules.isEmpty) {
+  if (date < 0 || date >= permission) {
     throw StateError('冻结包缺少正式对话字段');
   }
   final common = [
-    rules.removeAt(0),
+    if (rules.isNotEmpty) rules.removeAt(0),
     if (rules.isNotEmpty && rules.first.startsWith('网页生成完整自包含的 html '))
       rules.removeAt(0),
     if (rules.isNotEmpty && rules.first == researchPrompt) rules.removeAt(0),
