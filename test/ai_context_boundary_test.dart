@@ -918,6 +918,12 @@ void main() {
         expect(oldTools.first['function']['name'], 'request_context');
         expected = expected.replaceFirst('${jsonEncode(oldTools.first)},', '');
       }
+      if (index == 5) {
+        // 旧二次问答把工具后的预留值当作硬上限，其余仍逐字节对照。
+        expect(jsonDecode(baseline)['max_tokens'], 5120);
+        expect(jsonDecode(utf8.decode(bytes)), isNot(contains('max_tokens')));
+        expected = expected.replaceFirst(',"max_tokens":5120', '');
+      }
       if (index >= 3 && index <= 5) {
         const current = '{"role":"user","content":"帮我核算一加二"}';
         expected = expected.replaceFirst(
@@ -9627,7 +9633,20 @@ void main() {
           jsonEncode({
             'choices': [
               {
-                'message': {'content': '雪松生长在山坡上。'},
+                // 纯正文截断现在可以交付。带未完工具参数才是真正的失败快照。
+                'message': {
+                  'content': '雪松生长在山坡上。',
+                  'tool_calls': [
+                    {
+                      'id': 'partial',
+                      'type': 'function',
+                      'function': {
+                        'name': 'calculate',
+                        'arguments': '{"expr":',
+                      },
+                    },
+                  ],
+                },
                 'finish_reason': 'length',
               },
             ],
@@ -9652,6 +9671,34 @@ void main() {
       expect(copy!.messages.last['exposedMemories'], refs);
       expect(f.session.messages, hasLength(count));
       await checkLegacy(copy!);
+      // 同一条纯正文在续写失败后仍保留原始权限和来源，撤权时不能重放。
+      final notes = <String>[];
+      f.model.replies.add(
+        (r) => r.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': '雪松生长在山坡上。'},
+                'finish_reason': 'length',
+              },
+            ],
+          }),
+        ),
+      );
+      f.model.replies.add((r) {
+        r.statusCode = 429;
+      });
+      await f.send(question: '嗯。', notice: notes.add);
+      expect(f.session.messages.last['failed'], isNot(true));
+      expect(f.session.messages.last['content'], '雪松生长在山坡上。');
+      expect(notes.single, contains('已保留收到的正文'));
+      checkSources(refs);
+      final disk = await f.disk(f.session);
+      expect(disk.messages.last['memoryRevisions'], refs);
+      expect(
+        jsonEncode(disk.outbound(memoryAllowed: (_) => false)),
+        isNot(contains('雪松')),
+      );
     });
 
     test('CTX1b-r2 照抄文件回答后跨会话搜读只返回原问', () async {
