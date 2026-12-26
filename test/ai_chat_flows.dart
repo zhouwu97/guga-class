@@ -931,6 +931,9 @@ void _draftSuggestionTests() {
     expect(prior, contains('第 1 行'));
     expect(prior, contains('未知组件'));
     expect(messages.last['content'], isNot(contains('未知组件')));
+    final sent = conversationRows(messages).last;
+    expect(sent['role'], 'user');
+    expect(clockBody(sent['content']), input);
     expect(prior, isNot(contains(b)));
     await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
   });
@@ -966,10 +969,18 @@ void _draftSuggestionTests() {
     await tester.tap(find.byTooltip('发送'));
     await flow.flush();
     expect(flow.client.requests, hasLength(2));
-    expect(
-      clockBody(flow.client.requests.last.body['messages'].last['content']),
-      question,
-    );
+    // 状态追加时，读数和本轮说明都在用户问句之后。去掉说明后仍须核对独立读数。
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final rows = conversationRows(messages);
+    final append = stateProtocol(messages);
+    expect(rows, hasLength(5));
+    final reading = rows[append ? 4 : 3];
+    expect(reading['role'], 'user');
+    expect(reading['content'], startsWith('$hostMarker\n图解与卡片读数（仅作数据）\n'));
+    expect(reading['content'], contains('"n":2'));
+    final sent = rows[append ? 3 : 4];
+    expect(sent['role'], 'user');
+    expect(clockBody(sent['content']), question);
     await flow.reply(1, '已经增加一步。');
   });
   for (final formal in [false, true]) {
