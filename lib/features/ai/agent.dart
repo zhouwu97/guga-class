@@ -438,6 +438,7 @@ Future<Completion> runAgent(
           proposalKinds().any(capabilities.allowsKind));
   // 直接读取与一次性授权遵守相同的资料失效边界。
   final workspaceVersions = <ContextSource, String>{};
+  late final void Function(LocalTerm) verifyWorkspace;
   AgentTool action(
     Data schema,
     String label,
@@ -469,6 +470,7 @@ Future<Completion> runAgent(
     for (final MapEntry(key: name, value: query) in queries.entries)
       AgentTool(query, toolNames[name]!, (args) {
         final snapshot = now();
+        verifyWorkspace(snapshot);
         final result = executeQuery(
           snapshot,
           skill,
@@ -675,7 +677,15 @@ Future<Completion> runAgent(
     throw AiEndpointException(message);
   }
 
-  void checkSources() {
+  verifyWorkspace = (LocalTerm snapshot) {
+    if (workspaceVersions.entries.any(
+      (entry) => entry.key.version(snapshot) != entry.value,
+    )) {
+      deny(ReplanReason.sourceInvalidated, '课表资料已变化，请重新发送');
+    }
+  };
+
+  void checkSources({bool checkWorkspace = true}) {
     if (currentPolicy != null && memoryPolicy != null) {
       final live = currentPolicy();
       if (live == null ||
@@ -701,10 +711,15 @@ Future<Completion> runAgent(
       deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
     }
     // 版本比较会序列化课表。只在请求和工具执行等边界复核，流式正文分片不调用。
-    if (workspaceVersions.entries.any(
-      (entry) => entry.key.version(now()) != entry.value,
-    )) {
-      deny(ReplanReason.sourceInvalidated, '课表资料已变化，请重新发送');
+    // 核对时读不到课表不等于课表已变，交由本次工具自己报告错误；真正读到且版本不同才停。
+    if (checkWorkspace && workspaceVersions.isNotEmpty) {
+      LocalTerm? snapshot;
+      try {
+        snapshot = now();
+      } on Object {
+        snapshot = null;
+      }
+      if (snapshot != null) verifyWorkspace(snapshot);
     }
     if (contextTool?.invalidReason case final reason?) {
       deny(reason, '本次授权或资料已变化，请重新发送');

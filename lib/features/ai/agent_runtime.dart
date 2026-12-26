@@ -263,7 +263,7 @@ class AgentRuntime {
   final bool Function(String name)? offered;
   final String? Function(String name)? prohibited;
   final AgentTool? Function(String name)? unopened;
-  final void Function()? beforeTool;
+  final void Function({bool checkWorkspace})? beforeTool;
   final int Function()? stepLimit;
 
   /// 该做的写入没做成时返回要退给模型的话。每轮最多退一次。
@@ -373,7 +373,9 @@ class AgentRuntime {
               await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
-            beforeTool?.call();
+            beforeTool?.call(
+              checkWorkspace: tool.source != ToolSource.workspace,
+            );
             // 只隔离工具本身的异常。权限、来源、任务截止与检查点失败仍立即停止。
             final String value;
             try {
