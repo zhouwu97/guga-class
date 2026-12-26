@@ -44,6 +44,7 @@ import 'package:guga_schedule/features/ai/token_usage.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
@@ -13698,7 +13699,39 @@ void main() {
       expect(jsonEncode(observed()), isNot(contains('<text>')));
     });
 
-    test('C2b 回查与已获准的记忆召回并存，使用统计更新不使原文失效', () async {
+    test('总览排序 满额后新记忆挤出最旧条目，旧口径使用时间不影响排序', () {
+      MemoryItem item(int i) => MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '我的偏好编号$i',
+        source: MemorySource.manual,
+        now: DateTime(2025, 1, i),
+      );
+      final items = [
+        for (var i = 1; i <= 3; i++)
+          MemoryItem.fromJson({
+            ...item(i).toJson(),
+            'lastUsedAt': DateTime(2026, 1, 4 - i).millisecondsSinceEpoch,
+            'useCount': 50,
+          }),
+      ];
+      MemoryRecallResult overview() => recallMemoriesHierarchical(
+        items,
+        skill: AiSkill.free,
+        query: '嗯',
+        maxItems: 3,
+      );
+      expect(overview().all, hasLength(3));
+      expect(overview().directory, isEmpty);
+      items.add(item(4));
+      final next = overview();
+      expect(
+        next.all.map((e) => e.text),
+        unorderedEquals(items.skip(1).map((e) => e.text)),
+      );
+      expect(next.directory, contains('${MemoryCategory.preference.title} 1'));
+    });
+
+    test('C2b 回查与已获准的记忆召回并存，使用统计只计实际工具读取', () async {
       f.consents.record(
         f.model.endpoint.url,
         ProviderConsentDecision.allowAlways,
@@ -13714,8 +13747,19 @@ void main() {
         (await f.store.loadDetailed()).items
             .singleWhere((m) => m.id == item.id)
             .useCount,
-        greaterThan(0),
+        0,
       );
+      final seen = await f.lookup(basis: 'CANARY-PREFERENCE', source: 'memory');
+      expect(seen, contains(item.text));
+      expect((await f.store.getById(item.id))!.useCount, 0);
+      f.model.tool('get_memory', {'id': item.id});
+      f.model.tool('get_memory', {'id': item.id});
+      f.model.reply('读完了。');
+      await f.send(question: '核对细节。');
+      final read = (await f.store.getById(item.id))!;
+      expect(read.useCount, 1);
+      expect(read.lastUsedAt, isNotNull);
+      expect(read.revision, item.revision);
     });
 
     test('C2b 长回答保留跨围栏后的命中，不外发协议、推理和卡片', () async {

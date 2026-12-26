@@ -994,9 +994,10 @@ class MemoryStore {
         );
       });
 
-  /// 记录记忆被召回使用，更新 lastUsedAt 与 useCount。
+  /// 记录实际由工具读到的记忆，更新 lastUsedAt 与 useCount。
   Future<void> recordUsage(
     Iterable<String> ids, {
+    Map<String, int>? revisions,
     DateTime? now,
     bool Function()? canCommit,
   }) => _serialize(() async {
@@ -1008,7 +1009,9 @@ class MemoryStore {
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
     var changed = false;
     for (var i = 0; i < state.items.length; i++) {
-      if (idSet.contains(state.items[i].id)) {
+      final item = state.items[i];
+      if (idSet.contains(item.id) &&
+          (revisions == null || revisions[item.id] == item.revision)) {
         state.items[i] = state.items[i].copyWith(
           lastUsedAt: ts,
           useCount: state.items[i].useCount + 1,

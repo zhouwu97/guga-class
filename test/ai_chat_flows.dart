@@ -2377,7 +2377,7 @@ void _chatFlowTests() {
         root: dir,
         keyProvider: () async => List.filled(32, 1),
       );
-      expect((await reopened.load()).single.useCount, 1);
+      expect((await reopened.load()).single.useCount, 0);
     });
   });
 

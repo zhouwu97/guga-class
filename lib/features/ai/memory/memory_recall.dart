@@ -256,9 +256,8 @@ class _Bm25Index {
 int _priority(MemoryItem a, MemoryItem b) {
   if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
   if (a.important != b.important) return a.important ? -1 : 1;
-  final byUse = (b.lastUsedAt ?? b.updated).compareTo(
-    a.lastUsedAt ?? a.updated,
-  );
+  int recent(MemoryItem item) => math.max(item.lastUsedAt ?? 0, item.updated);
+  final byUse = recent(b).compareTo(recent(a));
   if (byUse != 0) return byUse;
   final byUpdate = b.updated.compareTo(a.updated);
   return byUpdate != 0 ? byUpdate : a.id.compareTo(b.id);

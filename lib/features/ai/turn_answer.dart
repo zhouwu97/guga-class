@@ -665,10 +665,12 @@ class TurnAnswer {
       policy.capabilities,
       external: external,
     );
-    if (_recalled.isNotEmpty && !policy.incognito) {
+    final reads = turn.sources.toolReads;
+    if (reads.isNotEmpty && !policy.incognito) {
       try {
         await service.store.recordUsage(
-          [for (final item in _recalled) item.id],
+          reads.keys,
+          revisions: reads,
           canCommit: () =>
               turn.active() && turn.reply.historyCurrent?.call() != false,
         );

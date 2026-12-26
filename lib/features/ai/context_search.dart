@@ -412,7 +412,7 @@ class ContextSearch {
     return result;
   }
 
-  void _track(String result, Iterable<_Entry> entries) {
+  void _track(String result, Iterable<_Entry> entries, {bool read = false}) {
     answerSources?.result(
       result,
       [for (final entry in entries) ?entry.memory],
@@ -421,6 +421,7 @@ class ContextSearch {
           if (entry.sessionId case final id? when id != session.id)
             (id, entry.stamp),
       ],
+      read,
     );
   }
 
@@ -1105,7 +1106,7 @@ class ContextSearch {
       if (data[k] case final String text) _protect(privacy, entry, text);
     }
     // 读取沿用候选编号，仍按本包实际返回的原文登记。
-    _track(result, [entry]);
+    _track(result, [entry], read: true);
     return result;
   }
 
