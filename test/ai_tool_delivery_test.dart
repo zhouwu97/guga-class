@@ -20,9 +20,15 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'ai_loopback.dart';
 
 class _Profiles extends AiProfiles {
-  _Profiles(this.endpoint)
+  _Profiles(this.endpoint, bool responses)
     : super([
-        {'web_mode': 'off'},
+        {
+          'web_mode': 'off',
+          if (responses)
+            'observations': {
+              ModelAdapter.identity(endpoint): {'responses': true},
+            },
+        },
       ]);
 
   @override
@@ -89,10 +95,11 @@ Data _call(String name, Data args, {String? text}) => {
   ],
 };
 
-Future<void> _reproduce(Case scenario) async {
+Future<void> _reproduce(Case scenario, bool responses) async {
   expect(aiBuiltinEnabled, isTrue, reason: '需要完整版');
   final endpoint = await ModelLoopback.start();
-  final profiles = _Profiles(endpoint.endpoint);
+  endpoint.responses = responses;
+  final profiles = _Profiles(endpoint.endpoint, responses);
   final day = calendarDate(schoolToday());
   final when = <String, dynamic>{'from': day, 'to': day};
   final term = LocalTerm.create('本机测试');
@@ -163,9 +170,9 @@ Future<void> _reproduce(Case scenario) async {
     },
     confirmChanges: (_) => fail('不应触发写入'),
   );
-  void enqueue(Object Function() response) {
+  void enqueue(Data Function() response) {
     if (scenario.exhaust) endpoint.replies.addAll([_busy, _busy]);
-    endpoint.replies.add((res) => res.write(jsonEncode(response())));
+    endpoint.replies.add((res) => res.write(endpoint.encode(response())));
   }
 
   if (scenario == Case.batch) {
@@ -258,6 +265,10 @@ Future<void> _reproduce(Case scenario) async {
   expect(finalTools, contains('check_conflicts'));
   expect(bodies.last['tools'], bodies[7]['tools']);
   expect(bodies.last['tool_choice'], 'none');
+  final wire = jsonDecode(utf8.decode(endpoint.bytes.last));
+  expect(wire['tools'], jsonDecode(utf8.decode(endpoint.bytes[7]))['tools']);
+  expect(wire['tool_choice'], 'none');
+  expect(wire.containsKey(responses ? 'input' : 'messages'), isTrue);
   expect(jsonEncode(bodies.last['messages'].last), contains('只交付最终回答'));
   expect(budget.attempts('check_conflicts'), 0);
   expect(ok, isTrue);
@@ -266,13 +277,17 @@ Future<void> _reproduce(Case scenario) async {
 }
 
 void main() {
-  for (final scenario in Case.values) {
-    test(
-      scenario.exhaust
-          ? 'G5 请求用尽前保留最后一包交付 ${scenario.name}'
-          : 'G6 单项出错交付其他查询 ${scenario.name}',
-      () => _reproduce(scenario),
-      skip: !aiBuiltinEnabled,
-    );
+  for (final responses in [false, true]) {
+    group(responses ? 'Responses' : 'Chat', () {
+      for (final scenario in Case.values) {
+        test(
+          scenario.exhaust
+              ? 'G5 请求用尽前保留最后一包交付 ${scenario.name}'
+              : 'G6 单项出错交付其他查询 ${scenario.name}',
+          () => _reproduce(scenario, responses),
+          skip: !aiBuiltinEnabled,
+        );
+      }
+    });
   }
 }

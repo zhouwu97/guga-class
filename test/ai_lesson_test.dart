@@ -109,6 +109,14 @@ class _Chat extends ChatStorage {
 }
 
 bool _responses = false;
+AiEndpoint _runEndpoint(AgentRun run, String model) {
+  final e = AiProfiles([
+    {..._profile, 'model': model},
+  ]).endpoint!;
+  if (_responses) run.modelFor(e).confirmResponses();
+  return e;
+}
+
 Data get _profile => _profileFor();
 Data _profileFor([String? model]) => {
   if (_responses)
@@ -365,15 +373,19 @@ String _reading(WidgetTester t) => t
 
 void main() {
   _modelTests();
-  _reportTests();
+  _profileTests();
+  if (aiBuiltinEnabled) _profilePageTests();
   for (final responses in [false, true]) {
     group(responses ? 'Responses' : 'Chat', () {
       setUp(() {
         _responses = responses;
         addTearDown(() => _responses = false);
       });
+      _transportTests();
+      _reportTests();
       _figureHistoryTests();
       if (aiBuiltinEnabled) {
+        _timedPageTests();
         _chatFlowTests();
         _webRoundTests();
         _memoryFlows();

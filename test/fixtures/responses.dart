@@ -45,11 +45,21 @@ List<int> responseChunk(List<int> bytes) {
         : utf8.encode(jsonEncode(responseFixture(packet)));
   }
   final events = <Data>[];
-  void end(bool limited) => events.add({
+  void end(bool limited, {Data? usage, bool filtered = false}) => events.add({
     'type': limited ? 'response.incomplete' : 'response.completed',
     'response': {
       'status': limited ? 'incomplete' : 'completed',
-      if (limited) 'incomplete_details': {'reason': 'max_output_tokens'},
+      if (usage != null)
+        'usage': {
+          'input_tokens': usage['prompt_tokens'],
+          'output_tokens': usage['completion_tokens'],
+          if (usage['total_tokens'] != null)
+            'total_tokens': usage['total_tokens'],
+        },
+      if (limited)
+        'incomplete_details': {
+          'reason': filtered ? 'content_filter' : 'max_output_tokens',
+        },
     },
   });
   if (data == '[DONE]') {
@@ -59,8 +69,14 @@ List<int> responseChunk(List<int> bytes) {
     if (event['choices'] == null) return bytes;
     final choice = event['choices'].first;
     final delta = choice['delta'];
-    if ((delta?['reasoning_summary'] ?? delta?['reasoning_content'])
-        case final String summary) {
+    final rawSummary =
+        delta?['reasoning_summary'] ??
+        delta?['reasoning'] ??
+        delta?['reasoning_content'];
+    final summary = rawSummary is List
+        ? rawSummary.map((p) => p['text']).join()
+        : rawSummary;
+    if (summary is String) {
       events.add({
         'type': 'response.reasoning_summary_text.delta',
         'output_index': 0,
@@ -75,6 +91,14 @@ List<int> responseChunk(List<int> bytes) {
       });
     }
     for (final call in delta?['tool_calls'] ?? const []) {
+      if (call['id'] == null) {
+        events.add({
+          'type': 'response.function_call_arguments.delta',
+          'output_index': 2 + (call['index'] as int? ?? 0),
+          'delta': call['function']['arguments'],
+        });
+        continue;
+      }
       events.add({
         'type': 'response.output_item.done',
         'output_index': 2 + (call['index'] as int? ?? 0),
@@ -86,7 +110,12 @@ List<int> responseChunk(List<int> bytes) {
       });
     }
     if (choice['finish_reason'] != null) {
-      end(choice['finish_reason'] == 'length');
+      final filtered = choice['finish_reason'] == 'content_filter';
+      end(
+        filtered || choice['finish_reason'] == 'length',
+        usage: event['usage'],
+        filtered: filtered,
+      );
     }
   }
   return utf8.encode(

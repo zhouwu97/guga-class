@@ -26,7 +26,9 @@ class _HeaderClient extends _Client {
   _HeaderClient(super.responses);
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
-    final request = _DelayedHeaders(responses[requests.length]);
+    final request = _DelayedHeaders(
+      responses[requests.length]..asResponses = _responses,
+    );
     requests.add(request);
     return request;
   }
@@ -55,9 +57,7 @@ Future<Completion> _sendModel(
   void Function(Completion)? update,
 }) => runAgent(
   client,
-  AiProfiles([
-    {..._profile, 'model': 'new-unknown'},
-  ]).endpoint!,
+  _runEndpoint(run, 'new-unknown'),
   LocalTerm.create('私有工作区'),
   [
     {'role': 'user', 'content': question},
@@ -254,7 +254,13 @@ void _modelTests() {
       isTrue,
     );
   });
+}
 
+void _emitModel(_Response response, Data delta) {
+  response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
+}
+
+void _transportTests() {
   Future<void> flushModel(WidgetTester t) async {
     for (var i = 0; i < 5; i++) {
       await t.pump();
@@ -328,10 +334,6 @@ void _modelTests() {
       expect(client.requests, hasLength(3));
     }
   });
-
-  void emit(_Response response, Data delta) {
-    response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
-  }
 
   testWidgets('首字前连接挂住仍等满 150 秒，迟到首字不得入稿', (t) async {
     final run = AgentRun('silent')..start();
@@ -517,7 +519,7 @@ void _modelTests() {
     response.chunk('\n\n: 仍在处理\n\n');
     await t.pump();
     await t.pump(const Duration(seconds: 40));
-    emit(response, {'reasoning_content': '核对'});
+    _emitModel(response, {'reasoning_content': '核对'});
     await t.pump();
     await t.pump(const Duration(seconds: 40));
     expect(response.events.hasListener, isTrue);
@@ -542,7 +544,7 @@ void _modelTests() {
     );
     await flushModel(t);
     response.delta('先算一下');
-    emit(response, {
+    _emitModel(response, {
       'tool_calls': [
         {
           'index': 0,
@@ -609,11 +611,11 @@ void _modelTests() {
       await flushModel(t);
       if (start.isNotEmpty) response.delta(start);
       // 摘要一旦存在，publicReasoning 会优先展示摘要。后续推理仍是有效进度。
-      if (field == 'reasoning_content') {
-        emit(response, {'reasoning_summary': '摘要'});
+      if (!_responses && field == 'reasoning_content') {
+        _emitModel(response, {'reasoning_summary': '摘要'});
       }
       for (var elapsed = 0; elapsed < seconds; elapsed += 20) {
-        emit(response, {
+        _emitModel(response, {
           if (field == 'reasoning' && elapsed > 0) 'reasoning_content': '',
           field: '思',
         });
@@ -627,7 +629,9 @@ void _modelTests() {
       expect(error, isNull);
       expect(answer?.text, '$start结尾');
       expect(
-        field == 'reasoning_summary' ? answer?.summary : answer?.reasoning,
+        _responses || field == 'reasoning_summary'
+            ? answer?.summary
+            : answer?.reasoning,
         '思' * (seconds ~/ 20),
       );
       expect(run.budget.active, isTrue);
@@ -650,15 +654,15 @@ void _modelTests() {
     for (var i = 0; i < 7; i++) {
       await t.pump(const Duration(seconds: 20));
       response.chunk(': ping\n\ndata:\n\n');
-      emit(response, {});
-      emit(response, {'role': 'assistant'});
-      emit(response, {
+      _emitModel(response, {});
+      _emitModel(response, {'role': 'assistant'});
+      _emitModel(response, {
         'content': '',
         'reasoning_content': '',
         'reasoning': '',
         'reasoning_summary': '',
       });
-      emit(response, {
+      _emitModel(response, {
         'reasoning_summary': [
           {'type': 'summary_text', 'text': ''},
           {'type': 'summary_text', 'text': ''},
@@ -714,7 +718,7 @@ void _modelTests() {
     final cost = run.metrics['estimatedMicros'];
     expect(cost, inInclusiveRange(1, 20000));
     for (var i = 0; i < 9; i++) {
-      emit(response, {'reasoning_content': '思'});
+      _emitModel(response, {'reasoning_content': '思'});
       await t.pump();
       await t.pump(Duration(seconds: i == 8 ? 19 : 20));
     }
@@ -725,12 +729,12 @@ void _modelTests() {
     expect(error.toString(), contains('任务超时（180 秒）'));
     expect(runningAt179, isTrue);
     expect(run.budget.active, isFalse);
-    emit(response, {'reasoning': '迟到推理', 'content': '迟到回答'});
+    _emitModel(response, {'reasoning': '迟到推理', 'content': '迟到回答'});
     unawaited(response.finish());
     await flushModel(t);
     await done;
     expect(updates, count);
-    expect(retained?.reasoning, '思' * 9);
+    expect(_responses ? retained?.summary : retained?.reasoning, '思' * 9);
     expect(retained?.text, isEmpty);
     expect(run.metrics['estimatedMicros'], cost);
     expect(client.requests, hasLength(1));
@@ -804,7 +808,11 @@ void _modelTests() {
     );
     await flushModel(t);
     await t.pump(const Duration(seconds: 25));
-    refused.chunk('unsupported reasoning_effort');
+    refused.chunk(
+      _responses
+          ? '{"error":{"type":"invalid_request_error","param":"reasoning.summary"}}'
+          : 'unsupported reasoning_effort',
+    );
     await refused.events.close();
     for (
       var i = 0;
@@ -858,7 +866,7 @@ void _modelTests() {
       await flushModel(t);
       if (stage != '连接') expect(client.requests, hasLength(1));
       // 仅有推理时没有可续写的正文，仍按原空闲上限停止。
-      if (stage == '流式空闲') emit(response, {'reasoning_content': '等待'});
+      if (stage == '流式空闲') _emitModel(response, {'reasoning_content': '等待'});
       await t.pump();
       final seconds = switch (stage) {
         '连接' => 15,
@@ -886,7 +894,9 @@ void _modelTests() {
       expect(client.requests, hasLength(stage == '连接' ? 0 : 1));
     });
   }
+}
 
+void _profileTests() {
   test('M2A S3 拒绝 effort、stream_options、max_tokens 和工具逐次记账', () async {
     final run = AgentRun('retry')..start();
     addTearDown(run.finish);
@@ -1438,15 +1448,16 @@ void _modelTests() {
     expect(ordinary.metrics['outputAllocation'], outputs.first);
     expect(ordinary.metrics['modelRequests'], 1);
   });
+}
 
-  if (!aiBuiltinEnabled) return;
+void _timedPageTests() {
   testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面在空闲上限前先到整轮截止', (t) async {
     final response = _Response(200);
     final flow = _ChatFlow(t, [response], chat: _Chat());
     await flow.start();
     await flow.send('请说明过程');
     await flow.until(() => flow.client.requests.isNotEmpty);
-    emit(response, {
+    _emitModel(response, {
       'reasoning_summary': [
         {'type': 'summary_text', 'text': '正在核对'},
       ],
@@ -1454,7 +1465,7 @@ void _modelTests() {
     await flow.flush();
     await t.pump(const Duration(seconds: 40));
     response.chunk(': ping\n\n');
-    emit(response, {'reasoning': '', 'role': 'assistant'});
+    _emitModel(response, {'reasoning': '', 'role': 'assistant'});
     await flow.flush();
     expect(find.text('重新发送'), findsNothing);
     await t.pump(const Duration(seconds: 90));
@@ -1630,6 +1641,9 @@ void _modelTests() {
       greaterThan(flow.client.requests[0].body['max_tokens']),
     );
   });
+}
+
+void _profilePageTests() {
   testWidgets('M2A S2 S8 已拒绝的思考字段不进入一次性修图信封', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final chat = _Chat();

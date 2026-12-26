@@ -39,9 +39,7 @@ Future<Completion> _reportRun(
   int budget = 32000,
 }) => runAgent(
   client,
-  AiProfiles([
-    {..._profile, 'model': 'gpt-6.2-sol'},
-  ]).endpoint!,
+  _runEndpoint(run, 'gpt-6.2-sol'),
   LocalTerm.create('学期'),
   [
     {'role': 'user', 'content': question},
@@ -511,16 +509,23 @@ void _reportTests() {
     for (final limited in [true, false]) {
       final end = limited ? '被 length 截断' : '中途断流';
       test('M3a R2 报告首稿$draft，原生工具参数$end时不执行、不补写、不交付', () async {
-        final server = await ModelLoopback.start();
+        final server = await ModelLoopback.start()
+          ..responses = _responses;
         final client = HttpOverrides.runWithHttpOverrides(
           HttpClient.new,
           LoopbackHttp(),
         );
         addTearDown(() => client.close(force: true));
         final run = AgentRun('partial-call')..start();
+        if (_responses) run.modelFor(server.endpoint).confirmResponses();
         addTearDown(run.finish);
 
         void interrupt(HttpResponse response) {
+          void chunk(String data) {
+            final bytes = utf8.encode(data);
+            response.add(_responses ? responseChunk(bytes) : bytes);
+          }
+
           response.headers.set('Retry-After', '0');
           void delta(Data value) {
             final event = {
@@ -528,7 +533,7 @@ void _reportTests() {
                 {'delta': value},
               ],
             };
-            response.write('data: ${jsonEncode(event)}\n\n');
+            chunk('data: ${jsonEncode(event)}\n\n');
           }
 
           if (text.isNotEmpty) delta({'content': text});
@@ -551,9 +556,7 @@ void _reportTests() {
             ],
           });
           if (limited) {
-            response.write(
-              'data: {"choices":[{"finish_reason":"length"}]}\n\n',
-            );
+            chunk('data: {"choices":[{"finish_reason":"length"}]}\n\n');
           }
           // 断流时直接关闭响应，不发送结束标记。
         }
@@ -591,7 +594,7 @@ void _reportTests() {
         expect(partial.text, text);
         expect(partial.finishReason, limited ? 'length' : null);
         expect(
-          partial.calls[0]!['function']['arguments'],
+          partial.calls.values.single['function']['arguments'],
           '{"expr":{"op":"add","args":[5,',
         );
         expect(tools, isEmpty);
