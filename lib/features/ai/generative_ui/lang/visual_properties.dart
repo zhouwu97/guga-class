@@ -37,6 +37,12 @@ extension _VisualProperties on _Runtime {
     }
 
     switch (type) {
+      case 'line_chart':
+        if (GugaLineStyle.error(p) case final reason?) invalid('折线', reason);
+      case 'function_plot' when p['fns'] is List:
+        for (final f in (p['fns'] as List).whereType<Map>()) {
+          if (GugaLineStyle.error(f) case final reason?) invalid('fns', reason);
+        }
       case 'metric':
         if (p['value'] case final num value when !value.isFinite) {
           invalid('value', '读数必须是有限数');

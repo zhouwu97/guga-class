@@ -87,7 +87,7 @@ const samples = [
 <table caption="A" columns={["X","Y"]} rows={[[1,2]]}/>
 <donut_chart center={6} centerLabel="A" digits={0} unit="m" $series/>
 <bar_chart title="B" digits={2} unit="m" $series scale="fixed" max={6}/>
-<line_chart title="C" digits={1} unit="m" color="#3b82f6" points={[{label:"X",value:1},{label:"Y",value:2}]}/>
+<line_chart title="C" width={3} dashed={true} digits={1} unit="m" color="#3b82f6" points={[{label:"X",value:1},{label:"Y",value:2}]}/>
 <code lang="dart" source="var x=1;" highlight={[1]}/>
 <cells items={[1,2]} states={["cur","skip"]} captions={["A","B"]} arcs={[{from:0,to:1,color:"success"}]} marks={[{at:1,label:"B",color:"#123"}]} range={{from:0,to:1,color:"rgba(22,44,66,0.8)"}} size="s" indexFrom={1}/>
 <cells items={["A","B","C"]} parents={[-1,0,0]}/>

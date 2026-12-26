@@ -64,6 +64,8 @@ void main() {
           '草稿',
           'scatter',
           'trend:true',
+          'width',
+          'dashed',
           '点按',
           '拟合',
         ]) {

@@ -62,13 +62,23 @@ extension _Curves on _Runtime {
         continue;
       }
       if (spec.keys.any(
-            (k) => !const {'fn', 'points', 'fill', 'color'}.contains(k),
+            (k) => !const {
+              'fn',
+              'points',
+              'fill',
+              'color',
+              'label',
+              'width',
+              'dashed',
+            }.contains(k),
           ) ||
           spec.containsKey('points') == spec.containsKey('fn') ||
           spec.containsKey('fill') && spec['fill'] is! bool ||
           spec.containsKey('color') && spec['color'] is! String) {
-        fail(at, '每条曲线需要 fn 或 points，可选 color 与布尔 fill');
+        fail(at, '每条曲线需要 fn 或 points，可选 color、label、布尔 fill、width 和 dashed');
       }
+      if (spec.containsKey('label')) _label(spec['label'], at);
+      if (GugaLineStyle.error(spec) case final reason?) fail(at, reason);
       final path = _ClippedPath(x, y);
       if (spec.containsKey('points')) {
         _XY? last;
@@ -113,7 +123,8 @@ extension _Curves on _Runtime {
       curves.add({
         'paths': path.paths,
         if (spec['fill'] == true) 'fill': true,
-        if (spec['color'] != null) 'color': spec['color'],
+        for (final key in ['color', 'label', 'width', 'dashed'])
+          if (spec.containsKey(key)) key: spec[key],
       });
     }
     if (!visible) fail(at, '曲线在绘图区内无可见线段');

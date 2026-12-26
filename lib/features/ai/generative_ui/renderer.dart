@@ -10,6 +10,7 @@ import '../security/capabilities.dart';
 import '../../workspaces/workspace.dart';
 import 'actions.dart';
 import 'expression.dart';
+import 'line_style.dart';
 import 'local_views.dart';
 import 'parser.dart';
 import 'plots.dart';
@@ -1795,6 +1796,7 @@ Widget _buildLineChart(
     node.props['color'] as String? ?? 'blue',
     dark: dark,
   );
+  final stroke = GugaLineStyle(node.props, GugaLineStyle.chartWidth);
   final points = <({String label, double value})>[];
   for (final raw in node.props['points'] as List) {
     final p = raw as Map;
@@ -1847,7 +1849,10 @@ Widget _buildLineChart(
             final stride = count == 1 ? 1 : (last / (count - 1)).ceil();
             final cell = math.min(width, bounds.maxWidth / math.min(2, count));
             return Semantics(
-              label: labels.join('，'),
+              label: [
+                if (stroke.explicit) stroke.describe('折线'),
+                ...labels,
+              ].join('，'),
               excludeSemantics: true,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1859,6 +1864,7 @@ Widget _buildLineChart(
                       painter: _LineChartPainter(
                         values: [for (final p in points) p.value],
                         lineColor: color,
+                        stroke: stroke,
                         gridColor: ios.separator,
                         inset: cell / 2,
                       ),
@@ -1890,6 +1896,8 @@ Widget _buildLineChart(
             );
           },
         ),
+      if (stroke.explicit)
+        GugaLineLegend([(label: '折线', color: color, style: stroke)]),
     ],
   );
 }
@@ -1898,12 +1906,14 @@ class _LineChartPainter extends CustomPainter {
   const _LineChartPainter({
     required this.values,
     required this.lineColor,
+    required this.stroke,
     required this.gridColor,
     required this.inset,
   });
 
   final List<double> values;
   final Color lineColor;
+  final GugaLineStyle stroke;
   final Color gridColor;
   final double inset;
 
@@ -1939,10 +1949,10 @@ class _LineChartPainter extends CustomPainter {
       path.lineTo(pts[i].dx, pts[i].dy);
     }
     canvas.drawPath(
-      path,
+      stroke.dashed ? gugaDashedPath(path) : path,
       Paint()
         ..color = lineColor
-        ..strokeWidth = 2.4
+        ..strokeWidth = stroke.width
         ..style = PaintingStyle.stroke
         ..strokeJoin = StrokeJoin.round,
     );
@@ -1957,6 +1967,8 @@ class _LineChartPainter extends CustomPainter {
   bool shouldRepaint(_LineChartPainter old) =>
       old.values != values ||
       old.lineColor != lineColor ||
+      old.stroke.width != stroke.width ||
+      old.stroke.dashed != stroke.dashed ||
       old.gridColor != gridColor ||
       old.inset != inset;
 }

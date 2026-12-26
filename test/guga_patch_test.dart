@@ -83,6 +83,21 @@ void main() {
       expect(message, isNot(contains('不存在')));
     }
   });
+  test('只换一条线的线型，合并后的整图通过核对和渲染，不请求重写', () async {
+    const before = '<plot curves={[{fn:x=>x,color:"blue"},x=>-x]}/>\n';
+    const old = 'color:"blue"', styled = 'color:"blue",width:4,dashed:true';
+    final result = await check(
+      patch([
+        [old, styled],
+      ]),
+      edit: before,
+    );
+    final after = before.replaceFirst(old, styled);
+    expect(calls, isEmpty);
+    expect(rendered.map((s) => s.trim()), contains(after.trim()));
+    expect(result, contains(after));
+    expect(result, isNot(contains('guga-patch')));
+  });
   test('片段无变化和等价属性均保留原图，不发整图请求', () async {
     for (final e in [
       [

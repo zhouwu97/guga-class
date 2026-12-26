@@ -47,11 +47,12 @@ const _coreSyntax =
     _declarations +
     r'''{#if x}甲{:else if y}乙{:else}丙{/if} 可嵌套。
 bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
-onClick={()=>x=x+1} 只写 state。
+onClick={()=>x=x+1} 只写state。
 onClick={()=>(x=1,k=0)} 从左到右赋值。
 <button ask>为何是{x}？</button> 点按把可见问题和读数填入空草稿，自行发送。单行纯文字限80字。
 <plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
-多组点按查值，trend 可选，应用按全组拟合直线。''';
+多组点按查值，trend可选，应用按全组拟合直线。
+fn/points width:1~4,dashed''';
 
 final gugaSyntax = _syntax(_icons);
 String _syntax(String icons) =>
@@ -76,6 +77,7 @@ progress 显示 value/max，max 默认 100，showMax={false} 隐分母。before 
 slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
 布局可混用 <svg>。以下图自闭合，可绑派生值。
 plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。
+plot 的 fn/points 每条线可加 label、width（1–4）和 dashed:true 虚线，line_chart 也可设线宽和虚线。
 plane points 用 {A:[x,y],B:[x,y]}。segments、vectors、lengths 用点名对数组，长度自动算。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 在 B 标小角。
 tiles 的 values 是等长行组成的二维数组，matrix 加括号，index 标下标。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。下标从 0 起，网格按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 未算出或已排除，tones 用 {下标:"颜色"}。单行 tiles 加 arcs 画 from 到 result 的递推弧线，边界不连线。
 数据色含义固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。

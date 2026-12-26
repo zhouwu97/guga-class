@@ -688,15 +688,15 @@ class GugaUiStreamParser {
           fail('的 fns 需为 1–3 条曲线');
         }
         for (final f in fns as List) {
-          if (!plainKeys(f, const {'y', 'label', 'color'}) ||
+          if (!plainKeys(f, const {'y', 'label', 'color', 'width', 'dashed'}) ||
               !(f as Map).containsKey('y') ||
               (f.containsKey('label') &&
                   (f['label'] is! String ||
                       (f['label'] as String).length > 16)) ||
-              (f.containsKey('color') &&
-                  !validColor(f['color']))) {
-            fail('的 fns 元素需为 {y,label?(≤16字),color?}');
+              (f.containsKey('color') && !validColor(f['color']))) {
+            fail('的 fns 元素需为 {y,label?(≤16字),color?,width?,dashed?}');
           }
+          if (GugaLineStyle.error(f) case final reason?) fail(reason);
           validateGugaExpr(f['y'], knownIdentifiers: withX);
         }
         final pts = props['points'];
@@ -1117,6 +1117,9 @@ class GugaUiStreamParser {
         checkStr('unit');
         checkSeries(props['series']);
       case 'line_chart':
+        if (GugaLineStyle.error(props) case final reason?) {
+          throw GugaUiProtocolException('line_chart 节点 $id $reason');
+        }
         checkStr('title');
         checkDigits();
         checkStr('unit');

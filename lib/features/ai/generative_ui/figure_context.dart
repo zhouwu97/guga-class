@@ -191,6 +191,9 @@ class HistoryFigure {
     for (final entry in view.shapes.entries) {
       add('${entry.key}${entry.value}');
     }
+    for (final style in view.lineStyles) {
+      add(style);
+    }
     return '$out$suffix';
   }
 }

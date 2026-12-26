@@ -2,8 +2,8 @@ import 'dart:convert';
 
 // 固定两版的差异原文，不从生产手册推导期望值。只还原第一条消息中
 // 手册或修图语法的已知变化，其他字节仍和旧快照逐一核对。
-const guideWireDelta = -133;
-const guideTextDelta = -138;
+const guideWireDelta = 4;
+const guideTextDelta = -2;
 const _oldSyntax = r'''## 语法
 每图独立用 Markdown 围栏，首行 ```guga，末行 ```。只写组件语言，多根上下排列，围栏间变量独立。
 <box gap={8}>内容</box> 或 <divider/>，区分大小写。
@@ -18,6 +18,9 @@ onClick={()=>x=x+1} 只赋值给已声明的 state。
 多次赋值如 onClick={()=>(x=1,k=0)}，从左到右执行。
 ''';
 const _changes = {
+  'plot 的 fn/points 每条线可加 label、width（1–4）和 dashed:true 虚线，line_chart 也可设线宽和虚线。\n':
+      '',
+  'points width dashed | 折线图': 'points | 折线图',
   '。SVG 宽约340，文字留边。': '。每图独立，SVG 画布宽约 340，给文字留边距。',
   r'''1. 文字讲直觉，图示流程、对比、构成、趋势、时间线或分层。可用排名条、目标进度、侧图例环图、打卡清单、时序图或路线图。
 2. 步进展示关键状态，滑杆、切换联动画面和读数。只提已有控件与读数。
@@ -57,11 +60,12 @@ onClick={()=>x=x+1} 只赋值给已声明的 state。
 {#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 起，可省。
 {#if x}甲{:else if y}乙{:else}丙{/if} 可嵌套。
 bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
-onClick={()=>x=x+1} 只写 state。
+onClick={()=>x=x+1} 只写state。
 onClick={()=>(x=1,k=0)} 从左到右赋值。
 <button ask>为何是{x}？</button> 点按把可见问题和读数填入空草稿，自行发送。单行纯文字限80字。
 <plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
-多组点按查值，trend 可选，应用按全组拟合直线。
+多组点按查值，trend可选，应用按全组拟合直线。
+fn/points width:1~4,dashed
 ''':
       _oldSyntax,
   r'''SVG viewBox="0 0 340 180"，向右向下递增。样式用 camelCase，子图元继承 g 样式。

@@ -30,18 +30,27 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
       if (width <= 0 || height > constraints.maxHeight + 0.01) {
         throw const FormatException('图形容器尺寸不足，布局溢出');
       }
+      final plot = d.scatter.isEmpty && note == null
+          ? CustomPaint(size: Size(width, height), painter: d)
+          : _ScatterView(
+              painter: d,
+              note: note,
+              size: Size(width, height),
+              key: ObjectKey(node),
+            );
       return Align(
         heightFactor: 1,
         child: Semantics(
           image: true,
-          label: d.labels.map((l) => l.text).join('，'),
-          child: d.scatter.isEmpty && note == null
-              ? CustomPaint(size: Size(width, height), painter: d)
-              : _ScatterView(
-                  painter: d,
-                  note: note,
-                  size: Size(width, height),
-                  key: ObjectKey(node),
+          label: [
+            ...d.labels.map((l) => l.text),
+            for (final line in d.legend) line.style.describe(line.label),
+          ].join('，'),
+          child: d.legend.isEmpty
+              ? plot
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [plot, GugaLineLegend(d.legend)],
                 ),
         ),
       );
@@ -58,6 +67,7 @@ typedef _Stroke = ({
   double width,
   bool fill,
   bool clipped,
+  bool dashed,
 });
 typedef _Dot = ({Offset center, double radius, Color color, bool fill});
 typedef _Panel = ({Rect rect, String? tone, bool muted, bool pointer});
@@ -71,6 +81,7 @@ class GugaFigurePainter extends CustomPainter {
   final labels = <({String text, Rect bounds})>[];
   final strokes = <_Stroke>[];
   final circles = <_Dot>[];
+  final legend = <GugaLineKey>[];
   final scatter = <_ScatterGroup>[];
   final _occupied = <(int, int)>{};
   final panels = <_Panel>[];
@@ -124,6 +135,7 @@ class GugaFigurePainter extends CustomPainter {
     double width = 1.6,
     bool fill = false,
     bool clipped = false,
+    bool dashed = false,
   }) {
     strokes.add((
       points: points,
@@ -131,6 +143,7 @@ class GugaFigurePainter extends CustomPainter {
       width: width,
       fill: fill,
       clipped: clipped,
+      dashed: dashed,
     ));
   }
 
@@ -278,8 +291,9 @@ class GugaFigurePainter extends CustomPainter {
         canvas.save();
         canvas.clipRect(plotArea!);
       }
+      final path = Path()..addPolygon(s.points, s.fill);
       canvas.drawPath(
-        Path()..addPolygon(s.points, s.fill),
+        s.dashed ? gugaDashedPath(path) : path,
         pen
           ..color = s.color
           ..style = s.fill ? PaintingStyle.fill : PaintingStyle.stroke

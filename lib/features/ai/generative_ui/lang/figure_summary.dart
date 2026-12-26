@@ -9,11 +9,12 @@ class GugaFigureSummary {
     this.values,
     this.readings,
     this.shapes,
+    this.lineStyles,
     this.omissions,
   );
 
   final String title;
-  final List<String> omissions;
+  final List<String> omissions, lineStyles;
   final List<String> readings;
   final Map<String, ({String spec, String value, String? id})> controls;
   final Map<String, num> values;
@@ -34,7 +35,22 @@ class GugaFigureSummary {
     final controls = <String, ({String spec, String value, String? id})>{};
     final values = <String, num>{};
     final readings = <String>{};
-    final omissions = <String>[];
+    final omissions = <String>[], styles = <String>[];
+    void lines(List series, double width) {
+      for (final (i, spec) in series.indexed) {
+        if (spec is! Map ||
+            spec.containsKey('scatter') ||
+            spec['paths'] is List && (spec['paths'] as List).isEmpty) {
+          continue;
+        }
+        final style = GugaLineStyle(spec, width);
+        if (style.explicit && styles.length < 6) {
+          final label = _short(spec['label'], 16);
+          styles.add(style.describe(label.isEmpty ? '第 ${i + 1} 条' : label));
+        }
+      }
+    }
+
     void count(String name, [int n = 1]) {
       if (n > 0) counts[name] = (counts[name] ?? 0) + n;
     }
@@ -94,6 +110,7 @@ class GugaFigureSummary {
         switch (type) {
           case 'plot':
             count('plot');
+            lines(p['curves'] as List, GugaLineStyle.plotWidth);
             count(
               '曲线',
               (p['curves'] as List)
@@ -165,6 +182,14 @@ class GugaFigureSummary {
             }
           case '#text' || 'title' || 'text' || 'caption' || 'label' || 'math':
             read(text);
+          case 'line_chart' || 'function_plot':
+            count(type);
+            read(text);
+            if (type == 'line_chart') {
+              lines([p], GugaLineStyle.chartWidth);
+            } else if (p['fns'] is List) {
+              lines(p['fns'] as List, GugaLineStyle.functionWidth);
+            }
           default:
             if (!const {
               'card',
@@ -197,6 +222,7 @@ class GugaFigureSummary {
       values,
       readings.toList(),
       counts,
+      List.unmodifiable(styles),
       List.unmodifiable(omissions),
     );
   }
