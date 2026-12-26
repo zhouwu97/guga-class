@@ -67,6 +67,7 @@ with ZipFile(apk) as z:
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",
         "assets/branding/app-icon.jpg", "assets/branding/github-mark.png",
+        *(f"assets/error_log/{name}.webp" for name in ("app", "update", "watch", "ok", "ai")),
         "assets/licenses/p2l-runtime-MIT.txt", *(f"assets/live2d/{name}" for name in (
             "rig.p2lrt", "motions.json", "tex.json", "tex0.webp", "tex1.webp", "tex2.webp", "tex3.webp")),
         "assets/licenses/fonts-OFL-1.1.txt", "assets/fonts/GugaKuaiLe.ttf", "assets/fonts/GugaPoppins.ttf",
