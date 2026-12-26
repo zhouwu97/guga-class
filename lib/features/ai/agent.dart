@@ -296,7 +296,7 @@ Future<Completion> runAgent(
           !hasAttachments &&
           matchingSession &&
           memoryPolicy?.incognito != true &&
-          web?.mustSearch != true
+          web?.preferSearch != true
       ? snapshotTools(
           extraTools.where(
             (t) =>
@@ -322,7 +322,7 @@ Future<Completion> runAgent(
   }
   var functions =
       fileTools.isNotEmpty ||
-      (local || withMemory || extended || web?.mustSearch == true);
+      (local || withMemory || extended || web?.preferSearch == true);
   final native = functions && !noTools;
   final builtinReferences = hybridSkills && native;
   final catalog = PromptSkills(
@@ -353,7 +353,7 @@ Future<Completion> runAgent(
       !webRequested &&
       !remoteRequested &&
       web?.attempted != true &&
-      web?.mustSearch != true;
+      web?.preferSearch != true;
   final queries = {
     if (local)
       for (final schema in toolsFor(
@@ -566,7 +566,7 @@ Future<Completion> runAgent(
     if (remote) {
       if (hasAttachments) return '附件授权不包含远程调用';
       if (hasReadContext()) return '一次性资料授权不包含远程调用';
-      if (webRequested || web?.mustSearch == true) return '检索轮次不能向远程工具发送参数';
+      if (webRequested || web?.preferSearch == true) return '检索轮次不能向远程工具发送参数';
       if (memoryRequested) return '记忆操作与远程调用不能共享授权';
       if (remoteRequested) {
         return byName[name]?.remoteReadOnly == true
@@ -608,7 +608,7 @@ Future<Completion> runAgent(
   limits.reserveAnswer = reserve;
 
   // offered 只收当前授权项。次数在批内逐项检查，耗尽时仍保留工具声明。
-  bool canOffer(String name, bool forceWeb) {
+  bool canOffer(String name, bool preferSearch) {
     final tool = byName[name];
     if (tool == null ||
         blocked(name) != null ||
@@ -625,7 +625,9 @@ Future<Completion> runAgent(
                 limits.remainingModels <= 2),
       // 参考是一次性装载的目录，批次结束后不再开放，恢复时同样如此。
       PromptSkills.name =>
-        !forceWeb && !limits.attempted(name) && references?.available == true,
+        !preferSearch &&
+            !limits.attempted(name) &&
+            references?.available == true,
       ContextSearch.search || ContextSearch.read => canLookUp(),
       ContextRequestTool.name => contextTool?.available == true,
       AgentActions.change || AgentActions.plan => canAct(name),
@@ -756,7 +758,7 @@ Future<Completion> runAgent(
     var transportReplan = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
-      final forceWeb = web?.mustSearch == true;
+      final preferSearch = web?.preferSearch == true;
       final loaded = references?.users ?? const <UserSkill>[];
       if (loaded.any((s) => s.external)) imported = true;
       final lastRequest = limits.remainingModels <= 1;
@@ -772,9 +774,6 @@ Future<Completion> runAgent(
           (lastRequest || limits.remainingTools <= 0)) {
         diagnostics?.skillFallbackReason ??= 'budget';
       }
-      if (finalRound && forceWeb) {
-        throw const AiEndpointException('未取得本轮检索证据，已停止');
-      }
       // 声明由注册表决定。后续只有主动发现的远程定义可以追加。
       // offered 只控制本步能否执行，不能反向改变声明或其顺序。
       final schemas = functions
@@ -789,13 +788,10 @@ Future<Completion> runAgent(
       offered = {
         if (!none)
           for (final s in schemas)
-            if (canOffer(s['function']['name'], forceWeb))
+            if (canOffer(s['function']['name'], preferSearch))
               s['function']['name'] as String,
       };
       final searchAllowed = offered.contains('web_search') && !remoteRequested;
-      if (forceWeb && !searchAllowed) {
-        throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
-      }
       final first = context.initial;
       if (first || !functions) {
         context.replayTools = functions ? Set.unmodifiable(offered) : const {};
@@ -837,6 +833,8 @@ Future<Completion> runAgent(
         final role = [
           if (persona.isNotEmpty) persona,
           if (access.explicitSkill case final chosen?) chosen.prompt,
+          if (searchAllowed && web?.preferSearch == true)
+            '用户设置了每次先联网再回答，本轮明说不要联网时照他说的做。',
         ].join('\n');
         if (updates != null) {
           updates
@@ -1089,11 +1087,6 @@ Future<Completion> runAgent(
         if (schemas.isNotEmpty) 'tools': schemas,
         if (none && schemas.isNotEmpty && adapter.offers('tool_choice'))
           'tool_choice': 'none',
-        if (forceWeb)
-          'tool_choice': {
-            'type': 'function',
-            'function': {'name': 'web_search'},
-          },
         ...wire.effort,
       };
       var payload = serializeStreamingRequest(e, fields);
@@ -1299,11 +1292,6 @@ Future<Completion> runAgent(
             if (schemas.isNotEmpty &&
                 round == 0 &&
                 (detail.contains('tool') || detail.contains('function'))) {
-              if (forceWeb) {
-                throw const AiEndpointException(
-                  '当前模型不支持强制调用搜索工具，请切换模型或使用单次联网搜索',
-                );
-              }
               if (fileTools.isNotEmpty) {
                 throw const AiEndpointException('接口不支持文件工具，未读取文件正文');
               }
@@ -1335,7 +1323,6 @@ Future<Completion> runAgent(
               if (run != null && reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
                 run.reason(publicProgress(reported));
-                if (forceWeb && run.state.thinking) stage('正在思考');
               }
               if (value.text.isNotEmpty || value.calls.isNotEmpty) {
                 run?.endReasoning();
@@ -1356,11 +1343,11 @@ Future<Completion> runAgent(
                       ),
                   );
                 }
-              } else if (!forceWeb) {
+              } else {
                 // 上次修改没写入时，这段话可能不属实，核对后再显示。
                 update(value);
               }
-              if (!forceWeb) partial = value;
+              partial = value;
             },
             allowEmpty: true,
             responses: wire.responses,
@@ -1478,9 +1465,6 @@ Future<Completion> runAgent(
     for (final name in names) {
       final reason = blocked(unopened(name)?.name ?? name);
       if (reason != null) throw AiEndpointException(reason);
-    }
-    if (web?.mustSearch == true && !requested.contains('web_search')) {
-      throw const AiEndpointException('模型没有执行强制联网搜索，本次未采用它的回答');
     }
     if (!functions && requested.isNotEmpty && !(stable && noTools)) {
       throw const AiEndpointException('模型请求了未启用的工具');

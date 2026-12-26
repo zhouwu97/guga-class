@@ -917,11 +917,11 @@ void _webRoundTests() {
         await flow.reply(0, '只能按现有信息回答。');
       } else {
         expect(
-          flow.client.requests.single.body['tool_choice']['function']['name'],
-          'web_search',
+          flow.client.requests.single.body,
+          isNot(contains('tool_choice')),
         );
-        await t.tap(find.byTooltip('停止'));
-        await flow.flush();
+        expect(turnInstructions(rows), contains('本轮明说不要联网时照他说的做'));
+        await flow.reply(0, '按要求，这轮没有联网。');
       }
       expect(flow.client.requests, hasLength(1));
     });

@@ -1965,9 +1965,10 @@ void _lessonFlows() {
     await tester.pump();
     await tester.tap(find.byTooltip('发送'));
     await flush();
+    expect(client.requests.single.body, isNot(contains('tool_choice')));
     expect(
-      client.requests.single.body['tool_choice']['function']['name'],
-      'web_search',
+      jsonEncode(client.requests.single.body['messages']),
+      contains('用户设置了每次先联网再回答'),
     );
     expect(
       jsonEncode(client.requests.single.body['tools']),

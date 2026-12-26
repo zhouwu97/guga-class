@@ -357,27 +357,19 @@ class TurnInput {
           ? (edit == null ? files : edit.images)
           : const <ChatAttachment>[],
     );
-    // 只有普通追问才沿用上一轮的图；本轮自带图片、编辑、重试或强制联网时不带。
+    // 普通追问才沿用上一轮的图。
     final carry = List<ChatAttachment>.unmodifiable(
       retry == null &&
               !compress &&
               !fromCard &&
               edit == null &&
               webQuery == null &&
-              profiles.webMode != WebSearchMode.required &&
               !attachments.any((f) => f.image != null)
           ? carried.where((f) => f.image != null)
           : const <ChatAttachment>[],
     );
     final contextual =
         fromCard || attachedEdit || attachments.isNotEmpty || carry.isNotEmpty;
-    if (aiBuiltinEnabled &&
-        !compress &&
-        contextual &&
-        profiles.webMode == WebSearchMode.required) {
-      notice('附件和卡片不能用于强制联网，请单独提交公开检索词');
-      return null;
-    }
     // 图片在气泡里显示缩略图，正文只留用户的话和文档名。
     final text = [
       clean,

@@ -850,7 +850,7 @@ void main() {
     run.finish();
   });
 
-  test('检索按本轮网址编号，错误结果不会解锁强制联网，关闭后迟到的许可无效', () async {
+  test('检索按本轮网址编号，错误结果不会解锁优先检索，关闭后迟到的许可无效', () async {
     final run = AgentRun('test')..start();
     final provider = _Search();
     final search = _research(run, provider, mode: WebSearchMode.required);
@@ -859,12 +859,12 @@ void main() {
     final b = SearchSource('乙', Uri.parse('https://b.example.org/'));
     provider.result = WebSearchResult(' ', [a]);
     expect(jsonDecode(await ask({'query': '无效回应'})), contains('error'));
-    expect(search.mustSearch, isTrue);
+    expect(search.preferSearch, isTrue);
     expect(run.view.sources, isEmpty);
     expect(search.available('fetch_url'), isFalse);
     provider.result = WebSearchResult('甲摘要', [a], excerpts: {a.uri: '甲摘要'});
     await ask({'query': '主办方'});
-    expect(search.mustSearch, isFalse);
+    expect(search.preferSearch, isFalse);
     expect(search.available('fetch_url'), isTrue);
     expect(search.available('find_in_page'), isFalse);
     provider.result = WebSearchResult(
@@ -1027,36 +1027,25 @@ void main() {
     expect(replay.activities, run.view.activities);
   }, skip: !aiBuiltinEnabled);
 
-  test('强制联网只约束首个有效检索，接口直接作答或无证据时不泄漏伪答案', () async {
+  test('每次联网以本轮说明为准，用户可临时要求离线，检索失败不产生来源', () async {
     final provider = _Search();
     final run = AgentRun('local')..start();
     final forced = _research(run, provider, mode: WebSearchMode.required);
-    final seen = <String>[];
-    await expectLater(
-      _chat(
-        run,
-        [
-          {'content': '未经核验的答案'},
-        ],
-        research: forced,
-        onUpdate: (v) => seen.add(v.text),
-      ),
-      throwsA(isA<AiEndpointException>()),
-    );
-    expect(seen, isEmpty);
+    final offline = (await _chat(run, [
+      {'content': '这轮没有联网。'},
+    ], research: forced)).single;
+    expect(offline, isNot(contains('tool_choice')));
+    expect(jsonEncode(offline['messages']), contains('本轮明说不要联网时照他说的做'));
     final calls = {
       'tool_calls': [
         _call('web_search', {'query': '官方公告'}),
       ],
     };
     provider.empty = true;
-    await expectLater(
-      _chat(run, [
-        calls,
-        {'content': '假装搜索成功'},
-      ], research: _research(run, provider, mode: WebSearchMode.required)),
-      throwsA(isA<AiEndpointException>()),
-    );
+    await _chat(run, [
+      calls,
+      {'content': '没有来源'},
+    ], research: _research(run, provider, mode: WebSearchMode.required));
     expect(run.view.sources, isEmpty);
     expect(run.view.tools, isEmpty);
     provider.empty = false;
@@ -1064,7 +1053,7 @@ void main() {
       calls,
       {'content': '官方公告 [1]'},
     ], research: _research(run, provider, mode: WebSearchMode.required));
-    expect(requests.first['tool_choice']['function']['name'], 'web_search');
+    expect(requests.first.containsKey('tool_choice'), isFalse);
     expect(requests.last.containsKey('tool_choice'), isFalse);
     run.finish();
   }, skip: !aiBuiltinEnabled);

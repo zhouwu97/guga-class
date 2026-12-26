@@ -346,7 +346,7 @@ class AgentResearch {
   bool get used => _sources.isNotEmpty;
   bool get attempted =>
       _attempts > 0 || run.state.toolNames.contains('web_search');
-  bool get mustSearch => mode == WebSearchMode.required && !used;
+  bool get preferSearch => mode == WebSearchMode.required && !used;
   bool get enabled => !_closed && mode != WebSearchMode.off;
   bool _isActive() =>
       enabled && run.budget.active && !run.state.ended && active();
@@ -471,7 +471,6 @@ class AgentResearch {
     final allowed = await prepareSearch(query);
     _checkActive();
     if (!allowed) {
-      if (mustSearch) throw const AiEndpointException('已取消联网搜索');
       return toolError('本轮不再联网，请依据已有资料回答');
     }
     _queries.add(query);
@@ -528,12 +527,8 @@ class AgentResearch {
             filterCitations(result.text, result.sources).runes.take(2200),
           ),
       });
-    } on Exception catch (e) {
+    } on Exception {
       _checkActive();
-      if (mustSearch && !available('web_search')) {
-        if (e is AiEndpointException) rethrow;
-        throw const AiEndpointException('未能完成联网搜索，请检查网络和搜索服务');
-      }
       return toolError('搜索服务未返回可核验的资料，请说明限制');
     }
   }
