@@ -748,7 +748,7 @@ Future<Completion> runAgent(
     // 动手的任务要留够「改正、再查、收尾」的轮次，不提高只问不做时的上限。
     if (acted) plan.steps = _actingSteps;
     adapter.metrics['stepLimit'] = plan.steps;
-    final exchange = ModelExchange(client, limits);
+    final exchange = ModelExchange(client, limits, onWait: stage);
     final triedHistory = <ReasoningHistory>{};
     var bodyStarted = false;
     var retry = false;

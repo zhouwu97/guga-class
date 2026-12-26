@@ -252,7 +252,40 @@ void _modelTests() {
     }
   }
 
-  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒停止', (tester) async {
+  testWidgets('补2 等待服务商倒计时，30 秒到点续发，停止立即取消', (t) async {
+    for (final stop in [true, false]) {
+      final failure = _gatewayFailures(503, 'busy', count: 1).single;
+      failure.headers.set(HttpHeaders.retryAfterHeader, '30');
+      final success = _Response(200)..delta('完成');
+      unawaited(success.finish());
+      final client = _Client([failure, success]);
+      final run = AgentRun('server-wait')..start();
+      addTearDown(run.finish);
+      final check = expectLater(
+        _sendModel(client, run),
+        stop
+            ? throwsA(isA<AiEndpointException>())
+            : completion(isA<Completion>().having((c) => c.text, '答复', '完成')),
+      );
+      await flushModel(t);
+      expect(run.state.stage, contains('30 秒'));
+      await t.pump(const Duration(seconds: 12));
+      expect(run.state.stage, contains('18 秒'));
+      if (stop) {
+        run.budget.cancel();
+        await flushModel(t);
+        await check;
+      }
+      await t.pump(const Duration(milliseconds: 17999));
+      expect(client.requests, hasLength(1));
+      await t.pump(const Duration(milliseconds: 1));
+      await flushModel(t);
+      if (!stop) await check;
+      expect(client.requests, hasLength(stop ? 1 : 2));
+    }
+  });
+
+  testWidgets('传输重试默认等一秒和三秒，服务端指定五秒和六秒时分别等足', (tester) async {
     const delay = HttpHeaders.retryAfterHeader;
     for (final custom in [false, true]) {
       final failures = _gatewayFailures(502, 'Bad Gateway', count: 2);
@@ -270,18 +303,10 @@ void _modelTests() {
       addTearDown(run.finish);
       final result = expectLater(
         _sendModel(client, run, question: '简述潮汐'),
-        custom
-            ? throwsA(
-                isA<AiEndpointException>().having(
-                  (e) => e.message,
-                  '等待',
-                  contains('6 秒'),
-                ),
-              )
-            : completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
+        completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
       );
       await flushModel(tester);
-      for (final (i, seconds) in (custom ? [5] : [1, 3]).indexed) {
+      for (final (i, seconds) in (custom ? [5, 6] : [1, 3]).indexed) {
         await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
         expect(client.requests, hasLength(i + 1));
         await tester.pump(const Duration(milliseconds: 1));
@@ -290,7 +315,7 @@ void _modelTests() {
       await flushModel(tester);
       await result;
       await tester.pump(const Duration(seconds: 6));
-      expect(client.requests, hasLength(custom ? 2 : 3));
+      expect(client.requests, hasLength(3));
     }
   });
 

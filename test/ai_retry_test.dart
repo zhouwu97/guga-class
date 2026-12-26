@@ -336,8 +336,25 @@ void main() {
     }
   });
 
-  test('Retry-After 30 秒只发一包，保留状态、计量和等待提示', () async {
-    error(503, after: '30');
+  test('补2 等完没有一次连接时间则提示并结束', () async {
+    run = start(AgentBudget(deadline: const Duration(seconds: 20)));
+    error(503, after: '10');
+    server.reply('不应送达');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '重试提示',
+          contains('约 10 秒'),
+        ),
+      ),
+    );
+    expect(server.bytes, hasLength(1));
+  });
+
+  test('Retry-After 31 秒只发一包，保留状态、计量和等待提示', () async {
+    error(503, after: '31');
     server.reply('不应送达');
     await expectLater(
       send(),
@@ -345,7 +362,7 @@ void main() {
         isA<AiEndpointException>()
             .having((e) => e.statusCode, '状态', 503)
             .having((e) => e.busy, '繁忙', isTrue)
-            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 30 秒后重试'),
+            .having((e) => e.message, '等待提示', '模型服务繁忙，请在约 31 秒后重试'),
       ),
     );
     expect(server.bytes, hasLength(1));
@@ -372,7 +389,7 @@ void main() {
     expect(run.budget.counts['modelRequests'], 1);
   });
 
-  test('Retry-After 在最后一次失败才超过 5 秒，也提示等待时间', () async {
+  test('Retry-After 重试次数耗尽时也提示剩余等待时间', () async {
     error(502);
     error(502);
     error(503, after: '6');

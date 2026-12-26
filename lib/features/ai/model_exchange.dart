@@ -7,7 +7,8 @@ import 'completion.dart' show IncompleteCompletion;
 
 /// 从发出请求等到首个有效输出，包含等待响应头。推理、摘要、正文和工具增量都算进度。
 class ModelExchange {
-  ModelExchange(this.client, this.budget);
+  ModelExchange(this.client, this.budget, {this.onWait});
+  final void Function(String)? onWait;
   static const connectLimit = Duration(seconds: 15);
   static const firstLimit = Duration(seconds: 150);
   // 空闲时限不延长整轮截止时间，仍以两者先到者为准。
@@ -20,9 +21,15 @@ class ModelExchange {
   int _retries = 0;
 
   /// 缺失或无效才用本地退避。若服务端要求等得更久，结束本轮并告知等待时间。
-  static Duration? _retryAfter(HttpClientResponse? response, Exception error) {
+  Duration? _retryAfter(HttpClientResponse? response, Exception error) {
     if (response == null) return null;
-    const limit = Duration(seconds: 5);
+    // 至少为下一次连接保留完整时限，收发仍共享任务总时限。
+    const limit = Duration(seconds: 30);
+    bool fits(Duration delay) =>
+        delay == Duration.zero ||
+        _retries < _backoff.length &&
+            delay <= limit &&
+            budget.remaining >= delay + connectLimit;
     final int? seconds;
     try {
       final value = response.headers
@@ -33,12 +40,13 @@ class ModelExchange {
         // 先判断整秒上限再构造 Duration，避免大数转微秒时溢出。
         seconds = int.tryParse(value);
         if (seconds != null && seconds <= limit.inSeconds) {
-          return Duration(seconds: seconds);
+          final delay = Duration(seconds: seconds);
+          if (fits(delay)) return delay;
         }
       } else {
         final delay = HttpDate.parse(value).difference(DateTime.now().toUtc());
         if (delay.isNegative) return Duration.zero;
-        if (delay <= limit) return delay;
+        if (fits(delay)) return delay;
         seconds = (delay.inMicroseconds / Duration.microsecondsPerSecond)
             .ceil();
       }
@@ -137,7 +145,7 @@ class ModelExchange {
         budget.check(model: true);
         final delay = requested ?? _backoff[_retries];
         _retries++;
-        await _pause(delay);
+        await _pause(delay, server: requested != null);
         if (!canRetry()) throw const AiEndpointException('已停止');
         // 剩最后一次请求时，调用方可在同一重试额度内重建只交付答案的信封。
         if (replanRetry?.call() == true) return null;
@@ -146,15 +154,36 @@ class ModelExchange {
     }
   }
 
-  Future<void> _pause(Duration delay) async {
+  Future<void> _pause(Duration delay, {bool server = false}) async {
+    Timer? countdown;
+    final seconds = (delay.inMilliseconds / 1000).ceil();
+    if (onWait != null && seconds > 0) {
+      void show(int remaining) {
+        if (budget.active && remaining > 0) {
+          onWait!(
+            server
+                ? '模型服务要求稍候，约 $remaining 秒后重试'
+                : '模型服务暂时不可用，约 $remaining 秒后重试',
+          );
+        }
+      }
+
+      show(seconds);
+      countdown = Timer.periodic(
+        const Duration(seconds: 1),
+        (timer) => show(seconds - timer.tick),
+      );
+    }
     final ready = Completer<void>();
     final timer = Timer(delay, ready.complete);
     try {
       await budget.wait(ready.future);
     } finally {
       timer.cancel();
+      countdown?.cancel();
     }
     budget.check(model: true);
+    onWait?.call('正在重新连接');
   }
 
   void _arm(Duration limit, String timeout) {
