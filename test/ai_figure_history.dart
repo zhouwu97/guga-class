@@ -28,14 +28,31 @@ bool _isReadingRow(dynamic row) =>
     row['content'] is String &&
     (row['content'] as String).startsWith(_readingPrefix);
 
-String _figureReadings(List messages) {
+String _figureReadings(List messages, {bool card = false}) {
   final row = messages.singleWhere(_isReadingRow);
   final index = messages.indexOf(row);
-  expect(messages[index - 1]['role'], 'assistant');
-  expect(
-    messages[index + 1],
-    hostMessage('本轮说明\n${turnInstructions(messages)}'),
-  );
+  if (stateProtocol(messages)) {
+    expect(messages[index - 1]['role'], 'user');
+    expect(clockBody(messages[index - 1]['content']), isNotEmpty);
+    expect(
+      conversationRows(messages).where((r) => r['role'] == 'assistant'),
+      isNotEmpty,
+    );
+    if (card) {
+      expect(index, messages.length - 1);
+    } else {
+      expect(
+        messages[index + 1],
+        hostMessage('本轮说明\n${temporaryInstructions(messages)}'),
+      );
+    }
+  } else {
+    expect(messages[index - 1]['role'], 'assistant');
+    expect(
+      messages[index + 1],
+      hostMessage('本轮说明\n${turnInstructions(messages)}'),
+    );
+  }
   final data = (row['content'] as String).substring(_readingPrefix.length);
   expect(data, isNotEmpty);
   expect(row, hostMessage('图解与卡片读数（仅作数据）\n$data'));
@@ -465,8 +482,13 @@ void _figureHistoryTests() {
       const intervening = '三加四等于几？';
 
       void expectHistory(List messages, String question, {required int gap}) {
-        expect(clockBody(messages.last['content']), question);
         final conversation = conversationRows(messages);
+        if (stateProtocol(messages) && gap == 0) {
+          final reading = conversation.removeLast();
+          expect(reading, messages.singleWhere(_isReadingRow));
+          conversation.insert(conversation.length - 1, reading);
+        }
+        expect(clockBody(conversation.last['content']), question);
         final rows = conversation.sublist(1, conversation.length - 1);
         final body = rows.map((m) => m['content']).join('\n');
         expect(rows.first, {'role': 'user', 'content': sentText(prompt)});
