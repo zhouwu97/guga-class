@@ -558,7 +558,20 @@ class MemoryService {
             ),
         ],
       );
+      // 限定标签必须来自本条用户证据；完整适用条件仍写在正文里。
+      final condition = row['condition'];
+      if (condition != null &&
+          (condition is! String ||
+              condition.length > 40 ||
+              condition.trim().isEmpty ||
+              containsSensitiveMemory(condition) ||
+              policy.hasCredential(condition) ||
+              !evidence.any((e) => e.quote!.contains(condition)))) {
+        continue;
+      }
+      final qualifier = condition == null ? null : 'topic:$condition';
       final fresh = MemoryItem.create(
+        qualifier: qualifier,
         category: category,
         text: text,
         source: MemorySource.periodic,
@@ -589,7 +602,8 @@ class MemoryService {
                   important: fresh.important,
                   clearSlots: true,
                   undoItems: prior,
-                );
+                )
+                .copyWith(qualifier: qualifier);
       seen.add(key);
       changes[item.id] = item;
       if (previous != null) superseded.add(previous.id);

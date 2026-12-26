@@ -136,7 +136,6 @@ Future<Completion> runAgent(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   void Function(AiSkill)? onSkill,
   String memorySection = '',
-  bool automaticCandidates = false,
   bool Function()? memoryCurrent,
   bool Function()? sourceCurrent,
   MemoryPolicy? Function()? currentPolicy,
@@ -264,12 +263,6 @@ Future<Completion> runAgent(
       memoryPolicy?.evaluate(MemoryOperation.autoRecall).isAllowed == false) {
     memorySection = '';
   }
-  automaticCandidates =
-      automaticCandidates &&
-      named == null &&
-      withMemory &&
-      capabilities.allows(AiCapability.writeMemory) &&
-      memoryPolicy?.evaluate(MemoryOperation.autoWrite).isAllowed != false;
   final pending = <PendingMemoryConfirmation>[];
   var remoteRequested = false;
   run?.diagnostics?.skill = access.skill.name;
@@ -857,8 +850,6 @@ Future<Completion> runAgent(
       final directory = first && offered.contains(ContextSearch.search)
           ? await contextSearch!.directory(privacy, canLookUp)
           : null;
-      final allowAutomatic =
-          automaticCandidates && !webRequested && !remoteRequested;
       String layer() {
         context.protocols.clear();
         final task = [
@@ -876,11 +867,9 @@ Future<Completion> runAgent(
               functions || lastRequest,
               skill,
               memorySection,
-              allowAutomatic
-                  ? automaticCandidatePrompt
-                  : offered.contains('update_memory') &&
-                        !webRequested &&
-                        !remoteRequested
+              offered.contains('update_memory') &&
+                      !webRequested &&
+                      !remoteRequested
                   ? '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
                   : '',
               local ? gugaCardProtocolPrompt : '',
@@ -900,7 +889,7 @@ Future<Completion> runAgent(
                 calendar = parts.calendar;
                 accessText = parts.access;
               },
-              stable && !automaticCandidates,
+              stable,
             ),
         ];
         final role = [if (persona.isNotEmpty && !story) persona];
@@ -959,13 +948,8 @@ Future<Completion> runAgent(
         return instructions.join('\n');
       }
 
-      // 只改变相邻提问的临时说明。包含自动提议指引时必须先撤掉该协议。
-      final retainRules =
-          stable &&
-          webRequested &&
-          !remoteRequested &&
-          !automaticCandidates &&
-          !first;
+      // 联网后只改变相邻提问的临时说明。
+      final retainRules = stable && webRequested && !remoteRequested && !first;
       if (retainRules && changed) {
         updates.temporary = [
           if (updates.temporary.isNotEmpty) updates.temporary,

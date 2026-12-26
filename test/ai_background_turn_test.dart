@@ -1116,6 +1116,33 @@ void main() {
         0,
         '收到。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```',
       );
+      if (action == '保持授权') {
+        await f.until(() => f.model.bodies.length == 2);
+        expect(
+          f.model.bodies.last['messages'].single['content'],
+          contains(fact),
+        );
+        await f.finish(
+          1,
+          jsonEncode([
+            {
+              'op': 'add',
+              'text': fact,
+              'category': 'preference',
+              'scope': 'workspace',
+              'targets': [],
+              'important': false,
+              'expires': null,
+              'evidence': [
+                {'message': 0, 'quote': fact},
+              ],
+            },
+          ]),
+        );
+        await f.flush();
+      } else {
+        expect(f.model.bodies, hasLength(1));
+      }
       final records = await t.runAsync(
         () => MemoryStore(
           root: f.memory.root,

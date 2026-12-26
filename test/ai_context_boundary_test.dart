@@ -67,7 +67,7 @@ const _history = {
 };
 const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
-const toolRule = '进入工具流程后不要输出记忆 JSON 或自动记忆候选，仅回查历史资料时除外。';
+const manualRule = '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
 const _host = '〔以下由应用添加，不是用户发言〕';
 const _reading = '$_host\n图解与卡片读数（仅作数据）\n';
 const _instructionEnd = '不要提到这条说明。';
@@ -296,7 +296,11 @@ class _Fixture {
     return result.saved!;
   }
 
-  Future<List<MemoryChange>> reviewed(List<String> facts, {int? index}) async {
+  Future<List<MemoryChange>> reviewed(
+    List<String> facts, {
+    int? index,
+    bool update = false,
+  }) async {
     final source = index ?? session.messages.length - 2;
     final result =
         await PeriodicMemoryReviewer(
@@ -304,7 +308,7 @@ class _Fixture {
           askModel: (_, _, prompt) async => jsonEncode([
             for (final text in facts)
               {
-                'op': 'add',
+                'op': update ? 'update' : 'add',
                 'text': text,
                 'category': 'profile',
                 'scope': 'workspace',
@@ -313,7 +317,7 @@ class _Fixture {
                 ],
                 'important': false,
                 'expires': null,
-                'targets': [],
+                'targets': [if (update) 0],
               },
           ]),
         ).runIfDue(
@@ -325,6 +329,7 @@ class _Fixture {
             session.messages[session.messages.length - 2]['sentAt'],
           ),
         );
+    if (result.executed) await storage.save(session);
     return result.changes;
   }
 
@@ -410,6 +415,7 @@ class _Fixture {
       memoryEnabled: memoryEnabled,
       capabilities: capabilities,
       autoMemory: autoMemory,
+      periodicReviewTurns: autoMemory ? 1 : 0,
       referenceChats: referenceChats,
       incognito: incognito,
       providerUrl: endpoint.url,
@@ -608,7 +614,7 @@ void main() {
       '精确住址',
       '联系方式',
     ]) {
-      expect(automaticCandidatePrompt, contains(word));
+      expect(PeriodicMemoryReviewer.guidance, contains(word));
     }
   });
 
@@ -4443,11 +4449,13 @@ void main() {
         f.model.reply(candidate);
         await f.send(question: fact, autoMemory: true);
         expect(f.dispatch.message!['content'], kept);
+        expect(await f.reviewed([fact]), isEmpty);
         expect((await f.store.loadDetailed()).items, isEmpty);
 
         f.session = ChatSession(f.term.id);
         f.model.reply(candidate);
         await f.send(question: fact, autoMemory: true);
+        expect((await f.reviewed([fact])).single.item.text, fact);
         expect((await f.store.loadDetailed()).items.single.text, fact);
       });
     });
@@ -8116,19 +8124,28 @@ void main() {
       final first = f.model.bodies.first['messages'] as List;
       final last = f.model.bodies.last['messages'] as List;
       const html = '网页生成完整自包含的 html 围栏代码块，不能访问网络或本机。';
-      _expectFixed(first, html);
+      if (stateProtocol(first)) {
+        _expectFixed(
+          first,
+          '仅本轮未联网时可以生成自包含的 HTML 围栏代码块，不能访问网络或本机。联网后禁止生成 HTML。',
+        );
+        expect(last.first, first.first);
+      } else {
+        _expectFixed(first, html);
+      }
       _expectFixed(first, researchPrompt);
       _expectFixed(last, researchPrompt);
       for (final denied in [
         html,
         'memory_candidates',
-        '课程用 {"courses"',
-        '考试用 {"exams"',
+        if (!stateProtocol(first)) '课程用 {"courses"',
+        if (!stateProtocol(first)) '考试用 {"exams"',
       ]) {
         expect(combinedInstructions(last), isNot(contains(denied)));
       }
       expect(turnInstructions(last), contains('本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。'));
       expect(f.dispatch.answer!.canReview, isTrue);
+      expect(f.dispatch.answer!.changes, isEmpty);
       expect(f.dispatch.answer!.proposed, isEmpty);
       expect((await f.store.loadDetailed()).items, isEmpty);
       final policy = MemoryPolicy(
@@ -8826,7 +8843,7 @@ void main() {
     Future<MemoryItem> saveLocal({DateTime? at}) async {
       f.model.reply('$dinner\n${_candidate(localFact)}');
       await f.send(question: sourceQuestion, autoMemory: true, at: at);
-      final m = f.dispatch.answer!.saved.single.item;
+      final m = (await f.reviewed([localFact])).single.item;
       expect(m.evidence?.sessionId, f.session.id);
       expect(m.evidence?.timestamp, f.session.messages.first['sentAt']);
       checkSources({m.id: m.revision});
@@ -8852,7 +8869,7 @@ void main() {
             at: startTime,
             autoMemory: true,
           );
-          final local = f.dispatch.answer!.saved.single.item;
+          final local = (await f.reviewed([drink])).single.item;
           expect(f.session.id, isNot(origin.id));
           expect(f.session.messages.first['sentAt'], stamp);
           expect(local.evidence?.sessionId, f.session.id);
@@ -8925,7 +8942,7 @@ void main() {
       const question = '$first，$second，请推荐两道简单的晚饭';
       f.model.reply('$dinner\n${_candidate(first)}\n${_candidate(second)}');
       await f.send(question: question, autoMemory: true);
-      final saved = f.dispatch.answer!.saved;
+      final saved = (await f.reviewed([first, second]));
       expect(saved, hasLength(2));
       final refs = {for (final s in saved) s.item.id: s.item.revision};
       checkSources(refs);
@@ -8949,7 +8966,7 @@ void main() {
       }
       expect(raw, isNot(contains('memory_candidates')));
       expect(f.dispatch.answer!.cache, isEmpty);
-      expect(f.dispatch.answer!.saved, isEmpty);
+      expect(await f.reviewed([first]), isEmpty);
       expect(f.store.generation, generation);
       checkSources(refs, {});
     });
@@ -8984,7 +9001,7 @@ void main() {
           const other = '我对核桃过敏';
           f.model.reply('收到。\n${_candidate(other)}');
           await f.send(question: other, autoMemory: true);
-          final n = f.dispatch.answer!.saved.single.item;
+          final n = (await f.reviewed([other])).single.item;
           refs[n.id] = n.revision;
           f.session = here;
         }
@@ -9180,6 +9197,7 @@ void main() {
         final candidate = _candidate(q).replaceFirst('profile', 'preference');
         f.model.reply('$dinner\n$candidate');
         await f.send(question: q, autoMemory: true);
+        expect(await f.reviewed([q], update: q == correction), hasLength(1));
         f.session = ChatSession(f.term.id);
       }
       final item = (await f.store.load()).single;
@@ -9201,6 +9219,7 @@ void main() {
         final candidate = _candidate(q).replaceFirst('profile', 'preference');
         f.model.reply('已收到。\n$candidate');
         await f.send(question: q, autoMemory: true);
+        expect(await f.reviewed([q], update: q == correction), hasLength(1));
       }
       final item = (await f.store.load()).single;
       expect(item.revision, 2);
@@ -9784,7 +9803,7 @@ void main() {
       const allergy = '我对核桃过敏';
       f.model.reply('收到。\n${_candidate(allergy)}');
       await f.send(question: '$allergy，以后点餐请考虑', autoMemory: true);
-      final m = f.dispatch.answer!.saved.single.item;
+      final m = (await f.reviewed([allergy])).single.item;
       checkSources({m.id: m.revision});
       f.model.tool('update_memory', {
         'operations': [
@@ -10764,6 +10783,7 @@ void main() {
         }
         f.model.reply('$answer\n${_candidate(fact)}\n${_candidate(other)}');
         await f.send(question: question, autoMemory: true);
+        final changes = await f.reviewed([fact, other]);
         final old = await f.disk(f.session);
         final q = old.messages[old.messages.length - 2], a = old.messages.last;
         expect(q['excludeFromReview'], isNull);
@@ -10779,10 +10799,10 @@ void main() {
           );
         }
         for (final packet in f.model.bodies.skip(start)) {
-          _expectFixed(packet['messages'], automaticCandidatePrompt);
+          _expectFixed(packet['messages'], manualRule);
           expect(jsonEncode(packet), isNot(contains('后续不要输出记忆')));
         }
-        expect(f.dispatch.answer!.saved.single.item.text, fact);
+        expect(changes.single.item.text, fact);
         final saved = (await f.store.loadDetailed()).items.single;
         expect(saved.text, fact);
         expect(saved.evidence?.quote, fact);
@@ -10840,7 +10860,7 @@ void main() {
       f.model.reply('好。\n${_candidate(fact)}');
       await f.send(question: fact, referenceChats: true, autoMemory: true);
       expect(jsonEncode(f.model.bodies.single), contains('最近会话目录'));
-      expect(f.dispatch.answer!.saved.single.item.text, fact);
+      expect((await f.reviewed([fact])).single.item.text, fact);
       expect(f.dispatch.message!['content'], '好。');
       expect((await f.disk(f.session)).messages.last['content'], '好。');
     });
@@ -10914,6 +10934,10 @@ void main() {
       await f.send(question: fact, autoMemory: true);
       f.model.reply('好的。\n${_candidate(fact)}\n${_candidate(other)}');
       await f.send(question: '换个摆法呢？', autoMemory: true);
+      expect(
+        (await f.reviewed([fact, other], index: 2)).single.item.text,
+        fact,
+      );
       expect((await f.store.loadDetailed()).items.single.text, fact);
     });
 
@@ -14219,6 +14243,7 @@ void main() {
       await f.send(question: fact, autoMemory: true, mcp: true);
       expect(f.session.messages.first['autoOrigin'], isNull);
       expect(f.dispatch.answer!.saved, isEmpty);
+      expect(f.dispatch.answer!.canReview, isTrue);
       expect(await f.store.load(), isEmpty);
       final steps = jsonEncode(f.session.messages.last['toolSteps']);
       expect(steps, contains('查找远程工具'));
@@ -14480,11 +14505,11 @@ void main() {
       });
       f.model.reply('收到。\n${_candidate(fact)}');
       await f.send(question: fact, autoMemory: true);
-      _expectFixed(f.model.bodies.first['messages'], automaticCandidatePrompt);
-      _expectFixed(f.model.bodies.last['messages'], toolRule);
+      _expectFixed(f.model.bodies.first['messages'], manualRule);
+      _expectFixed(f.model.bodies.last['messages'], manualRule);
       expect(f.model.bodies.last['messages'].last['role'], 'tool');
       expect((await f.store.loadDetailed()).items, isEmpty);
-      expect(f.dispatch.answer!.saved, isEmpty);
+      expect(await f.reviewed([fact]), isEmpty);
     }, skip: !aiBuiltinEnabled || !hybrid);
 
     test('M4-20 B 内置参考允许纯图修订，正文不入修图、存档或下一轮', () async {
@@ -14779,7 +14804,7 @@ void main() {
       );
       f.model.reply('$promise\n${_candidate("我室友对香氛过敏")}');
       await f.send(question: '我室友对香氛过敏', autoMemory: true);
-      expect(f.dispatch.answer!.saved, isEmpty);
+      expect(await f.store.load(), isEmpty);
       const expected = '$promise\n$_note';
       expect(f.dispatch.message!['content'], expected);
       expect((await f.disk(f.session)).messages.last['content'], expected);
@@ -14814,9 +14839,9 @@ void main() {
       const promise = '我会记住。';
       f.model.reply('$promise\n${_candidate(fact)}');
       await f.send(question: '$fact，以后点餐请考虑', autoMemory: true);
-      expect(f.dispatch.answer!.saved.single.item.text, fact);
+      expect((await f.reviewed([fact])).single.item.text, fact);
       expect((await f.store.loadDetailed()).items.single.evidence?.quote, fact);
-      expect(f.dispatch.message!['content'], promise);
+      expect(f.dispatch.message!['content'], '$promise\n$_note');
       f.session = ChatSession(f.term.id);
       await questions('推荐一份早餐');
       expect(turnInstructions(f.model.bodies.last['messages']), contains(fact));
@@ -15350,7 +15375,7 @@ void main() {
       expect(f.dispatch.message!['content'], '$intro\n\n$answer');
     });
 
-    test('CTX1g 普通问答只改变固定自动记忆说明', () async {
+    test('CTX1g 后台整理不改变普通问答请求', () async {
       allow();
       for (final enabled in [false, true]) {
         f.session = ChatSession(f.term.id);
@@ -15358,21 +15383,14 @@ void main() {
         await f.send(question: '蓝陶碗放在哪里？', autoMemory: enabled, at: startTime);
       }
       final raw = utf8.decode(f.model.bytes.last);
-      expect(toolRule.allMatches(raw), hasLength(1));
-      expect(automaticCandidatePrompt, endsWith(toolRule));
-      const manual = '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。';
+      expect(raw, isNot(contains('memory_candidates')));
       final first = f.model.bodies.first['messages'] as List;
       final last = f.model.bodies.last['messages'] as List;
-      _expectFixed(first, manual);
-      _expectFixed(last, automaticCandidatePrompt);
+      _expectFixed(first, manualRule);
+      _expectFixed(last, manualRule);
       expect(turnInstructions(last), turnInstructions(first));
       expect(combinedInstructions(first), isNot(contains('memory_candidates')));
-      String escaped(String s) =>
-          jsonEncode(s).substring(1, jsonEncode(s).length - 1);
-      expect(
-        raw.replaceFirst(escaped(automaticCandidatePrompt), manual),
-        utf8.decode(f.model.bytes.first),
-      );
+      expect(raw, utf8.decode(f.model.bytes.first));
     });
 
     test('CTX1g C1-05 工具后的候选不写入长期记忆也不显示', () async {
@@ -15386,10 +15404,10 @@ void main() {
       });
       f.model.reply('收到。\n${_candidate(fact)}');
       await f.send(question: '$fact，帮我算一下均值', autoMemory: true);
-      _expectFixed(f.model.bodies.first['messages'], automaticCandidatePrompt);
+      _expectFixed(f.model.bodies.first['messages'], manualRule);
       final rows = f.model.bodies.last['messages'] as List;
       expect(rows.first, f.model.bodies.first['messages'].first);
-      _expectFixed(rows, toolRule);
+      _expectFixed(rows, manualRule);
       expect(conversationRows(rows).map((row) => row['role']), [
         'system',
         'user',
@@ -15401,6 +15419,7 @@ void main() {
       expect((await f.disk(f.session)).messages.last['content'], '收到。');
       expect((await f.store.loadDetailed()).items, isEmpty);
       expect(f.dispatch.answer!.saved, isEmpty);
+      expect(f.dispatch.answer!.canReview, isTrue);
     });
 
     test('C1-12 已召回记忆在工具后被删除，后续包立即停止', () async {

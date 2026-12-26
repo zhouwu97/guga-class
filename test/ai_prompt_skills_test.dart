@@ -68,7 +68,6 @@ void main() {
     int window = 32000,
     AiSkill? skill,
     bool hybrid = true,
-    bool candidates = false,
     List<UserSkill> automatic = const [],
     List<UserSkill> selected = const [],
     List<AgentTool> extra = const [],
@@ -83,7 +82,6 @@ void main() {
       {'role': 'user', 'content': q},
     ],
     hybridSkills: hybrid,
-    automaticCandidates: candidates,
     automatic: automatic,
     selected: selected,
     extraTools: extra,
@@ -210,7 +208,7 @@ void main() {
         addTearDown(web.close);
         const question = '水为什么会结冰？';
         model.reply('温度降低时，水分子会形成有序的晶体结构。');
-        await ask(q: question, hybrid: false, candidates: true, research: web);
+        await ask(q: question, hybrid: false, research: web);
         expect(model.bytes, hasLength(1));
         expect(run.budget.counts['modelRequests'], 1);
         expect(provider.calls, 0);
@@ -219,7 +217,7 @@ void main() {
         expect(rows, hasLength(3));
         expect(rows.last['content'], question);
         expect(system(0).contains(researchPrompt), online);
-        expect(system(0), contains('memory_candidates'));
+        expect(system(0), isNot(contains('memory_candidates')));
         expect(system(0), isNot(contains('今天是 ')));
         expect(turnInstructions(rows), contains('今天是 '));
         expect(turnInstructions(rows), isNot(contains('memory_candidates')));

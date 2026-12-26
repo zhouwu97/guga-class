@@ -3223,7 +3223,6 @@ class _AssistantState extends State<AssistantPage>
           _chatTitles[source['id']] = answer.evidence.titles[i];
         }
         _memoryById.addAll(answer.cache);
-        _showChanges(message, answer.saved);
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }
@@ -3399,20 +3398,6 @@ class _AssistantState extends State<AssistantPage>
           if (mounted) notice('未能清除本次恢复点');
         }
       }
-    }
-  }
-
-  void _showChanges(Data message, List<MemoryChange> changes) {
-    for (final change in changes) {
-      _memoryById[change.item.id] = change.item;
-      (savedMemories[message] ??= []).add(
-        SavedMemoryNotice(
-          item: change.item,
-          previous: change.previous,
-          merged: change.merged,
-          updatedExisting: change.previous != null,
-        ),
-      );
     }
   }
 

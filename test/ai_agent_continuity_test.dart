@@ -79,7 +79,6 @@ void main() {
     String question = _goal,
     int budget = 32000,
     List<Data> old = const [],
-    bool candidates = false,
     LessonTopic? topic,
     FigureHistoryPrivacy? privacy,
     bool Function()? current,
@@ -100,7 +99,6 @@ void main() {
     update: (_) {},
     onTool: tools.add,
     onStage: stages.add,
-    automaticCandidates: candidates,
     previousTopic: topic,
     decision: topic == null
         ? null
@@ -464,10 +462,10 @@ void main() {
     expect(session.messages.first['content'], '塑性形变');
     expect(combinedInstructions(rows(2)), isNot(contains('塑性形变')));
   });
-  test('C1-05 候选限制只在系统协议中出现一次', () async {
+  test('C1-05 工具往返均不再要求输出候选', () async {
     twice();
-    await send(candidates: true);
-    expect(system(0), contains('memory_candidates'));
+    await send();
+    expect(system(0), isNot(contains('memory_candidates')));
     expect(turnInstructions(rows(0)), isNot(contains('memory_candidates')));
     prefix(0, 1);
     prefix(1, 2);
@@ -480,7 +478,8 @@ void main() {
     ]);
     for (var i = 0; i < 3; i++) {
       const rule = '进入工具流程后不要输出记忆 JSON';
-      expect(rule.allMatches(system(i)), hasLength(1));
+      expect(rule.allMatches(system(i)), isEmpty);
+      expect(system(i), isNot(contains('memory_candidates')));
       expect(jsonEncode(rows(i).skip(1).toList()), isNot(contains(rule)));
       expect(jsonEncode(rows(i)), isNot(contains('已进入工具流程')));
     }
@@ -761,7 +760,7 @@ void main() {
       }
       error(field);
       model.reply('完成');
-      await send(candidates: rounds == 1, maxTokens: 1500);
+      await send(maxTokens: 1500);
 
       final requests = model.bodies;
       expect(requests, hasLength(rounds + 2));
@@ -830,7 +829,7 @@ void main() {
     model.tool('calculate', _calc);
     error('busy', status: 503);
     model.reply('好');
-    await send(candidates: true);
+    await send();
     expect(model.bytes[1], model.bytes[2]);
     expect(tools, hasLength(1));
     expect(run.diagnostics!.snapshot['transientRetries'], 1);

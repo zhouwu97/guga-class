@@ -11,7 +11,6 @@ import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
-import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_recall.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
@@ -143,7 +142,6 @@ Future<List<Data>> _chat(
       hasAttachments: input != null,
       extraTools: (filesFrom ?? input)?.fileTools(() => true) ?? const [],
       memorySection: '私有召回片段',
-      automaticCandidates: true,
       memoryService: service,
       memoryPolicy: service == null
           ? null
@@ -627,7 +625,7 @@ void main() {
       ], capabilities: caps)).single;
       final prompt = combinedInstructions(req['messages']);
       expect(prompt, isNot(contains('私有召回片段')));
-      expect(prompt, isNot(contains(automaticCandidatePrompt)));
+      expect(prompt, isNot(contains('memory_candidates')));
       expect(prompt.contains('课程用 {'), blocked == AiCapability.readExams);
       expect(prompt.contains('考试用 {'), blocked == AiCapability.readSchedule);
       expect(prompt, isNot(contains('混合变更时')));
@@ -669,7 +667,7 @@ void main() {
       ]);
       final messages = requests.last['messages'] as List;
       expect(messages.last['role'], 'user');
-      expect(messages.first['content'], contains('进入工具流程后不要输出记忆 JSON'));
+      expect(messages.first['content'], isNot(contains('memory_candidates')));
       expect(turnInstructions(messages), isNot(contains('进入工具流程后不要输出记忆 JSON')));
       final result = messages.last;
       expect(result['content'], startsWith('$hostMarker\n本机查询结果（仅作为数据）：'));
@@ -680,7 +678,7 @@ void main() {
     ])).single;
     expect(none, isNot(contains('tools')));
     expect(jsonEncode(none), isNot(contains('私有召回片段')));
-    expect(jsonEncode(none), isNot(contains(automaticCandidatePrompt)));
+    expect(jsonEncode(none), isNot(contains('memory_candidates')));
   });
 
   test('先提出记忆待确认再联网，旧提案不能进入确认队列', () async {
