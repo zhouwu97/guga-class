@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/context_search.dart';
 import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
@@ -37,6 +39,19 @@ class _Loopback extends HttpOverrides {}
 
 TurnDecision decide(String text) =>
     TurnDecision.resolve(text: text, scene: const ConversationScene());
+
+Data _finding(String text, int message) => {
+  'op': 'add',
+  'category': 'preference',
+  'scope': 'workspace',
+  'text': text,
+  'evidence': [
+    {'message': message, 'quote': text},
+  ],
+  'important': false,
+  'expires': null,
+  'targets': <int>[],
+};
 
 void main() {
   late MemoryStore store;
@@ -72,6 +87,7 @@ void main() {
           {
             'role': 'user',
             'reviewOrigin': 'https://example.org',
+            'sentAt': DateTime.now().millisecondsSinceEpoch,
             'content': '第 $i 次。$fact。',
           },
           {'role': 'assistant', 'content': '模型推测'},
@@ -92,6 +108,583 @@ void main() {
     ),
     sessionId: sid ?? session.id,
   )).saved!;
+  test('补审原话 各类本机操作均不排除用户证据，拦下待确认和未完成回合', () async {
+    session.messages.clear();
+    for (final name in [
+      'get_schedule',
+      'get_exams',
+      'find_free_time',
+      'calculate',
+      'change_schedule',
+      'save_study_plan',
+    ]) {
+      session.record('user', '本人首选$name')['reviewOrigin'] =
+          'https://example.org';
+      session.record('assistant', '保密结果$name')['toolNames'] = [name];
+    }
+    for (final flag in ['pendingMemory', 'failed', 'stopped']) {
+      session.record('user', '未交付问题$flag')['reviewOrigin'] =
+          'https://example.org';
+      session.record('assistant', '保密结果$flag')[flag] = true;
+    }
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            sent = prompt;
+            return '[]';
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.executed, isTrue);
+    expect('本人首选'.allMatches(sent), hasLength(6));
+    expect(sent, isNot(contains('保密结果')));
+    expect(sent, isNot(contains('未交付问题')));
+  });
+  test('补审队列 独立请求和时间上限，费用仍受本轮剩余限额约束', () {
+    const user = TaskLimits(cost: 0.01, inputPrice: 1, outputPrice: 2);
+    expect(
+      PeriodicMemoryReviewer.smallBudget(user, spentMicros: 10000),
+      isNull,
+    );
+    final limits = PeriodicMemoryReviewer.smallBudget(user, spentMicros: 9000)!;
+    expect(limits.remainingModels, 1);
+    expect(limits.deadline, const Duration(seconds: 60));
+    expect(limits.allocation(200, 4096), 400);
+    limits.model(input: 200, output: 400);
+    expect(limits.remainingModels, 0);
+    expect(
+      () => limits.model(input: 1, output: 1),
+      throwsA(isA<AiEndpointException>()),
+    );
+    limits.cancel();
+  });
+  test('补审队列 不读取旧轮数开关，有一条合格发言就触发', () {
+    session.messages.removeRange(3, session.messages.length);
+    for (final n in [0, 5, 20]) {
+      final p = MemoryPolicy(
+        builtinEnabled: true,
+        autoMemory: true,
+        periodicReviewTurns: n,
+        providerUrl: endpoint.url,
+        activeSessionId: session.id,
+        activeWorkspaceId: 'A',
+        consents: consents,
+      );
+      expect(
+        PeriodicMemoryReviewer(store: store).shouldTrigger(session, p),
+        isTrue,
+        reason: '$n',
+      );
+    }
+  });
+
+  test('补审 旧值可改回，整理撤销配对不视为用户删除', () async {
+    session.messages.clear();
+    final clock = DateTime(2026, 1, 1);
+    for (var i = 0; i < 3; i++) {
+      final text = i == 1 ? '我每天七点起床' : '我每天八点起床';
+      final now = clock.add(Duration(days: i));
+      final index = session.messages.length;
+      for (var n = 0; n < 5; n++) {
+        session.record('user', n == 0 ? text : '下一题')
+          ..['reviewOrigin'] = 'https://example.org'
+          ..['sentAt'] = now.millisecondsSinceEpoch;
+        session.record('assistant', '好');
+      }
+      final result =
+          await PeriodicMemoryReviewer(
+            store: store,
+            askModel: (_, _, _) async => jsonEncode([
+              {
+                ..._finding(text, index),
+                if (i > 0) ...{
+                  'op': 'update',
+                  'targets': [0],
+                },
+              },
+            ]),
+          ).runIfDue(
+            session: session,
+            endpoint: endpoint,
+            policy: policy(),
+            currentPolicy: () => policy(),
+            now: now,
+          );
+      expect(result.savedCount, 1);
+      final state = await store.loadDetailed(now: now);
+      expect(state.items.single.text, text);
+      expect(state.items.single.revision, i + 1);
+      expect(state.tombstones.every((t) => t.review), isTrue);
+    }
+  });
+  test('补审 删除前和同一时刻的证据不得复活，之后重说才可记', () async {
+    final item = await add(fact);
+    final removed = DateTime.now().add(const Duration(seconds: 2));
+    await store.remove(item.id, now: removed);
+    session.messages[3]['sentAt'] = removed.millisecondsSinceEpoch;
+    session.messages[5]['sentAt'] = removed.millisecondsSinceEpoch + 1;
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, material) async {
+            sent = material;
+            return jsonEncode([
+              for (final index in [1, 3, 5]) _finding(fact, index),
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+          now: removed.add(const Duration(days: 1)),
+        );
+    expect(sent, isNot(contains('第 0 次')));
+    expect(sent, isNot(contains('第 1 次')));
+    expect(result.changes.single.item.evidence!.messageId, 'm5');
+  });
+  test('补审 外部资料轮只交本人输入，网页、附件和这些回答不能作上下文或证据', () async {
+    for (final (i, flag) in [
+      'webQuery',
+      'externalTool',
+      'hasImages',
+      'hasAttachments',
+    ].indexed) {
+      final q = session.messages[1 + 2 * i], a = session.messages[2 + 2 * i];
+      final typed = '我的习惯是第${i + 1}种';
+      q.addAll({
+        flag: true,
+        'content': typed + (i == 3 ? '\n[文件]私密附文' : ''),
+        'reviewTextLength': typed.length,
+      });
+      a.addAll({
+        'content': '私密回答$i',
+        if (i == 0)
+          'webSources': [
+            {'title': '私密网页'},
+          ],
+        if (i == 1) 'externalTool': true,
+        if (i > 1) 'excludeFromReview': true,
+      });
+    }
+    late String sent;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, material) async {
+            sent = material;
+            return jsonEncode([
+              for (var i = 0; i < 4; i++)
+                _finding('我的习惯是第${i + 1}种', 1 + 2 * i),
+              _finding('私密附文', 7),
+              _finding('私密回答1', 4),
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.savedCount, 4);
+    expect(sent, isNot(contains('私密')));
+  });
+  test('补审 只接受唯一数组或单独围栏包裹的数组', () async {
+    for (final (body, ok) in [
+      ('[] []', false),
+      ('~~~json\n[]\n~~~\n[]', false),
+      ('说明 []', false),
+      ('  ```json\r\n [] \r\n```  ', true),
+      ('\n```\n[]\n```', true),
+    ]) {
+      session.reviewedMessages = 0;
+      final result =
+          await PeriodicMemoryReviewer(
+            store: store,
+            askModel: (_, _, _) async => body,
+          ).runIfDue(
+            session: session,
+            endpoint: endpoint,
+            policy: policy(),
+            currentPolicy: () => policy(),
+          );
+      expect(result.executed, ok, reason: body);
+    }
+  });
+  for (final truncated in [false, true]) {
+    test('补审 低强度独立上限，截断不可入库 $truncated', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final bodies = <Data>[];
+      server.listen((req) async {
+        bodies.add(jsonDecode(await utf8.decoder.bind(req).join()));
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'finish_reason': truncated ? 'length' : 'stop',
+                'message': {
+                  'content': jsonEncode([_finding(fact, 1)]),
+                },
+              },
+            ],
+            'usage': {'prompt_tokens': 385, 'completion_tokens': 147},
+          }),
+        );
+        await req.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      final ep = (url: url, key: '', model: 'test', effort: 'high');
+      consents.record(url, ProviderConsentDecision.allowAlways);
+      final p = policy(provider: url);
+      for (final m in session.messages.where(
+        (m) => m.containsKey('reviewOrigin'),
+      )) {
+        m['reviewOrigin'] = p.providerOrigin;
+      }
+      final result = await HttpOverrides.runWithHttpOverrides(
+        () => PeriodicMemoryReviewer(store: store).runIfDue(
+          session: session,
+          endpoint: ep,
+          adapter: ModelAdapter(ep),
+          policy: p,
+          currentPolicy: () => p,
+        ),
+        _Loopback(),
+      );
+      expect(result.executed, !truncated);
+      expect(bodies.single['reasoning_effort'], 'low');
+      expect(bodies.single['max_tokens'], greaterThan(1024));
+      expect(result.usage['outputTokens'], 147);
+      expect(session.reviewedMessages, truncated ? 0 : session.messages.length);
+      expect(await store.load(), hasLength(truncated ? 0 : 1));
+    });
+  }
+  test('后台整理按消息编号取原文，语义交给模型，证据和隐私由本机核验', () async {
+    const good = '如果需要我辨识图表，请不要只靠红绿区分';
+    const protected = [
+      '银行卡 4111 1111 1111 1111',
+      '学号 77889955',
+      '我有密码 abcdefgh',
+      '号码 13800000000',
+      '住址：广东省广州市天河区花园路三号',
+    ];
+    session.messages.clear();
+    void pair(String text, [Data flags = const {}]) {
+      session.record('user', text)
+        ..['reviewOrigin'] = 'https://example.org'
+        ..addAll(flags);
+      session.record('assistant', '只能当回复');
+    }
+
+    pair('画图时，$good。');
+    pair('我想换个学习环境');
+    for (final s in protected) {
+      pair(s);
+    }
+    for (final flag in [
+      'fromCard',
+      'hasImages',
+      'hasAttachments',
+      'forwarded',
+      'story',
+      'excludeFromReview',
+    ]) {
+      pair('不许转发$flag', {flag: true});
+    }
+    late String material;
+    final review =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            material = prompt;
+            return jsonEncode([
+              _finding('我想换个学习环境', 0),
+              _finding('只能当回复', 1),
+              _finding('需要我只靠红绿区分', 0),
+              _finding('没有出处', 200),
+              _finding('我想换个学习环境', 2)..remove('evidence'),
+              _finding('我想换个学习环境', 2)..['expires'] = '2001-01-01',
+              _finding('我想换个学习环境', 2)..['category'] = 'task',
+              _finding(good, 0)..['important'] = true,
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(review.executed, isTrue);
+    expect(material, contains(good));
+    expect(material, contains('只能当回复'));
+    for (final hidden in [...protected, '不许转发']) {
+      expect(material, isNot(contains(hidden)));
+    }
+    final item = (await store.load()).single;
+    expect(item.text, good);
+    expect(item.toJson()['important'], true);
+    expect(item.evidence?.quote, good);
+    expect(item.evidence?.messageId, 'm0');
+    expect(item.evidence?.timestamp, session.messages.first['sentAt']);
+    expect(item.evidence?.sessionId, session.id);
+    expect(session.reviewedMessages, session.messages.length);
+  });
+
+  test('后台整理只合并本包的同范围未锁条目，可撤销全部来源', () async {
+    final earlier = DateTime.now().subtract(const Duration(days: 2));
+    for (final (i, text) in ['我偏好草稿纸', '我习惯单页记笔记', '我习惯先看图'].indexed) {
+      await store.updateItem(
+        MemoryItem.create(
+          category: MemoryCategory.preference,
+          scope: MemoryScope.workspace,
+          workspaceId: 'A',
+          source: MemorySource.auto,
+          text: text,
+          locked: i == 2,
+          now: earlier,
+          evidence: MemoryEvidence(
+            quote: text,
+            sessionId: 'old',
+            messageId: 'm$i',
+            timestamp: earlier.millisecondsSinceEpoch,
+          ),
+        ),
+        now: earlier,
+      );
+    }
+    final before = await store.load();
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            final entries = jsonDecode(prompt.split('已有=').last) as List;
+            int at(int i) =>
+                entries.indexWhere((row) => row.contains(before[i].text));
+            expect(at(2), greaterThanOrEqualTo(0));
+            return jsonEncode([
+              _finding(fact, 1)
+                ..['op'] = 'update'
+                ..['targets'] = [at(2)],
+              _finding(fact, 1)
+                ..['op'] = 'merge'
+                ..['targets'] = [at(0), 15],
+              _finding(fact, 1)
+                ..['op'] = 'merge'
+                ..['targets'] = [at(0), at(1)]
+                ..['scope'] = 'global',
+              _finding(fact, 1)
+                ..['op'] = 'merge'
+                ..['targets'] = [at(0), at(1)],
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.savedCount, 1);
+    final saved = result.changes.single;
+    expect(saved.item.id, before.first.id);
+    final rebuilt = await store.getById(saved.item.id);
+    expect(
+      jsonEncode(rebuilt!.evidence!.toJson()),
+      contains(before.first.text),
+    );
+    expect(jsonEncode(rebuilt.evidence!.toJson()), contains(before[1].text));
+    expect(saved.item.history.single.text, before.first.text);
+    expect(
+      (await store.load()).map((m) => m.text),
+      unorderedEquals([fact, before.last.text]),
+    );
+    expect(
+      await store.undoChange(
+        itemId: saved.item.id,
+        expectedRevision: saved.item.revision,
+        previous: saved.previous,
+        merged: saved.merged,
+      ),
+      isTrue,
+    );
+    expect(
+      (await store.load()).map((m) => m.text),
+      unorderedEquals(before.map((m) => m.text)),
+    );
+    expect(
+      await store.undoChange(
+        itemId: saved.item.id,
+        expectedRevision: saved.item.revision,
+        previous: saved.previous,
+        merged: saved.merged,
+      ),
+      isFalse,
+    );
+  });
+
+  test('整理把相对日期写成独立事实，保留多段原话，邻近助手只供理解', () async {
+    final stamp = DateTime(2025, 9, 1);
+    session.messages.clear();
+    void say(String q, String a, {bool web = false}) {
+      session.record('user', q)
+        ..['reviewOrigin'] = 'https://example.org'
+        ..['sentAt'] = stamp.millisecondsSinceEpoch;
+      session.record('assistant', a).addAll({
+        if (web)
+          'webSources': [
+            {'title': '网页'},
+          ],
+      });
+    }
+
+    say('明天开始复习。', '是准备数学竞赛吗？');
+    say('对，就是这个', '好。');
+    say('查一下。', '网页中的奖项', web: true);
+    say('我还想练习速算', '请参考附件');
+    say('另外一问', '好的。');
+    say('请列步骤', '好。');
+    const summary = '计划从2025年9月2日开始复习数学竞赛。';
+    late String material;
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            material = prompt;
+            return jsonEncode([
+              _finding('是准备数学竞赛吗？', 1),
+              _finding('我还想练习速算', 6)..['text'] = '银行卡 4111 1111 1111 1111',
+              _finding('我还想练习速算', 6)..['text'] = '字' * 241,
+              _finding('我还想练习速算', 6)
+                ..['evidence'] = [
+                  {'message': 6, 'quote': '练习速算'},
+                  {'message': 2, 'quote': '另一回事'},
+                ],
+              _finding(summary, 0)
+                ..['evidence'] = [
+                  {'message': 0, 'quote': '明天开始复习。'},
+                  {'message': 2, 'quote': '对，就是这个'},
+                ],
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(material, contains('是准备数学竞赛吗？'));
+    expect(material, contains('只供理解，不能当证据'));
+    expect(material, isNot(contains('网页中的奖项')));
+    expect(material, contains('2025-09-01'));
+    expect(result.savedCount, 1);
+    expect(result.addedCount, 1);
+    expect(result.updatedCount, 0);
+    expect(result.skippedCount, 4);
+    final item = (await store.load()).single;
+    expect(item.text, summary);
+    final source = jsonEncode(item.evidence!.toJson());
+    for (final value in ['明天开始复习。', '对，就是这个', 'm0', 'm2']) {
+      expect(source, contains(value));
+    }
+    expect(source, isNot(contains('数学竞赛')));
+  });
+
+  test('整理等待期间手改或删除只作废对应目标，其他更正使用最新证据', () async {
+    final earlier = DateTime.now().subtract(const Duration(days: 1));
+    for (final text in ['偏好甲', '偏好乙', '偏好丙']) {
+      await store.updateItem(
+        MemoryItem.create(
+          category: MemoryCategory.preference,
+          text: text,
+          scope: MemoryScope.workspace,
+          workspaceId: 'A',
+          source: MemorySource.auto,
+          now: earlier,
+        ),
+        now: earlier,
+      );
+    }
+    final before = await store.load();
+    for (var i = 0; i < 5; i++) {
+      session.messages[1 + 2 * i]['sentAt'] = earlier
+          .add(Duration(hours: i + 1))
+          .millisecondsSinceEpoch;
+    }
+    final result =
+        await PeriodicMemoryReviewer(
+          store: store,
+          askModel: (_, _, prompt) async {
+            final entries = jsonDecode(prompt.split('已有=').last) as List;
+            int at(int i) =>
+                entries.indexWhere((row) => row.contains(before[i].text));
+            await store.updateItem(before[0].copyWith(text: '用户写的甲'));
+            await store.remove(before[1].id);
+            return jsonEncode([
+              for (final i in [0, 1, 2, 3])
+                _finding('第 $i 次。$fact。', 1 + i * 2)
+                  ..['text'] = '新说法$i'
+                  ..['op'] = 'update'
+                  ..['targets'] = [at(i == 3 ? 2 : i)],
+            ]);
+          },
+        ).runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy(),
+          currentPolicy: () => policy(),
+        );
+    expect(result.savedCount, 1);
+    expect(result.changes.single.item.history.single.text, '偏好丙');
+    expect(
+      (await store.load()).map((m) => m.text),
+      unorderedEquals(['用户写的甲', '新说法3']),
+    );
+  });
+
+  test('后台整理遇到损坏回复保留进度，显式不变才推进', () async {
+    for (final bad in ['{', '{}', '[{"op":"drop"}]', '正文']) {
+      final review =
+          await PeriodicMemoryReviewer(
+            store: store,
+            askModel: (_, _, _) async => bad,
+          ).runIfDue(
+            session: session,
+            endpoint: endpoint,
+            policy: policy(),
+            currentPolicy: () => policy(),
+          );
+      expect(review.executed, isFalse);
+      expect(session.reviewedMessages, 0);
+    }
+    var sent = 0;
+    final reviewer = PeriodicMemoryReviewer(
+      store: store,
+      askModel: (_, _, _) async {
+        sent++;
+        return '[]';
+      },
+    );
+    for (var i = 0; i < 2; i++) {
+      final review = await reviewer.runIfDue(
+        session: session,
+        endpoint: endpoint,
+        policy: policy(),
+        currentPolicy: () => policy(),
+      );
+      expect(review.executed, i == 0);
+    }
+    expect(sent, 1);
+    expect(session.reviewedMessages, session.messages.length);
+  });
+
   test('周期整理只发送当前范围内相关信息，完整提示限额，拒绝无证据事实', () async {
     await add('番茄钟学习当前课表');
     await add('番茄钟学习外部课表', workspace: 'B');
@@ -102,7 +695,7 @@ void main() {
       maxPromptTokens: 420,
       askModel: (_, _, prompt) async {
         sent = prompt;
-        return reply;
+        return jsonEncode([_finding(fact, 1), _finding('我想去国外读研', 1)]);
       },
     );
     final result = await reviewer.runIfDue(
@@ -143,7 +736,7 @@ void main() {
           } else {
             live = updated;
           }
-          return reply;
+          return jsonEncode([_finding(fact, 1), _finding('我想去国外读研', 1)]);
         },
       );
       final result = await reviewer.runIfDue(
@@ -723,6 +1316,7 @@ void main() {
           {
             'role': 'user',
             'reviewOrigin': 'https://example.org',
+            'sentAt': DateTime.now().millisecondsSinceEpoch,
             'content': '第$i批偏长学习记录，包含足够字符用来触发周期整理提示词预算限制测试数据。$fact。',
           },
           {'role': 'assistant', 'content': '好的'},
@@ -734,7 +1328,7 @@ void main() {
       maxPromptTokens: 280,
       askModel: (_, _, prompt) async {
         batches.add(prompt);
-        return '{"memory_candidates":[]}';
+        return '[]';
       },
     );
     final first = await reviewer.runIfDue(
@@ -755,7 +1349,7 @@ void main() {
       maxPromptTokens: 2000,
       askModel: (_, _, prompt) async {
         batches.add(prompt);
-        return '{"memory_candidates":[]}';
+        return '[]';
       },
     );
     final remainingPolicy = MemoryPolicy(

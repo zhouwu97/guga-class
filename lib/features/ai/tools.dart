@@ -101,7 +101,6 @@ String agentPrompt(
     if (writable && acting)
       '用户要改课表或考试时调用 change_schedule，要排复习时先查考试和空闲再调用 save_study_plan，用户会看到确认卡。'
           '今天过去的时间不能再安排。一件事没办完就接着办，办完再用一两句话说明结果。做没做成以工具返回为准，没有返回 applied 或 saved 就不能说已经改好或存好。课表和考试的变更不再写成 JSON。'
-          '${memoryProtocol.contains('memory_candidates') ? '记忆不算动手：用户说起自己的情况、或希望以后照顾的地方，不调用 update_memory，按上面的格式在回答末尾附 memory_candidates，由应用自动保存。只有直接要求记住、修改或忘掉某条记忆时才调用记忆工具。' : ''}'
     else if (writable) ...[
       '仅用户明确要求变更时，先说明，再输出一个 json 围栏块供确认，绝不能声称已经保存。仅填写变动项，信息不明先追问。',
       if (add || adjust)

@@ -126,6 +126,8 @@ class MemoryStore {
   int get generation => _generation;
   // 外发回查结果只绑定内容变更，成功交付后的使用次数更新不撤销原件。
   final _contentGeneration = ValueNotifier<int>(0);
+  int _clearEpoch = 0;
+  int get clearEpoch => _clearEpoch;
   int get contentGeneration => _contentGeneration.value;
   // 通知在途请求重新核对自己的来源，不广播记忆正文或标识。
   Listenable get contentChanges => _contentGeneration;
@@ -434,7 +436,17 @@ class MemoryStore {
     final items = <MemoryItem>[];
     for (final entry in doc['items'] as List) {
       if (entry is! Map) continue;
-      final item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      var item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      if (raw['enc'] == 'aes-256-gcm' &&
+          entry['undo'] is List &&
+          item.source == MemorySource.periodic) {
+        item = item.copyWith(
+          undoItems: [
+            for (final old in (entry['undo'] as List).whereType<Map>().take(8))
+              MemoryItem.fromJson(Map<String, dynamic>.from(old)),
+          ],
+        );
+      }
       if (item.id.isNotEmpty &&
           item.text.isNotEmpty &&
           item.isActive &&
@@ -450,7 +462,7 @@ class MemoryStore {
       for (final entry in doc['tombstones'] as List) {
         if (entry is! Map) continue;
         final t = MemoryTombstone.fromJson(Map<String, dynamic>.from(entry));
-        reviewAfter = max(reviewAfter, t.deletedAt);
+        if (!t.review) reviewAfter = max(reviewAfter, t.deletedAt);
         if (t.textHash.isNotEmpty && t.deletedAt >= cutoff) {
           tombstones.add(t);
         }
@@ -497,7 +509,14 @@ class MemoryStore {
       jsonEncode({
         'v': _maxSupportedDocVersion,
         if (reviewAfter > 0) 'reviewAfter': reviewAfter,
-        'items': [for (final item in active) item.toJson()],
+        'items': [
+          for (final item in active)
+            {
+              ...item.toJson(),
+              if (item.undoItems.isNotEmpty)
+                'undo': [for (final m in item.undoItems) m.toJson()],
+            },
+        ],
         if (trimmedTombstones.isNotEmpty)
           'tombstones': [for (final t in trimmedTombstones) t.toJson()],
       }),
@@ -747,6 +766,7 @@ class MemoryStore {
     required int reviewAfter,
     required Map<String, MemoryItem?> changes,
     Set<String> superseded = const {},
+    bool review = false,
     required bool Function() canCommit,
     DateTime? now,
   }) => _serialize(() async {
@@ -768,6 +788,7 @@ class MemoryStore {
             id: item.id,
             textHash: syncMemoryTextFingerprint(item.text),
             deletedAt: clock.millisecondsSinceEpoch,
+            review: review,
           ),
         );
       }
@@ -779,7 +800,8 @@ class MemoryStore {
         ...changes.values.whereType<MemoryItem>(),
       ],
       tombstones,
-      reviewAfter: forget
+      // 模型整理会为被替换的旧值留下删除标记，但不能吞掉其他会话待整理的原话。
+      reviewAfter: forget && !review
           ? max(state.reviewAfter, clock.millisecondsSinceEpoch)
           : state.reviewAfter,
       now: clock,
@@ -829,49 +851,53 @@ class MemoryStore {
       });
 
   /// 删除指定会话派生的记忆（删除来源会话时由用户选择调用）。
-  Future<int> removeBySession(String sessionId, {DateTime? now}) =>
-      _serialize(() async {
-        final state = await _readRaw(now: now, throwOnFailure: true);
-        final ids = [
-          for (final item in state.items)
-            if (item.sessionId == sessionId ||
-                item.evidence?.sessionId == sessionId)
-              item.id,
-        ];
-        if (ids.isEmpty) return 0;
-        final clock = now ?? DateTime.now();
-        final ts = clock.millisecondsSinceEpoch;
-        final idSet = ids.toSet();
-        final remaining = <MemoryItem>[];
-        final nextTombstones = List<MemoryTombstone>.from(state.tombstones);
-        for (final item in state.items) {
-          if (idSet.contains(item.id)) {
-            nextTombstones.add(
-              MemoryTombstone(
-                id: item.id,
-                textHash: syncMemoryTextFingerprint(item.text),
-                deletedAt: ts,
-              ),
-            );
-          } else {
-            remaining.add(item);
-          }
+  Future<int> removeBySession(String sessionId, {DateTime? now}) => _serialize(
+    () async {
+      final state = await _readRaw(now: now, throwOnFailure: true);
+      final ids = [
+        for (final item in state.items)
+          if (item.sessionId == sessionId ||
+              item.evidence?.sessionId == sessionId ||
+              item.evidence?.additional.any((e) => e.sessionId == sessionId) ==
+                  true)
+            item.id,
+      ];
+      if (ids.isEmpty) return 0;
+      final clock = now ?? DateTime.now();
+      final ts = clock.millisecondsSinceEpoch;
+      final idSet = ids.toSet();
+      final remaining = <MemoryItem>[];
+      final nextTombstones = List<MemoryTombstone>.from(state.tombstones);
+      for (final item in state.items) {
+        if (idSet.contains(item.id)) {
+          nextTombstones.add(
+            MemoryTombstone(
+              id: item.id,
+              textHash: syncMemoryTextFingerprint(item.text),
+              deletedAt: ts,
+            ),
+          );
+        } else {
+          remaining.add(item);
         }
-        await _writeRaw(
-          remaining,
-          nextTombstones,
-          reviewAfter: max(state.reviewAfter, ts),
-          now: clock,
-          purgeSnapshot: true,
-        );
-        return ids.length;
-      });
+      }
+      await _writeRaw(
+        remaining,
+        nextTombstones,
+        reviewAfter: max(state.reviewAfter, ts),
+        now: clock,
+        purgeSnapshot: true,
+      );
+      return ids.length;
+    },
+  );
 
   /// 撤销单次变更并校验 revision，避免旧操作覆盖后来更新的记忆。
   Future<bool> undoChange({
     required String itemId,
     required int expectedRevision,
     MemoryItem? previous,
+    List<MemoryItem> merged = const [],
     DateTime? now,
   }) => _serialize(() async {
     final state = await _readRaw(now: now, throwOnFailure: true);
@@ -882,6 +908,30 @@ class MemoryStore {
     }
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final tombstones = [...state.tombstones];
+    if (merged.isNotEmpty) {
+      final changed = state.items[idx];
+      if (previous == null ||
+          changed.source != MemorySource.periodic ||
+          state.reviewAfter > changed.updated ||
+          merged.map((m) => m.id).toSet().length != merged.length) {
+        return false;
+      }
+      for (final m in merged) {
+        final hash = syncMemoryTextFingerprint(m.text);
+        if (m.isExpired(now) ||
+            state.items.any((v) => v.id == m.id) ||
+            !tombstones.any(
+              (t) =>
+                  t.id == m.id &&
+                  t.deletedAt == changed.updated &&
+                  t.textHash == hash,
+            )) {
+          return false;
+        }
+        tombstones.removeWhere((t) => t.id == m.id && t.textHash == hash);
+        state.items.add(m.copyWith(revision: m.revision + 1, updated: ts));
+      }
+    }
     if (previous == null) {
       final removed = state.items.removeAt(idx);
       tombstones.add(
@@ -994,15 +1044,16 @@ class MemoryStore {
 
   /// 清除全部记忆、删除标记及恢复快照。只保留加密的时间边界，
   /// 避免其他会话中尚未处理的原话在下次周期整理时重新生成个人资料。
-  Future<void> clearAll({DateTime? now}) => _serialize(
-    () => _writeRaw(
+  Future<void> clearAll({DateTime? now}) => _serialize(() async {
+    _clearEpoch++;
+    await _writeRaw(
       const [],
       const [],
       now: now,
       purgeSnapshot: true,
       reviewAfter: (now ?? DateTime.now()).millisecondsSinceEpoch,
-    ),
-  );
+    );
+  });
 
   /// 从加密恢复快照恢复记忆库，解除只读保护态。
   Future<MemoryLoadResult> recoverFromSnapshot({DateTime? now}) =>

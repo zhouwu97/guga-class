@@ -141,6 +141,7 @@ Future<String> askAiEndpoint(
   ModelAdapter? adapter,
   AgentBudget? budget,
   int inputTokens = 4096,
+  bool requireComplete = false,
 }) async {
   final limits = budget ?? AgentBudget();
   final model = adapter ?? ModelAdapter(e);
@@ -258,6 +259,22 @@ Future<String> askAiEndpoint(
               statusCode: status,
               busy: modelBusy(body),
             );
+          }
+          if (data case {
+            'choices': [final Map choice, ...],
+          } when requireComplete) {
+            final reason = choice['finish_reason'];
+            if (reason != null && reason != 'stop') {
+              if (data case {
+                'usage': {
+                  'prompt_tokens': final int input,
+                  'completion_tokens': final int output,
+                },
+              }) {
+                limits.usage(input, output);
+              }
+              throw const AiEndpointException('整理结果不完整');
+            }
           }
           // 摘要是对后续历史的替代。被截断、拒绝或没有有效文字时不能提交。
           if (data case {'choices': [final Map choice, ...]} when summarizing) {

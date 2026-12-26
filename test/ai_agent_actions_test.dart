@@ -9,7 +9,6 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
-import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
 import 'package:guga_schedule/features/ai/process_step.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
@@ -926,7 +925,7 @@ void main() {
       expect(parts.last, parts.first);
     });
 
-    test('自动记忆开着时说明它不算动手，关着时不提', () {
+    test('开放明确的记忆操作时要求确认，主回答不附自动候选', () {
       String prompt(String memory) => agentPrompt(
         _term(),
         true,
@@ -943,8 +942,8 @@ void main() {
         false,
         true,
       );
-      expect(prompt(automaticCandidatePrompt), contains('记忆不算动手'));
-      expect(prompt(''), isNot(contains('记忆不算动手')));
+      expect(prompt('只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。'), contains('需用户确认后才生效'));
+      expect(prompt(''), isNot(contains('需用户确认后才生效')));
     });
 
     for (final reply in [ActionReply.declined, ActionReply.unanswered]) {

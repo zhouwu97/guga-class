@@ -471,9 +471,7 @@ class ChatDispatch {
               !input.keepDraft
           ? origin
           : null,
-      reviewOrigin:
-          !input.keepDraft &&
-              policy.evaluate(MemoryOperation.periodicReview).isAllowed
+      reviewOrigin: policy.evaluate(MemoryOperation.periodicReview).isAllowed
           ? origin
           : null,
     );

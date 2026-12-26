@@ -139,9 +139,20 @@ class MemoryEvidence {
     this.timestamp,
     this.quote,
     this.reason,
+    this.additional = const [],
   });
 
-  factory MemoryEvidence.fromJson(Map<String, dynamic> data) => MemoryEvidence(
+  factory MemoryEvidence.fromJson(Map<String, dynamic> data) =>
+      MemoryEvidence._read(data, true);
+  factory MemoryEvidence._read(
+    Map data,
+    bool includeAdditional,
+  ) => MemoryEvidence(
+    additional: [
+      if (includeAdditional && data['additional'] is List)
+        for (final entry in (data['additional'] as List).whereType<Map>())
+          MemoryEvidence._read(entry, false),
+    ],
     sessionId: data['sessionId'] is String ? data['sessionId'] as String : null,
     messageId: data['messageId'] is String ? data['messageId'] as String : null,
     timestamp: (data['timestamp'] as num?)?.toInt(),
@@ -153,6 +164,13 @@ class MemoryEvidence {
   final String? messageId;
   final int? timestamp;
   final String? quote;
+  // 第一段仍用旧字段保存，旧版照常显示来源。其余片段不递归展开。
+  final List<MemoryEvidence> additional;
+  Iterable<MemoryEvidence> get parts sync* {
+    if (quote != null) yield this;
+    yield* additional;
+  }
+
   final String? reason;
 
   Map<String, dynamic> toJson() => {
@@ -160,6 +178,8 @@ class MemoryEvidence {
     if (messageId != null && messageId!.isNotEmpty) 'messageId': messageId,
     if (timestamp != null) 'timestamp': timestamp,
     if (quote != null && quote!.isNotEmpty) 'quote': quote,
+    if (additional.isNotEmpty)
+      'additional': [for (final part in additional) part.toJson()],
     if (reason != null && reason!.isNotEmpty) 'reason': reason,
   };
 }
@@ -204,23 +224,27 @@ class MemoryTombstone {
     required this.id,
     required this.textHash,
     required this.deletedAt,
+    this.review = false,
   });
 
   factory MemoryTombstone.fromJson(Map<String, dynamic> data) =>
       MemoryTombstone(
         id: '${data['id'] ?? ''}',
         textHash: '${data['textHash'] ?? ''}',
+        review: data['review'] == true,
         deletedAt: (data['deletedAt'] as num?)?.toInt() ?? 0,
       );
 
   final String id;
   final String textHash;
   final int deletedAt;
+  final bool review;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'textHash': textHash,
     'deletedAt': deletedAt,
+    if (review) 'review': true,
   };
 }
 
@@ -248,10 +272,12 @@ class MemoryItem {
     this.useCount = 0,
     this.expires,
     this.pinned = false,
+    this.important = false,
     this.locked = false,
     this.revision = 1,
     this.status = MemoryStatus.active,
     this.history = const [],
+    this.undoItems = const [],
   }) : type = type ?? category.defaultType,
        path = path ?? category.defaultPath;
 
@@ -275,6 +301,7 @@ class MemoryItem {
     DateTime? now,
     int? expires,
     bool pinned = false,
+    bool important = false,
     bool locked = false,
   }) {
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
@@ -332,6 +359,7 @@ class MemoryItem {
       updated: ts,
       expires: effectiveExpires,
       pinned: pinned,
+      important: important,
       locked: locked,
       revision: 1,
       status: MemoryStatus.active,
@@ -403,6 +431,7 @@ class MemoryItem {
       useCount: (data['useCount'] as num?)?.toInt() ?? 0,
       expires: rawExpires,
       pinned: data['pinned'] == true,
+      important: data['important'] == true,
       locked: data['locked'] == true,
       revision: ((data['revision'] as num?)?.toInt() ?? 1).clamp(1, 1000000),
       status: MemoryStatus.byName(data['status'] as String?),
@@ -432,16 +461,20 @@ class MemoryItem {
   final int useCount;
   final int? expires;
   final bool pinned;
+  final bool important;
   final bool locked;
   final int revision;
   final MemoryStatus status;
   final List<MemoryRevisionEntry> history;
+  // 只跟随本机加密库保存一层，绝不放进导出、请求或对话。
+  final List<MemoryItem> undoItems;
 
   bool get isActive => status == MemoryStatus.active;
 
   // 只有未经修订的自动记录能由单条发言作证，合并后不能只看最后一次证据。
   MemoryEvidenceKey? get originalUserEvidence {
     if (revision != 1 ||
+        evidence?.additional.isNotEmpty == true ||
         history.isNotEmpty ||
         source != MemorySource.auto && source != MemorySource.periodic) {
       return null;
@@ -479,6 +512,9 @@ class MemoryItem {
     int? expires,
     bool clearExpires = false,
     bool? pinned,
+    bool? important,
+    bool clearSlots = false,
+    List<MemoryItem>? undoItems,
     bool? locked,
     int? revision,
     MemoryStatus? status,
@@ -501,10 +537,10 @@ class MemoryItem {
           ? null
           : (workspaceId ?? this.workspaceId),
       text: (text ?? this.text).trim(),
-      subject: subject ?? this.subject,
-      semanticKey: semanticKey ?? this.semanticKey,
-      semanticValue: semanticValue ?? this.semanticValue,
-      qualifier: qualifier ?? this.qualifier,
+      subject: clearSlots ? null : subject ?? this.subject,
+      semanticKey: clearSlots ? null : semanticKey ?? this.semanticKey,
+      semanticValue: clearSlots ? null : semanticValue ?? this.semanticValue,
+      qualifier: clearSlots ? null : qualifier ?? this.qualifier,
       source: source ?? this.source,
       sessionId: sessionId ?? this.sessionId,
       evidence: evidence ?? this.evidence,
@@ -515,10 +551,16 @@ class MemoryItem {
       useCount: useCount ?? this.useCount,
       expires: clearExpires ? null : (expires ?? this.expires),
       pinned: pinned ?? this.pinned,
+      important: important ?? this.important,
       locked: locked ?? this.locked,
       revision: revision ?? this.revision,
       status: status ?? this.status,
       history: history ?? this.history,
+      undoItems:
+          undoItems ??
+          (revision == null || revision == this.revision
+              ? this.undoItems
+              : const []),
     );
   }
 
@@ -602,6 +644,7 @@ class MemoryItem {
     if (useCount > 0) 'useCount': useCount,
     if (expires != null) 'expires': expires,
     if (pinned) 'pinned': true,
+    if (important) 'important': true,
     if (locked) 'locked': true,
     'revision': revision,
     if (status != MemoryStatus.active) 'status': status.name,

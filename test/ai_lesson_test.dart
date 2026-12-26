@@ -179,8 +179,9 @@ List<_Response> _gatewayFailures(int status, String body, {int count = 3}) =>
     });
 
 class _Request extends Fake implements HttpClientRequest {
-  _Request(this.response);
-  final _Response response;
+  _Request(this.response, {this.onWrite});
+  final void Function(_Request)? onWrite;
+  _Response response;
   @override
   final _Headers headers = _Headers();
   @override
@@ -195,6 +196,7 @@ class _Request extends Fake implements HttpClientRequest {
     if (aborted) throw StateError('请求已终止');
     wire = List.of(bytes);
     body = jsonDecode(utf8.decode(bytes));
+    onWrite?.call(this);
   }
 
   @override
@@ -206,6 +208,50 @@ class _Client extends Fake implements HttpClient {
   final List<String>? paths;
   final List<_Response> responses;
   final requests = <_Request>[];
+  final reviews = <_Request>[];
+  List<Data>? reviewScript;
+  void respondToReview(_Request req) {
+    if (reviewScript == null || req.body['stream'] == true) return;
+    final messages = req.body['messages'] as List?;
+    if (messages == null || messages.length != 1) return;
+    final prompt = messages.single['content'];
+    if (prompt is! String || !prompt.contains('原话=')) return;
+    final sources = jsonDecode(prompt.split('原话=').last.split('\n').first);
+    requests.remove(req);
+    reviews.add(req);
+    final ops = [
+      for (final row in reviewScript!)
+        {
+          'op': row['target'] == null ? 'add' : 'update',
+          'targets': [if (row['target'] != null) row['target']],
+          'text': row['text'],
+          'category': row['category'] ?? 'preference',
+          'scope': row['scope'] ?? 'workspace',
+          'important': false,
+          'expires': null,
+          if (row['condition'] != null) 'condition': row['condition'],
+          'evidence': [
+            {
+              'message': row['message'] ?? sources.last[0],
+              'quote': row['quote'] ?? row['text'],
+            },
+          ],
+        },
+    ];
+    reviewScript = [];
+    req.response = _Response(200)
+      ..chunk(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': jsonEncode(ops)},
+            },
+          ],
+        }),
+      );
+    unawaited(req.response.events.close());
+  }
+
   @override
   Duration? connectionTimeout;
   @override
@@ -217,7 +263,12 @@ class _Client extends Fake implements HttpClient {
         path.startsWith('https://') ? path : 'https://example.org/v1/$path',
       ),
     );
-    final req = _Request(responses[requests.length]);
+    final req = _Request(
+      reviewScript != null && requests.length >= responses.length
+          ? _Response(200)
+          : responses[requests.length],
+      onWrite: respondToReview,
+    );
     requests.add(req);
     return req;
   }

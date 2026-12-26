@@ -283,7 +283,7 @@ void main() {
     );
     for (final r in [0, 2, 4, 6, 99]) {
       s.reviewedMessages = r;
-      expect(reviewer.shouldTrigger(s, policy), r <= 4);
+      expect(reviewer.shouldTrigger(s, policy), r < s.messages.length);
     }
     s.reviewedMessages = 0;
     final result = await reviewer.runIfDue(

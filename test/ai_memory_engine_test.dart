@@ -367,7 +367,7 @@ void main() {
     expect(state.tombstones, isEmpty);
   });
 
-  test('M3B S7 墓碑拦截删除后重新出现的同句历史，即使该行时间晚于 reviewAfter', () async {
+  test('M3B S7 删除后亲口重说同一句，以新的发送时间为准', () async {
     const fact = '我喜欢在早晨读诗';
     final first = DateTime.utc(2026, 1, 1), later = DateTime.utc(2026, 2, 1);
     final store = reopen();
@@ -394,11 +394,20 @@ void main() {
           store: reopen(),
           askModel: (_, _, prompt) async {
             expect(prompt, contains(fact));
-            return jsonEncode({
-              'memory_candidates': [
-                {'category': 'preference', 'text': fact},
-              ],
-            });
+            return jsonEncode([
+              {
+                'op': 'add',
+                'evidence': [
+                  {'message': 0, 'quote': fact},
+                ],
+                'category': 'preference',
+                'text': fact,
+                'scope': 'workspace',
+                'important': false,
+                'expires': null,
+                'targets': <int>[],
+              },
+            ]);
           },
         ).runIfDue(
           session: session,
@@ -408,8 +417,10 @@ void main() {
           now: later,
         );
     expect(result.executed, isTrue);
-    expect(result.savedCount, 0);
-    expect(await reopen().load(now: later), isEmpty);
+    expect(result.savedCount, 1);
+    final repeated = (await reopen().load(now: later)).single;
+    expect(repeated.text, fact);
+    expect(repeated.evidence!.timestamp, later.millisecondsSinceEpoch);
   });
 
   test('M3B S4 真实加密会话按需检索，溢出整句舍弃，记录首轮和重复耗时', () async {

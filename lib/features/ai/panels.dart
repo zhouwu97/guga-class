@@ -254,7 +254,6 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
-    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
     await Navigator.push(
@@ -342,6 +341,7 @@ extension _Panels on _AssistantState {
         itemId: item.item.id,
         expectedRevision: item.item.revision,
         previous: item.previous,
+        merged: item.merged,
       );
     } catch (_) {
       notice('未能撤销记忆，请重试');

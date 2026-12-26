@@ -7,11 +7,13 @@ class SavedMemoryNotice {
   SavedMemoryNotice({
     required this.item,
     this.previous,
+    this.merged = const [],
     this.updatedExisting = false,
   });
 
   MemoryItem item;
   final MemoryItem? previous;
+  final List<MemoryItem> merged;
   final bool updatedExisting;
   bool undone = false;
 }

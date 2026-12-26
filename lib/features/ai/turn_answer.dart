@@ -19,7 +19,6 @@ import 'context_search.dart';
 import 'files/library_store.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
-import 'memory/memory_evidence.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
@@ -130,33 +129,16 @@ class TurnAnswer {
   int? usage;
   bool get canReview =>
       !turn.run.usedUserSkill &&
-      !_attempted &&
-      !_insufficient &&
-      !contextualInput &&
-      !retry &&
-      !edited &&
-      _allowed(MemoryOperation.periodicReview);
+      selected.isEmpty &&
+      proposed.isEmpty &&
+      changes.isEmpty &&
+      !TurnInput.containsCredential(settings, question) &&
+      policy.evaluate(MemoryOperation.periodicReview).isAllowed;
+  // 旧调用方只统计主回答内直接写入的变更。后台变更由整理入口返回。
+  List<MemoryChange> get saved => const [];
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;
   bool _coreOnly = false;
-  List<MemoryChange> saved = const [];
-  bool get _auto =>
-      selected.isEmpty &&
-      !turn.run.usedUserSkill &&
-      memorySnapshot?.readOnlyProtected == false &&
-      !retry &&
-      !edited &&
-      !contextualInput &&
-      !_attempted &&
-      !explicitMemoryIntent(question) &&
-      !declinesMemoryStorage(question) &&
-      !TurnInput.containsCredential(settings, question) &&
-      _allowed(MemoryOperation.autoWrite);
-  bool get _canPropose =>
-      _auto &&
-      !_insufficient &&
-      proposed.isEmpty &&
-      turn.run.state.toolNames.every(ContextSearch.isLookup);
   List<MemoryItem> get _sentMemories =>
       updates?.sentItems.toList() ?? _recalled;
   var _recalled = const <MemoryItem>[];
@@ -172,9 +154,9 @@ class TurnAnswer {
       decision.memory &&
       policy.evaluate(op).isAllowed;
 
-  void _check({bool checkState = true}) {
+  void _check() {
     if (turn.reply.historyCurrent?.call() == false ||
-        (checkState && updates?.current == false)) {
+        updates?.current == false) {
       turn.run.present('');
       throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
     }
@@ -449,7 +431,6 @@ class TurnAnswer {
         run: turn.run,
         research: turn.research,
         onStage: reply.stage,
-        automaticCandidates: _auto,
         memoryService: service,
         userText: question,
         spokenAt: spokenAt,
@@ -500,63 +481,6 @@ class TurnAnswer {
     ].join('\n\n');
   }
 
-  // 只核对允许自动写入的用户原话。纯回查轮可作证，工具结果与助手回复都不作证。
-  bool _eligibleEarlier(int i) {
-    final rows = _session.messages;
-    if (i < _session.historyFrom || i + 1 >= rows.length) return false;
-    final q = rows[i], a = rows[i + 1];
-    final stamp = q['sentAt'];
-    final names = a['toolNames'];
-    final lookupOnly = ContextSearch.onlyLookups(names);
-    return q['role'] == 'user' &&
-        a['role'] == 'assistant' &&
-        q['autoOrigin'] != null &&
-        q['autoOrigin'] == policy.providerOrigin &&
-        stamp is int &&
-        stamp > memorySnapshot!.reviewAfter &&
-        stamp <= spokenAt.millisecondsSinceEpoch &&
-        q['content'] is String &&
-        !TurnInput.containsCredential(settings, q['content']) &&
-        !declinesMemoryStorage(q['content']) &&
-        (lookupOnly ||
-            names == null &&
-                !(a['tools'] is List && (a['tools'] as List).isNotEmpty)) &&
-        [q, a].every(
-          (m) =>
-              ChatSession.inConversation(m) &&
-              !ChatSession.privateInput(m) &&
-              m['excludeFromReview'] != true &&
-              m['scene'] == null &&
-              m['story'] != true &&
-              m['status'] == null,
-        );
-  }
-
-  MemoryProposal _proposal(MemoryDraft draft, int index) {
-    final current = (
-      draft: draft,
-      input: question,
-      index: index,
-      spokenAt: spokenAt,
-    );
-    // 本轮有匹配但被否定、转述或引用时，不能翻找旧消息来绕过拦截。
-    if (alignEvidence(draft.text, question) != null) return current;
-    for (var i = index - 2; i >= _session.historyFrom; i--) {
-      if (!_eligibleEarlier(i)) continue;
-      final row = _session.messages[i];
-      final input = row['content'] as String;
-      if (alignEvidence(draft.text, input) != null) {
-        return (
-          draft: draft,
-          input: input,
-          index: i,
-          spokenAt: DateTime.fromMillisecondsSinceEpoch(row['sentAt'] as int),
-        );
-      }
-    }
-    return current;
-  }
-
   // 自动审查继续看 excludeFromReview。主动回查还需知道输入本身是否已被排除。
   // 同一轮可能先加载技能又调用其他工具，只记录第一次排除前的状态。
   void _excludeFromReview() {
@@ -574,6 +498,10 @@ class TurnAnswer {
     // 已核实的公开检索仍由 webQuery / webSources 隔离自动审查。
     // 不覆盖输入侧已有的排除标记，主动回查还要逐项核验实际工具来源。
     final exclude = _remote || _attempted && (!_researched || _insufficient);
+    if (state.tools.contains(contextRequestLabel)) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
+    }
     if (exclude || state.tools.contains(contextRequestLabel)) {
       _excludeFromReview();
     }
@@ -582,8 +510,9 @@ class TurnAnswer {
       if (_attempted) user['webQuery'] = true;
       if (_remote) user['externalTool'] = true;
     }
-    if (_canPropose) {
-      _session.messages.last['autoOrigin'] = policy.providerOrigin;
+    if (!canReview) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
     }
     final fields = turn.sources.fields(content);
     final message = <String, dynamic>{
@@ -641,7 +570,6 @@ class TurnAnswer {
         'memoryAt': spokenAt.millisecondsSinceEpoch,
         'memoryRevisions': {
           for (final item in _recalled) item.id: item.revision,
-          for (final change in saved) change.item.id: change.item.revision,
           ...sourceRevisions(fields['exposedMemories']),
         },
         if (_coreOnly && updates?.sentRelated != true) 'coreOnly': true,
@@ -792,64 +720,9 @@ class TurnAnswer {
       }
     }
     _check();
-    if (_canPropose &&
-        hadMemory &&
-        !audit.before.any((r) => r.editFailure != null)) {
-      final index = _session.messages.length - 1;
-      final sources = <MemoryProposal>[];
-      bool current() {
-        final live = currentPolicy();
-        final row = _session.messages.elementAtOrNull(index);
-        return turn.active() &&
-            turn.reply.historyCurrent?.call() != false &&
-            live != null &&
-            live.activeWorkspaceId == term.id &&
-            live.activeSessionId == _session.id &&
-            live.providerUrl == endpoint.url &&
-            live.evaluate(MemoryOperation.autoWrite).isAllowed &&
-            row?['role'] == 'user' &&
-            row?['content'] == question &&
-            row?['failed'] != true &&
-            sources.every(
-              (p) =>
-                  p.index == index ||
-                  _eligibleEarlier(p.index) &&
-                      _session.messages[p.index]['content'] == p.input &&
-                      _session.messages[p.index]['sentAt'] ==
-                          p.spokenAt.millisecondsSinceEpoch,
-            );
-      }
-
-      try {
-        final proposals = parseMemoryPayloads(
-          modelText,
-          allowAuto: true,
-          workspaceId: term.id,
-        ).auto;
-        for (final draft in proposals.take(16)) {
-          sources.add(_proposal(draft, index));
-        }
-        final beforeSave = service.store.contentGeneration;
-        final outcome = await service.candidates(
-          snapshot: memorySnapshot!,
-          policy: policy,
-          current: current,
-          proposals: sources,
-          currentIndex: index,
-        );
-        saved = outcome.saved;
-        turn.sources.changed({
-          for (final change in saved) change.item.id: change.item.revision,
-        });
-        if (saved.isNotEmpty) _search?.didSaveMemory(beforeSave);
-        _savedCount += saved.length;
-        for (final change in saved) {
-          cache[change.item.id] = change.item;
-        }
-      } catch (_) {
-        if (turn.active()) notice('本次自动记忆未保存');
-      }
-      _check(checkState: saved.isEmpty);
+    if (audit.before.any((r) => r.editFailure != null)) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
     }
     var body = content;
     if (body.trim().isEmpty) {

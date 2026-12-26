@@ -76,7 +76,8 @@ void main() {
     });
 
     test('流式输出阶段隐藏已完成及未闭合的内部记忆协议块', () {
-      const partialStream = '好的，已了解你的偏好。\n```json\n{"memory_candidates":[{"category":"preference","text":"喜欢简短';
+      const partialStream =
+          '好的，已了解你的偏好。\n```json\n{"memory_candidates":[{"category":"preference","text":"喜欢简短';
       expect(stripStreamingMemoryProtocol(partialStream), '好的，已了解你的偏好。');
 
       // 正常课表变更块不被误隐藏
@@ -163,7 +164,10 @@ void main() {
       final snapAfterDelete = await store.snapshotFile();
       if (await snapAfterDelete.exists()) {
         // 用同一密钥验证恢复快照里绝不含已删记忆
-        final snapStore = MemoryStore(root: dir, keyProvider: () async => _testKey);
+        final snapStore = MemoryStore(
+          root: dir,
+          keyProvider: () async => _testKey,
+        );
         final snapRecovered = await snapStore.recoverFromSnapshot();
         expect(snapRecovered.items.any((m) => m.id == target.id), isFalse);
       }
@@ -358,9 +362,15 @@ void main() {
 
       final ephem = CardStateStore.ephemeral();
       await ephem.toggleScoped('checklist:same', '1', sessionId: 'incog');
-      expect(ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'), isTrue);
+      expect(
+        ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'),
+        isTrue,
+      );
       ephem.clearEphemeral();
-      expect(ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'), isFalse);
+      expect(
+        ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'),
+        isFalse,
+      );
     });
   });
 
@@ -424,10 +434,7 @@ void main() {
       );
       expect(rLocked.rejected, isTrue);
       expect(rLocked.blockedByLock, isTrue);
-      expect(
-        rLocked.items.any((m) => m.text == '周末早上 10 点起床'),
-        isTrue,
-      );
+      expect(rLocked.items.any((m) => m.text == '周末早上 10 点起床'), isTrue);
     });
 
     test('自动记忆质量过滤：拒绝引用内容、第三方信息、假设场景与推测', () {
@@ -537,7 +544,10 @@ void main() {
       final store = MemoryStore(root: dir, keyProvider: () async => _testKey);
       final service = MemoryService(store: store);
       final consents = ProviderConsentStore()
-        ..record('https://api.example.com', ProviderConsentDecision.allowAlways);
+        ..record(
+          'https://api.example.com',
+          ProviderConsentDecision.allowAlways,
+        );
 
       // 1. 新增并显式删除，产生无明文 tombstone
       final added = await store.upsert(
@@ -548,6 +558,7 @@ void main() {
         ),
       );
       final id = added.saved!.id;
+      final spoken = DateTime.now().millisecondsSinceEpoch;
       await store.remove(id);
       expect(await store.load(), isEmpty);
 
@@ -558,6 +569,7 @@ void main() {
             {
               'role': 'user',
               'reviewOrigin': 'https://api.example.com',
+              'sentAt': spoken,
               'content': '第 $i 轮。我喜欢用番茄钟学习',
             },
             {'role': 'assistant', 'content': '好的'},
@@ -566,7 +578,7 @@ void main() {
       final reviewer = PeriodicMemoryReviewer(
         store: store,
         askModel: (_, _, _) async =>
-            '{"memory_candidates":[{"category":"preference","text":"喜欢用番茄钟学习","confidence":0.95}]}',
+            '[{"op":"add","evidence":[{"message":0,"quote":"喜欢用番茄钟学习"}],"category":"preference","scope":"workspace","text":"喜欢用番茄钟学习","important":false,"expires":null,"targets":[]}]',
       );
       final reviewPolicy = MemoryPolicy(
         builtinEnabled: true,
@@ -607,11 +619,7 @@ void main() {
           name: 'update_memory',
           rawArgs: jsonEncode({
             'operations': [
-              {
-                'op': 'add',
-                'category': 'preference',
-                'text': '悄悄写入的偏好',
-              },
+              {'op': 'add', 'category': 'preference', 'text': '悄悄写入的偏好'},
             ],
           }),
           isExplicitUserRequest: false,

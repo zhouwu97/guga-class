@@ -19,13 +19,25 @@ const _endpoint = (
 const _old = '我喜欢先听音频再做笔记';
 const _fresh = '我习惯用纸质词典学习';
 
-String _proposal(List<String> facts, {String category = 'preference'}) =>
-    jsonEncode({
-      'memory_candidates': [
-        for (final text in facts)
-          {'text': text, 'category': category, 'confidence': 0.95},
+String _proposal(
+  List<String> facts, {
+  String category = 'preference',
+  int message = 0,
+}) => jsonEncode([
+  for (final text in facts)
+    {
+      'op': 'add',
+      'evidence': [
+        {'message': message, 'quote': text},
       ],
-    });
+      'text': text,
+      'category': category,
+      'scope': 'workspace',
+      'targets': <int>[],
+      'important': false,
+      'expires': null,
+    },
+]);
 
 void main() {
   final t0 = DateTime.utc(2026, 1, 9),
@@ -109,7 +121,7 @@ void main() {
     String? request;
     final result = await review(session, (prompt) async {
       request = prompt;
-      return _proposal(['喜欢先听音频再做笔记', _fresh, _fresh]);
+      return _proposal(['喜欢先听音频再做笔记', _fresh, _fresh], message: 2);
     });
     expect(request, isNot(contains(_old)));
     expect(request, contains(_fresh));
@@ -175,7 +187,7 @@ void main() {
     say(s, after, t1);
     final result = await review(
       s,
-      (_) async => _proposal([after, before], category: 'routine'),
+      (_) async => _proposal([after], category: 'routine', message: 2),
     );
     expect(result.savedCount, 1);
     final latest = (await store.load()).single;
@@ -208,7 +220,7 @@ void main() {
     final res = await review(s, (prompt) async {
       sent = prompt;
       s.messages[2]['content'] = '撤回';
-      return _proposal([_fresh]);
+      return _proposal([_fresh], message: 2);
     });
     expect(sent, contains(_fresh));
     expect(sent, isNot(contains('123456789')));
