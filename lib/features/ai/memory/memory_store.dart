@@ -439,7 +439,8 @@ class MemoryStore {
       var item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
       if (raw['enc'] == 'aes-256-gcm' &&
           entry['undo'] is List &&
-          item.source == MemorySource.periodic) {
+          (item.source == MemorySource.periodic ||
+              item.source == MemorySource.explicit)) {
         item = item.copyWith(
           undoItems: [
             for (final old in (entry['undo'] as List).whereType<Map>().take(8))

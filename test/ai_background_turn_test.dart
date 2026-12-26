@@ -153,6 +153,7 @@ class _Flow {
   Future<void> start({
     bool recovery = false,
     bool auto = false,
+    bool manualOnly = false,
     bool prompt = false,
     String pet = 'off',
   }) async {
@@ -179,7 +180,7 @@ class _Flow {
         'pet': pet,
         'memory_guide_seen': true,
         'memory_review_seen': true,
-        'memory_enabled': auto,
+        'memory_enabled': auto || manualOnly,
         'auto_memory': auto,
         if (!prompt)
           'provider_consents': {
@@ -1059,11 +1060,16 @@ void main() {
 
   testWidgets('后台工具提出记忆变更，当前对话不弹卡，原对话只留过期提示', (t) async {
     final f = _Flow(t);
-    await f.start(auto: true);
+    await f.start(manualOnly: true);
     const q = '记住，我喜欢简洁回答。';
     f.model.tool('update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': '我喜欢简洁回答'},
+        {
+          'op': 'add',
+          'category': 'preference',
+          'text': '我喜欢简洁回答',
+          'evidence': '我喜欢简洁回答',
+        },
       ],
     });
     final tool = f.model.replies.removeLast();

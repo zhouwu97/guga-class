@@ -149,9 +149,10 @@ void main() {
     final delayed = await service.applyToolOperations(
       policy: policy(s),
       operations: [
-        {'op': 'add', 'category': 'preference', 'text': _old},
+        {'op': 'add', 'category': 'preference', 'text': _old, 'evidence': _old},
       ],
-      userText: '先讨论再决定',
+      userText: _old,
+      external: true,
       now: t1,
     );
     expect(delayed.requiresConfirmation, isTrue);

@@ -77,6 +77,7 @@ class ContextSearch {
   bool Function()? _directoryCurrent;
   // 读取必须先取得本轮发出的编号。只展示目录、空搜索及猜测编号都没有带回资料。
   bool get used => _issued.isNotEmpty;
+  bool get usedLibrary => _issued.values.any((e) => e.spot != null);
   bool get usedArchive => _issued.values.any((e) => e.spot == null);
 
   // 首包列出过文件名的文件，以及读过原文的位置。

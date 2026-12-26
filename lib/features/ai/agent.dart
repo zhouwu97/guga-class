@@ -141,6 +141,7 @@ Future<Completion> runAgent(
   MemoryPolicy? Function()? currentPolicy,
   MemoryService? memoryService,
   String userText = '',
+  int? memoryMessageIndex,
   DateTime? spokenAt,
   bool Function()? stillActive,
   MemoryPolicy? memoryPolicy,
@@ -518,6 +519,9 @@ Future<Completion> runAgent(
               rawArgs: args,
               userText: question,
               spokenAt: spokenAt,
+              defer: true,
+              messageIndex: memoryMessageIndex,
+              external: hasAttachments || contextSearch?.usedLibrary == true,
               budget: quota,
               stillActive: active,
               sessionId: sessionId,
@@ -1849,7 +1853,7 @@ Future<Completion> runAgent(
   answer.text = stripHostMarker(answer.text);
   // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。
   for (final action in pending) {
-    run?.requestApproval('memory');
+    if (!action.automatic) run?.requestApproval('memory');
     onPendingMemoryConfirmation?.call(action);
   }
   if (receipts.disclosure case final note?) {

@@ -282,7 +282,12 @@ void main() {
       name: 'update_memory',
       rawArgs: {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': '喜欢深色界面'},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': '喜欢深色界面',
+            'evidence': '喜欢深色界面',
+          },
         ],
       },
       userText: '记住，喜欢深色界面',

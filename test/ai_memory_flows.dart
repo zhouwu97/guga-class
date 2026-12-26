@@ -1145,31 +1145,51 @@ void _memoryFlows() {
     expect(records.single.revision, 1);
   });
 
-  testWidgets('M3B S5 确认显式提案仍不能将否定中的子串存成偏好', (t) async {
+  testWidgets('工具原话 无标点请求直接保存，回执可编辑和撤销', (t) async {
+    final f = await _memoryFlow(t);
+    await f.ask(0, '请记住我花生过敏');
+    await f.query(0, 'update_memory', {
+      'operations': [
+        {
+          'op': 'add',
+          'category': 'profile',
+          'text': '对花生过敏。',
+          'evidence': '我花生过敏',
+        },
+      ],
+    });
+    await f.complete(1, '好的。');
+    expect(find.text('确认变更'), findsNothing);
+    expect((await f.records()).single.evidence!.quote, '我花生过敏');
+    expect(find.textContaining('已记住'), findsWidgets);
+    expect(find.text('编辑'), findsWidgets);
+    await f.tap('撤销');
+    await f.waitForUndo();
+    expect(await f.records(), isEmpty);
+  });
+
+  testWidgets('M3B S5 未提供证据的提案退回工具，不能截取用户原话直接落盘', (t) async {
     final f = await _memoryFlow(t);
     const fact = '我喜欢简洁回答';
     await f.ask(0, '记住，我没有说$fact。');
-    await f.query(0, 'update_memory', {
+    f.requestTool(0, 'update_memory', {
       'operations': [
         {'op': 'add', 'category': 'preference', 'text': fact},
       ],
     });
-    await f.complete(1, '请核对。');
-    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
-    await f.tap('确认变更');
-    await f.until(
-      () =>
-          find.textContaining('操作无效').evaluate().isNotEmpty ||
-          find.textContaining('已更新 1 条记忆').evaluate().isNotEmpty,
+    await f.until(() => f.client.requests.length == 2);
+    expect(
+      jsonEncode(f.client.requests[1].body['messages'].last),
+      contains('evidence'),
     );
-    await f.flush(12);
+    await f.complete(1, '请核对。');
+    expect(f.chat!.saved!.messages.last['pendingMemory'], isNull);
+    expect(find.text('确认变更'), findsNothing);
     expect(await f.records(), isEmpty);
-    expect(find.textContaining('已更新 1 条记忆'), findsNothing);
-    expect(find.textContaining('操作无效'), findsOneWidget);
-    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
-    final step = f.chat!.saved!.messages.last['processSteps'].single;
-    expect(step['status'], 'failed');
-    expect(step['reason'], '更新失败');
+    expect(
+      f.chat!.saved!.messages.last['processSteps'].single['status'],
+      'failed',
+    );
   });
 
   testWidgets('M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题', (t) async {
@@ -1609,11 +1629,16 @@ void _memoryFlows() {
 
   const proposal = '我喜欢简洁回答';
   Future<_ChatFlow> proposeMemory(WidgetTester t) async {
-    final f = await _memoryFlow(t);
+    final f = await _memoryFlow(t, options: {'auto_memory': false});
     await f.ask(0, '记住，$proposal。');
     await f.query(0, 'update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': proposal},
+        {
+          'op': 'add',
+          'category': 'preference',
+          'text': proposal,
+          'evidence': proposal,
+        },
       ],
     });
     await f.complete(1, _legacy(proposal));

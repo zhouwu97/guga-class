@@ -158,13 +158,20 @@ List<int> _throughQuestion(List<int> bytes, Data question) {
 
 // 首包里只有写入工具换了说明，独立核对增加的字节，其他字段继续逐包比较。
 int _writeRuleBytes(Data packet) {
-  const current = '正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。';
+  const current =
+      'text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。';
   const previous = '严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。';
   final tool = (packet['tools'] as List).singleWhere(
     (tool) => tool['function']['name'] == 'update_memory',
   );
   expect(tool['function']['description'], endsWith(current));
-  return utf8.encode(current).length - utf8.encode(previous).length;
+  expect(
+    tool['function']['parameters']['properties']['operations']['items']['properties']['evidence'],
+    {'type': 'string'},
+  );
+  return utf8.encode(current).length -
+      utf8.encode(previous).length +
+      utf8.encode(',"evidence":{"type":"string"}').length;
 }
 
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
@@ -9879,11 +9886,16 @@ void main() {
       checkSources({m.id: m.revision});
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': '我偏好无糖豆浆'},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': '我偏好无糖豆浆',
+            'evidence': '我偏好无糖豆浆',
+          },
         ],
       });
       f.model.reply('好。');
-      await f.send(question: '记住，我偏好无糖豆浆', autoMemory: true);
+      await f.send(question: '记住，我偏好无糖豆浆');
       expect(f.dispatch.answer!.proposed, hasLength(1));
       final used = f.session.messages.last['usedMemories'] as Map;
       expect(used, hasLength(1));
@@ -10323,7 +10335,12 @@ void main() {
       f.model.tool('get_memory', {'id': m.id});
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'replace', 'id': m.id, 'text': '我喜欢培育水杉盆景'},
+          {
+            'op': 'replace',
+            'id': m.id,
+            'text': '我喜欢培育水杉盆景',
+            'evidence': '我喜欢培育水杉盆景',
+          },
         ],
       });
       f.model.reply('请确认。');
@@ -11518,6 +11535,7 @@ void main() {
             'category': 'project',
             'path': 'study/graduation_project',
             'text': '用户当前毕业设计题目为基于松木的折叠式书架',
+            'evidence': question,
             'reason': '用户更新题目',
           },
         ],
@@ -11640,14 +11658,19 @@ void main() {
       const request = '我偏好柚木色的书桌';
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': request},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': request,
+            'evidence': request,
+          },
         ],
       });
       f.model.reply('暂拟草案石英钟。');
       await f.send(
         question: '记住，$request',
         referenceChats: true,
-        autoMemory: true,
+        autoMemory: false,
       );
       expect(f.dispatch.answer!.proposed, hasLength(1));
       final old = await f.disk(f.session);
@@ -14929,12 +14952,18 @@ void main() {
       const request = '我偏好无糖茶';
       f.model.tool('update_memory', {
         'operations': [
-          {'op': 'add', 'category': 'preference', 'text': request},
+          {
+            'op': 'add',
+            'category': 'preference',
+            'text': request,
+            'evidence': request,
+          },
         ],
       });
       f.model.reply(promise);
       await f.send(question: '记住，$request', autoMemory: true);
-      expect(f.dispatch.answer!.proposed, hasLength(1));
+      expect(f.dispatch.answer!.proposed, isEmpty);
+      expect(f.dispatch.answer!.saved.single.item.text, request);
       expect(f.dispatch.message!['content'], promise);
     });
 

@@ -81,7 +81,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'function': {
           'name': 'update_memory',
           'description':
-              '提出批量记忆操作（add/replace/move/remove/merge）。正文逐字取本人本轮完整分句，保留条件。课表、考试及凭据不可写入。须由用户确认。',
+              '提出批量记忆操作（add/replace/move/remove/merge）。text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -122,6 +122,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
                       'enum': ['global', 'workspace', 'session'],
                     },
                     'text': {'type': 'string'},
+                    'evidence': {'type': 'string'},
                     'subject': {'type': 'string'},
                     'key': {'type': 'string'},
                     'qualifier': {'type': 'string'},
@@ -177,6 +178,9 @@ Future<String> executeMemoryTool({
   required Object? rawArgs,
   String userText = '',
   DateTime? spokenAt,
+  int? messageIndex,
+  bool defer = false,
+  bool external = false,
   MemoryToolBudget? budget,
   bool Function()? stillActive,
   String? sessionId,
@@ -288,7 +292,11 @@ Future<String> executeMemoryTool({
           for (final e in rawOps)
             if (e is Map) Map<String, dynamic>.from(e),
         ];
+        if (ops.length != rawOps.length) return err('operations 格式不正确');
         final outcome = await service.applyToolOperations(
+          messageIndex: messageIndex,
+          external: external,
+          defer: defer,
           policy: policy,
           operations: ops,
           userText: userText,
@@ -297,8 +305,16 @@ Future<String> executeMemoryTool({
           sessionId: sessionId,
           now: now,
         );
-        if (outcome.pendingConfirmation != null) {
-          onPendingConfirmation?.call(outcome.pendingConfirmation!);
+        if (outcome.pendingConfirmation case final pending?) {
+          onPendingConfirmation?.call(pending);
+          if (pending.automatic) {
+            return encode({
+              'pending_delivery': true,
+              'message': '已核对原话，将在回答交付时处理，无需重复提交。',
+            });
+          }
+        } else if (!outcome.ok) {
+          return err(outcome.message);
         }
         if (outcome.ok && outcome.savedCount > 0) {
           onMemorySaved?.call(outcome.savedCount);

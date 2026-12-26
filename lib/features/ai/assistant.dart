@@ -1093,7 +1093,8 @@ class _AssistantState extends State<AssistantPage>
     final rows = session.messages;
     for (final item in _memoryById.values) {
       final ev = item.evidence;
-      if (item.source != MemorySource.periodic ||
+      if (item.source != MemorySource.periodic &&
+              item.source != MemorySource.explicit ||
           ev == null ||
           ev.sessionId != session.id ||
           !_buildMemoryPolicy().canAccessScope(
@@ -3245,6 +3246,7 @@ class _AssistantState extends State<AssistantPage>
       } else if (answer != null && message != null) {
         _chatTitles.addAll(answer.chatTitles);
         _memoryById.addAll(answer.cache);
+        if (answer.saved.isNotEmpty) _restoreNotices();
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }

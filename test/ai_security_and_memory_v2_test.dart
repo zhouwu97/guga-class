@@ -635,8 +635,7 @@ void main() {
           }),
         ),
       );
-      expect(toolOut['ok'], isFalse);
-      expect(toolOut['requires_confirmation'], isTrue);
+      expect(toolOut['error'], contains('evidence'));
       expect(await store.load(), isEmpty);
 
       // 3. 明确用户请求允许通过工具写入、检索、路径查看与带 revision 校验的撤销
@@ -655,6 +654,7 @@ void main() {
                 'category': 'goal',
                 'path': 'study/english/cet6',
                 'text': '年底冲刺六级 600 分',
+                'evidence': '年底冲刺六级 600 分',
               },
             ],
           }),

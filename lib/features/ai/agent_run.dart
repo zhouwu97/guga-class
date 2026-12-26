@@ -526,7 +526,9 @@ class AgentRun {
   void toolResult(Object? data, {String? label}) {
     if (state.ended) return;
     state._updateTool((step) {
-      if (data is Map && data['requires_confirmation'] == true) {
+      if (data is Map &&
+          (data['requires_confirmation'] == true ||
+              data['pending_delivery'] == true)) {
         return step.withResult(status: StepStatus.waiting);
       }
       if (data is Map && (data.containsKey('error') || data['ok'] == false)) {
@@ -558,6 +560,17 @@ class AgentRun {
       final step = ProcessStep.blocked(name);
       state._process.add(step);
       _logStep(step, error);
+    }
+  }
+
+  void settleMemorySteps(bool saved) {
+    for (final (i, step) in state._process.indexed) {
+      if (step.waitingMemory) {
+        state._process[i] = step.withResult(
+          status: saved ? StepStatus.done : StepStatus.failed,
+          reason: saved ? '' : '更新失败',
+        );
+      }
     }
   }
 

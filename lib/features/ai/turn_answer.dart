@@ -132,7 +132,7 @@ class TurnAnswer {
       !TurnInput.containsCredential(settings, question) &&
       policy.evaluate(MemoryOperation.periodicReview).isAllowed;
   // 旧调用方只统计主回答内直接写入的变更。后台变更由整理入口返回。
-  List<MemoryChange> get saved => const [];
+  final saved = <MemoryChange>[];
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;
   bool _coreOnly = false;
@@ -391,6 +391,7 @@ class TurnAnswer {
         onStage: reply.stage,
         memoryService: service,
         userText: question,
+        memoryMessageIndex: _session.messages.length - 1,
         spokenAt: spokenAt,
         stillActive: turn.active,
         memoryPolicy: policy,
@@ -679,6 +680,49 @@ class TurnAnswer {
     if (audit.before.any((r) => r.editFailure != null)) {
       _session.messages.last.remove('reviewOrigin');
       _session.messages.last.remove('typedReviewOrigin');
+    }
+    final live = proposed.isEmpty ? null : currentPolicy();
+    if (proposed.isNotEmpty &&
+        proposed.every((p) => p.automatic) &&
+        proposed.fold<int>(0, (n, p) => n + p.count) <= 3 &&
+        !external &&
+        !contextualInput &&
+        !hasAttachments &&
+        !turn.run.usedUserSkill &&
+        _search?.usedLibrary != true &&
+        !answer.interrupted &&
+        live != null &&
+        live.evaluate(MemoryOperation.autoWrite).isAllowed) {
+      bool current() {
+        final now = currentPolicy();
+        return turn.active() &&
+            turn.reply.historyCurrent?.call() != false &&
+            updates?.current != false &&
+            now != null &&
+            now.providerUrl == live.providerUrl &&
+            now.activeSessionId == live.activeSessionId &&
+            now.activeWorkspaceId == live.activeWorkspaceId &&
+            live.credentials.containsAll(now.credentials) &&
+            now.evaluate(MemoryOperation.autoWrite).isAllowed;
+      }
+
+      final result = await service.saveOnDelivery(
+        proposed,
+        policy: live,
+        current: current,
+      );
+      proposed.clear();
+      turn.run.settleMemorySteps(result.ok);
+      if (result.ok) {
+        saved.addAll(result.saved);
+        _savedCount += result.savedCount;
+        for (final change in saved) {
+          cache[change.item.id] = change.item;
+        }
+      } else {
+        _check();
+        notice('记忆未更新，原话或授权已变化');
+      }
     }
     var body = content;
     if (body.trim().isEmpty) {

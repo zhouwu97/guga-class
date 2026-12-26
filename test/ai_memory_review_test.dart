@@ -60,6 +60,7 @@ void main() {
   late ProviderConsentStore consents;
   MemoryPolicy policy({
     bool incognito = false,
+    bool auto = true,
     String workspace = 'A',
     String? sid,
     bool enabled = true,
@@ -67,7 +68,7 @@ void main() {
   }) => MemoryPolicy(
     builtinEnabled: true,
     memoryEnabled: enabled,
-    autoMemory: true,
+    autoMemory: auto,
     incognito: incognito,
     periodicReviewTurns: 5,
     providerUrl: provider ?? endpoint.url,
@@ -185,17 +186,71 @@ void main() {
     expect(items, hasLength(2));
   });
 
-  test('客观校验 提案无论说法都等待确认，来自工具的原文不能自行落盘', () async {
-    final result = await MemoryService(store: store).applyToolOperations(
-      policy: policy(),
-      operations: [
-        {'op': 'add', 'category': 'preference', 'text': fact},
-      ],
-      userText: fact,
-    );
-    expect(result.requiresConfirmation, isTrue);
-    expect(await store.load(), isEmpty);
-    result.pendingConfirmation!.reject();
+  test('工具原话 无标点、中英文和相对日期允许正文独立，缺证据能补', () async {
+    final service = MemoryService(store: store);
+    final day = DateTime(2026, 6, 20);
+    for (final (question, quote, text) in [
+      ('请记住我花生过敏', '我花生过敏', '我花生过敏'),
+      ('帮我记一下我周三没空', '我周三没空', '周三没有空余时间。'),
+      (
+        'Please remember I prefer diagrams',
+        'I prefer diagrams',
+        'I prefer diagrams.',
+      ),
+      ('帮我记下明天开始读书', '明天开始读书', '从2026年6月21日开始读书。'),
+    ]) {
+      final op = {'op': 'add', 'category': 'preference', 'text': text};
+      Future<Data> call() async => jsonDecode(
+        await executeMemoryTool(
+          service: service,
+          policy: policy(),
+          name: 'update_memory',
+          rawArgs: {
+            'operations': [op],
+          },
+          userText: question,
+          spokenAt: day,
+          now: day,
+        ),
+      );
+      expect((await call())['error'], contains('evidence'));
+      op['evidence'] = '并不存在';
+      expect((await call())['error'], contains('evidence'));
+      op['evidence'] = quote;
+      expect((await call())['ok'], isTrue);
+      final item = (await store.load()).singleWhere((m) => m.text == text);
+      expect(item.evidence!.quote, quote);
+      expect(item.evidence!.timestamp, day.millisecondsSinceEpoch);
+    }
+    expect(await store.load(), hasLength(4));
+  });
+
+  test('工具原话 有外部资料、关闭自动记忆或超过三条仍要确认', () async {
+    final service = MemoryService(store: store);
+    for (final (external, auto, count) in [
+      (true, true, 1),
+      (false, false, 1),
+      (false, true, 4),
+    ]) {
+      final result = await service.applyToolOperations(
+        policy: policy(auto: auto),
+        external: external,
+
+        operations: [
+          for (var i = 0; i < count; i++)
+            {
+              'op': 'add',
+              'category': 'preference',
+              'text': '偏好第$i项',
+              'evidence': '第$i项',
+            },
+        ],
+        userText: '第0项、第1项、第2项、第3项',
+      );
+      expect(result.requiresConfirmation, isTrue);
+      expect(await store.load(), isEmpty);
+      result.pendingConfirmation!.reject();
+    }
   });
 
   test('常驻总览 大量近期记录保留旧重要条目，整条限额并列出溢出目录', () {
@@ -914,10 +969,15 @@ void main() {
     expect(withoutMemoryPayload(old), isEmpty);
     expect(await store.load(), isEmpty);
     final service = MemoryService(store: store);
-    final add = {'op': 'add', 'category': 'routine', 'text': valid};
+    final add = {
+      'op': 'add',
+      'category': 'routine',
+      'text': valid,
+      'evidence': valid,
+    };
     for (final op in [
-      {...add, 'text': wrong},
-      {...add, 'text': '每周六早上不练琴'},
+      {...add, 'text': wrong, 'evidence': wrong},
+      {...add, 'text': '每周六早上不练琴', 'evidence': '每周六早上不练琴'},
       {...add, 'days': 90, 'path': 'personal/extra'},
     ]) {
       final result = await service.applyToolOperations(
@@ -927,13 +987,13 @@ void main() {
         sessionId: session.id,
       );
       expect(result.ok, isFalse);
-      expect(result.requiresConfirmation, isTrue);
-      result.pendingConfirmation!.reject();
+      expect(result.pendingConfirmation, isNull);
       expect(await store.load(), isEmpty);
     }
     final granted = await service.applyToolOperations(
       policy: policy(),
       operations: [add],
+      external: true,
       userText: q,
       sessionId: session.id,
     );
@@ -968,9 +1028,9 @@ void main() {
     final result = await MemoryService(
       store: store,
     ).applyToolOperations(policy: policy(), operations: [action], userText: q);
-    expect(result.requiresConfirmation, isTrue);
+    expect(result.pendingConfirmation, isNull);
+    expect(result.message, contains('evidence'));
     expect(await store.load(), isEmpty);
-    result.pendingConfirmation!.reject();
   });
 
   test('自动记忆、手动协议和失败恢复使用本地证据', () {
