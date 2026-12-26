@@ -285,6 +285,7 @@ class Completion {
       text.length + _toolLength + reasoning.length + summary.length;
   bool finished = false, streamed = false;
   String? finishReason;
+  String _refusal = '';
   bool get interrupted => finishReason == 'length' || streamed && !finished;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
@@ -339,7 +340,7 @@ class Completion {
     final m = choice['delta'] ?? choice['message'];
     if (choice['finish_reason'] != null || choice['message'] != null) {
       if (choice['finish_reason'] case final String reason) {
-        finishReason = reason;
+        finishReason = _refusal.isEmpty ? reason : 'refusal';
       }
       finished = true;
     }
@@ -351,7 +352,11 @@ class Completion {
     }
     if (m == null) return;
     if (m is! Map) throw const FormatException('无效的内容');
-    if (m['refusal'] != null) finishReason = 'refusal';
+    if (m['refusal'] case final String value when value.trim().isNotEmpty) {
+      _refusal += value;
+      finishReason = 'refusal';
+      calls.clear();
+    }
     text += switch (m['content']) {
       final String value => value,
       final List parts =>
@@ -373,6 +378,7 @@ class Completion {
           .where((text) => text.isNotEmpty)
           .join('\n');
     }
+    if (_refusal.isNotEmpty) return;
     final tools = m['tool_calls'];
     if (tools == null) return;
     if (tools is! List) throw const FormatException('无效的工具请求');
@@ -509,6 +515,10 @@ Future<Completion> _readCompletion(
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
     if (active?.call() == false) throw const AiEndpointException('已停止');
     receive(plain.toString());
+  }
+  if (result.text.trim().isEmpty && result._refusal.isNotEmpty) {
+    result.text = result._refusal;
+    update(result);
   }
   if (!result.finished ||
       (result.text.trim().isEmpty &&

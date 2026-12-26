@@ -705,6 +705,26 @@ Future<Completion> runAgent(
   }
 
   var answerOnly = false;
+  String joinDraft(String body, String extra) {
+    if (body.isEmpty) return extra;
+    if (extra.startsWith(body)) extra = extra.substring(body.length);
+    if (!body.endsWith('\n') &&
+        RegExp(r'^(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)').hasMatch(extra)) {
+      String? open;
+      for (final line in const LineSplitter().convert(body)) {
+        final mark = RegExp(r'^ {0,3}(`{3,}|~{3,})').firstMatch(line)?[1];
+        if (mark == null) continue;
+        if (open == null) {
+          open = mark;
+        } else if (mark.startsWith(open) && line.trim() == mark) {
+          open = null;
+        }
+      }
+      if (open != null && extra.startsWith(open)) return '$body\n$extra';
+    }
+    return body + extra;
+  }
+
   var continuable = true;
   var terminalCall = false;
   List<Data> lastRegistry = const [];
@@ -1040,21 +1060,19 @@ Future<Completion> runAgent(
         }
       }
       final room = capacity - size;
-      final raised = maxTokens == null ? adapter.raisedOutput(room) : null;
+      const unsupported = AiEndpointException('接口无法保证输出或费用上限，请更换支持输出上限的接口');
+      final capped = limits.policy.capped;
+      if (capped && !adapter.offers('max_tokens')) throw unsupported;
+      final raised = !capped && maxTokens == null
+          ? adapter.raisedOutput(room)
+          : null;
       final requested =
-          (maxTokens ??
-                  raised ??
-                  (limits.policy.output > 0
-                      ? limits.policy.output
-                      : context.reserved(capacity)))
+          (maxTokens ?? raised ?? (capped ? room : context.reserved(capacity)))
               .clamp(1, room);
       final available = limits.allocation(size, requested);
       final sendMax =
           adapter.offers('max_tokens') &&
-          (raised != null ||
-              maxTokens != null ||
-              limits.policy.output > 0 ||
-              available < requested);
+          (capped || raised != null || maxTokens != null);
       adapter.metrics['outputAllocation'] = available;
       var outgoing = context.outgoing;
       if (first &&
@@ -1229,6 +1247,18 @@ Future<Completion> runAgent(
           }
           final error = body.toLowerCase();
           // 补充只有一次机会，不能再因字段回退或窗口调整多发请求。
+          if ([400, 422].contains(status) &&
+              ContextRejection.parse(status, error) == null) {
+            final detail = ModelAdapter.rejectionDetail(error);
+            if (sendMax &&
+                (detail.contains('max_tokens') ||
+                    detail.contains('max_output_tokens'))) {
+              if (capped) throw unsupported;
+              adapter.fallback('max_tokens', '取消可选输出上限后重试');
+              diagnostics?.replan(ReplanReason.parameterFallback);
+              return null;
+            }
+          }
           if (supplement) throw completionProblem(status, error);
           final rejected = ContextRejection.parse(status, error);
           if (rejected != null) return resize(rejected);
@@ -1265,11 +1295,6 @@ Future<Completion> runAgent(
             if (fields['tool_choice'] == 'none' &&
                 detail.contains('tool_choice')) {
               adapter.fallback('tool_choice', '保留工具清单，省略调用方式后重试');
-              diagnostics?.replan(ReplanReason.parameterFallback);
-              return null;
-            }
-            if (sendMax && detail.contains('max_tokens')) {
-              adapter.fallback('max_tokens', '取消可选输出上限后重试');
               diagnostics?.replan(ReplanReason.parameterFallback);
               return null;
             }
@@ -1326,9 +1351,10 @@ Future<Completion> runAgent(
                     !_actionProtocol.hasMatch(value.text)) {
                   update(
                     Completion()
-                      ..text =
-                          priorText +
-                          stripHostMarker(value.text, streaming: true),
+                      ..text = joinDraft(
+                        priorText,
+                        stripHostMarker(value.text, streaming: true),
+                      ),
                   );
                 }
               } else if (!forceWeb && receipts.settled) {
@@ -1375,7 +1401,7 @@ Future<Completion> runAgent(
               error is AiEndpointException &&
               error.busy;
           if (!limited && !disconnected && !busy) rethrow;
-          if (busy || error is DraftTimeout) continuable = false;
+          if (busy) continuable = false;
           if (limited && !sendMax) {
             adapter.defaultTruncated(
               draft.chatOutputTokens ??
@@ -1616,7 +1642,7 @@ Future<Completion> runAgent(
             withoutMemoryPayload(next.text) != next.text) {
           break;
         }
-        final joined = body + stripHostMarker(next.text);
+        final joined = joinDraft(body, stripHostMarker(next.text));
         if (_actionProtocol.hasMatch(joined) ||
             changePayload(joined) != null ||
             queryFromText(joined) != null ||

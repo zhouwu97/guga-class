@@ -285,8 +285,10 @@ class _ResponsesStream {
           final message = StringBuffer();
           for (final part in (item['content'] as List? ?? const [])) {
             if (part case {'type': 'refusal', 'refusal': final String value}) {
-              refused = true;
-              message.write(value);
+              if (value.trim().isNotEmpty) {
+                refused = true;
+                message.write(value);
+              }
             }
             if (part case {'type': 'output_text', 'text': final String value}) {
               message.write(value);
