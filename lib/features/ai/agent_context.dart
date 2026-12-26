@@ -68,7 +68,8 @@ class AgentContext {
     if (_window == capacity) return;
     _window = capacity;
     int fixed(bool compact) =>
-        estimateTokens(jsonEncode([header(compact: compact), schemas])) + 768;
+        estimateTokens(jsonEncode([header(compact: compact), schemas])) +
+        capacity ~/ 4;
     _compact = fixed(false) > limit(capacity);
     _reserved = _compact
         ? min(reserve(capacity), (capacity - fixed(true)).clamp(128, capacity))

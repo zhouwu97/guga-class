@@ -131,6 +131,9 @@ void main() {
       expect(system(small), core);
       expect(names(small), names(full));
     }
+    final long = await capture('课程安排' * 375, budget: 10000, services: true);
+    expect(system(long), core);
+    expect(names(long), names(full));
     expect(system(full), system(medium));
     expect(system(full), contains(gugaHandbookWithoutExamples));
     expect(system(full), contains('长期记忆由应用在聊天后自动整理，不要声称已经存好。'));
