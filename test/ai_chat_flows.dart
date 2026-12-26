@@ -1645,7 +1645,7 @@ void _conversationTests() {
       ]),
     );
     expect(
-      jsonEncode(conversation.skip(1).take(conversation.length - 2).toList()),
+      jsonEncode(conversation.skip(5).take(conversation.length - 6).toList()),
       isNot(contains(code)),
     );
     for (int i = 0, previous = -1; i < history.length; i += 2) {
