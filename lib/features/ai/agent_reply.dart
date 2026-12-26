@@ -23,6 +23,14 @@ class AgentReply {
   final bool Function() active;
   final void Function(AgentRunView view) publish;
   String Function(String)? project;
+  // 仅已完成的消息影响回查资格，不采信流式半截编号。
+  bool removedCitation = false;
+  String _projectCompleted(String text) {
+    final visible = project?.call(text) ?? text;
+    removedCitation |= visible != text;
+    return visible;
+  }
+
   String? disclosure;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
@@ -212,7 +220,7 @@ class AgentReply {
           );
     final prose = withoutMemoryPayload(raw);
     _memoryProtocol |= prose != raw;
-    final part = project?.call(prose) ?? prose;
+    final part = _projectCompleted(prose);
     _prefix = _join(part);
     if (part.isNotEmpty) _round = part;
     _partial = null;
@@ -225,7 +233,7 @@ class AgentReply {
     final part = _shown(answer.text, streaming: false);
     if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
-    answer.text = _join(project?.call(part) ?? part);
+    answer.text = _join(_projectCompleted(part));
     _prefix = '';
     return previous;
   }

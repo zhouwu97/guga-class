@@ -434,6 +434,8 @@ Future<Completion> runAgent(
       (name != AgentActions.change || !webRequested) &&
       (name != AgentActions.change ||
           proposalKinds().any(capabilities.allowsKind));
+  // 直接读取与一次性授权遵守相同的资料失效边界。
+  final workspaceVersions = <ContextSource, String>{};
   AgentTool action(
     Data schema,
     String label,
@@ -444,6 +446,11 @@ Future<Completion> runAgent(
       final result = canAct(name)
           ? await submit(args)
           : toolError('本轮不能做这个操作，请说明原因并让用户另行提出');
+      if (name == AgentActions.change &&
+          jsonDecode(result)['status'] == 'applied') {
+        // 已确认的本轮操作会主动更新课表，以实际落盘版本为准。
+        workspaceVersions.updateAll((source, _) => source.version(now()));
+      }
       receipts.settle(name, result);
       onDisclosure?.call(receipts.disclosure);
       if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
@@ -459,12 +466,19 @@ Future<Completion> runAgent(
     ...lookup,
     for (final MapEntry(key: name, value: query) in queries.entries)
       AgentTool(query, toolNames[name]!, (args) {
+        final snapshot = now();
         final result = executeQuery(
-          now(),
+          snapshot,
           skill,
           name,
           args,
-          (_) {},
+          (_) {
+            for (final source in ContextSource.values) {
+              if (source.tool == name) {
+                workspaceVersions[source] = source.version(snapshot);
+              }
+            }
+          },
           capabilities: capabilities,
           queries: access.readTools,
           allExams: actions != null,
@@ -671,6 +685,11 @@ Future<Completion> runAgent(
     }
     if (sourceCurrent?.call() == false || updates?.current == false) {
       deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
+    }
+    if (workspaceVersions.entries.any(
+      (entry) => entry.key.version(now()) != entry.value,
+    )) {
+      deny(ReplanReason.sourceInvalidated, '课表资料已变化，请重新发送');
     }
     if (contextTool?.invalidReason case final reason?) {
       deny(reason, '本次授权或资料已变化，请重新发送');

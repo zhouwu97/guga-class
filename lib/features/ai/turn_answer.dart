@@ -93,12 +93,17 @@ class TurnAnswer {
   final LibraryStore? library;
   ContextSearch? _search;
   Map<String, String> get chatTitles => _search?.chatTitles ?? const {};
+  // 导入可沿用编号和版本。已送出的记忆还要核对它所依据的原话。
+  late final _evidence = {
+    for (final item in turn.sources.available)
+      if (item.originalUserEvidence case final evidence?) item.id: evidence,
+  };
   bool _memoriesCurrent() => turn.sources.memoriesCurrent(
     service.store.reviewAfter,
     (id) => service.store.accessible(
       id,
       policy,
-      evidence: turn.sources.localOrigins[id]?.evidence,
+      evidence: turn.sources.localOrigins[id]?.evidence ?? _evidence[id],
     ),
   );
   final List<AgentTool> extraTools;
@@ -543,7 +548,7 @@ class TurnAnswer {
         external: external,
       );
     }
-    _insufficient = _attempted && !_researched;
+    _insufficient = _attempted && (!_researched || turn.reply.removedCitation);
     if (answer.interrupted) {
       final reason = answer.finishReason == 'length' ? '输出达到限制' : '回复中断';
       turn.run.activity('$reason，已保留收到的正文');
