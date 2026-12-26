@@ -508,7 +508,8 @@ class ChatTurn {
             history.add(item);
             input += wireCost(item);
           }
-          if (fill && original['reasoning_content'] != null) {
+          if (adapter.reasoningHistory.replay &&
+              original['reasoning_content'] != null) {
             replayed.addAll(sharedHistory.revisions[original] ?? const {});
             workspaceTools.addAll(ReasoningReplay.workspaceTools(original));
           }

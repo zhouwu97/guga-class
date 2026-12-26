@@ -8,7 +8,6 @@ import 'agent_run.dart';
 import 'agent_budget.dart';
 import 'completion.dart';
 import 'host_message.dart';
-import 'model_adapter.dart';
 import 'session.dart' show Data;
 
 /// 每轮只注册本次实际授权的工具。模型看到的 schema 与执行器使用同一张表。
@@ -664,7 +663,7 @@ class AgentRuntime {
     final result = await executor.invoke({});
     if (result['output'] case final Completion answer) {
       final delivered = finish == null ? answer : await finish(history, answer);
-      if (run?.adapter?.reasoningHistory == ReasoningHistory.fill &&
+      if (run?.adapter?.reasoningHistory.replay == true &&
           replayable &&
           !returned &&
           !fallback &&

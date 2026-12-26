@@ -277,6 +277,7 @@ class Completion {
   final calls = <int, Data>{};
   // 仅保留本轮成功的本机只读往返，交付后由 ReasoningReplay 核验并收回。
   List<Data> toolHistory = const [];
+  String? responseHistory;
   int _toolLength = 0;
   // 摘要可能遮住仍在增加的推理内容，计时需分别检查各段实际追加的字符。
   int get _progressLength =>
@@ -405,7 +406,7 @@ Future<Completion> readCompletion(
   bool Function()? active,
   bool observeUsage = observeTokenUsage,
   bool responses = false,
-  void Function(List<Data>)? onOutput,
+  void Function(List<Data>, Completion)? onOutput,
   void Function(TokenUsage?)? onReport,
 }) async {
   final result = Completion(observeUsage: observeUsage);
@@ -420,8 +421,10 @@ Future<Completion> readCompletion(
       active,
       stream,
     );
-    if (stream != null && answer.calls.isNotEmpty) {
-      onOutput?.call(stream.output);
+    if (stream != null &&
+        !answer.interrupted &&
+        answer.finishReason != 'refusal') {
+      onOutput?.call(stream.output, answer);
     }
     return answer;
   } finally {

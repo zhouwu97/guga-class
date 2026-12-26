@@ -54,6 +54,7 @@ final class _ToolReplay {
   final Data question, answer, saved;
   _ReplayWorkspace? workspace;
   late final _local = names.any(toolNames.containsKey);
+  bool get _native => answer['replay']?['responses'] != null;
   int? _revision;
   List<Data>? _cached;
   bool Function(Set<String>)? authorized;
@@ -90,6 +91,7 @@ final class _ToolReplay {
       a['toolNames'],
       a['replay']['model'],
       a['replay']['text'],
+      if (saved.isEmpty) a['replay']['calendar'],
       ReasoningReplay.revisions(a),
       saved['allExams'],
       saved['events'],
@@ -346,11 +348,13 @@ final class _ToolReplay {
     if (row['role'] != 'assistant' ||
         row['content'] != projection ||
         row['reasoning_content'] != text) {
-      if (_local) row.remove('reasoning_content');
+      if (_local || _native) row.remove('reasoning_content');
       return null;
     }
     final messages = offered.containsAll(names) ? _resolve() : null;
-    if (messages == null && _local) row.remove('reasoning_content');
+    if (messages == null && (_local || _native)) {
+      row.remove('reasoning_content');
+    }
     if (messages != null) _expanded = row;
     return messages;
   }

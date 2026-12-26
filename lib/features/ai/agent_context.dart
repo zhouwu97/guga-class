@@ -214,6 +214,7 @@ class AgentContext {
       switch (mode) {
         ReasoningHistory.normal => row['tool_calls'] != null && !_missing(row),
         ReasoningHistory.fill => true,
+        ReasoningHistory.responses => !_missing(row),
         ReasoningHistory.omit => false,
       };
 
@@ -232,9 +233,7 @@ class AgentContext {
     ReasoningHistory mode, {
     bool send = false,
   }) {
-    if (mode == ReasoningHistory.fill &&
-        row['role'] == 'assistant' &&
-        !_missing(row)) {
+    if (mode.replay && row['role'] == 'assistant' && !_missing(row)) {
       final group = ReasoningReplay.expand(row, replayTools);
       if (group != null) {
         if (send) {
@@ -256,7 +255,7 @@ class AgentContext {
   List<Data> _wire(List<Data> rows, {bool send = false}) {
     final result = <Data>[];
     if (send) replayedToolCalls = 0;
-    if (reasoning == ReasoningHistory.fill) {
+    if (reasoning.replay) {
       ReasoningReplay.beginProjection(rows);
     }
     final state = updates;

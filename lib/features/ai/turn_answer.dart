@@ -26,6 +26,7 @@ import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'reasoning_replay.dart';
+import 'responses_replay.dart';
 import 'reply_protocol.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
@@ -871,11 +872,16 @@ class TurnAnswer {
       }
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
+    ResponsesReplay.prune(_session.messages);
     ReasoningReplay.save(
       turn.run.adapter,
       _session.messages[_session.messages.length - 2],
       message,
-      answer.reasoning,
+      turn.run.adapter?.usesResponses == true
+          ? (policy.incognito || hadMemory || turn.run.usedUserSkill
+                ? ''
+                : answer.responseHistory ?? '')
+          : answer.reasoning,
       turn.sources,
       calendarSource: updates?.calendarSource,
       receivedCalendar: updates?.includesCalendar == true,

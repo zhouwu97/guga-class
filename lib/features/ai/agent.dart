@@ -1221,7 +1221,7 @@ Future<Completion> runAgent(
         final sent = answerSources?.prepare(
           prompt,
           earlier: context.earlier,
-          replay: context.reasoning == ReasoningHistory.fill,
+          replay: context.reasoning.replay,
           injected: !story && memorySection.isNotEmpty,
           stateMemories: exposed,
         );
@@ -1460,7 +1460,7 @@ Future<Completion> runAgent(
               if (!forceWeb) partial = value;
             },
             responses: wire.responses,
-            onOutput: (items) => wire.remember(payload, items),
+            onOutput: (items, answer) => wire.remember(payload, items, answer),
             progress: exchange.progress,
             active: active,
             observeUsage: limits.observeUsage,
@@ -1843,6 +1843,7 @@ Future<Completion> runAgent(
   final answer = await limits.withinDeadline(
     () => runtime.execute(messages, finish: finishAnswer),
   );
+  wire.archive(answer);
   // 合并工具前的正文后，末段开头就不再是整条回答的开头了。
   answer.text = stripHostMarker(answer.text);
   // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。

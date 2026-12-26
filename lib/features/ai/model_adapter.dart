@@ -7,7 +7,14 @@ import '../../ai_endpoint.dart';
 import 'reply_intent.dart';
 import 'report.dart';
 
-enum ReasoningHistory { normal, fill, omit }
+enum ReasoningHistory {
+  normal,
+  fill,
+  omit,
+  responses;
+
+  bool get replay => this == fill || this == responses;
+}
 
 /// 本轮只持有白名单字段。索引包括兼容网关的路径，不包括密钥或会话。
 class ModelAdapter {
@@ -126,6 +133,7 @@ class ModelAdapter {
         };
 
   ReasoningHistory get reasoningHistory {
+    if (usesResponses) return ReasoningHistory.responses;
     if (_disabled) return ReasoningHistory.normal;
     if (_profile['reasoning_content'] == false) return ReasoningHistory.omit;
     if (_profile['reasoning_content'] == true ||
@@ -135,7 +143,8 @@ class ModelAdapter {
     return ReasoningHistory.normal;
   }
 
-  bool get rejectsSpace => _profile['reasoningSpace'] == false;
+  bool get rejectsSpace =>
+      !usesResponses && _profile['reasoningSpace'] == false;
 
   void disableThinking() {
     _disabled = true;

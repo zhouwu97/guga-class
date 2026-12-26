@@ -4887,6 +4887,305 @@ void main() {
         () => appendTests(responses),
       );
     }
+    group('跨轮密文', () {
+      setUp(() => f.model.responses = true);
+      const secret = 'OPAQUE_REPLAY_77_';
+      void respond(
+        String id,
+        String text, {
+        bool tool = false,
+        bool thought = true,
+      }) {
+        f.model.replies.add(
+          (res) => res.write(
+            jsonEncode({
+              'status': 'completed',
+              'output': [
+                if (thought)
+                  {
+                    'type': 'reasoning',
+                    'id': 'rs_$id',
+                    'encrypted_content': '$secret$id',
+                    'summary': [
+                      {'type': 'summary_text', 'text': '核对公开信息'},
+                    ],
+                    'content': [
+                      {'type': 'reasoning_text', 'text': 'RAW_CANARY'},
+                    ],
+                  },
+                {
+                  'type': 'message',
+                  'role': 'assistant',
+                  'phase': tool ? 'commentary' : 'final_answer',
+                  'content': [
+                    {'type': 'output_text', 'text': text},
+                  ],
+                },
+                if (tool)
+                  for (final number in [3, 5])
+                    {
+                      'type': 'function_call',
+                      'call_id': 'num_$number',
+                      'name': 'describe_numbers',
+                      'arguments': '{ "values" : [$number, 7] }',
+                    },
+              ],
+            }),
+          ),
+        );
+      }
+
+      Future<void> send(
+        String q, {
+        AiCapabilityPolicy policy = AiCapabilityPolicy.allowAll,
+      }) async {
+        await f.send(
+          question: q,
+          appendState: true,
+          at: startTime,
+          capabilities: policy,
+        );
+        f.session = await f.disk(f.session);
+      }
+
+      List input(int i) => jsonDecode(utf8.decode(f.model.bytes[i]))['input'];
+      test('连续三轮含并行工具和进度，重开存档后仍逐字节追加', () async {
+        respond('one', '第一组有四粒。');
+        await send('第一组有几粒？');
+        respond('step', '我来计算。', tool: true);
+        respond('two', '平均数分别为五和六。');
+        await send('统计三和七、五和七的平均数。');
+        f.model.reply('已核对。');
+        await send('再看一遍');
+        expect(f.model.bytes, hasLength(4));
+        for (var i = 1; i < 4; i++) {
+          final prior = _rawPrefix(f.model.bytes[i - 1]);
+          final current = f.model.bytes[i];
+          expect(
+            utf8.decode(current).startsWith(utf8.decode(prior)),
+            true,
+            reason: '第 ${i + 1} 包前缀不同',
+          );
+          expect(
+            jsonEncode(jsonDecode(utf8.decode(current))['tools']),
+            jsonEncode(jsonDecode(utf8.decode(f.model.bytes[i - 1]))['tools']),
+          );
+          expect(utf8.decode(current), isNot(contains('RAW_CANARY')));
+        }
+        expect(
+          input(3)
+              .where((e) => e['type'] == 'reasoning')
+              .map((e) => e['encrypted_content']),
+          ['${secret}one', '${secret}step', '${secret}two'],
+        );
+        expect(
+          input(3)
+              .where((e) => e['type'] == 'function_call_output')
+              .map((e) => e['call_id']),
+          ['num_3', 'num_5'],
+        );
+        expect(
+          input(3).where((e) => e['phase'] == 'commentary').single['content'],
+          '我来计算。',
+        );
+        expect(
+          input(3).where((e) => e['phase'] == 'final_answer'),
+          hasLength(2),
+        );
+        final path = File('${f.storage.root!.path}/${f.session.id}.json');
+        expect(await path.readAsString(), isNot(contains(secret)));
+        final legacy = await c1.Archive(await f.key()).read(path);
+        for (final view in [
+          f.session.context,
+          f.session.title,
+          f.turn.run.metrics,
+          legacy.outbound(memoryAllowed: (_) => true),
+        ]) {
+          expect(jsonEncode(view), isNot(contains(secret)));
+        }
+        expect(jsonEncode(f.session.messages), isNot(contains('RAW_CANARY')));
+      });
+      for (final change in ['删除', '修改', '撤权', '写前删除']) {
+        test('本轮接触的记忆$change 后不再带回加密项', () async {
+          allow();
+          final item = await f.remember('我喜欢培育雪松盆景');
+          respond('mem', '收到了。');
+          await send('第一问');
+          final last = f.session.messages.last;
+          expect(last['exposedMemories'], {item.id: item.revision});
+          expect(jsonEncode(last['replay']), contains(secret));
+          if (change == '删除') await f.store.remove(item.id);
+          if (change == '修改') {
+            await f.store.updateItem(item.copyWith(text: '我喜欢培育水杉盆景'));
+          }
+          if (change == '撤权') f.consents.revokeOrigin(origin());
+          f.model.reply('第二次。');
+          final next = f.send(
+            appendState: true,
+            question: '第二问',
+            at: startTime,
+            beforeWrite: change == '写前删除'
+                ? () => f.store.remove(item.id)
+                : null,
+          );
+          if (change == '写前删除') {
+            await expectLater(next, throwsA(isA<AiEndpointException>()));
+            expect(f.model.bytes, hasLength(1));
+          } else {
+            await next;
+            expect(utf8.decode(f.model.bytes.last), isNot(contains(secret)));
+          }
+        });
+      }
+      test('密文片段恰好像敏感词也按不透明内容原样回传', () async {
+        respond('password-canary', '回答。');
+        await send('第一项。');
+        f.model.reply('收到。');
+        await send('下一项。');
+        expect(
+          utf8.decode(f.model.bytes.last),
+          contains('${secret}password-canary'),
+        );
+      });
+      test('撤掉课表权限时工具、进度和密文整组撤回', () async {
+        f.model.replies.add(
+          (res) => res.write(
+            jsonEncode({
+              'status': 'completed',
+              'output': [
+                {
+                  'type': 'reasoning',
+                  'id': 'a',
+                  'summary': [],
+                  'encrypted_content': '${secret}read',
+                },
+                {
+                  'type': 'function_call',
+                  'call_id': 'sched',
+                  'name': 'get_schedule',
+                  'arguments': '{}',
+                },
+              ],
+            }),
+          ),
+        );
+        respond('tail', '今天没有课。');
+        await send('今天的课表是什么？');
+        expect(f.session.messages.last['replay']?['trace'], isNotNull);
+        f.model.reply('已查过。');
+        await send('再看一下');
+        expect(utf8.decode(f.model.bytes.last), contains('${secret}read'));
+        f.model.reply('收到。');
+        await send(
+          '然后呢？',
+          policy: const AiCapabilityPolicy(
+            disabled: {AiCapability.readSchedule},
+          ),
+        );
+        final bytes = utf8.decode(f.model.bytes.last);
+        expect(bytes, isNot(contains(secret)));
+        expect(bytes, isNot(contains('function_call_output')));
+      });
+      test('只有工具步返回密文也能回放', () async {
+        respond('step', '核算中。', tool: true);
+        respond('last', '结果为五和六。', thought: false);
+        await send('计算两组均值。');
+        f.model.reply('好的。');
+        await send('继续');
+        expect(utf8.decode(f.model.bytes.last), contains('${secret}step'));
+      });
+      for (final change in [
+        '模型',
+        '地址',
+        '协议',
+        '改问',
+        '改答',
+        '删问',
+        '撤权',
+        '作息',
+        '篡改',
+      ]) {
+        test('$change 后整组不再回传', () async {
+          respond('first', '记好了。');
+          await send('先记下第一组。');
+          expect(
+            jsonEncode(f.session.messages.last['replay']),
+            contains(secret),
+          );
+          final e = f.model.endpoint;
+          var server = f.model;
+          var policy = AiCapabilityPolicy.allowAll;
+          switch (change) {
+            case '模型':
+              f.savedProfiles = EvalProfiles((
+                url: e.url,
+                key: e.key,
+                model: 'other',
+                effort: null,
+              ));
+            case '地址':
+              server = await ModelLoopback.start()
+                ..responses = true;
+            case '协议':
+              f.model.responses = false;
+            case '改问':
+              f.session.messages.first['content'] = '已修改的问题。';
+            case '改答':
+              f.session.messages.last['content'] = '已修改的回答。';
+            case '删问':
+              f.session.messages.removeAt(0);
+            case '撤权':
+              policy = const AiCapabilityPolicy(
+                disabled: {AiCapability.readSchedule},
+              );
+            case '作息':
+              f.term.starts[0] = '06:05';
+              f.session.stateUpdates = const [];
+            case '篡改':
+              f.session.messages.last['replay']['text'] = '[]';
+          }
+          server.reply('第二组。');
+          await f.send(
+            question: '继续第二组。',
+            appendState: true,
+            at: startTime,
+            capabilities: policy,
+            provider: server,
+          );
+          expect(utf8.decode(server.bytes.last), isNot(contains(secret)));
+        });
+      }
+      test('服务端无法解密只剥离一次，后续不再重发坏密文', () async {
+        respond('old', '记好了。');
+        await send('第一项是木珠。');
+        f.model.replies.add((res) {
+          res.statusCode = 400;
+          res.write(
+            jsonEncode({
+              'error': {
+                'type': 'invalid_request_error',
+                'code': 'invalid_encrypted_content',
+              },
+            }),
+          );
+        });
+        f.model.reply('第二项。');
+        await send('然后呢？');
+        f.model.reply('第三项。');
+        await send('还有呢？');
+        expect(f.model.bytes, hasLength(4));
+        expect(utf8.decode(f.model.bytes[1]), contains(secret));
+        for (final bytes in f.model.bytes.skip(2)) {
+          expect(utf8.decode(bytes), isNot(contains(secret)));
+          expect(utf8.decode(bytes), contains('记好了。'));
+        }
+      });
+      test('超过已有单段上限整段丢弃', () async {
+        respond('z' * 8200, '答案。');
+        await send('这是什么？');
+        expect(f.session.messages.last['replay'], isNull);
+      });
+    });
     group('B3 逐轮记忆', () {
       for (final after in [false, true]) {
         test('作息在${after ? '答复返回前' : '等待清盘时'}撤权', () async {

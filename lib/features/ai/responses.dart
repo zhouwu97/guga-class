@@ -5,9 +5,10 @@ import 'package:cryptography/dart.dart';
 import '../../ai_endpoint.dart';
 import 'completion.dart';
 import 'model_adapter.dart';
+import 'responses_replay.dart';
 import 'session.dart' show Data, estimateTokens;
 
-/// 只在一次 runAgent 内持有调用的原生顺序和密文。画像仅记录布尔值。
+/// 一轮内按请求前缀核验原生输出。跨轮只读取已通过来源检查的投影。
 class ResponseWire {
   ResponseWire(this.endpoint, this.adapter, {this.conversation = false})
     : responses =
@@ -96,6 +97,7 @@ class ResponseWire {
   bool retryRefusal(ResponsesRefusal? issue) {
     if (!responses) return false;
     if (issue == ResponsesRefusal.ciphertext && _sentEncrypted && !_discarded) {
+      ResponsesReplay.reject(_sentReplays);
       discardReasoning();
       adapter.activity?.call('接口无法验证加密思考，去掉后重试');
       return true;
@@ -128,7 +130,7 @@ class ResponseWire {
   );
 
   /// 只复用已发送的原前缀且工具调用逐字相同的步骤。删改、缩窗时整批释放。
-  void remember(String authorized, List<Data> output) {
+  void remember(String authorized, List<Data> output, [Completion? answer]) {
     final rows = jsonDecode(authorized)['messages'] as List;
     final items = <Data>[];
     final calls = <Data>[];
@@ -179,8 +181,17 @@ class ResponseWire {
             },
           };
           calls.add(call);
-          items.add(_call(call));
+          items.add(ResponsesReplay.call(call));
       }
+    }
+    if (calls.isEmpty) {
+      if (answer != null &&
+          !_discarded &&
+          answer.text == text.toString() &&
+          (_steps.isNotEmpty || items.any((i) => i['type'] == 'reasoning'))) {
+        answer.responseHistory = ResponsesReplay.pack(items);
+      }
+      return;
     }
     final assistant = {
       'role': 'assistant',
@@ -198,13 +209,33 @@ class ResponseWire {
     );
   }
 
-  static Data _call(Map call) => {
-    'type': 'function_call',
-    'call_id': call['id'],
-    'name': call['function']['name'],
-    'arguments': call['function']['arguments'],
-  };
+  /// 执行器已剔除失败、越权及非只读步骤。这里只给核对一致的轨迹补上布局。
+  void archive(Completion answer) {
+    if (!responses || answer.responseHistory == null) return;
+    final steps = _steps.values.iterator;
+    for (final row in answer.toolHistory) {
+      if (row['role'] != 'assistant') continue;
+      if (row['tool_calls'] is! List || !steps.moveNext()) {
+        answer.responseHistory = null;
+        return;
+      }
+      final items = steps.current.output;
+      final layout = ResponsesReplay.pack(items);
+      final restored = ResponsesReplay.unpack(
+        layout,
+        row['content'],
+        row['tool_calls'],
+      );
+      if (jsonEncode(restored) != jsonEncode(items)) {
+        answer.responseHistory = null;
+        return;
+      }
+      row['reasoning_content'] = layout;
+    }
+    if (steps.moveNext()) answer.responseHistory = null;
+  }
 
+  final _sentReplays = <Data>{};
   List<Data> _input(List rows) {
     for (final step in _steps.entries) {
       if (rows.length <= step.key ||
@@ -214,6 +245,7 @@ class ResponseWire {
         break;
       }
     }
+    _sentReplays.clear();
     final input = <Data>[];
     for (final (i, row) in rows.indexed) {
       if (_steps[i] case final step?) {
@@ -222,6 +254,27 @@ class ResponseWire {
       }
       final role = row['role'];
       final content = row['content'];
+      final layout = row['reasoning_content'];
+      final replay = ResponsesReplay.source(adapter, layout);
+      if (role == 'assistant' &&
+          layout is String &&
+          content is String &&
+          replay != null) {
+        final items = ResponsesReplay.unpack(
+          layout,
+          content,
+          row['tool_calls'] ?? const [],
+        );
+        if (items != null) {
+          if (_discarded) {
+            items.removeWhere((i) => i['type'] == 'reasoning');
+          } else {
+            _sentReplays.add(replay);
+          }
+          input.addAll(items);
+          continue;
+        }
+      }
       if (role == 'tool') {
         input.add({
           'type': 'function_call_output',
@@ -241,7 +294,7 @@ class ResponseWire {
         });
       }
       for (final call in row['tool_calls'] ?? const []) {
-        input.add(_call(call));
+        input.add(ResponsesReplay.call(call));
       }
     }
     _sentEncrypted = input.any((item) => item['type'] == 'reasoning');
