@@ -530,7 +530,6 @@ class TurnInput {
       }
       rows.removeRange(rows.length - 2, rows.length);
     }
-    final marker = decision.scene.marker(rows.length);
     // 等待授权、压缩和重发检查结束后才确定这一轮的发送时间。
     spokenAt = _now();
     final message = session.record('user', text)
@@ -541,7 +540,7 @@ class TurnInput {
       message['excludeFromReview'] = true;
     }
     if (fromCard) message['fromCard'] = true;
-    if (marker != null) message['scene'] = marker;
+    message['inputVersion'] = 2;
     if (decision.switchesTopic && webQuery == null) {
       message['switchesTopic'] = true;
     }

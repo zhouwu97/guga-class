@@ -95,7 +95,8 @@ void main() {
       expect(await file(archiveId).readAsBytes(), before);
       bounds(loaded, 2, 2);
       expect(loaded.storySummary, isTrue);
-      expect(jsonEncode(loaded.context), contains('摘要'));
+      expect(loaded.summary, contains('摘要'));
+      expect(jsonEncode(loaded.context), isNot(contains('摘要')));
       expect(jsonEncode(loaded.context), isNot(contains('重置前')));
       expect(loaded.inHistory(0), isFalse);
       await storage.save(loaded);

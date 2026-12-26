@@ -644,63 +644,6 @@ void main() {
     expect(selected, containsAllInOrder([rows[132], rows[5160], rows.last]));
   });
 
-  test('演绎中的角色调整与询问保留已有经历，显式开新场景才移动边界', () {
-    for (final directive in [
-      '请你现在扮演旁白。',
-      '从现在开始，你负责扮演访客。',
-      "Let's start a new role-playing session.",
-    ]) {
-      final entered = ConversationScene.resolve(ChatSession('w'), directive);
-      expect(entered.story, isTrue, reason: directive);
-      expect(entered.from, 0);
-    }
-    final s = ChatSession('w')
-      ..messages = [
-        {'role': 'user', 'content': '之前的正常请求'},
-        {'role': 'assistant', 'content': '可以。'},
-        {'role': 'user', 'content': '开始角色扮演。', 'scene': 'enter'},
-        {'role': 'assistant', 'content': '第一幕'},
-      ];
-    for (final prompt in [
-      '你扮演的角色还记得前一天的安排吗？',
-      '扮演另一位出场人物。',
-      'You play the next visitor.',
-      '继续角色扮演。',
-    ]) {
-      final state = ConversationScene.resolve(s, prompt);
-      expect(state.story, isTrue);
-      expect(state.from, 2, reason: prompt);
-      s.messages.addAll([
-        {
-          'role': 'user',
-          'content': prompt,
-          'scene': state.marker(s.messages.length),
-        },
-        {'role': 'assistant', 'content': '下一幕'},
-      ]);
-    }
-    for (final prompt in [
-      '重新开始角色扮演',
-      '现在开始一场新的角色扮演',
-      'Start a new role-play.',
-    ]) {
-      final state = ConversationScene.resolve(s, prompt);
-      expect(state.story, isTrue);
-      expect(state.from, s.messages.length, reason: prompt);
-    }
-    for (final prompt in [
-      '角色扮演游戏的历史是什么？',
-      '你扮演的角色是谁？',
-      'Roleplaying games are a genre.',
-    ]) {
-      expect(
-        ConversationScene.resolve(ChatSession('w'), prompt).story,
-        isFalse,
-        reason: prompt,
-      );
-    }
-  });
-
   test('附件和卡片原文无权切换场景，宿主从用户单独输入记录的边界可在重载后恢复', () {
     final s = ChatSession('w')
       ..messages = [
@@ -730,8 +673,8 @@ void main() {
       {'role': 'user', 'content': '退出角色扮演', 'fromCard': true},
     ]);
     final next = ConversationScene.resolve(reloaded, '下一步');
-    expect(next.story, isTrue);
-    expect(next.from, 4);
+    expect(next.story, isFalse);
+    expect(next.from, 6);
   });
 
   test('旧会话首次演绎后的连续标记不恢复更早历史，主动退出并检索后仍留在现实环境', () {
@@ -745,8 +688,8 @@ void main() {
         {'role': 'assistant', 'content': '前方是营地。'},
       ];
     final state = ConversationScene.resolve(s, '还有多远？');
-    expect(state.story, isTrue);
-    expect(state.from, 2);
+    expect(state.story, isFalse);
+    expect(state.from, 6);
     s.messages.addAll([
       {
         'role': 'user',
@@ -777,7 +720,7 @@ void main() {
       {'role': 'user', 'content': '我们来角色扮演'},
       {'role': 'assistant', 'content': '可以。'},
     ]);
-    expect(ConversationScene.resolve(s, '继续').story, isTrue);
+    expect(ConversationScene.resolve(s, '继续').story, isFalse);
     expect(ConversationScene.resolve(branch, '继续').story, isFalse);
     expect(ConversationScene.resolve(ChatSession('w'), '继续').story, isFalse);
     expect(ConversationScene.resolve(s, '结束角色扮演').story, isFalse);

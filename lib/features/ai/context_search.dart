@@ -26,6 +26,9 @@ import 'turn_decision.dart';
 
 /// 只在一次回答内保存已展示候选的句柄。旧对话仍从原存档读，不另建索引。
 class ContextSearch {
+  // 旧档没有统一的输入版本，拒存信息可能仅存在于原文。只可用于排除。
+  static bool _legacyExcluded(Data question, String text) =>
+      question['inputVersion'] != 2 && declinesMemoryStorage(text);
   ContextSearch({
     required this.policy,
     required this.live,
@@ -932,7 +935,7 @@ class ContextSearch {
               ) ||
           containsForbiddenMemory(user) ||
           !safe(user) ||
-          declinesMemoryStorage(user)) {
+          _legacyExcluded(q, user)) {
         continue;
       }
       final question = withoutEvidence(redaction.clean(user));
@@ -945,8 +948,8 @@ class ContextSearch {
         final answer = a['content'] as String;
         final prose = redaction.prose(answer);
         if (!safe(answer) ||
-            declinesMemoryStorage(answer) ||
-            prose != answer && (!safe(prose) || declinesMemoryStorage(prose))) {
+            _legacyExcluded(q, answer) ||
+            prose != answer && (!safe(prose) || _legacyExcluded(q, prose))) {
           omission = _Omission.restricted;
         } else {
           response = withoutEvidence(redaction.clean(prose));

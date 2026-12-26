@@ -3,107 +3,20 @@ import 'session.dart';
 import 'skills.dart';
 import 'turn_shape.dart';
 
-enum _SceneChange { start, join, exit }
-
-/// 演绎的身份和事件只属于这个会话的当前片段。判断来自用户原话，
-/// 不允许模型回复、网页、附件或已清空的记录切换对话模式。
 class ConversationScene {
   const ConversationScene({this.story = false, this.from});
   final bool story;
   final int? from;
-  static final _lead = RegExp(
-    r"^(?:请|现在|从现在(?:开始|起)|接下来|我们|一起|[，,\s]|(?:please|let's|we're)\s+)+",
-    caseSensitive: false,
-  );
-  // 只有明确的新开场才丢弃旧剧情。为同一幕分配另一角色时保留上下文。
-  static final _start = RegExp(
-    r'^(?:重新(?:开始|进入|来)|另开|新开|开始|进入)(?:一场|一段|一次|一个)?(?:新的?)?(?:角色扮演|角色演绎|模拟对话)|'
-    r'^(?:restart|start|begin)\s+(?:a\s+)?(?:new\s+)?role[- ]?play(?:ing)?\b',
-    caseSensitive: false,
-  );
-  static final _enter = RegExp(
-    r'^(?:让我们|来|进行|玩|做|继续|一下|一场|一段|一个|个|，|\s)*(?:(?:角色扮演|角色演绎|模拟对话)(?=$|[\s，,。！!：:、—（(])|(?:你(?:现在)?(?:来|负责)?)?扮演(?!的|过|了|着)|你演.{1,12}我演)|'
-    r'^(?:(?:continue|a|the)\s+)*(?:role[- ]?play\b|act as |you play |stay in character\b)',
-    caseSensitive: false,
-  );
-  static final _exit = RegExp(
-    r'^(?:先|好了|就|，|\s)*(?:(?:退出|结束|暂停|停止|取消)(?:本次|这[次段场]|当前的?)?(?:角色扮演|扮演|演绎|剧情|故事|角色|模拟对话)|不演了|回到现实|切回正常|跳出角色)|'
-    r'^(?:(?:end|stop|exit|pause) (?:the )?role[- ]?play(?:ing)?\b|out of character\b)',
-    caseSensitive: false,
-  );
-
-  static _SceneChange? _directive(String text) {
-    final prefix = text.replaceFirst(_lead, '');
-    if (_exit.hasMatch(prefix)) return _SceneChange.exit;
-    if (_start.hasMatch(prefix)) return _SceneChange.start;
-    if (_enter.hasMatch(prefix)) return _SceneChange.join;
-    return null;
-  }
-
   static ConversationScene resolve(
     ChatSession session,
     String text, {
     int? end,
     bool forRecall = false,
-  }) {
-    final stop = end ?? session.messages.length;
-    final change = _directive(text);
-    if (change == _SceneChange.exit) return ConversationScene(from: stop);
-    if (change == _SceneChange.start) {
-      return ConversationScene(story: true, from: stop);
-    }
-    int? earliest = change == _SceneChange.join ? stop : null;
-    var continuing = false;
-    final lower = forRecall ? session.accessFrom : session.compactedTo;
-    for (var i = stop - 1; i >= lower; i--) {
-      final entry = session.messages[i];
-      // 压缩可能已经吞掉退出标记。倒查时若先遇到孤立的剧情记录，
-      // 不能以更早的退出标记证明当前仍属同一场景。
-      if (forRecall &&
-          (entry['story'] == true ||
-              entry['scene'] != null && entry['scene'] != 'exit')) {
-        return const ConversationScene(story: true);
-      }
-      if (entry['role'] != 'user' ||
-          entry['content'] is! String ||
-          entry['fromCard'] == true ||
-          entry['failed'] == true ||
-          (!ChatSession.inConversation(entry) && entry['scene'] != 'exit')) {
-        continue;
-      }
-      // 宿主只根据输入框原文记边界。旧会话缺少标记时，不能解析拼接的附件。
-      final action = switch (entry['scene']) {
-        'enter' => _SceneChange.start,
-        'exit' => _SceneChange.exit,
-        'story' => null,
-        _ when entry['hasAttachments'] == true || entry['hasImages'] == true =>
-          null,
-        _ => _directive(entry['content']),
-      };
-      if (action == _SceneChange.start) {
-        return ConversationScene(story: true, from: i);
-      }
-      if (action == _SceneChange.exit) {
-        return earliest == null
-            ? ConversationScene(from: i)
-            : ConversationScene(story: true, from: earliest);
-      }
-      if (action == _SceneChange.join) earliest = i;
-      if (entry['scene'] == 'story') continuing = true;
-    }
-    if (session.storySummary ||
-        (continuing && (earliest == null || earliest == stop))) {
-      return const ConversationScene(story: true);
-    }
-    return ConversationScene(story: earliest != null, from: earliest);
-  }
-
-  String? marker(int index) =>
-      from == index ? (story ? 'enter' : 'exit') : (story ? 'story' : null);
+  }) => ConversationScene(
+    from: session.legacySceneFrom(end: end, forRecall: forRecall),
+  );
 }
 
-/// 每轮重新拆分表达目的与工具范围。调用哪个已授权工具、解释到什么程度、
-/// 是否安排图解留给同一轮模型判断，宿主只收窄可见数据和操作。
 class TurnDecision {
   const TurnDecision._({
     required this.skill,

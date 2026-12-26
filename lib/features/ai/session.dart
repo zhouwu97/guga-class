@@ -709,7 +709,28 @@ class ChatSession {
 
   /// 普通请求与压缩共用的起点。null 表示仍可用压缩摘要。
   /// 旧回答的 startsTopic 混有推断，不能据此截断，也不重新解释存档原文。
+  /// 旧档的演绎区间只隔离已有内容，不能改变新消息的权限。
+  int? legacySceneFrom({int? end, bool forRecall = false}) {
+    final stop = end ?? messages.length;
+    final lower = forRecall ? accessFrom : compactedTo;
+    for (var i = stop - 1; i >= lower; i--) {
+      final m = messages[i];
+      final user = m['role'] == 'user';
+      if (user &&
+          m['scene'] == 'exit' &&
+          m['fromCard'] != true &&
+          m['failed'] != true) {
+        return i;
+      }
+      if (m['story'] == true || user && m['scene'] != null) {
+        return min(stop, i + (user ? 2 : 1));
+      }
+    }
+    return storySummary ? compactedTo : null;
+  }
+
   int? conversationStart(int? scene) {
+    scene ??= legacySceneFrom();
     final lower = max(historyFrom, scene ?? 0);
     for (var i = messages.length - 1; i >= lower; i--) {
       final row = messages[i];
@@ -806,6 +827,7 @@ class ChatSession {
     bool Function(String)? permits,
     bool includePairs = true,
   }) sync* {
+    start ??= legacySceneFrom();
     if (start == null &&
         summary.isNotEmpty &&
         (summarySources.isEmpty ||
