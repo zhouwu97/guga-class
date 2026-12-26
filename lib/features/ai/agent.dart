@@ -4,7 +4,7 @@ import 'dart:io';
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart' show AiChange, parseAiReply;
 import '../workspaces/workspace.dart';
-import 'answer.dart' show changePayload;
+import 'answer.dart' show changePayload, withoutPayload;
 import 'completion.dart';
 import 'agent_actions.dart';
 import 'answer_sources.dart';
@@ -454,7 +454,6 @@ Future<Completion> runAgent(
       functions &&
       !imported &&
       !remoteRequested &&
-      contextSearch?.usedLibrary != true &&
       (name != AgentActions.plan || plansAllowed) &&
       // 网页内容不能促成课表修改。复习计划可以参考网页，仍由用户确认。
       (name != AgentActions.change || !webRequested) &&
@@ -1619,8 +1618,10 @@ Future<Completion> runAgent(
   }
 
   void validate(Completion answer, bool hasActions) {
-    if (answerOnly && (hasActions || changePayload(answer.text) != null)) {
-      throw const AiEndpointException('最后一次请求只接受回答，未执行工具');
+    if (answerOnly) {
+      answer.text = withoutPayload(answer.text);
+      answer.calls.clear();
+      return;
     }
     final requested = answer.calls.values
         .map((call) => call['function']['name'] as String)

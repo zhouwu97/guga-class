@@ -394,6 +394,7 @@ class ChatDispatch {
     required void Function() onSent,
     required void Function(String message) notice,
     required MemoryPolicy? Function() currentPolicy,
+    MemoryPolicy? Function()? foregroundPolicy,
   }) async {
     _check();
     if (_started) throw StateError('同一请求不能重复运行');
@@ -737,6 +738,7 @@ class ChatDispatch {
       message = await completion.finish(
         notice: notice,
         currentPolicy: currentPolicy,
+        foregroundPolicy: foregroundPolicy,
       );
       _check();
       if (appendState) completion.updates?.commit();

@@ -11,6 +11,7 @@ import 'package:guga_schedule/error_log.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/companion.dart';
@@ -711,6 +712,27 @@ void main() {
       await settle(f);
     });
 
+    testWidgets('确认卡出现后撤销课表变更能力，即使确认也不落盘', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('未执行');
+      });
+      final button = find.text('确认修改 2 项');
+      await f.until(() => button.evaluate().isNotEmpty);
+      final before = courses(f);
+      final dynamic page = t.state(find.byType(AssistantPage));
+      page.capabilityPolicy = const AiCapabilityPolicy(
+        disabled: {AiCapability.proposeChanges},
+      );
+      await t.ensureVisible(button);
+      await f.tap(button);
+      await f.until(() => f.http.clients.first.closed);
+      expect(courses(f), before);
+      expect(f.store.book.active.overrides, isEmpty);
+      await settle(f);
+    });
+
     testWidgets('等确认时停止，不写入也不再请求', (t) async {
       final f = await ask(t, (f) => f.model.tool('change_schedule', change));
       await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
@@ -1314,7 +1336,49 @@ void main() {
     expect(f.disk.writes, isNot(contains(snapshot.id)));
   });
 
-  for (final action in ['切换学期', '临时对话', '退出页面']) {
+  for (final temporary in [false, true]) {
+    testWidgets('工具执行前${temporary ? "切入临时对话" : "应用转入后台"}，原对话仍能完成', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [2, 3],
+        },
+      });
+      final tool = f.model.replies.removeLast();
+      f.model.replies[0] = (res) async {
+        await f.answers.first.future;
+        await tool(res);
+      };
+      await f.send('计算 2+3');
+      if (temporary) {
+        await f.fresh();
+        await f.tap(find.byTooltip('更多'));
+        await f.tap(find.text('临时对话'));
+      } else {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+      }
+      f.answers.first.complete('放行');
+      await f.until(() => f.model.bytes.length == 2);
+      if (!temporary) {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      final observation = (f.model.bodies.last['messages'] as List).last;
+      expect(observation['role'], 'tool');
+      expect(observation['content'], contains('5'));
+      f.answers.last.complete('计算结果是五');
+      await f.until(() => f.http.clients.first.closed);
+      await f.flush();
+      final rows = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(rows.messages.first['content'], '计算 2+3');
+      expect(rows.messages.last['content'], contains('计算结果是五'));
+      if (temporary) expect(find.textContaining('计算结果是五'), findsNothing);
+    });
+  }
+
+  for (final action in ['切换学期', '退出页面']) {
     testWidgets('后台中止 · $action', (t) async {
       final f = _Flow(t);
       await f.start(recovery: true);
@@ -1331,9 +1395,6 @@ void main() {
               book.activeId = next.id;
             }),
           );
-        case '临时对话':
-          await f.tap(find.byTooltip('更多'));
-          await f.tap(find.text('临时对话'));
         case '退出页面':
           await f.mount(active: false);
       }

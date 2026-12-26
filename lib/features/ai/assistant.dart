@@ -99,7 +99,8 @@ enum _AttachmentSource { camera, photos, files, library }
 
 /// 页面只保留当前轮和一个在其他会话继续的轮次。切换时整体交接。
 class _PageTurn {
-  _PageTurn(this.turn, this.consents);
+  _PageTurn(this.turn, this.consents, this.temporary);
+  final bool temporary;
   final ChatTurn turn;
   final ProviderConsentStore consents;
   TaskRecovery? recovery;
@@ -119,9 +120,9 @@ class _PageTurn {
 
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
 class _TurnAsk {
-  _TurnAsk.changes(this.items, this.revision, this.webInContext)
+  _TurnAsk.changes(this.items, this.revision, this.webInContext, bool external)
     : plan = null,
-      chosen = items.where((c) => !c.deleting).toSet();
+      chosen = items.where((c) => !external || !c.deleting).toSet();
   _TurnAsk.plan(StudyPlan this.plan)
     : items = const [],
       webInContext = false,
@@ -663,7 +664,7 @@ class _AssistantState extends State<AssistantPage>
     _PageTurn running, {
     bool stopped = false,
   }) async {
-    if (incognito || !running.turn.sent) return;
+    if (running.temporary || !running.turn.sent) return;
     final copy = running.turn.interruptedCopy(reason: stopped ? '已停止' : null);
     if (copy == null) return;
     running.turn.keepInterrupted = true;
@@ -1140,7 +1141,7 @@ class _AssistantState extends State<AssistantPage>
     String? reviewSession,
   }) => MemoryPolicy(
     builtinEnabled: aiBuiltinEnabled,
-    incognito: incognito,
+    incognito: owner?.temporary ?? incognito,
     memoryEnabled: memoryEnabled && memoryReviewSeen,
     autoMemory: autoMemory && memoryReviewSeen,
     referenceChats: referenceChats && memoryReviewSeen,
@@ -1149,7 +1150,7 @@ class _AssistantState extends State<AssistantPage>
     providerUrl: providerUrl ?? endpoint?.url,
     consents: owner?.consents ?? providerConsents,
     capabilities: capabilityPolicy,
-    activeWorkspaceId: termId,
+    activeWorkspaceId: owner?.target.term ?? termId,
     activeSessionId: reviewSession ?? owner?.target.id ?? session.id,
     storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
   );
@@ -1523,7 +1524,7 @@ class _AssistantState extends State<AssistantPage>
     _petHidden = null;
     livePet?.face = PetFace.calm;
     final normal = !incognito && !temporary;
-    final returning = normal && _background?.target.id == next.id
+    final returning = !temporary && _background?.target.id == next.id
         ? _background
         : null;
     final leaving = normal && _turn?.sent == true ? _foreground : null;
@@ -1550,7 +1551,8 @@ class _AssistantState extends State<AssistantPage>
     }
     _invalidateMemory(
       cancelBudget: !keepBudget,
-      includeBackground: !normal,
+      // 已分离的普通会话有自己的授权快照，不继承当前页的临时状态。
+      includeBackground: false,
       keepReviews: normal,
     );
     if (returning != null) _background = null;
@@ -1695,7 +1697,11 @@ class _AssistantState extends State<AssistantPage>
       m['status'] = pendingOperationStatus;
       if (expired) return;
       pending[m] = items;
-      checked[m] = items.where((c) => !c.deleting).toSet();
+      final external =
+          verified == null ||
+          m['webInContext'] == true ||
+          m['externalContent'] == true;
+      checked[m] = items.where((c) => !external || !c.deleting).toSet();
       stamps[m] = revision;
     } on FormatException catch (e) {
       m['error'] = e.message;
@@ -1784,13 +1790,18 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  AgentActions _actionsFor(_PageTurn owner, LocalTerm initial) {
+  AgentActions _actionsFor(
+    _PageTurn owner,
+    LocalTerm initial,
+    bool Function() external,
+  ) {
     LocalTerm read() =>
         store.book.active.id == initial.id ? store.book.active : initial;
     bool current() =>
         mounted &&
         widget.active &&
         !incognito &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
         identical(owner, _foreground) &&
         owner.turn.active() &&
         term.id == initial.id;
@@ -1809,6 +1820,7 @@ class _AssistantState extends State<AssistantPage>
           items,
           store.revision,
           owner.turn.sources.hasWeb,
+          owner.turn.sources.hasWeb || external(),
         );
         try {
           final answer = await _askInTurn(owner, ask);
@@ -3121,7 +3133,9 @@ class _AssistantState extends State<AssistantPage>
         mounted &&
         widget.active &&
         term.id == termId &&
-        incognito == temporary &&
+        term.id == target.term &&
+        (incognito == temporary ||
+            (!temporary && identical(_background, owner))) &&
         endpoint == e &&
         (turn.sent || stillHere()) &&
         (visible() || identical(_background, owner));
@@ -3129,10 +3143,16 @@ class _AssistantState extends State<AssistantPage>
       if (visible()) notice(text);
     }
 
+    bool foreground() =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     Future<bool> approve(Future<bool> Function() ask) async {
-      if (!visible() || !turn.active()) return false;
+      if (!foreground() || !visible() || !turn.active()) return false;
       final visit = _memoryEpoch;
-      return await ask() && visit == _memoryEpoch && visible() && turn.active();
+      return await ask() &&
+          visit == _memoryEpoch &&
+          foreground() &&
+          visible() &&
+          turn.active();
     }
 
     turn = ChatTurn(
@@ -3167,7 +3187,7 @@ class _AssistantState extends State<AssistantPage>
     // 固定本轮的服务商授权，不能借用另一个对话稍后取得的「本次允许」。
     final consents = ProviderConsentStore()
       ..record(e.url, providerConsents.decisionFor(e.url));
-    owner = _PageTurn(turn, consents);
+    owner = _PageTurn(turn, consents, temporary);
     if (webQuery == null) {
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
@@ -3233,7 +3253,12 @@ class _AssistantState extends State<AssistantPage>
         approveMcp: (request) => approve(() => askMcp(context, request)),
         // ignore: invalid_use_of_visible_for_testing_member
         actions: aiBuiltinEnabled && AgentActions.enabled
-            ? _actionsFor(owner, term)
+            ? _actionsFor(
+                owner,
+                term,
+                () =>
+                    prepared.contextual || dispatch.answer?.usedLibrary == true,
+              )
             : null,
         approveContext: (access) => approve(
           () =>
@@ -3267,7 +3292,8 @@ class _AssistantState extends State<AssistantPage>
           bottom(force: true);
         },
         notice: inform,
-        currentPolicy: () =>
+        currentPolicy: () => valid() ? _buildMemoryPolicy(owner: owner) : null,
+        foregroundPolicy: () =>
             valid() &&
                 (turn.reply.historyCurrent == null || visible()) &&
                 WidgetsBinding.instance.lifecycleState ==

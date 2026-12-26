@@ -121,6 +121,7 @@ class TurnAnswer {
   LocalTerm get _now => actions?.term ?? term;
   final List<UserSkill> selected, automatic;
   final bool hasAttachments;
+  bool get usedLibrary => _search?.usedLibrary == true;
   bool get _remote =>
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
   final proposed = <PendingMemoryConfirmation>[];
@@ -514,6 +515,7 @@ class TurnAnswer {
       if (turn.sources.hasWeb &&
           (changes.isNotEmpty || state.toolNames.contains(AgentActions.change)))
         'webInContext': true,
+      if (contextualInput || usedLibrary) 'externalContent': true,
       if (proposed.isNotEmpty) 'pendingMemory': true,
       if (contextRead || fields['readChats'] != null) 'contextRead': true,
       if (libraryRefs.isNotEmpty) 'libraryRefs': libraryRefs,
@@ -555,7 +557,9 @@ class TurnAnswer {
   Future<Data> finish({
     required void Function(String) notice,
     required MemoryPolicy? Function() currentPolicy,
+    MemoryPolicy? Function()? foregroundPolicy,
   }) async {
+    final forWrite = foregroundPolicy ?? currentPolicy;
     _check();
     await _recall(notice);
     _check();
@@ -576,7 +580,7 @@ class TurnAnswer {
     final toolHistory = native?.tools ?? answer.toolHistory;
     answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
-    final external = _attempted || _remote || _search?.usedLibrary == true;
+    final external = _attempted || _remote;
     final kinds = decision.proposalKinds(
       question,
       imported: turn.run.usedImportedSkill,
@@ -637,7 +641,7 @@ class TurnAnswer {
                     settings.endpoint == endpoint &&
                     updates?.current != false &&
                     _memoriesCurrent()
-                ? currentPolicy()
+                ? forWrite()
                 : null,
             sources: {...sources, ...turn.reply.repairSources},
             recalled: _sentMemories,
@@ -676,7 +680,9 @@ class TurnAnswer {
           reads.keys,
           revisions: reads,
           canCommit: () =>
-              turn.active() && turn.reply.historyCurrent?.call() != false,
+              turn.active() &&
+              forWrite() != null &&
+              turn.reply.historyCurrent?.call() != false,
         );
       } on Exception {
         // 使用统计不影响回复或记忆本身。
@@ -689,7 +695,7 @@ class TurnAnswer {
       _session.messages.last.remove('reviewOrigin');
       _session.messages.last.remove('typedReviewOrigin');
     }
-    final live = proposed.isEmpty ? null : currentPolicy();
+    final live = proposed.isEmpty ? null : forWrite();
     if (proposed.isNotEmpty &&
         proposed.every((p) => p.automatic) &&
         proposed.fold<int>(0, (n, p) => n + p.count) <= 3 &&
@@ -702,7 +708,7 @@ class TurnAnswer {
         live != null &&
         live.evaluate(MemoryOperation.autoWrite).isAllowed) {
       bool current() {
-        final now = currentPolicy();
+        final now = forWrite();
         return turn.active() &&
             turn.reply.historyCurrent?.call() != false &&
             updates?.current != false &&
