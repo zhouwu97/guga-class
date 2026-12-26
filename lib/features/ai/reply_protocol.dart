@@ -52,7 +52,8 @@ class ReplyProtocol {
     for (final block in replyBlocks(text, streaming: streaming)) {
       final language = block.language.replaceAll('_', '-');
       String? replacement;
-      if (language == 'guga' && plain) {
+      if (language == 'guga-patch' && (plain || streaming) ||
+          language == 'guga' && plain) {
         replacement = '';
       } else if (language == 'guga-ui' || language == 'svg') {
         replacement = language == 'svg' && svgSource

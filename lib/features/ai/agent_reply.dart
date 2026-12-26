@@ -11,6 +11,7 @@ import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lang/repair.dart';
+import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
 import 'security/repair_privacy.dart';
 
@@ -233,7 +234,10 @@ class AgentReply {
       streaming: false,
     );
     _checkCurrent();
-    run.present(body);
+    // 合并前不向视图、停止快照和事件流暴露补丁。
+    if (!replyBlocks(body).any((b) => b.language == 'guga-patch')) {
+      run.present(body);
+    }
     final checked = await checkGugaReply(
       body,
       run: run,
