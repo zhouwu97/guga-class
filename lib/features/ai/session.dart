@@ -475,6 +475,7 @@ class ChatSession {
 
   final String id, term;
   ChatQueue? _queue;
+  bool get hasQueuedMessages => _queue?.items.isNotEmpty == true;
 
   /// 会话创建时由页面明确传入是否无痕，不能把同一队列切换成可落盘。
   ChatQueue queueFor({required bool incognito}) {

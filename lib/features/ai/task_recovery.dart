@@ -90,7 +90,10 @@ class TaskRecovery {
     if (_pending == null || !turn.historyCurrent) return;
     _pending = null;
     final before = _copy()..pendingTask = null;
-    await storage.save(before, delete: before.messages.isEmpty);
+    await storage.save(
+      before,
+      delete: before.messages.isEmpty && !before.hasQueuedMessages,
+    );
   }
 
   /// 仅由用户在原会话内主动调用。校验通过也必须走完整的发送和授权流程。

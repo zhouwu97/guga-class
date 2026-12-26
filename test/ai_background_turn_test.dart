@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary, OffsetLayer;
+import '../tool/lang_capture.dart' show loadFonts;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -121,6 +124,36 @@ class _RecordingStorage extends ChatStorage {
 
 class _Flow {
   _Flow(this.t);
+  static const _shots = String.fromEnvironment('QUEUE_SHOTS');
+  final _boundary = GlobalKey();
+  Future<void> capture(String name, int width) async {
+    if (_shots.isEmpty) return;
+    for (final brightness in Brightness.values) {
+      await mount(brightness: brightness);
+      await flush();
+      final render =
+          _boundary.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      await t.runAsync(() async {
+        final layer = render.debugLayer! as OffsetLayer;
+        final img = await layer.toImage(
+          Offset.zero &
+              Size(
+                render.size.width,
+                render.size.height - t.view.viewInsets.bottom,
+              ),
+          pixelRatio: 2,
+        );
+        final png = await img.toByteData(format: ui.ImageByteFormat.png);
+        img.dispose();
+        await Directory(_shots).create(recursive: true);
+        await File(
+          '$_shots/$name-$width-${brightness.name}.png',
+        ).writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
+  }
+
   final WidgetTester t;
   late final Directory root;
   late final WorkspaceStore store;
@@ -145,7 +178,14 @@ class _Flow {
     Brightness brightness = Brightness.light,
   }) => t.pumpWidget(
     MaterialApp(
-      theme: ThemeData(platform: TargetPlatform.iOS, brightness: brightness),
+      builder: _shots.isEmpty
+          ? null
+          : (ctx, child) => RepaintBoundary(key: _boundary, child: child),
+      theme: ThemeData(
+        platform: TargetPlatform.iOS,
+        brightness: brightness,
+        fontFamily: _shots.isEmpty ? null : 'PreviewCJK',
+      ),
       home: AssistantPage(
         store,
         storage: disk,
@@ -172,6 +212,7 @@ class _Flow {
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
     await t.runAsync(() async {
+      if (_shots.isNotEmpty) await loadFonts();
       root = await Directory('build').createTemp('bg-turn-');
       addTearDown(() => root.delete(recursive: true));
       store = WorkspaceStore(File('${root.path}/book'))
@@ -382,6 +423,232 @@ class _Flow {
 }
 
 void main() {
+  if (!aiBuiltinEnabled) return;
+  group('排队接线', () {
+    Finder input() => find
+        .descendant(
+          of: find.byType(AssistantPage),
+          matching: find.byType(TextField),
+        )
+        .last;
+    Future<void> enqueue(_Flow f, String text, {bool keyboard = false}) async {
+      await f.t.enterText(input(), text);
+      await f.t.pump();
+      if (keyboard) {
+        await f.t.testTextInput.receiveAction(TextInputAction.send);
+        await f.flush();
+      } else {
+        await f.tap(find.text('排队'));
+      }
+      await f.until(
+        () => f.t.widget<TextField>(input()).controller!.text.isEmpty,
+      );
+    }
+
+    List<String> asked(_Flow f) => [
+      for (final packet in f.model.bodies)
+        ((packet['messages'] as List).lastWhere(
+                  (m) => m['role'] == 'user',
+                )['content']
+                as String)
+            .trim(),
+    ];
+    Future<void> done(_Flow f, int n) async {
+      await f.until(
+        () =>
+            f.model.bytes.length >= n &&
+            find.byTooltip('停止').evaluate().isEmpty,
+      );
+      await f.read();
+    }
+
+    testWidgets('首轮真正写盘，编辑中的队首等保存，逐条发送不动后来的草稿', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('本周的课');
+      await enqueue(f, '明天呢', keyboard: true);
+      final reopened = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      final queue = reopened.queueFor(incognito: false);
+      expect(queue.paused, isTrue);
+      expect(queue.items.single.text, '明天呢');
+      await enqueue(f, '后天呢');
+      await f.tap(find.text('明天呢'));
+      await f.tap(find.text('修改'));
+      await t.enterText(find.byType(TextFormField), '周三呢');
+      await f.finish(0, '有两节课。');
+      expect(f.model.bytes, hasLength(1));
+      f.model.reply('没有课。');
+      await t.ensureVisible(find.text('保存修改'));
+      await f.tap(find.text('保存修改'));
+      await f.until(() => f.model.bytes.length == 2);
+      await t.enterText(input(), '新草稿');
+      await f.finish(1, '有一节课。');
+      await done(f, 3);
+      expect(asked(f)[1], endsWith('周三呢'));
+      expect(asked(f)[2], endsWith('后天呢'));
+      expect(t.widget<TextField>(input()).controller!.text, '新草稿');
+      final saved = (await f.read()).firstWhere((s) => s.id == reopened.id);
+      expect(saved.queueFor(incognito: false).items, isEmpty);
+      expect(saved.messages.where((m) => m['queueId'] != null), hasLength(2));
+    });
+    testWidgets('立即发送第二条，保留中断片段，只发 2、1、3', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.stream('先从月球说起。');
+      for (final text in ['看金星', '看木星', '看火星']) {
+        await enqueue(f, text);
+      }
+      f.model
+        ..reply('金星。')
+        ..reply('火星。');
+      await f.tap(find.text('看木星'));
+      await t.ensureVisible(find.text('立即发送'));
+      await f.tap(find.text('立即发送'));
+      await f.until(() => f.model.bytes.length == 2);
+      expect(find.textContaining('先从月球说起'), findsWidgets);
+      expect(jsonEncode(f.model.bodies[1]), isNot(contains('先从月球说起')));
+      f.answers[0].complete('迟到');
+      await f.finish(1, '木星。');
+      await done(f, 4);
+      expect(asked(f).skip(1).map((s) => s.substring(s.length - 3)), [
+        '看木星',
+        '看金星',
+        '看火星',
+      ]);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.messages[1]['stopped'], isTrue);
+      expect(saved.messages[1]['content'], contains('先从月球说起'));
+    });
+    testWidgets('停止时已发消息不丢，剩余的暂停，撤回能落盘', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('原来的问题');
+      await enqueue(f, '下一条');
+      await enqueue(f, '最后一条');
+      await f.finish(0, '答完了。');
+      await f.until(() => f.model.bytes.length == 2);
+      await f.tap(find.byTooltip('停止'));
+      expect(find.text('继续排队'), findsOneWidget);
+      expect(find.text('立即发送'), findsNothing);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.messages.any((m) => m['content'] == '下一条'), isTrue);
+      expect(saved.queueFor(incognito: false).items.single.text, '最后一条');
+      await f.tap(find.text('撤回'));
+      expect(t.widget<TextField>(input()).controller!.text, '最后一条');
+      expect(
+        (await f.read())
+            .firstWhere((s) => s.id == saved.id)
+            .queueFor(incognito: false)
+            .items,
+        isEmpty,
+      );
+      expect(f.model.bytes, hasLength(2));
+      f.answers[1].complete('迟到');
+    });
+    testWidgets('等提问时可以立即发，不会用排队的文字回答问题', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.replies.clear();
+      f.model
+        ..tool('ask_user', {
+          'questions': [
+            {
+              'id': 'x',
+              'question': '选哪天？',
+              'options': ['今天', '明天'],
+            },
+          ],
+        })
+        ..reply('收到。');
+      await f.send('请排个计划');
+      await f.until(() => find.text('选哪天？').evaluate().isNotEmpty);
+      await enqueue(f, '改问别的');
+      await f.tap(find.text('立即发送'));
+      await done(f, 2);
+      expect(asked(f).last, endsWith('改问别的'));
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('tool_call_id')));
+    });
+    testWidgets('本轮失败，待发消息暂停并保留', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('一条失败的问题');
+      await enqueue(f, '希望保留的消息');
+      await f.finish(0, '');
+      await f.until(() => find.text('继续排队').evaluate().isNotEmpty);
+      expect(f.model.bytes, hasLength(1));
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.queueFor(incognito: false).items.single.text, '希望保留的消息');
+    });
+    testWidgets('临时对话不存队列，切后台暂停，回来手动继续', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('临时对话'));
+      await f.send('临时问题');
+      await enqueue(f, '临时待发');
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(state);
+        await t.pump();
+      }
+      await f.finish(0, '第一条。');
+      expect(f.model.bytes, hasLength(1));
+      await f.tap(find.text('继续排队'));
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '第二条。');
+      expect((await f.read()).single.id, f.history.id);
+    });
+    for (final width in [390, 320]) {
+      testWidgets('$width 宽键盘打开，等待提问时排满也留出对话', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        f.model.replies.clear();
+        f.model.tool('ask_user', {
+          'questions': [
+            {
+              'id': 'when',
+              'question': '哪天复习更方便？',
+              'options': ['周三晚上', '周四下午'],
+            },
+          ],
+        });
+        t.view.physicalSize = Size(width.toDouble(), width == 320 ? 720 : 844);
+        addTearDown(t.view.resetViewInsets);
+        await f.send('帮我安排复习时间');
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        await f.capture('ask', width);
+        t.view.viewInsets = FakeViewPadding(bottom: width == 320 ? 260 : 300);
+        await enqueue(f, '先给我列一张复习清单');
+        expect(find.text('等你先处理上面的卡片'), findsOneWidget);
+        await f.capture('waiting', width);
+        await enqueue(f, '每天最多学两个小时，晚饭之后记得给我留点时间休息');
+        await enqueue(f, '把重点和例题放在一起，最好按章节分开写，方便以后复习');
+        await t.enterText(input(), '最后再帮我出几道题');
+        await f.flush();
+        await f.tap(find.text('排队'));
+        expect(t.widget<TextField>(input()).controller!.text, '最后再帮我出几道题');
+        expect(t.getSize(find.byType(ChatTimeline)).height, greaterThan(85));
+        expect(
+          t.getBottomRight(find.byTooltip('停止')).dy,
+          lessThan(t.view.physicalSize.height - t.view.viewInsets.bottom),
+        );
+        await f.capture('full', width);
+        await f.tap(find.byTooltip('停止'));
+        await f.read();
+        expect(f.model.bytes, hasLength(1));
+        await f.capture('paused', width);
+        await t.ensureVisible(find.text('继续排队'));
+        await f.flush();
+        expect(find.text('继续排队').hitTestable(), findsOneWidget);
+      });
+    }
+  });
   group('问答接线', () {
     Future<_Flow> waiting(WidgetTester t) async {
       final f = _Flow(t);
@@ -453,7 +720,6 @@ void main() {
       await f.read();
     });
   });
-  if (!aiBuiltinEnabled) return;
   testWidgets('U02 聊天输入框点名，气泡保留原输入，再次点名读取当前版本', (t) async {
     final f = _Flow(t);
     await f.start();

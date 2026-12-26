@@ -1017,18 +1017,30 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> _saveSessionMeta(ChatSession s) async {
-    final owner = identical(_background?.target, s) ? _background : _foreground;
-    if (owner != null && identical(s, owner.target)) {
+    final owner = _background?.target.id == s.id ? _background : _foreground;
+    if (owner != null && s.id == owner.target.id) {
+      owner.target
+        ..title = s.title
+        ..pinned = s.pinned;
       final running = owner.turn;
       running.syncTitle(s.title);
       if (running.keepInterrupted) return _saveInterrupted(owner);
-      if (!running.hasCommittedMessages) return;
+      if (!running.hasCommittedMessages && !owner.target.hasQueuedMessages) {
+        return;
+      }
       final copy = running.committedCopy();
       await storage.save(copy);
       s.updated = copy.updated;
       return;
     }
-    await storage.save(s);
+    if (s.id == session.id) {
+      session
+        ..title = s.title
+        ..pinned = s.pinned;
+      await persist();
+    } else {
+      await storage.save(s);
+    }
   }
 
   Future<void> rename([ChatSession? target]) async {

@@ -533,6 +533,11 @@ Future<Completion> runAgent(
           throw const AiEndpointException('提问已失效');
         }
         final value = result.encode();
+        for (final answer in result.answers) {
+          for (final text in [...answer.selected, ?answer.custom]) {
+            privacy.protectHistory(text);
+          }
+        }
         privacy.protectText(value);
         return value;
       }),

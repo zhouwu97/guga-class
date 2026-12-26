@@ -42,6 +42,8 @@ import 'agent_run.dart';
 import 'ask_user.dart';
 import 'question_card.dart';
 import 'chat_turn.dart';
+import 'chat_queue.dart';
+import 'queue_composer.dart';
 import 'companion.dart';
 import 'chat_dispatch.dart';
 import 'run_progress.dart';
@@ -92,6 +94,7 @@ import 'user_message.dart';
 
 part 'library_flow.dart';
 part 'panels.dart';
+part 'queue_host.dart';
 part 'pet_face.dart';
 
 enum _ComposerMenu { attachments, effort }
@@ -100,7 +103,19 @@ enum _AttachmentSource { camera, photos, files, library }
 
 /// 页面只保留当前轮和一个在其他会话继续的轮次。切换时整体交接。
 class _PageTurn {
-  _PageTurn(this.turn, this.consents, this.temporary);
+  _PageTurn(
+    this.turn,
+    this.consents,
+    this.temporary,
+    this.finished,
+    this.queued,
+  );
+  final Completer<void> finished;
+  final bool queued;
+  bool get keepRow =>
+      queued ||
+      target.hasQueuedMessages ||
+      target.questionOf(turn.run.runId) != null;
   final bool temporary;
   final ChatTurn turn;
   final ProviderConsentStore consents;
@@ -443,6 +458,9 @@ class _AssistantState extends State<AssistantPage>
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
   _PageTurn? _foreground, _background;
+  QueuedMessage? _editingQueue;
+  bool _addingQueue = false;
+  int _resolvingMemory = 0;
   ChatTurn? get _turn => _foreground?.turn;
   StoppedTurn? _stopped;
   bool saving = false;
@@ -602,7 +620,13 @@ class _AssistantState extends State<AssistantPage>
     final turn = running.turn;
     running.question?.expire();
     final recovery = running.recovery;
-    if (!deleting && turn.keepInterrupted) {
+    // 回滚暂存消息之前先截取安全片段。队列已转为用户消息，不能随回滚消失。
+    final keep = !deleting && running.keepRow && turn.sent
+        ? turn.interruptedCopy(reason: '已停止')
+        : null;
+    if (keep != null) {
+      turn.keepInterrupted = true;
+    } else if (!deleting && turn.keepInterrupted) {
       unawaited(_saveInterrupted(running, stopped: true));
     } else if (!deleting && recovery != null) {
       unawaited(
@@ -612,6 +636,13 @@ class _AssistantState extends State<AssistantPage>
       );
     }
     turn.finish(success: false);
+    if (keep != null) {
+      running.target
+        ..messages = keep.messages
+        ..title = keep.title
+        ..pendingTask = null;
+      if (!running.temporary) unawaited(_persistSession(running.target));
+    }
   }
 
   void _abortBackground({bool deleting = false}) {
@@ -631,6 +662,7 @@ class _AssistantState extends State<AssistantPage>
       _periodicReviewer?.cancel();
     }
     _memoryEpoch++;
+    _queue.pause();
     _abortTurn(
       cancelBudget: cancelBudget,
       rebuild: rebuild,
@@ -648,6 +680,13 @@ class _AssistantState extends State<AssistantPage>
         final q = owner?.question;
         if (q != null && !DateTime.now().isBefore(q.expires)) q.expire();
       }
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _pauseQueue();
+    } else if (state == AppLifecycleState.resumed && _turn == null) {
+      unawaited(_sendNext());
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
@@ -724,6 +763,7 @@ class _AssistantState extends State<AssistantPage>
   /// 本轮被打断时保留问题，和手动停止一样可以重发或修改。
   StoppedTurn? _captureRunning() {
     final running = _turn;
+    if (_foreground?.keepRow == true && running?.sent == true) return null;
     if (running == null || !identical(running.target, session)) return null;
     final stopped = running.captureStopped();
     if (stopped?.process case final record?) _processOpen[record] = _runOpen;
@@ -758,6 +798,7 @@ class _AssistantState extends State<AssistantPage>
   ) async {
     if (_confirmations[message]?.remove(action) != true) return;
     _expiry.remove(action)?.cancel();
+    _resolvingMemory++;
     setState(() {});
 
     // 超时、离开会话或写入失败只关闭操作入口，仍然只允许回查用户的问题。
@@ -798,32 +839,40 @@ class _AssistantState extends State<AssistantPage>
       if (changed && !busy) unawaited(persist());
     }
 
-    if (accept != true) {
-      action.reject();
-      settled(
-        resolved: accept == false,
-        failure: accept == false ? '已拒绝' : '已过期',
-      );
-      return;
-    }
-    final epoch = _memoryEpoch;
     try {
-      final outcome = await memoryService!.confirm(
-        action,
-        policy: _buildMemoryPolicy(),
-        stillActive: () =>
-            mounted &&
-            widget.active &&
-            term.id == termId &&
-            epoch == _memoryEpoch,
-      );
-      if (!mounted) return;
-      notice(outcome.message);
-      settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
-      if (outcome.ok) await _refreshMemoryCache();
-    } catch (_) {
-      settled(resolved: false, failure: '更新失败');
-      if (mounted) notice('记忆更新失败');
+      if (accept != true) {
+        action.reject();
+        settled(
+          resolved: accept == false,
+          failure: accept == false ? '已拒绝' : '已过期',
+        );
+        return;
+      }
+      final epoch = _memoryEpoch;
+      try {
+        final outcome = await memoryService!.confirm(
+          action,
+          policy: _buildMemoryPolicy(),
+          stillActive: () =>
+              mounted &&
+              widget.active &&
+              term.id == termId &&
+              epoch == _memoryEpoch,
+        );
+        if (!mounted) return;
+        notice(outcome.message);
+        settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
+        if (outcome.ok) await _refreshMemoryCache();
+      } catch (_) {
+        settled(resolved: false, failure: '更新失败');
+        if (mounted) notice('记忆更新失败');
+      }
+    } finally {
+      _resolvingMemory--;
+      if (mounted) {
+        setState(() {});
+        unawaited(_sendNext());
+      }
     }
   }
 
@@ -1258,6 +1307,7 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      _queue.pause();
       unawaited(_saveGuide());
       _awaitKeyboard?.cancel();
       // 底栏也在监听该动画，切标签构建期间不能通知同级组件重建。
@@ -1590,6 +1640,14 @@ class _AssistantState extends State<AssistantPage>
     if (leaving != null && _background != null && returning == null) {
       return notice('两个对话都在回复中，请等待其中一个完成或先停止回复');
     }
+    _queue.pause();
+    // 切走时尚未触发 onSent 的领取还没有成为用户消息，原位归还并暂停。
+    for (final item in _queue.items) {
+      if (item.state == QueueState.sending && _queue.returnUnsent(item)) {
+        unawaited(_saveQueued());
+      }
+    }
+    _editingQueue = null;
     final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
     if (leavingIncognito) {
       for (final id in _volatileImages.keys) {
@@ -1855,11 +1913,14 @@ class _AssistantState extends State<AssistantPage>
           '${tag ?? '新增'} · $title  $detail',
       ];
       pending.remove(m);
-      await persist();
+      if (!incognito && !await _persistSession(session)) _pauseQueue();
     } catch (_) {
       notice('未保存，课表可能已变化或调整有冲突');
     } finally {
-      if (mounted) setState(() => saving = false);
+      if (mounted) {
+        setState(() => saving = false);
+        unawaited(_sendNext());
+      }
     }
   }
 
@@ -2105,7 +2166,11 @@ class _AssistantState extends State<AssistantPage>
       pending.remove(m);
       m['status'] = '已忽略';
     });
-    await persist();
+    if (incognito || await _persistSession(session)) {
+      unawaited(_sendNext());
+    } else if (mounted) {
+      _pauseQueue();
+    }
   }
 
   Future<void> revert() async {
@@ -2766,6 +2831,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void stop() {
+    _queue.pause();
     final captured = _captureRunning();
     _abortTurn();
     if (mounted) setState(() => _stopped = captured);
@@ -2973,36 +3039,49 @@ class _AssistantState extends State<AssistantPage>
     Data? retryExplanation,
     bool singleSearch = false,
     MessageEdit? edit,
+    QueuedMessage? queued,
   }) async {
     if (busy || _preparing || !widget.active) return false;
+    if (queued == null &&
+        session.hasQueuedMessages &&
+        _queue.items.any((item) => item.state == QueueState.sending)) {
+      return false;
+    }
+    final finished = Completer<void>();
     var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
     final requestProfile = profiles;
     _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
-    final original = input.text;
-    final attachments = [...files];
+    final original = queued?.text ?? input.text;
+    final attachments = queued == null ? [...files] : const <ChatAttachment>[];
+    bool stillClaimed() =>
+        queued != null &&
+        _canDispatch &&
+        !_queue.paused &&
+        _queue.items.contains(queued);
     bool currentDraft() =>
         mounted &&
         widget.active &&
         budget.active &&
         epoch == _memoryEpoch &&
         identical(session, initial) &&
-        original == input.text &&
-        listEquals(attachments, files);
+        (queued != null
+            ? stillClaimed()
+            : original == input.text && listEquals(attachments, files));
     var completed = false;
     String? webQuery;
     try {
       await Future.wait([_preferencesReady, _profilesReady]);
       if (!mounted || !currentDraft() || busy) return false;
       if (!identical(requestProfile, profiles)) {
-        if (continued != null) return false;
+        if (continued != null || queued != null) return false;
         budget.cancel();
         _activeBudget = budget = AgentBudget(policy: profiles.taskLimits);
       }
       // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
       final current = endpoint;
-      final question = edit?.text ?? input.text;
+      final question = edit?.text ?? original;
       final search = singleSearch || edit?.searchOnly == true;
       if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
@@ -3015,7 +3094,7 @@ class _AssistantState extends State<AssistantPage>
           !compress &&
           retryExplanation == null &&
           edit?.attached != true &&
-          (edit != null || files.isEmpty) &&
+          (edit != null || attachments.isEmpty) &&
           (search ||
               !TurnInput.containsCredential(profiles, question) &&
                   TurnInput.directSearch(
@@ -3056,7 +3135,8 @@ class _AssistantState extends State<AssistantPage>
       if (search && webQuery == null) return false;
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
-      if (edit == null &&
+      if (queued == null &&
+          edit == null &&
           webQuery == null &&
           !compress &&
           !fromCard &&
@@ -3073,7 +3153,8 @@ class _AssistantState extends State<AssistantPage>
       final prepared = TurnInput.prepare(
         userSkills: skills,
         selectedSkill:
-            edit == null &&
+            queued == null &&
+                edit == null &&
                 !compress &&
                 retryExplanation == null &&
                 webQuery == null &&
@@ -3095,14 +3176,28 @@ class _AssistantState extends State<AssistantPage>
         carried: carried,
       );
       if (prepared == null) return false;
-      await _runRequest(budget, prepared, () => completed = true);
+      await _runRequest(
+        budget,
+        prepared,
+        () => completed = true,
+        finished,
+        queued,
+      );
       return completed;
     } finally {
       budget.cancel();
       if (identical(_activeBudget, budget)) {
         providerConsents.clearOnce();
         _activeBudget = null;
+        if (mounted && identical(session, initial) && _queue.items.isNotEmpty) {
+          if (completed) {
+            unawaited(_sendNext());
+          } else {
+            _pauseQueue();
+          }
+        }
       }
+      finished.complete();
       _wakeReview();
     }
   }
@@ -3111,6 +3206,8 @@ class _AssistantState extends State<AssistantPage>
     AgentBudget budget,
     TurnInput prepared,
     VoidCallback onSuccess,
+    Completer<void> finished,
+    QueuedMessage? queued,
   ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
     final target = prepared.session;
@@ -3118,7 +3215,7 @@ class _AssistantState extends State<AssistantPage>
     final webQuery = prepared.webQuery;
     final compress = prepared.compress;
     var epoch = _memoryEpoch;
-    FocusManager.instance.primaryFocus?.unfocus();
+    if (queued == null) FocusManager.instance.primaryFocus?.unfocus();
     final revision = store.revision;
     final e = endpoint;
     if (e == null) {
@@ -3150,8 +3247,11 @@ class _AssistantState extends State<AssistantPage>
         epoch == _memoryEpoch &&
         term.id == termId &&
         identical(requestSettings, profiles) &&
-        originalInput == input.text &&
-        listEquals(originalFiles, files) &&
+        (queued == null
+            ? originalInput == input.text && listEquals(originalFiles, files)
+            : _canDispatch &&
+                  !_queue.paused &&
+                  _queue.items.contains(queued)) &&
         store.revision == revision &&
         endpoint == e;
     bool active() => budget.active && stillHere();
@@ -3327,6 +3427,7 @@ class _AssistantState extends State<AssistantPage>
       onTimeout: () {
         if (!visible()) return;
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
+        if (owner.keepRow && turn.sent) return;
         final kept = turn.captureStopped();
         if (kept != null) setState(() => _stopped = kept);
         if (_stopped == null) {
@@ -3352,7 +3453,7 @@ class _AssistantState extends State<AssistantPage>
     // 固定本轮的服务商授权，不能借用另一个对话稍后取得的「本次允许」。
     final consents = ProviderConsentStore()
       ..record(e.url, providerConsents.decisionFor(e.url));
-    owner = _PageTurn(turn, consents, temporary);
+    owner = _PageTurn(turn, consents, temporary, finished, queued != null);
     if (webQuery == null) {
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
@@ -3433,6 +3534,20 @@ class _AssistantState extends State<AssistantPage>
         ),
         onSent: () {
           turn.markSent();
+          if (queued != null) {
+            if (!_queue.sent(queued, target.messages.last)) {
+              budget.cancel();
+              throw const AiEndpointException('待发消息已变化');
+            }
+            turn.keepInterrupted = true;
+            unawaited(_saveInterrupted(owner));
+            setState(() {
+              _figureOffset = null;
+              _pausedFollow = false;
+            });
+            bottom(force: true);
+            return;
+          }
           _keepImages(prepared.attachments);
           final keep = _saveFiles
               ? [
@@ -3504,7 +3619,6 @@ class _AssistantState extends State<AssistantPage>
       }
       _recordWrites(owner, message);
       ok = true;
-      onSuccess();
     } catch (error, stack) {
       dispatch.fail(error, inform, stack);
       final last = target.messages.lastOrNull;
@@ -3525,6 +3639,8 @@ class _AssistantState extends State<AssistantPage>
           ? turn.interruptedCopy()
           : null;
       final accepted = turn.finish(success: ok);
+      if (accepted && ok && temporary) onSuccess();
+      if (accepted && !ok) target.queueFor(incognito: temporary).pause();
       final answer = dispatch.answer;
       if ((background || !accepted || !ok) && answer != null) {
         if (dispatch.message case final m?) _cancelWaitingRows(m);
@@ -3560,13 +3676,13 @@ class _AssistantState extends State<AssistantPage>
       }
       if (interrupted != null) {
         interrupted.pendingTask = owner.recovery?.pending;
-        if (background) {
+        if (background || owner.keepRow) {
           target
             ..messages = interrupted.messages
             ..title = interrupted.title
             ..pendingTask = interrupted.pendingTask;
         }
-        await _persistSession(interrupted);
+        if (!temporary) await _persistSession(interrupted);
       } else if (accepted &&
           !temporary &&
           (dispatch.sent || (compress && ok))) {
@@ -3592,6 +3708,7 @@ class _AssistantState extends State<AssistantPage>
           };
         }
         final saved = await _persistSession(target);
+        if (saved && ok) onSuccess();
         bool reviewing() =>
             mounted &&
             widget.active &&
@@ -4076,12 +4193,14 @@ class _AssistantState extends State<AssistantPage>
       final ios = IosColors.of(context);
       final ink = Theme.of(context).colorScheme.onSurface;
       final paper = ios.dark ? ios.page : Colors.white;
-      final running = _turn != null;
+      final running =
+          _turn != null ||
+          _queue.items.any((m) => m.state == QueueState.sending);
       final empty = input.text.trim().isEmpty && _shown.isEmpty;
       final waiting = !running && !empty && _attachmentsPending;
       final live = running || (!empty && !waiting);
       final still = MediaQuery.disableAnimationsOf(context);
-      return AiPressable(
+      final button = AiPressable(
         tooltip: running
             ? '停止'
             : external
@@ -4123,6 +4242,28 @@ class _AssistantState extends State<AssistantPage>
             ),
           ),
         ),
+      );
+      if (_turn == null || input.text.trim().isEmpty) return button;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AiPressable(
+            onTap: _enqueue,
+            radius: 16,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Text(
+                '排队',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          button,
+        ],
       );
     },
   );
@@ -4328,6 +4469,8 @@ class _AssistantState extends State<AssistantPage>
         controller: input,
         focusNode: focus,
         autofocus: widget.autofocus,
+        textInputAction: _turn != null ? TextInputAction.send : null,
+        onSubmitted: _turn != null ? (_) => _enqueue() : null,
         minLines: 1,
         maxLines: maxLines,
         onTap: () {
@@ -5355,6 +5498,8 @@ class _AssistantState extends State<AssistantPage>
               ),
           if (m['applicationNote'] case final String note)
             Text('应用说明：$note', style: small),
+          if (m['stopped'] == true && !m.containsKey('processSteps'))
+            Text('已停止', style: small),
           if (m['error'] != null && m['stopped'] != true)
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
@@ -6146,7 +6291,8 @@ class _AssistantState extends State<AssistantPage>
         (!docked || widget.fieldShown || typing);
     final inset = docked ? 16.0 : 12.0;
     // 输入卡收到底栏时高度刚好是 base，移除它时补回相同的留白。
-    final reserve = withComposer ? 0.0 : base;
+    final hasQueue = aiBuiltinEnabled && session.hasQueuedMessages;
+    final reserve = withComposer || hasQueue ? 0.0 : base;
     final pad = empty
         // 欢迎区本身已从 top + 56 开始，这里只补上原来多出的 8。
         ? EdgeInsets.fromLTRB(18, 8, 18, reserve + (showPet ? 74 : 22))
@@ -6170,6 +6316,10 @@ class _AssistantState extends State<AssistantPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: Stack(children: children)),
+        if (hasQueue && !petRoom)
+          Builder(
+            builder: (ctx) => _queueArea(ctx, bottom: withComposer ? 0 : base),
+          ),
         // 有附件时保留缩略图和滚动位置，重新弹出键盘的首帧无需再创建整条图片列表。
         if (withComposer || !petRoom && _items.isNotEmpty)
           Offstage(
@@ -6339,7 +6489,13 @@ class _AssistantState extends State<AssistantPage>
                         paper: paper,
                         top: top + 56,
                         bottom: base + 8,
-                        composer: _petComposer(small: height < 700),
+                        composer: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasQueue) _queueArea(context, bottom: 0),
+                            _petComposer(small: height < 700),
+                          ],
+                        ),
                         lift: _sheetPx,
                         liftMost: _photosOpen ? drawerHeight : 0,
                         onKeyboard: (keyboard) =>
@@ -6352,7 +6508,7 @@ class _AssistantState extends State<AssistantPage>
                       ),
                     ),
                   // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
-                  if (!empty && !withComposer && !petRoom)
+                  if (!empty && !withComposer && !petRoom && !hasQueue)
                     Positioned(
                       left: 0,
                       right: 0,

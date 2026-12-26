@@ -739,6 +739,9 @@ class ChatDispatch {
       turn.run.failedDelivery++;
     }
     final failed = session.record('assistant', kept.text);
+    if (session.questionOf(turn.run.runId) != null) {
+      failed['runId'] = turn.run.runId;
+    }
     failed['error'] = '$cutoff$reason';
     if (turn.reply.disclosure case final note?) {
       failed['applicationNote'] = note;
