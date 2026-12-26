@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -29,6 +30,7 @@ void main() {
     String text, {
     List<AgentTool> tools = const [],
     AgentBudget? budget,
+    int window = 32000,
     StateProjection? updates,
     List<UserSkill> automatic = const [],
   }) => runAgent(
@@ -40,7 +42,7 @@ void main() {
     ],
     update: (_) {},
     onTool: (_) {},
-    budget: 32000,
+    budget: window,
     budgetOverride: budget,
     updates: updates,
     extraTools: tools,
@@ -153,6 +155,34 @@ void main() {
         );
       }
     }
+  });
+
+  test('小窗口工具结果挤满收尾请求时只撤清单，保留完整结果交付', () async {
+    const window = 22000;
+    late String value;
+    final tool = AgentTool(
+      toolSchema('mcp_local_1', '本机模拟${'d' * 21000}', {}),
+      '资料',
+      (_) {
+        final base = estimateTokens(jsonEncode(model.bodies.first['messages']));
+        value = 'x' * ((AgentContext.limit(window) - base - 1200) * 4);
+        return jsonEncode({'result': value});
+      },
+      remoteReadOnly: true,
+    );
+    model
+      ..tool('mcp_local_1', {})
+      ..reply('已交付');
+    final result = await ask(
+      '整理资料',
+      tools: [tool],
+      window: window,
+      budget: AgentBudget(requestLimit: 2),
+    );
+    expect(names(0), contains('mcp_local_1'));
+    expect(names(1), isEmpty);
+    expect(jsonEncode(model.bodies.last['messages']), contains(value));
+    expect(result.text, '已交付');
   });
 
   test('恢复时保留已经用完额度的声明', () async {

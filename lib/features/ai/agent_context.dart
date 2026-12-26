@@ -502,6 +502,7 @@ class AgentContext {
     required bool first,
     void Function(List<Data>, List<Data>)? onSelected,
     bool named = false,
+    bool finalDelivery = false,
     required void Function(String) stage,
     required void Function(String) activity,
     required bool Function() active,
@@ -602,6 +603,22 @@ class AgentContext {
           input = size(schemas, room);
         }
       }
+    }
+    if (input > room && finalDelivery && schemas.isNotEmpty) {
+      // 已尝试选窗和关闭可选回放。收尾请求不会执行工具，再按完整历史重算一次。
+      diagnostics?.replan(ReplanReason.finalToolsWindow);
+      schemas.clear();
+      return fit(
+        input: size(schemas, room),
+        capacity: capacity,
+        schemas: schemas,
+        first: first,
+        onSelected: onSelected,
+        named: named,
+        stage: stage,
+        activity: activity,
+        active: active,
+      );
     }
     if (input > room && named) throw const AiEndpointException(skillTooLong);
     if (input > room) throw const AiEndpointException('上下文过长，请缩短本轮输入或调整上下文设置');

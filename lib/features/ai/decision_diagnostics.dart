@@ -11,6 +11,8 @@ enum ReplanReason {
   toolSetChanged,
   externalPolicyChanged,
   capacityExceeded,
+  finalToolsWindow,
+  finalToolsBudget,
   compactionHistoryMismatch,
   providerWindowReduced,
   toolProtocolFallback,

@@ -1035,6 +1035,7 @@ Future<Completion> runAgent(
             figurePrivacy?.withholdAnswer,
           ),
           named: named != null && !supplement,
+          finalDelivery: finalRound,
           stage: stage,
           activity: (message) => run?.activity(message),
           active: active,
@@ -1103,6 +1104,14 @@ Future<Completion> runAgent(
           wire.discardReasoning();
         } else {
           size += extra;
+        }
+      }
+      if (finalRound && schemas.isNotEmpty && !limits.canAfford(size, 1)) {
+        if (context.dropReplay()) size = context.size(schemas, contextLimit);
+        if (!limits.canAfford(size, 1)) {
+          diagnostics?.replan(ReplanReason.finalToolsBudget);
+          schemas.clear();
+          size = context.size(schemas, contextLimit);
         }
       }
       final room = capacity - size;
