@@ -9,23 +9,16 @@ import 'replay.dart' show isGugaFigure, savedUiLanguage;
 import 'parser.dart';
 import 'protocol.dart';
 import 'lookup.dart';
-import 'lookup_anchor.dart';
 import 'svg_diagram.dart';
 import 'tree_layout.dart';
 
 /// 本轮批准的唯一原件。历史消息可能被选窗整体裁掉，只有写出后才可对照。
 class FigureEditTarget {
-  FigureEditTarget(
-    this.source,
-    this.current, {
-    this.historyContent,
-    this.weak = false,
-  });
+  FigureEditTarget(this.source, this.current, {this.historyContent});
 
   final String source;
   final bool Function() current;
   final String? historyContent;
-  final bool weak;
   bool sent = false;
 
   bool included(List<Map> prompt, int trailing) {
@@ -212,7 +205,6 @@ String figureContext(
   num? Function(int index, GugaUiDocument doc, String id)? displayedMetric,
   List<String>? Function(int index, GugaUiDocument doc, String id)?
   vectorLabels,
-  void Function(LookupAnchor)? onLookup,
   void Function(String)? onReading,
 }) {
   String withReading(String state, [String? raw]) {
@@ -313,14 +305,6 @@ String figureContext(
             details['起始下标'] = lookupIndexFrom(p);
             final target = eval.evaluate(p['target']) as num;
             details['当前目标'] = target;
-            onLookup?.call(
-              LookupAnchor.checked({
-                'items': p['items'],
-                'method': p['method'],
-                'target': target.toInt(),
-                'indexFrom': lookupIndexFrom(p),
-              }),
-            );
             final path = lookupTrace(
               (p['items'] as List).cast<int>(),
               target.toInt(),

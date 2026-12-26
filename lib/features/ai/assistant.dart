@@ -55,7 +55,6 @@ import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/render_probe.dart';
-import 'reply_intent.dart';
 import 'generative_ui/state.dart';
 import 'live2d/scene.dart';
 import 'live2d/stage.dart';
@@ -4668,7 +4667,10 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
-    final failed = m['failed'] == true || m['stopped'] == true || m['insufficientEvidence'] == true;
+    final failed =
+        m['failed'] == true ||
+        m['stopped'] == true ||
+        m['insufficientEvidence'] == true;
     final metrics = m['runMetrics'];
     final ms = metrics is Map ? metrics['elapsedMs'] : null;
     final first = metrics is Map ? metrics['firstTextMs'] : null;
@@ -4880,12 +4882,6 @@ class _AssistantState extends State<AssistantPage>
         index == 0 ||
         !isExplanation(message) ||
         !body.contains('```')) {
-      return body;
-    }
-    final previous = session.messages[index - 1];
-    if (previous['role'] != 'user' ||
-        previous['content'] is! String ||
-        ReplyIntent.declined(previous['content'] as String)) {
       return body;
     }
     return ReplayDecoder().replayDrawings(body);

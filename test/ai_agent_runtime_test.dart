@@ -19,9 +19,7 @@ import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/lookup_anchor.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
-import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
@@ -35,10 +33,10 @@ import 'package:timetable/timetable.dart' show Course, CourseSource;
 import 'fixtures/ai_layers.dart';
 
 // 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
-Data _savedLookup(LookupAnchor anchor) => {
+Data _savedLookup(Map input) => {
   'kind': 'lookup',
-  'title': anchor.method == 'binary' ? '二分查找' : '顺序查找',
-  ...anchor.parameters,
+  'title': input['method'] == 'binary' ? '二分查找' : '顺序查找',
+  ...input.cast<String, dynamic>(),
 };
 
 class _Http extends HttpOverrides {}
@@ -817,42 +815,6 @@ void main() {
     }
   });
 
-  test('查找图追问复用会话中当前值，不能以原始目标或手绘帧冒充', () async {
-    final original = LookupAnchor.fromTask('二分查找 [3,7,7,10] 目标为 7，从 1 开始编号')!;
-    expect(original.indexFrom, 1);
-    final body = wrapReplay(
-      expandInlineFigure(_savedLookup(original), basic: false),
-    );
-    final current = <LookupAnchor>[];
-    figureContext(
-      body,
-      current: (_) => {'target': 9, 'step': 2},
-      onLookup: current.add,
-    );
-    final anchor = current.single.followUp('这一步为什么？')!;
-    expect(anchor.target, 9);
-    expect(anchor.followUp('目标改成 3，继续演示')!.target, 3);
-    expect(anchor.followUp('另外举一个 [1,2] 的例子'), isNull);
-    final tool = calculationsFor('这一步为什么？', null, anchor).last;
-    expect(
-      jsonDecode(await tool.execute(original.parameters)),
-      contains('error'),
-    );
-    expect(jsonDecode(await tool.execute(anchor.parameters))['index'], -1);
-    final other = wrapReplay(
-      expandInlineFigure({
-        'kind': 'bars',
-        'title': '替代数据',
-        'items': [2, 4],
-        'labels': ['甲', '乙'],
-      }, basic: false),
-    );
-
-    final doc = parseGugaUiJsonl(uiBody(other)!);
-    expect(matchesFigureInput('画数据 [9,3] 的柱状图', doc), isFalse);
-    expect(matchesFigureInput('画数据 [2,4] 的柱状图', doc), isTrue);
-  });
-
   test('流式拒绝旧查找图，结束保留正文，不再请求模型', () async {
     const task = '请逐步演示二分查找，在 [-4, 1, 5, 9] 中找 5，下标从 1 开始';
     final run = AgentRun('local');
@@ -930,25 +892,6 @@ void main() {
     expect(run.state.tools, ['联网搜索']);
     run.finish();
   });
-  test('明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义', () {
-    final initial = LookupAnchor.checked({
-      'items': [-13, -5, 0, 4, 7, 26],
-      'target': -5,
-      'method': 'binary',
-      'indexFrom': 1,
-    });
-    expect(initial.followUp('改成 -9，再画一次')!.target, -9);
-    expect(initial.followUp('改为 0')!.target, 0);
-    expect(initial.followUp('把目标换成 26，下标从 0 开始')!.indexFrom, 0);
-    expect(initial.followUp('下标改成 0')!.target, -5);
-    expect(initial.followUp('下标改成 0')!.indexFrom, 0);
-    expect(initial.followUp('改成 4 或者 7'), isNull);
-    expect(initial.followUp('把目标换成 -6.2'), isNull);
-    expect(initial.followUp('改成 1000000'), isNull);
-    expect(initial.followUp('这一步换成 [7,8,9]'), isNull);
-    expect(initial.followUp('把第 2 项改成 5'), isNull);
-    expect(initial.followUp('把第 2 步改成 5 步'), isNull);
-  });
 
   test('检索按本轮网址编号，错误结果不会解锁强制联网，关闭后迟到的许可无效', () async {
     final run = AgentRun('test')..start();
@@ -996,31 +939,26 @@ void main() {
     run.finish();
   });
 
-  test('回放查找图和计算工具保留用户下标，拒绝错例', () async {
-    const task = '逐步演示二分查找，在 [-5, 4, 4, 8, 17] 中找 8，下标从 1 开始';
-    final anchor = LookupAnchor.fromTask(task)!;
-    expect(anchor.indexFrom, 1);
+  test('查找参数只取工具输入，省略下标时从零开始', () async {
+    final args = <String, dynamic>{
+      'method': 'binary',
+      'items': [-5, 4, 4, 8, 17],
+      'target': 8,
+    };
+    final tool = calculationTools.singleWhere((t) => t.name == 'lookup_trace');
+    expect(jsonDecode(await tool.execute(args))['index'], 3);
+    final checked = jsonDecode(await tool.execute({...args, 'indexFrom': 1}));
+    expect(checked['index'], 4);
     final result = wrapReplay(
-      expandInlineFigure(_savedLookup(anchor), basic: false),
+      expandInlineFigure(_savedLookup(checked['input']), basic: false),
     );
-    final doc = parseGugaUiJsonl(uiBody(result)!);
-    expect(anchor.matches(doc), isTrue);
     expect(
       figureContext(result, current: (_) => {'step': 2}),
       contains('对应下标 4'),
     );
-    final tool = calculationsFor(
-      task,
-      null,
-    ).singleWhere((t) => t.name == 'lookup_trace');
-    final args = anchor.parameters..remove('indexFrom');
-    expect(jsonDecode(await tool.execute(args))['index'], 4);
+    expect(jsonDecode(await tool.execute({...args, 'target': 7}))['index'], -1);
     expect(
-      jsonDecode(await tool.execute({...args, 'target': 7})),
-      contains('error'),
-    );
-    expect(
-      jsonDecode(await tool.execute({...args, 'indexFrom': 0})),
+      jsonDecode(await tool.execute({...args, 'indexFrom': 2})),
       contains('error'),
     );
   });
@@ -1409,7 +1347,7 @@ void main() {
         'indexFrom': start,
       });
       final figure = expandInlineFigure(
-        _savedLookup(LookupAnchor.checked(result['input'])),
+        _savedLookup(result['input']),
         basic: false,
       );
       final model = parseGugaUiJsonl(figure);

@@ -30,7 +30,6 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
 import 'state_projection.dart';
-import 'skills.dart';
 import 'turn_answer.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
@@ -467,8 +466,6 @@ class ChatDispatch {
         decision: decision,
         availability: AvailabilityBinding(
           turn.availability,
-          question,
-          automatic: decision.guidance.contains(AiSkill.freeTime),
           allowed: () =>
               turn.active() &&
               session.term == term.id &&

@@ -402,7 +402,6 @@ class TurnAnswer {
             : null,
         onDisclosure: (note) => reply.disclosure = note,
         onLookup: reply.verifiedLookup,
-        previousLookup: history.lookup,
         previousTopic: previousTopic,
         onFreeTime: turn.availability.observe,
         update: reply.update,

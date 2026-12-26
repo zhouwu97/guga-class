@@ -9,7 +9,6 @@ import 'reply_protocol.dart';
 import 'turn_decision.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lang/repair.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
@@ -85,10 +84,11 @@ class AgentReply {
     final breaks = '\n'.allMatches(left + right).length;
     return _prefix + '\n' * (2 - breaks).clamp(0, 2) + text;
   }
+
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;
-  LookupAnchor? _computed;
+  String? _computed;
   bool _ambiguous = false;
   bool get hasFigureAnchor => run.state.figures > 0;
   Set<RepairSource> get repairSources => {
@@ -129,9 +129,9 @@ class AgentReply {
     );
   }
 
-  void verifiedLookup(LookupAnchor anchor) {
-    if (_computed != null && !_computed!.same(anchor)) _ambiguous = true;
-    _computed = anchor;
+  void verifiedLookup(String input) {
+    if (_computed != null && _computed != input) _ambiguous = true;
+    _computed = input;
   }
 
   String _prose(String raw) {
@@ -262,7 +262,7 @@ class AgentReply {
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
-    final clean = edit != null && !protocol.plain
+    final clean = edit != null && replyBlocks(stripped).any((b) => b.isPatch)
         ? stripEditBusiness(stripped)
         : stripped;
     final body = protocol.present(
@@ -284,17 +284,12 @@ class AgentReply {
       active: active,
       contextLimit: budget,
       audit: audit,
-      editSource: edit?.source,
+      editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
-      plain: protocol.plain,
+      plain: false,
       question: question,
-      review: (prompt) {
-        run.stage(AgentRunView.checkingFigure);
-        publish(run.view);
-        return repair(prompt);
-      },
       request: (prompt) {
         run.stage('正在修复图解');
         publish(run.view);

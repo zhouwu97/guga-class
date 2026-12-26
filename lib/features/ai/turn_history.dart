@@ -7,9 +7,7 @@ import 'components/card_model.dart';
 import 'components/card_state.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
-import 'history_lookup.dart';
 import 'host_message.dart';
 import 'message_time.dart';
 import 'model_adapter.dart';
@@ -20,7 +18,6 @@ import 'session.dart';
 import 'tool_history.dart';
 import 'tools.dart' show calendarPrompt;
 import 'turn_decision.dart';
-import 'turn_shape.dart';
 import 'web_history.dart';
 
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
@@ -29,7 +26,6 @@ class TurnHistory {
     this.messages,
     this.positions,
     this.recent,
-    this.lookup,
     this.protected,
     bool hasFigures, [
     this.edit,
@@ -44,7 +40,6 @@ class TurnHistory {
   final List<Data> messages;
   final Map<Data, int> positions;
   final List<String> recent;
-  final LookupAnchor? lookup;
   final SearchPrivacy protected;
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
@@ -75,16 +70,11 @@ class TurnHistory {
   ) {
     final eligible = <_FigureReply>[];
     for (var i = previous; visiblePair(i); i -= 2) {
-      final a = original[i], q = original[i - 1];
+      final a = original[i];
       final body = a['content'] as String;
       final blocks = HistoryFigure.inMessage(a);
       if (blocks.isNotEmpty) {
-        eligible.add((
-          index: i,
-          text: body,
-          date: locateEarlier ? historyDate(q['sentAt']) : null,
-          figures: blocks,
-        ));
+        eligible.add((index: i, text: body, figures: blocks));
       }
       if (!locateEarlier ||
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||
@@ -145,7 +135,6 @@ class TurnHistory {
     final recent = <String>[];
     final same = !decision.story && !contextualInput && term.id == session.term;
     final allow = same && !decision.noTools;
-    final locateEarlier = allow && FigureEdit.requested(question);
     final hasFrames = allow && figures.hasControlFrames;
     // 追问线索只扩充记忆检索词，不参与选取历史。
     for (var i = original.length - 1; i >= from; i--) {
@@ -170,33 +159,11 @@ class TurnHistory {
     // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
     final previous = original.length - 2;
     if (allow) {
-      eligible.addAll(
-        _figureReplies(original, previous, visiblePair, locateEarlier),
-      );
+      eligible.addAll(_figureReplies(original, previous, visiblePair, false));
     }
     final immediate = eligible.firstOrNull;
     // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
-    final adjacent = immediate?.index == previous
-        ? immediate?.figures.last
-        : null;
-    final located = locateEarlier
-        ? _target(
-            question,
-            eligible,
-            historyDate(original.last['sentAt']) ?? schoolToday(),
-          )
-        : null;
-    final source = located ?? adjacent;
-    final reply = source == null
-        ? null
-        : eligible.firstWhere((r) => r.figures.contains(source));
-    if (hasFrames && located != null && reply != null) {
-      final frame = figures.controlFrame(
-        '${scope(reply.index)}/${located.index}',
-        located.block.source,
-      );
-      if (frame != null) live = (figure: located, frame: frame);
-    } else if (hasFrames && adjacent != null && immediate != null) {
+    if (hasFrames && immediate != null) {
       final event = figures.latestFrame(scope(immediate.index), [
         for (final f in immediate.figures) f.block.source,
       ]);
@@ -204,6 +171,8 @@ class TurnHistory {
         live = (figure: immediate.figures[event.index], frame: event.frame);
       }
     }
+    final source = live?.figure ?? immediate?.figures.singleOrNull;
+    final reply = source == null ? null : immediate;
     bool permits(String value) {
       return same &&
           RepairPrivacy.permitsFigure(
@@ -322,7 +291,6 @@ class TurnHistory {
     }
     FigureEditTarget? target;
     FigureReading? reading;
-    LookupAnchor? lookup;
     void separate(Data row, String stable, List<String> states) {
       final text = row['content'];
       if (states.isEmpty ||
@@ -391,7 +359,6 @@ class TurnHistory {
       final a = original[previous];
       final body = a['content'] as String;
       if (body.contains('```guga-ui')) {
-        final anchors = <LookupAnchor>[];
         String scope(int block) => GugaUiStateRegistry.scopeKey(
           workspaceId: term.id,
           sessionId: session.id,
@@ -404,7 +371,6 @@ class TurnHistory {
               body,
               figures: const [],
               permits: permits,
-              onLookup: onReading == null ? anchors.add : null,
               onReading: onReading,
               current: (block) => figures.currentNumbers(scope(block)),
               displayedMetric: (block, doc, id) =>
@@ -423,13 +389,11 @@ class TurnHistory {
           hasWebHistory(a) ? webHistoryText(a, stable) : stable,
           states,
         );
-        lookup = anchors.length == 1 ? anchors.single.followUp(question) : null;
       } else if (allowAvailability &&
           decision.schedule &&
           decision.readTools.contains('find_free_time') &&
           a['runId'] is String &&
-          body.contains('```guga-card') &&
-          _selection.hasMatch(question)) {
+          body.contains('```guga-card')) {
         final cleaned = previousRow['content'] as String;
         final states = <String>[];
         final stable = StringBuffer();
@@ -476,70 +440,12 @@ class TurnHistory {
       rows,
       positions,
       recent,
-      lookup,
       protected,
       hasFigures,
       target,
       reading,
     );
   }
-
-  // 图号在当前可见话题中按时间正序计数。标题、图号和指代必须指向同一块。
-  static HistoryFigure? _target(
-    String question,
-    List<_FigureReply> replies,
-    DateTime today,
-  ) {
-    if (replies.isEmpty) return null;
-    final all = replies.reversed.expand((r) => r.figures).toList();
-    final range = figureDates(question, today);
-    final candidates = replies
-        .where((r) => withinDates(r.date, range))
-        .expand((r) => r.figures)
-        .toSet();
-    var specified = range != null;
-    for (final quote in FigureEdit.quote.allMatches(question)) {
-      final line = quote[1]!.trim();
-      if (line.length < 4) return null;
-      final matches = replies.where((r) {
-        final b = r.figures.first.block;
-        return r.figures.length == 1 &&
-            [
-              r.text.substring(0, b.start),
-              r.text.substring(b.end),
-            ].any((s) => s.split('\n').any((l) => l.trim() == line));
-      });
-      candidates.retainAll(matches.map((r) => r.figures.single));
-      specified = true;
-    }
-    for (final m in FigureEdit.number.allMatches(question)) {
-      final n = FigureEdit.ordinal(m);
-      if (n < 1 || n > all.length) return null;
-      candidates.retainAll([all[n - 1]]);
-      specified = true;
-    }
-    final titles = all.map((f) => f.initial?.title ?? '').toSet();
-    for (final title in titles) {
-      if (title.length < 2 ||
-          title.endsWith('…') ||
-          !question.contains(title)) {
-        continue;
-      }
-      candidates.retainWhere((f) => f.initial?.title == title);
-      specified = true;
-    }
-    if (specified) return candidates.singleOrNull;
-    return FigureEdit.adjacent.hasMatch(question)
-        ? replies.first.figures.singleOrNull
-        : null;
-  }
-
-  static final _selection = RegExp('刚选|选中|所选|我选|筛选|[这那](一?[段天]|个时[间段])');
 }
 
-typedef _FigureReply = ({
-  int index,
-  String text,
-  DateTime? date,
-  List<HistoryFigure> figures,
-});
+typedef _FigureReply = ({int index, String text, List<HistoryFigure> figures});

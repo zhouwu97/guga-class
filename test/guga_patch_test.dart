@@ -112,7 +112,7 @@ void main() {
     ]) {
       final result = await check(patch(e));
       expect(calls, isEmpty);
-      expect(result, contains('图没有变化'));
+      expect(result, isNot(contains('图没有变化')));
       expect(result, contains(source));
     }
   });
@@ -294,9 +294,9 @@ void main() {
     ]);
     final protocol = ReplyProtocol('修改图1');
     for (final v in [body, body.substring(0, body.length - 4)]) {
-      expect(protocol.present('前\n$v', streaming: true), '前');
+      expect(protocol.present('前\n$v', streaming: true), '前\n');
     }
-    expect(ReplyProtocol('只要文字').present(body, streaming: false), isEmpty);
+    expect(ReplyProtocol('只要文字').present(body, streaming: false), body);
     final example = '~~~~md\n$body\n~~~~';
     expect(protocol.present(example, streaming: true), example);
   });

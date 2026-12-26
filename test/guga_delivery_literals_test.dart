@@ -8,6 +8,7 @@ import 'package:guga_schedule/features/ai/companion.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
 import 'package:guga_schedule/features/ai/generative_ui/decision_marker.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
+import 'package:guga_schedule/features/ai/answer.dart' show copyableReply;
 import 'package:guga_schedule/features/ai/session.dart' show ChatSession;
 import 'package:guga_schedule/features/ai/tool_history.dart';
 
@@ -222,15 +223,10 @@ void main() {
       }
     }
   });
-  test('应用回执避开未闭合代码，普通正文和已闭合图后仍正常追加', () {
+  test('只在复制或转发时附上独立应用说明', () {
     const note = '课表没有改动。';
-    const code = '图 1。\n~~~~dart\nprint("a");';
-    const closed = '$code\n~~~~';
-    expect(withDisclosure(code, note), '$note\n\n$code');
-    expect(withDisclosure(closed, note), '$closed\n\n$note');
-    expect(withDisclosure(' 说明', note), ' 说明\n\n$note');
-    expect(withDisclosure('', note), note);
-    expect(withDisclosure(code, null), code);
+    expect(copyableReply(' 说明', applicationNote: note), ' 说明\n\n应用说明：课表没有改动。');
+    expect(copyableReply('普通正文'), '普通正文');
   });
   test('不完整图里的协议载荷不能随尾部外露或送修', () async {
     const source = '前文\n```guga\n<box>\n```guga-patch\n[["旧值","私有内容"]]';
