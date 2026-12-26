@@ -16,6 +16,25 @@ void main() {
         stdout.writeln(
           'guide $hybrid $level chars=${text.length} bytes=${utf8.encode(text).length} wire=${utf8.encode(jsonEncode(text)).length} tokens=${estimateTokens(text)}',
         );
+        expect(text, isNot(contains('guga-patch')));
+        expect(text, isNot(contains('点补全')));
+        if (level != HandbookLevel.core) {
+          for (final syntax in [
+            '{@state x=2,k=0}',
+            '{@const y=x*2}',
+            '{#each items as item,i}<text>{i} {item.name}</text>{/each}',
+            '{#if x>1}多{:else if x===1}一{:else}无{/if}',
+            'bind:value={x} 双向绑定 state，onChange={v=>x=v}',
+            'onClick={()=>x=x+1}',
+            '多次赋值',
+          ]) {
+            expect(
+              text.split('\n').any((line) => line.startsWith(syntax)),
+              isTrue,
+              reason: syntax,
+            );
+          }
+        }
         final raw = jsonEncode({
           'messages': [
             {'role': 'system', 'content': text},
@@ -32,9 +51,14 @@ void main() {
         }
         for (final token in [
           '独立',
-          '补全',
-          'guga-patch',
-          '唯一',
+          '字符串用引号，其余属性用花括号',
+          '{@state ',
+          '{@const ',
+          '{#each ',
+          '{#if ',
+          'bind:value={x}',
+          'onClick=',
+          '读数',
           '<button ask>',
           '80',
           '草稿',
