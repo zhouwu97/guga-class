@@ -681,7 +681,8 @@ class TurnAnswer {
     _check();
     usage = answer.contextUsage;
     final finalText = answer.text;
-    final toolHistory = answer.toolHistory;
+    final native = ResponsesReplay.take(answer);
+    final toolHistory = native?.tools ?? answer.toolHistory;
     answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
@@ -880,7 +881,7 @@ class TurnAnswer {
       turn.run.adapter?.usesResponses == true
           ? (policy.incognito || hadMemory || turn.run.usedUserSkill
                 ? ''
-                : answer.responseHistory ?? '')
+                : native?.text ?? '')
           : answer.reasoning,
       turn.sources,
       calendarSource: updates?.calendarSource,

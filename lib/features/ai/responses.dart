@@ -113,6 +113,7 @@ class ResponseWire {
     return false;
   }
 
+  ({Completion answer, String text})? _finalOutput;
   final _steps = <int, ({String prefix, List<Data> output})>{};
   int _extra = 0;
   int get extraTokens => _extra;
@@ -189,7 +190,7 @@ class ResponseWire {
           !_discarded &&
           answer.text == text.toString() &&
           (_steps.isNotEmpty || items.any((i) => i['type'] == 'reasoning'))) {
-        answer.responseHistory = ResponsesReplay.pack(items);
+        _finalOutput = (answer: answer, text: ResponsesReplay.pack(items));
       }
       return;
     }
@@ -211,12 +212,15 @@ class ResponseWire {
 
   /// 执行器已剔除失败、越权及非只读步骤。这里只给核对一致的轨迹补上布局。
   void archive(Completion answer) {
-    if (!responses || answer.responseHistory == null) return;
+    if (!responses) return;
+    final history = answer.toolHistory;
+    answer.toolHistory = const [];
+    final last = _finalOutput;
+    if (last == null || !identical(answer, last.answer)) return;
     final steps = _steps.values.iterator;
-    for (final row in answer.toolHistory) {
+    for (final row in history) {
       if (row['role'] != 'assistant') continue;
       if (row['tool_calls'] is! List || !steps.moveNext()) {
-        answer.responseHistory = null;
         return;
       }
       final items = steps.current.output;
@@ -227,12 +231,11 @@ class ResponseWire {
         row['tool_calls'],
       );
       if (jsonEncode(restored) != jsonEncode(items)) {
-        answer.responseHistory = null;
         return;
       }
       row['reasoning_content'] = layout;
     }
-    if (steps.moveNext()) answer.responseHistory = null;
+    if (!steps.moveNext()) ResponsesReplay.stage(answer, last.text, history);
   }
 
   final _sentReplays = <Data>{};

@@ -1,11 +1,24 @@
 import 'dart:convert';
 
+import 'completion.dart' show Completion;
 import 'model_adapter.dart';
 import 'session.dart' show Data;
 
 /// 只在同一次发送的已授权副本上识别这种布局。普通历史中的字符串即使
 /// 恰好是合法 JSON，也不能借此生成原生调用、插入指令或跨协议带出密文。
 final class ResponsesReplay {
+  // 独立于 Completion 的正文、摘要和普通工具历史，仅在正式交付时取出一次。
+  static final _pending = Expando<({String text, List<Data> tools})>();
+  static void stage(Completion answer, String text, List<Data> tools) {
+    _pending[answer] = (text: text, tools: tools);
+  }
+
+  static ({String text, List<Data> tools})? take(Completion answer) {
+    final value = _pending[answer];
+    _pending[answer] = null;
+    return value;
+  }
+
   static final _authorized = Expando<Map<String, Data>>();
   static final _rejected = Expando<bool>();
 
