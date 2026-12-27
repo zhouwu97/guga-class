@@ -638,7 +638,7 @@ void main() {
         final answers = rows.where((r) => r['role'] == 'assistant').toList();
         expect(answers.single['content'], '〔应用说明：上一轮已达到任务上限，仍有未完成的步骤。〕');
         expect(previous['content'], '');
-      });
+      }, skip: !aiBuiltinEnabled);
     }
   }
   test('限额标记行不能作为原话取证、整理或搜索', () async {
@@ -652,7 +652,7 @@ void main() {
     expect(f.session.canRecallPair(2), isFalse);
     expect(await f.reviewed(['我喜欢松鼠图案']), isEmpty);
     expect(await f.lookup(basis: '松鼠图案'), isNot(contains('我喜欢松鼠图案')));
-  });
+  }, skip: !aiBuiltinEnabled);
   for (final status in ['done', 'skipped', 'doing', 'todo']) {
     test('限额工具已用完，步骤状态 $status', () async {
       final b = AgentBudget();
@@ -675,7 +675,7 @@ void main() {
         stop?['reason'],
         status == 'doing' || status == 'todo' ? 'tools' : null,
       );
-    });
+    }, skip: !aiBuiltinEnabled);
   }
   test('限额继续重试保留点名和标记，新清单替换旧清单', () async {
     final skill = await f.skill();
@@ -715,7 +715,7 @@ void main() {
     expect(marker['continues'], previous['runId']);
     expect(marker['userSkills'].single['id'], skill.id);
     expect(f.session.messages.last['taskSteps'].single['title'], '新步骤');
-  });
+  }, skip: !aiBuiltinEnabled);
   for (final mode in ['去重', '超长', '写出前改动', '凭据']) {
     test('限额继续按整条保护课表和计划：$mode', () async {
       final plans = <StudyPlan>[];
@@ -779,7 +779,7 @@ void main() {
       expect(packet.contains('期末安排'), mode == '去重');
       expect(packet, contains('拓扑期末'));
       expect(f.turn.run.budget.hasToolAttempts, isFalse);
-    });
+    }, skip: !aiBuiltinEnabled);
   }
   for (final mode in ['原样', '改时', '禁用', '损坏']) {
     test('限额继续：清单和当前考试在下一轮第一包，$mode', () async {
@@ -851,7 +851,7 @@ void main() {
       expect(f.session.messages[2]['continues'], previous['runId']);
       expect(f.session.messages.last['taskSteps'], previous['taskSteps']);
       expect(f.session.messages.last['limitStop'], isNull);
-    });
+    }, skip: !aiBuiltinEnabled);
   }
 
   test('B1 原始消息前缀揭示旧说明插入造成的断点', () async {

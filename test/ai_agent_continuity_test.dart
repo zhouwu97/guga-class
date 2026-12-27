@@ -473,14 +473,14 @@ void _suite(bool responses) {
       );
       expect((await send()).text, '写到一半');
       expect(run.limitReason, 'models');
-    });
+    }, skip: !aiBuiltinEnabled);
   }
   test('限额最后一包只有无效工具名，不能继续', () async {
     run = start(limit: 1);
     model.tool('unknown_tool', {});
     await expectLater(send(), throwsA(isA<AiEndpointException>()));
     expect(run.limitReason, isNull);
-  });
+  }, skip: !aiBuiltinEnabled);
   test('限额收尾只交付，不执行工具', () async {
     run = start(limit: 1);
     model.tool('calculate', _calc);
@@ -491,13 +491,13 @@ void _suite(bool responses) {
       contains('请停止调用工具，说明已完成什么、还剩什么以及下一步。'),
     );
     expect(run.limitReason, 'models');
-  });
+  }, skip: !aiBuiltinEnabled);
   test('限额恰好用尽，正文不能代替未完成证据', () async {
     run = start(limit: 1);
     model.reply('还有一些任务没有完成');
     await send();
     expect(run.limitReason, isNull);
-  });
+  }, skip: !aiBuiltinEnabled);
   test('C1-06 最后一个完整调用组后紧跟一次交付指令，保留清单并禁止调用', () async {
     run = start(limit: lastTool + 1);
     throughLimit();
