@@ -355,8 +355,12 @@ extension _Panels on _AssistantState {
   void toggleIncognito() {
     if (!aiBuiltinEnabled || saving) return;
     final next = !incognito;
-    switchSession(ChatSession(termId), temporary: next);
-    notice(next ? '已进入临时对话：不读记忆、不写记忆、不保存记录' : '已退出临时对话');
+    switchSession(
+      ChatSession(termId)..temporaryPersonalization = next,
+      temporary: next,
+      keepDraft: _blankChat,
+    );
+    if (!next) notice('已退出临时对话');
   }
 
   bool _messageCanAct(Data message, int index) =>

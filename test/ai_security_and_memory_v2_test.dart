@@ -232,6 +232,27 @@ void main() {
       expect(pIncog.evaluate(MemoryOperation.autoWrite).isDenied, isTrue);
       expect(pIncog.evaluate(MemoryOperation.periodicReview).isDenied, isTrue);
 
+      final personal = MemoryPolicy(
+        builtinEnabled: true,
+        incognito: true,
+        temporaryPersonalization: true,
+        autoMemory: true,
+        referenceChats: true,
+        providerUrl: urlA,
+        consents: consents,
+      );
+      expect(personal.canReferenceChats, isTrue);
+      expect(personal.canSearchLibrary, isFalse);
+      expect(personal.evaluate(MemoryOperation.autoRecall).isAllowed, isTrue);
+      for (final op in [
+        MemoryOperation.autoWrite,
+        MemoryOperation.explicitWrite,
+        MemoryOperation.periodicReview,
+        MemoryOperation.toolUpdate,
+        MemoryOperation.toolForget,
+      ]) {
+        expect(personal.evaluate(op).isDenied, isTrue);
+      }
       // 作用域严格隔离
       expect(
         pNeed.canAccessScope(scope: 'workspace', itemWorkspaceId: 'ws-1'),

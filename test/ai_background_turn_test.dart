@@ -205,6 +205,7 @@ class _Flow {
     bool auto = false,
     bool reviewSeen = true,
     bool manualOnly = false,
+    bool referenceChats = false,
     bool prompt = false,
     String pet = 'off',
   }) async {
@@ -227,6 +228,7 @@ class _Flow {
         ..provider = _origin
         ..record('user', '历史问题')
         ..record('assistant', '历史回答');
+      if (referenceChats) history.messages.first['historyOrigin'] = _origin;
       await disk.save(history);
       await disk.savePrefs({
         'pet': pet,
@@ -234,6 +236,7 @@ class _Flow {
         if (reviewSeen) 'memory_review_seen': true,
         'memory_enabled': auto || manualOnly,
         'auto_memory': auto,
+        if (referenceChats) 'reference_chats': true,
         if (!prompt)
           'provider_consents': {
             'chatMemory': {_origin: 'allowAlways'},
@@ -733,6 +736,46 @@ void main() {
       final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
       expect(saved.queueFor(incognito: false).items.single.text, '希望保留的消息');
     });
+    for (final personal in [false, true]) {
+      testWidgets('临时个性化 $personal 保留输入、锁定选择且不落盘', (t) async {
+        final f = _Flow(t);
+        await f.start(manualOnly: true, referenceChats: true);
+        const fact = '我喜欢看星座图册';
+        await t.runAsync(
+          () => f.memory.upsert(
+            const MemoryDraft(
+              category: MemoryCategory.profile,
+              scope: MemoryScope.global,
+              source: MemorySource.manual,
+              text: fact,
+            ),
+          ),
+        );
+        t.view.physicalSize = const Size(320, 720);
+        await t.enterText(find.byType(TextField).first, '草稿');
+        await f.tap(find.byTooltip('临时对话'));
+        await f.tap(find.byTooltip('退出临时对话'));
+        expect(find.text('草稿'), findsOneWidget);
+        await f.tap(find.byTooltip('临时对话'));
+        await f.tap(find.text('个性化：开'));
+        await f.tap(find.text(personal ? '使用个性化' : '不使用'));
+        await f.send('临时测试');
+        final tools = jsonEncode(f.model.bodies.first['tools']);
+        final packet = jsonEncode(f.model.bodies.first);
+        expect(packet.contains(fact), personal);
+        expect(packet.contains(f.history.title), personal);
+        expect(tools.contains('search_context'), personal);
+        expect(tools, isNot(contains('update_memory')));
+        expect(tools, isNot(contains('change_schedule')));
+        await f.finish(0, '答复');
+        await f.tap(find.text(personal ? '个性化：开' : '个性化：关'));
+        expect(find.text('不使用'), findsNothing);
+        await f.fresh();
+        await f.tap(find.byTooltip('临时对话'));
+        expect(find.text('个性化：开'), findsOneWidget);
+        expect((await f.read()).single.id, f.history.id);
+      });
+    }
     testWidgets('临时对话不存队列，切后台暂停，回来手动继续', (t) async {
       final f = _Flow(t);
       await f.start();
@@ -1076,6 +1119,17 @@ void main() {
     await f.flush();
   }
 
+  testWidgets('临时个性化 双向切换保留未发的图，授权后只发送一次', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    await insertPhoto(f);
+    await f.tap(find.byTooltip('临时对话'));
+    await f.tap(find.byTooltip('退出临时对话'));
+    await f.send('请看图', consent: '继续');
+    expect(jsonEncode(f.model.bodies.single), contains(base64Encode(tinyPng)));
+    await f.finish(0, '答复');
+    await f.read();
+  });
   for (final immediate in [true, false]) {
     testWidgets('带图中断：${immediate ? "立即发送" : "停止后手打"}沿用原图一次', (t) async {
       final f = _Flow(t);

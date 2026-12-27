@@ -216,7 +216,7 @@ class ChatDispatch {
         if (!chats.every((id) => titles[id]?.call() == true)) return false;
         final files = directory['files'] as List;
         if (files.isEmpty) return true;
-        if (!decision.memory || !policy.canSearchSession) return false;
+        if (!decision.memory || !policy.canSearchLibrary) return false;
         final ids = library
             ?.available(term.id, origin)
             .map((f) => f.id)
@@ -254,7 +254,7 @@ class ChatDispatch {
       if (row['chatReferences'] != null || row['readChats'] != null) {
         final refs = chatSources(row);
         if (refs.any(deleted.contains)) return gone;
-        if (temporary) return paused;
+        if (!policy.personalReads) return paused;
         if (!policy.referenceChats || memoryDenied) return disabled;
         if (refs.isEmpty || !chatsCurrent(refs)) state = paused;
       }
@@ -480,7 +480,8 @@ class ChatDispatch {
     input.recordQuestion(
       localOrigin: policy.canSearchSession && !input.keepDraft ? origin : null,
       historyOrigin:
-          (policy.canReferenceChats ||
+          !policy.incognito &&
+              (policy.canReferenceChats ||
                   policy.evaluate(MemoryOperation.autoRecall).isAllowed) &&
               !input.keepDraft
           ? origin

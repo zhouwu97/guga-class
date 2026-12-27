@@ -158,7 +158,7 @@ class ContextSearch {
     if (p.canSearchSession && decision.memory) ...['history', 'figure'],
     if (decision.memory && p.evaluate(MemoryOperation.activeSearch).isAllowed)
       'memory',
-    if (decision.memory && p.canSearchSession && _files().isNotEmpty) 'file',
+    if (decision.memory && p.canSearchLibrary && _files().isNotEmpty) 'file',
   ];
   bool _allowed(String source) {
     final p = live();

@@ -1299,6 +1299,8 @@ class _AssistantState extends State<AssistantPage>
   }) => MemoryPolicy(
     builtinEnabled: aiBuiltinEnabled,
     incognito: owner?.temporary ?? incognito,
+    temporaryPersonalization:
+        (owner?.target ?? session).temporaryPersonalization,
     memoryEnabled: memoryEnabled && memoryReviewSeen,
     autoMemory: autoMemory && memoryReviewSeen,
     referenceChats: referenceChats && memoryReviewSeen,
@@ -1737,6 +1739,7 @@ class _AssistantState extends State<AssistantPage>
       _userDragging = false;
       _manualScrollDir = 0;
       incognito = aiBuiltinEnabled && temporary;
+      if (incognito) _saveFiles = false;
       usage = null;
       if (!keepDraft) {
         input.clear();
@@ -3371,7 +3374,7 @@ class _AssistantState extends State<AssistantPage>
         webQuery == null &&
         !prepared.hasAttachments &&
         decision.memory &&
-        !incognito &&
+        (!temporary || target.temporaryPersonalization) &&
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
       final firstUse = !memoryReviewSeen;
@@ -3403,7 +3406,7 @@ class _AssistantState extends State<AssistantPage>
         });
         await savePrefs();
         if (!active()) return;
-        unawaited(_recoverReviews());
+        if (!temporary) unawaited(_recoverReviews());
       }
       final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
       if (!firstUse &&
@@ -3609,6 +3612,7 @@ class _AssistantState extends State<AssistantPage>
         ),
         onSent: () {
           turn.markSent();
+          if (temporary) target.choiceLocked = true;
           if (queued != null) {
             if (!_queue.sent(queued, target.messages.last)) {
               budget.cancel();
@@ -3678,7 +3682,7 @@ class _AssistantState extends State<AssistantPage>
         }
       } else if (answer != null && message != null) {
         _chatTitles.addAll(answer.chatTitles);
-        _memoryById.addAll(answer.cache);
+        if (!temporary) _memoryById.addAll(answer.cache);
         if (answer.saved.isNotEmpty) _restoreNotices();
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
@@ -6068,6 +6072,38 @@ class _AssistantState extends State<AssistantPage>
 
   Widget welcome(EdgeInsets pad) {
     final ios = IosColors.of(context);
+    if (aiBuiltinEnabled && incognito) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: pad,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                '临时对话',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                session.temporaryPersonalization
+                    ? '可以参考记忆和旧对话。\n这次的内容不保存，也不会记住。'
+                    : '不使用记忆和旧对话。\n这次的内容不保存，也不会记住。',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.6,
+                  color: ios.secondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final next = nextClass();
     final exam = next == null ? examLine() : null;
     final suggestions = _suggestions();
@@ -6701,16 +6737,29 @@ class _AssistantState extends State<AssistantPage>
                                 AiPressable(
                                   scale: 1,
                                   radius: 22,
-                                  tooltip: '新对话',
+                                  tooltip: _blankChat
+                                      ? (incognito ? '退出临时对话' : '临时对话')
+                                      : '新对话',
                                   onTap: saving
                                       ? null
+                                      : _blankChat
+                                      ? toggleIncognito
                                       : () =>
                                             switchSession(ChatSession(termId)),
                                   child: SizedBox(
-                                    width: 46,
+                                    width: aiBuiltinEnabled ? 44 : 46,
                                     height: 44,
                                     child: Center(
-                                      child: AiIcon(AiIcons.edit, color: ink),
+                                      child: AiIcon(
+                                        _blankChat
+                                            ? AiIcons.temporary
+                                            : AiIcons.edit,
+                                        color: _blankChat && incognito
+                                            ? Theme.of(
+                                                context,
+                                              ).colorScheme.primary
+                                            : ink,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -6720,7 +6769,7 @@ class _AssistantState extends State<AssistantPage>
                                   tooltip: '更多',
                                   onTap: saving ? null : more,
                                   child: SizedBox(
-                                    width: 46,
+                                    width: aiBuiltinEnabled ? 44 : 46,
                                     height: 44,
                                     child: Center(
                                       child: AiIcon(AiIcons.more, color: ink),
@@ -6889,7 +6938,102 @@ class _AssistantState extends State<AssistantPage>
     style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
   );
 
+  bool get _blankChat =>
+      aiBuiltinEnabled &&
+      session.messages.isEmpty &&
+      !session.choiceLocked &&
+      _turn == null &&
+      _stopped == null &&
+      !session.hasQueuedMessages &&
+      session.pendingTask == null;
+
+  Future<void> _choosePersonalization() async {
+    if (!_blankChat || !incognito || _preparing || saving) return;
+    final target = session;
+    final selected = await showAiMenu<bool>(
+      context,
+      top: MediaQuery.paddingOf(context).top + 54,
+      centered: true,
+      entries: [
+        AiMenuEntry(
+          true,
+          '使用个性化',
+          Icons.check,
+          subtitle: '参考长期记忆和旧对话',
+          checked: target.temporaryPersonalization,
+        ),
+        null,
+        AiMenuEntry(
+          false,
+          '不使用',
+          Icons.check,
+          subtitle: '记忆和旧对话都不会发送',
+          checked: !target.temporaryPersonalization,
+        ),
+      ],
+    );
+    if (!mounted ||
+        selected == null ||
+        !identical(session, target) ||
+        !_blankChat ||
+        _preparing ||
+        saving ||
+        !incognito) {
+      return;
+    }
+    setState(() => target.temporaryPersonalization = selected);
+  }
+
   Widget titlePill() {
+    if (aiBuiltinEnabled && incognito) {
+      final editable = _blankChat;
+      final sub = IosColors.of(context).secondary;
+      return AiPressable(
+        radius: 22,
+        onTap: editable ? _choosePersonalization : null,
+        child: AiGlass(
+          radius: 22,
+          child: Container(
+            height: 44,
+            constraints: const BoxConstraints(maxWidth: 190),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '临时对话',
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.2,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        session.temporaryPersonalization ? '个性化：开' : '个性化：关',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.2,
+                          color: sub,
+                        ),
+                      ),
+                      if (editable) ...[
+                        const SizedBox(width: 2),
+                        Icon(Icons.keyboard_arrow_down, size: 11, color: sub),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final pet = livePet;
     if (pet == null ||
         session.messages.isEmpty &&

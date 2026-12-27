@@ -234,6 +234,7 @@ class TurnAnswer {
           policy.referenceChats,
           policy.autoMemory,
           policy.incognito,
+          if (policy.incognito) policy.personalReads,
           policy.capabilities.disabled.map((c) => c.name).toList()..sort(),
         ]),
         persistent: !transient,
@@ -244,6 +245,7 @@ class TurnAnswer {
               live.activeWorkspaceId == term.id &&
               live.providerUrl == endpoint.url &&
               live.incognito == policy.incognito &&
+              live.personalReads == policy.personalReads &&
               settings.endpoint == endpoint &&
               policy.credentials.containsAll(live.credentials) &&
               (!calendar ||

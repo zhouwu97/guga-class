@@ -351,10 +351,15 @@ bool sanitizeSessionMessage(
 class ChatSession {
   ChatSession(this.term) : id = const Uuid().v4();
 
+  // 仅随会话在内存中传递。
+  bool temporaryPersonalization = false, choiceLocked = false;
+
   /// 原地编辑沿用同一会话编号，落盘时直接替换原对话。
   ChatSession._replacing(ChatSession source)
     : term = source.term,
       id = source.id,
+      temporaryPersonalization = source.temporaryPersonalization,
+      choiceLocked = source.choiceLocked,
       title = source.title,
       pinned = source.pinned,
       _onReset = source._onReset;

@@ -702,6 +702,7 @@ Future<Completion> runAgent(
           live.activeWorkspaceId != memoryPolicy.activeWorkspaceId ||
           live.providerUrl != memoryPolicy.providerUrl ||
           live.incognito != memoryPolicy.incognito ||
+          live.personalReads != memoryPolicy.personalReads ||
           !memoryPolicy.credentials.containsAll(live.credentials) ||
           !memoryPolicy.capabilities.disabled.containsAll(
             live.capabilities.disabled,

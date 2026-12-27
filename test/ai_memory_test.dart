@@ -765,7 +765,8 @@ void main() {
       expect(find.text('临时对话'), findsOneWidget);
       await tester.tap(find.text('临时对话'));
       await tester.pumpAndSettle();
-      expect(find.text('临时对话'), findsOneWidget);
+      expect(find.text('临时对话'), findsNWidgets(2));
+      expect(find.text('个性化：开'), findsOneWidget);
       expect(chat.saved, isEmpty);
     });
   }
