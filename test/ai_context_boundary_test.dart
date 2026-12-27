@@ -621,6 +621,26 @@ void main() {
     f = _Fixture(root, await ModelLoopback.start());
   });
 
+  for (final responses in [false, true]) {
+    for (final resume in [false, true]) {
+      test('限额空回答进历史时附应用说明 responses=$responses 继续=$resume', () async {
+        f.model.responses = responses;
+        f.model.tool('get_exams', {});
+        await f.send(continued: AgentBudget(requestLimit: 1));
+        final previous = f.session.messages.last;
+        expect(previous['content'], '');
+        expect(previous['limitStop']['queries'], isEmpty);
+        expect(f.turn.run.budget.hasToolAttempts, isFalse);
+        f.model.reply('收到。');
+        await f.send(question: '另一件事', continueFrom: resume ? previous : null);
+        final packet = jsonDecode(utf8.decode(f.model.bytes.last));
+        final rows = packet[responses ? 'input' : 'messages'] as List;
+        final answers = rows.where((r) => r['role'] == 'assistant').toList();
+        expect(answers.single['content'], '〔应用说明：上一轮已达到任务上限，仍有未完成的步骤。〕');
+        expect(previous['content'], '');
+      });
+    }
+  }
   test('限额标记行不能作为原话取证、整理或搜索', () async {
     f.model.reply('原回答');
     await f.send();

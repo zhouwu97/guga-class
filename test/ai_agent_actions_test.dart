@@ -135,7 +135,10 @@ void main() {
     expect((await host.change(add))['status'], 'applied');
     host.actions.beginTurn();
     for (final key in add.keys) {
-      expect((await host.change({key: add[key]}))['error'], contains('已经有了'));
+      final result = await host.change({key: add[key]});
+      expect(result['status'], 'exists');
+      expect(result['message'], contains('已经有了'));
+      expect(result, isNot(contains('error')));
     }
     expect(host.asked, hasLength(1));
     final plan = {
@@ -148,7 +151,10 @@ void main() {
     expect((await host.plan(plan))['status'], 'saved');
     host.saved.add(host.plans.single);
     host.actions.beginTurn();
-    expect((await host.plan(plan))['error'], contains('已经有了'));
+    final result = await host.plan(plan);
+    expect(result['status'], 'exists');
+    expect(result['message'], contains('已经有了'));
+    expect(result, isNot(contains('error')));
     expect(host.plans, hasLength(1));
   });
   group('动手工具', () {
@@ -836,6 +842,110 @@ void main() {
         ('查冲突', StepStatus.done),
       ]);
       expect(run.state.processSteps[1].count, '已改 1 项');
+    }, skip: !aiBuiltinEnabled);
+
+    const exam = {
+      'name': '代数',
+      'date': '2030-03-21',
+      'start': '09:00',
+      'end': '11:00',
+    };
+    for (final (scenario, reply, status, note) in [
+      ('全部重复', ActionReply.applied, 'exists', null),
+      ('部分重复，其余已应用', ActionReply.applied, 'applied', null),
+      ('部分重复，其余被拒绝', ActionReply.declined, 'declined', '课表没有改动。'),
+    ]) {
+      test('已有考试的应用说明：$scenario', () async {
+        final notes = <String?>[];
+        final (_, _, host, model) = await play(
+          (m) => m
+            ..tool('change_schedule', {
+              'exams': [exam],
+              if (status != 'exists') ..._move,
+            })
+            ..reply('收到。'),
+          reply: reply,
+          prepare: (h) => h.term.exams.add(
+            LocalExam(
+              id: 'old',
+              name: '代数',
+              date: '2030-03-21',
+              start: '09:00',
+              end: '11:00',
+            ),
+          ),
+          onDisclosure: notes.add,
+        );
+        final result = jsonDecode(
+          model.bodies.last['messages'].last['content'],
+        );
+        expect(result['status'], status);
+        expect(result['not_applied'], isNull);
+        expect(
+          host.asked.expand((items) => items).any((c) => c.exam != null),
+          isFalse,
+        );
+        expect(host.asked, hasLength(status == 'exists' ? 0 : 1));
+        expect(notes.single, note);
+      }, skip: !aiBuiltinEnabled);
+    }
+
+    test('重复计划不附未保存的应用说明', () async {
+      final notes = <String?>[];
+      final (_, _, host, model) = await play(
+        (m) => m
+          ..tool('save_study_plan', {
+            'title': '备考',
+            'days': 7,
+            'tasks': [
+              {'subject': '高数', 'title': '做题', 'minutes': 15},
+            ],
+          })
+          ..reply('收到。'),
+        prepare: (h) => h.saved.add(
+          StudyPlan.create(
+            workspaceId: h.term.id,
+            title: '备考',
+            startDate: '2030-03-21',
+            endDate: '2030-03-22',
+            tasks: [
+              StudyTask.create(subject: '高数', title: '做题', plannedMinutes: 15),
+            ],
+          ),
+        ),
+        onDisclosure: notes.add,
+      );
+      expect(
+        jsonDecode(model.bodies.last['messages'].last['content'])['status'],
+        'exists',
+      );
+      expect(host.plans, isEmpty);
+      expect(notes.single, isNull);
+    }, skip: !aiBuiltinEnabled);
+
+    test('已有、获准和已拒绝的修改混在一起时只列出真正未写入的项', () async {
+      final host = _Host();
+      expect(
+        (await host.change({
+          'exams': [exam],
+        }))['status'],
+        'applied',
+      );
+      host.actions.beginTurn();
+      host.reply = ActionReply.declined;
+      expect((await host.change(_move))['status'], 'declined');
+      host.reply = ActionReply.applied;
+      final result = await host.change({
+        ..._move,
+        'exams': [
+          exam,
+          {...exam, 'name': '英语', 'date': '2030-03-22'},
+        ],
+      });
+      expect(result['applied'].single, contains('英语'));
+      expect(result['not_applied'].single, contains('线性代数'));
+      host.actions.settle(AgentActions.change, jsonEncode(result));
+      expect(host.actions.disclosure, '还有修改没有写入课表。');
     }, skip: !aiBuiltinEnabled);
 
     /// 课名没写对，本机退回。

@@ -2057,12 +2057,11 @@ class _AssistantState extends State<AssistantPage>
 
   AgentActions _actionsFor(
     _PageTurn owner,
-    LocalTerm initial,
+    LocalTerm Function() read,
     bool Function() external,
     bool attachment,
   ) {
-    LocalTerm read() =>
-        store.book.active.id == initial.id ? store.book.active : initial;
+    final initial = read();
     bool eligible() =>
         !owner.temporary && owner.turn.active() && term.id == initial.id;
     bool current() =>
@@ -3303,6 +3302,7 @@ class _AssistantState extends State<AssistantPage>
     QueuedMessage? queued,
   ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
+    final readTerm = AgentRun.termReader(term, () => term);
     final target = prepared.session;
     final decision = prepared.decision;
     final webQuery = prepared.webQuery;
@@ -3571,7 +3571,7 @@ class _AssistantState extends State<AssistantPage>
     _petCalm?.cancel();
     _spoken = 0;
     livePet?.face = PetFace.calm;
-    turn.run.currentTerm = () => term;
+    turn.run.currentTerm = readTerm;
     target.pendingTask = null;
     if (budget.policy.recovery &&
         !incognito &&
@@ -3616,7 +3616,7 @@ class _AssistantState extends State<AssistantPage>
         actions: aiBuiltinEnabled && AgentActions.enabled
             ? _actionsFor(
                 owner,
-                term,
+                readTerm,
                 () =>
                     prepared.contextual || dispatch.answer?.usedLibrary == true,
                 decision.userAttachment,
@@ -3742,7 +3742,7 @@ class _AssistantState extends State<AssistantPage>
           : null;
       if (interrupted != null && turn.run.timeStop) {
         interrupted.messages.last
-          ..['limitStop'] = turn.run.limitStop(term)
+          ..['limitStop'] = turn.run.limitStop(readTerm())
           ..remove('error');
       }
       final limited =

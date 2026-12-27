@@ -68,6 +68,8 @@ class ActionReceipts {
 
   void settle(String tool, String result) {
     final data = jsonDecode(result);
+    // 已有项无需写入，也不能冲掉同轮其他操作的失败说明。
+    if (data is Map && data['status'] == 'exists') return;
     if (data is Map &&
         tool == AgentActions.change &&
         data['status'] == 'applied') {
@@ -423,14 +425,14 @@ class AgentActions extends ActionReceipts {
       return toolError('${e.message}。没有修改，可查询后改正再交。');
     }
     if (!items.every(allowed)) return toolError('本轮不能做这类修改，没有提交');
-    final blocked = items
+    final changes = items.where((item) => !_exists(old, item)).toList();
+    if (changes.isEmpty) {
+      return jsonEncode({'status': 'exists', 'message': '课表里已经有了，没有重复新增。'});
+    }
+    final blocked = changes
         .where((item) => _targets(item).any(_refusals.containsKey))
         .toSet();
-    final existing = items.where((item) => _exists(old, item)).toSet();
-    if (existing.length == items.length) return toolError('课表里已经有了，没有重复新增。');
-    final pending = items
-        .where((item) => !blocked.contains(item) && !existing.contains(item))
-        .toList();
+    final pending = changes.where((item) => !blocked.contains(item)).toList();
     if (pending.isEmpty && blocked.isNotEmpty) {
       return _refused(
         _targets(blocked.first).map((key) => _refusals[key]).nonNulls.first,
@@ -466,12 +468,12 @@ class AgentActions extends ActionReceipts {
     return jsonEncode({
       'status': 'applied',
       'applied': [for (final item in receipt.applied) line(item)],
-      if (receipt.applied.length < items.length)
+      if (receipt.applied.length < changes.length)
         'not_applied': [
-          for (final item in items)
+          for (final item in changes)
             if (!receipt.applied.contains(item)) line(item),
         ],
-      if (existing.isNotEmpty) 'existing': '相同课程或考试已经有了，没有重复新增。',
+      if (changes.length < items.length) 'existing': '相同课程或考试已经有了，没有重复新增。',
       if (blocked.isNotEmpty) 'message': '曾拒绝或未确认的操作未再提交，请直接说明。',
       'new_conflicts': fresh,
     });
@@ -480,11 +482,14 @@ class AgentActions extends ActionReceipts {
   Future<String> submitPlan(Data args) async {
     final confirm = confirmPlan;
     if (confirm == null) return toolError('当前不能保存复习计划');
-    final StudyPlan draft;
+    final StudyPlan? draft;
     try {
       draft = _draft(args);
     } on FormatException catch (e) {
       return toolError('${e.message}。没有保存。');
+    }
+    if (draft == null) {
+      return jsonEncode({'status': 'exists', 'message': '相同的复习计划已经有了，没有重复保存。'});
     }
     final key = ('plan', args['plan_id']);
     if (_refusals[key] case final reply?) return _refused(reply);
@@ -541,7 +546,8 @@ class AgentActions extends ActionReceipts {
     return left.isEmpty;
   }
 
-  StudyPlan _draft(Data args) {
+  // 只有新建内容与已保存计划完全相同时才返回空，无需再排期或确认。
+  StudyPlan? _draft(Data args) {
     final title = args['title'], days = args['days'], rows = args['tasks'];
     if (title is! String || title.trim().isEmpty || title.length > 80) {
       throw const FormatException('计划缺少标题');
@@ -565,7 +571,7 @@ class AgentActions extends ActionReceipts {
         existing.any(
           (p) => p.title == title.trim() && _sameTasks(rows, p.tasks),
         )) {
-      throw const FormatException('相同的复习计划已经有了');
+      return null;
     }
     // 别的计划里没做完的任务也占着时间。
     final busy = [

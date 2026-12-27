@@ -256,6 +256,16 @@ class AgentRun {
   bool recheckedLocal = false;
   Data? previousLimit;
   LocalTerm Function()? currentTerm;
+
+  // 同一课表的编辑取最新版本。切到另一张课表后只读本轮开始时的对象。
+  static LocalTerm Function() termReader(
+    LocalTerm initial,
+    LocalTerm Function() active,
+  ) => () {
+    final current = active();
+    return current.id == initial.id ? current : initial;
+  };
+
   final _queries = <String, Data>{};
   void rememberQuery(String name, Data args, bool allExams) {
     final normalized = Data.from(args)..removeWhere((_, v) => v == null);

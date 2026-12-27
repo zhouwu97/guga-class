@@ -797,21 +797,17 @@ class LimitProgress extends StatelessWidget {
                 ),
               ),
             ),
-            if (changed || tasks.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  [
-                    if (changed) '课表在这之后改过，继续时会重新核对。',
-                    if (tasks.isNotEmpty) '继续会再发送请求，按你的接口计费。',
-                  ].join(),
-                  style: TextStyle(
-                    color: p.ios.secondary,
-                    fontSize: 12.5,
-                    height: 1.5,
-                  ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                [if (changed) '课表在这之后改过，继续时会重新核对。', '继续会再发送请求，按你的接口计费。'].join(),
+                style: TextStyle(
+                  color: p.ios.secondary,
+                  fontSize: 12.5,
+                  height: 1.5,
                 ),
               ),
+            ),
           ],
         ],
       ),

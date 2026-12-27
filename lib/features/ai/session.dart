@@ -931,6 +931,13 @@ class ChatSession {
       };
     }
     prefix = '$note$prefix';
+    // 收尾只返回被拦下的调用时，仅在发出的历史中补说明，原回答仍保留空正文。
+    if (prefix.isEmpty &&
+        prose.trim().isEmpty &&
+        m['status'] == null &&
+        LimitStop.read(m) != null) {
+      return {'role': 'assistant', 'content': '〔应用说明：上一轮已达到任务上限，仍有未完成的步骤。〕'};
+    }
     return {
       'role': m['role'],
       'content': m['status'] == null

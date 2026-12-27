@@ -474,7 +474,10 @@ void main() {
           ),
         );
         expect(find.text('已完成 1 / 2'), findsOneWidget);
-        expect(find.textContaining('课表在这之后改过'), findsOneWidget);
+        expect(
+          find.text('课表在这之后改过，继续时会重新核对。继续会再发送请求，按你的接口计费。'),
+          findsOneWidget,
+        );
         await t.ensureVisible(find.text('继续'));
         await t.tap(find.text('继续'));
         await t.pumpAndSettle();
@@ -497,6 +500,7 @@ void main() {
         await f.tap(find.text('继续'));
         await f.until(() => f.model.bytes.isNotEmpty);
         expect(find.text('继续中'), findsOneWidget);
+        expect(find.textContaining('按你的接口计费'), findsNothing);
         await f.capture('continuing', 390);
         expect(find.text(LimitStop.prompt), findsNothing);
         expect(jsonEncode(f.model.bodies.single), contains(LimitStop.prompt));
@@ -543,7 +547,7 @@ void main() {
     await f.send('帮我逐项核算');
     await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
     expect(find.text('继续'), findsOneWidget);
-    expect(find.textContaining('按你的接口计费'), findsNothing);
+    expect(find.text('继续会再发送请求，按你的接口计费。'), findsOneWidget);
     expect(f.model.bodies, hasLength(AgentBudget.maxModels));
     expect(jsonEncode(f.model.bodies.first), isNot(contains('plan_steps')));
     expect(find.byTooltip('复制回答'), findsNothing);
