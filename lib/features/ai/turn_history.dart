@@ -137,7 +137,11 @@ class TurnHistory {
     // 追问线索只扩充记忆检索词，不参与选取历史。
     for (var i = original.length - 1; i >= from; i--) {
       final m = original[i];
-      if (m['role'] != 'user' || !ChatSession.inConversation(m)) continue;
+      if (m.containsKey('continues') ||
+          m['role'] != 'user' ||
+          !ChatSession.inConversation(m)) {
+        continue;
+      }
       final body = m['content'];
       if (body is! String) continue;
       if (ChatSession.privateInput(m)) {
@@ -265,6 +269,9 @@ class TurnHistory {
         final question = session.questionOf(answer['runId']);
         if (question == null &&
             answer.containsKey('replay') &&
+            !(index == original.length - 2 &&
+                original.last['continues'] != null &&
+                original.last['continues'] == answer['runId']) &&
             index > from &&
             sources != null &&
             !sources.withheld.contains(row) &&

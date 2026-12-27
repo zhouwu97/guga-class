@@ -124,6 +124,8 @@ class TurnAnswer {
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
+      turn.run.previousLimit == null &&
+      turn.run.limitReason == null &&
       !turn.run.usedUserSkill &&
       selected.isEmpty &&
       proposed.isEmpty &&
@@ -390,6 +392,7 @@ class TurnAnswer {
         memorySection: _section,
         currentPolicy: currentPolicy,
         sourceCurrent: sourcesCurrent,
+        reservedTokens: credentials,
         memoryCurrent: memorySnapshot == null
             ? null
             : () {
@@ -548,9 +551,12 @@ class TurnAnswer {
     _check();
     await _recall(notice);
     _check();
-    final Completion answer;
+    Completion answer;
     try {
       answer = await _complete(currentPolicy);
+    } on LimitWithoutAnswer {
+      // 保留工具调用前已交付的正文，仍经组装、来源核对和撤销恢复点。
+      answer = Completion()..finished = true;
     } on IOException {
       // 关闭连接也可能是本轮超时的结果。若依赖的来源已经失效，
       // 走与正常收包相同的撤回和提示；只有有效请求才上报传输错误。
@@ -599,6 +605,7 @@ class TurnAnswer {
         withoutMemoryPayload(modelText).trim() != modelText.trim();
     final budget = turn.run.budget;
     final sources = {
+      if (turn.run.recheckedLocal) RepairSource.localTool,
       if (hasAttachments) RepairSource.attachment,
       if (contextualInput || _search?.usedArchive == true) RepairSource.context,
       if (_remote) RepairSource.remote,

@@ -791,11 +791,13 @@ class ChatTurn {
   bool get sent => _questionIndex != null;
   bool keepInterrupted = false;
 
-  // 快照和断线失败共用来源标记。只存已确认的写入数量，不把参数当成回答。
+  // 快照和断线失败共用来源标记。只记录已确认的写入数量和明细，未确认的提案不算写入。
   int committedChanges = 0, committedPlans = 0;
+  final committedDetails = <String>[];
   Data Function(String)? interruptedSources;
   Data interruption(String partial) => {
     'interrupted': true,
+    if (committedDetails.isNotEmpty) 'committedDetails': [...committedDetails],
     'runId': run.runId,
     'excludeFromReview': true,
     if (committedChanges > 0) 'committedChanges': committedChanges,
@@ -815,6 +817,7 @@ class ChatTurn {
     final first = target.messages[index];
     final text = first['content'];
     if (first['role'] != 'user' ||
+        first.containsKey('continues') ||
         first['fromCard'] == true ||
         text is! String ||
         (text.trim().isEmpty && first['hasImages'] != true)) {
@@ -875,7 +878,7 @@ class ChatTurn {
     // 本轮已过接收方授权，回滚暂存行时也保留实际接收方，换域名仍须重新确认。
     if (sent) copy.provider = target.provider;
     final partial = interruptedReply(reply.visible).text;
-    if (copy.title.isEmpty) {
+    if (copy.title.isEmpty && !first.containsKey('continues')) {
       copy.title = text.trim().isEmpty
           ? '图片'
           : String.fromCharCodes(text.runes.take(24)).replaceAll('\n', ' ');

@@ -66,7 +66,8 @@ UserSkill? skillNamed(List<UserSkill> skills, String? name) {
 
 // 旧的自动记录没有标志，也没有带命令的原输入。只重放明确点名的引用。
 Object? namedSkillRefs(Map<String, dynamic> row) =>
-    row['userSkillsAuto'] != true && row['originalInput'] is String
+    row['userSkillsAuto'] != true &&
+        (row['originalInput'] is String || row.containsKey('continues'))
     ? row['userSkills']
     : null;
 

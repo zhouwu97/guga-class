@@ -102,8 +102,10 @@ class AgentBudget {
 
   /// 只在等待模型时登记。两个截止计时器可能同时触发，用户取消始终优先。
   bool Function()? interruptDraft;
+  bool deadlineHit = false;
   void expire() {
     if (_cancelled || _deliveryOnly) return;
+    deadlineHit = true;
     if (interruptDraft?.call() == true) {
       _deliveryOnly = true;
     } else {
@@ -170,6 +172,7 @@ class AgentBudget {
       );
     }
     if (expired) {
+      deadlineHit = true;
       throw AiEndpointException(timeoutMessage, kind: AiErrorKind.interrupted);
     }
     if (model && remainingModels <= 0) {

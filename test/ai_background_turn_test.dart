@@ -22,6 +22,9 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/companion.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/limit_stop.dart';
+import 'package:guga_schedule/features/ai/run_progress.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
 import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/live2d/p2l.dart';
 import 'package:guga_schedule/features/ai/live2d/scene.dart';
@@ -202,6 +205,7 @@ class _Flow {
   Future<void> start({
     bool responses = false,
     bool recovery = false,
+    bool limited = false,
     bool auto = false,
     bool reviewSeen = true,
     bool manualOnly = false,
@@ -228,6 +232,19 @@ class _Flow {
         ..provider = _origin
         ..record('user', '历史问题')
         ..record('assistant', '历史回答');
+      if (limited) {
+        history.messages.last.addAll({
+          'runId': 'prior',
+          'taskSteps': [
+            {'title': '列出三门', 'status': 'todo'},
+          ],
+          'limitStop': {
+            'reason': 'time',
+            'schedule': LimitStop.fingerprint(store.book.active),
+            'queries': [],
+          },
+        });
+      }
       if (referenceChats) history.messages.first['historyOrigin'] = _origin;
       await disk.save(history);
       await disk.savePrefs({
@@ -429,6 +446,132 @@ class _Flow {
 
 void main() {
   if (!aiBuiltinEnabled) return;
+  testWidgets('限额卡片在窄屏、大字与深浅两色都能操作', (t) async {
+    for (final width in [390.0, 320.0]) {
+      for (final brightness in Brightness.values) {
+        var tapped = false;
+        await t.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SizedBox(
+                  width: width - 36,
+                  child: SingleChildScrollView(
+                    child: LimitProgress(
+                      tasks: const [
+                        TaskStep('已核对时间', TaskStatus.done),
+                        TaskStep('继续逐项整理其余三门考试的复习范围和计划', TaskStatus.doing),
+                      ],
+                      changed: true,
+                      onContinue: () => tapped = true,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('已完成 1 / 2'), findsOneWidget);
+        expect(find.textContaining('课表在这之后改过'), findsOneWidget);
+        await t.ensureVisible(find.text('继续'));
+        await t.tap(find.text('继续'));
+        await t.pumpAndSettle();
+        expect(tapped, isTrue);
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+  for (final other in [false, true]) {
+    testWidgets('限额卡片从加密存档恢复，发新问题=$other', (t) async {
+      final f = _Flow(t);
+      await f.start(limited: true);
+      await f.select('已有对话');
+      if (!other) await f.capture('limit', 390);
+      expect(find.text('先做到这里'), findsOneWidget);
+      if (other) {
+        await f.send('新的问题');
+        expect(find.text('继续中'), findsNothing);
+      } else {
+        await f.tap(find.text('继续'));
+        await f.until(() => f.model.bytes.isNotEmpty);
+        expect(find.text('继续中'), findsOneWidget);
+        await f.capture('continuing', 390);
+        expect(find.text(LimitStop.prompt), findsNothing);
+        expect(jsonEncode(f.model.bodies.single), contains(LimitStop.prompt));
+      }
+      expect(find.text('继续'), findsNothing);
+      await f.finish(0, '第二段');
+      expect(find.text('继续中'), findsNothing);
+      expect(find.text('继续'), findsNothing);
+      expect(find.text(LimitStop.prompt), findsNothing);
+      final rows = (await f.read()).single.messages;
+      expect(rows, hasLength(4));
+      expect(rows[1]['content'], '历史回答');
+      expect(rows[2]['continues'], other ? null : 'prior');
+      expect(rows.last['content'], '第二段');
+    });
+  }
+  testWidgets('限额时临时对话只显示简版，退出丢弃', (t) async {
+    final f = _Flow(t);
+    await f.start(manualOnly: true, referenceChats: true);
+    t.view.physicalSize = const Size(320, 720);
+    await f.tap(find.byTooltip('临时对话'));
+    await f.capture('temporary', 320);
+    await f.tap(find.text('个性化：开'));
+    await f.capture('personalization', 320);
+    await f.tap(find.text('不使用'));
+    final exam = LocalExam(
+      id: 'temporary-exam',
+      name: '图论期末',
+      date: calendarDate(schoolToday()),
+      start: '09:17',
+      end: '11:30',
+    );
+    f.store.book.active.exams.add(exam);
+    f.model.replies.clear();
+    f.model.tool('get_exams', {});
+    for (var i = 1; i < AgentBudget.maxModels; i++) {
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [1, i],
+        },
+      });
+    }
+    await f.send('帮我逐项核算');
+    await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
+    expect(find.text('继续'), findsOneWidget);
+    expect(find.textContaining('按你的接口计费'), findsNothing);
+    expect(f.model.bodies, hasLength(AgentBudget.maxModels));
+    expect(jsonEncode(f.model.bodies.first), isNot(contains('plan_steps')));
+    expect(find.byTooltip('复制回答'), findsNothing);
+    await f.capture('temporary-limit', 320);
+    exam.start = '10:27';
+    f.model.reply('核算完成');
+    await f.tap(find.text('继续'));
+    await f.until(() => find.textContaining('核算完成').evaluate().isNotEmpty);
+    final next = jsonEncode(f.model.bodies.last);
+    expect(next, contains(LimitStop.prompt));
+    expect(next, contains('图论期末'));
+    final messages = (f.model.bodies.last['messages'] as List)
+        .map((r) => r['content'])
+        .join();
+    expect(messages, contains('"start":"10:27"'));
+    expect(messages, isNot(contains('"start":"09:17"')));
+    expect(next, isNot(contains(f.history.title)));
+    // 固定图解手册提及回查工具名，实际权限看本轮声明。
+    final declarations = jsonEncode(f.model.bodies.last['tools']);
+    expect(declarations, isNot(contains('search_context')));
+    expect(declarations, isNot(contains('read_context')));
+    expect(declarations, isNot(contains('update_memory')));
+    expect(next, isNot(contains('plan_steps')));
+    expect(find.text(LimitStop.prompt), findsNothing);
+    await f.fresh();
+    expect(find.text('继续'), findsNothing);
+    expect((await f.read()).single.id, f.history.id);
+  });
   const intro = '先定下复习时间，再安排练习。';
   void scheduleQuestion(_Flow f, {Completer<void>? gate}) {
     f.model.replies.clear();
@@ -724,6 +867,31 @@ void main() {
       await done(f, 2);
       expect(asked(f).last, endsWith('改问别的'));
       expect(jsonEncode(f.model.bodies.last), isNot(contains('tool_call_id')));
+    });
+    testWidgets('限额到时撤下安全恢复点并暂停排队，点击继续才发送', (t) async {
+      final f = _Flow(t);
+      await f.start(recovery: true);
+      final dynamic page = t.state(find.byType(AssistantPage));
+      final budget = AgentBudget(policy: const TaskLimits(recovery: true));
+      await t.enterText(find.byType(TextField).first, '核对课表');
+      final sent = page.request(continued: budget) as Future<bool>;
+      await f.until(() => f.model.bytes.isNotEmpty);
+      await enqueue(f, '等一等');
+      budget.expire();
+      await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
+      f.answers.first.complete('迟到的回答');
+      await f.flush();
+      expect(await sent, isFalse);
+      final old = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(old.pendingTask, isNull);
+      expect(old.messages.last['limitStop']['reason'], 'time');
+      expect(old.queueFor(incognito: false).paused, isTrue);
+      expect(find.text('重试回答'), findsNothing);
+      expect(f.model.bodies, hasLength(1));
+      await f.tap(find.text('继续'));
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '核对完毕');
+      expect(f.model.bodies, hasLength(2));
     });
     testWidgets('本轮失败，待发消息暂停并保留', (t) async {
       final f = _Flow(t);
@@ -1850,6 +2018,7 @@ void main() {
         await f.select(saved.title);
       }
 
+      expect(find.text('先做到这里'), findsNothing);
       final header = find.byKey(const ValueKey('saved-progress'));
       expect(header, findsOneWidget);
       await f.tap(header);

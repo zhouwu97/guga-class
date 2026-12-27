@@ -139,7 +139,8 @@ class ChatEvidence {
       var eligible = false;
       for (var i = session.historyFrom; i + 1 < session.messages.length; i++) {
         final row = session.messages[i];
-        if (row['role'] != 'user' ||
+        if (row.containsKey('continues') ||
+            row['role'] != 'user' ||
             session.messages[i + 1]['role'] != 'assistant') {
           continue;
         }

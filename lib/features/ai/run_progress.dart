@@ -652,3 +652,169 @@ class _Star extends CustomPainter {
   @override
   bool shouldRepaint(_Star oldDelegate) => oldDelegate.color != color;
 }
+
+/// 当前回答可以继续。后面接上新一轮时只保留当时的清单。
+class LimitProgress extends StatelessWidget {
+  const LimitProgress({
+    super.key,
+    required this.tasks,
+    required this.onContinue,
+    this.running = false,
+    this.history = false,
+    this.changed = false,
+  });
+  final List<TaskStep> tasks;
+  final VoidCallback? onContinue;
+  final bool running, history, changed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (history && tasks.isEmpty) return const SizedBox.shrink();
+    final p = _Palette(context);
+    final done = tasks.where((s) => s.status == TaskStatus.done).length;
+    final color = p.ios.dark ? Colors.white : Colors.black;
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: p.ios.cell,
+        border: Border.all(color: p.ios.separator, width: .5),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!history)
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
+              child: Row(
+                children: [
+                  AiIcon(
+                    running ? AiIcons.taskList : AiIcons.pauseCircle,
+                    size: 16,
+                    color: p.ink,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      running ? '继续中' : '先做到这里',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (tasks.isNotEmpty)
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          '已完成 $done / ${tasks.length}',
+                          style: TextStyle(
+                            color: p.ios.secondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          for (final (i, task) in tasks.indexed)
+            Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding: const EdgeInsets.symmetric(vertical: 9),
+              decoration: BoxDecoration(
+                border: i == 0
+                    ? null
+                    : Border(
+                        top: BorderSide(color: p.ios.separator, width: .5),
+                      ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 21,
+                    height: 21,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: task.status == TaskStatus.done ? p.accent : null,
+                      border: Border.all(
+                        color: task.status == TaskStatus.done
+                            ? p.accent
+                            : p.ios.chevron,
+                        width: 1.6,
+                      ),
+                    ),
+                    child: task.status == TaskStatus.done
+                        ? const Center(
+                            child: AiIcon(
+                              AiIcons.tick,
+                              size: 12,
+                              width: 3,
+                              color: Colors.white,
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      task.title,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.45,
+                        decoration: task.status == TaskStatus.skipped
+                            ? TextDecoration.lineThrough
+                            : null,
+                        color: p.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (!history && !running) ...[
+            const SizedBox(height: 10),
+            AiPressable(
+              onTap: onContinue,
+              scale: .98,
+              child: Container(
+                alignment: Alignment.center,
+                constraints: const BoxConstraints(minHeight: 44),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '继续',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.ios.dark ? Colors.black : Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            if (changed || tasks.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  [
+                    if (changed) '课表在这之后改过，继续时会重新核对。',
+                    if (tasks.isNotEmpty) '继续会再发送请求，按你的接口计费。',
+                  ].join(),
+                  style: TextStyle(
+                    color: p.ios.secondary,
+                    fontSize: 12.5,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}

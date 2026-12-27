@@ -76,7 +76,8 @@ class PeriodicMemoryReviewer {
     final separate =
         m['typedReviewOrigin'] == policy.providerOrigin &&
         policy.providerOrigin != null;
-    if (m['role'] != 'user' ||
+    if (m.containsKey('continues') ||
+        m['role'] != 'user' ||
         text is! String ||
         m['failed'] == true ||
         m['fromCard'] == true ||

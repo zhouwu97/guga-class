@@ -12,6 +12,7 @@ import '../workspaces/workspace.dart';
 import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
+import 'limit_stop.dart';
 import 'agent_context.dart';
 import 'agent_budget.dart';
 import 'reasoning_replay.dart';
@@ -611,6 +612,24 @@ class ChatDispatch {
             (!checkChats || loaded.chatsCurrent(chats)) &&
             (!fromReplay || loaded.current([summary]));
       }
+      if (input.continueFrom case final previous? when aiBuiltinEnabled) {
+        run.previousLimit = LimitStop.read(previous);
+        final steps = AgentActions.readSteps(previous['taskSteps']);
+        if (!policy.incognito &&
+            steps != null &&
+            turn.sources.visibleHistory.contains(previous) &&
+            loaded.current([previous]) &&
+            ReasoningReplay.safeLocalData(
+              previous['taskSteps'],
+              settings.reservedTokens,
+            )) {
+          turn.sources.continuedSteps = previous;
+          run.state.inheritedTasks = steps;
+          final earlier = turn.sources.historyCurrent;
+          turn.sources.historyCurrent = () =>
+              earlier?.call() != false && loaded.current([previous]);
+        }
+      }
       if (historyStart != null) {
         run.diagnostics?.historyUs =
             (run.budget.elapsed - historyStart).inMicroseconds;
@@ -689,6 +708,13 @@ class ChatDispatch {
         foregroundPolicy: foregroundPolicy,
       );
       _check();
+      if (aiBuiltinEnabled && run.limitReason != null) {
+        message!['limitStop'] = run.limitStop(
+          run.currentTerm?.call() ?? actions?.term ?? term,
+        );
+        message!.remove('error');
+        session.pendingTask = null;
+      }
       if (appendState) completion.updates?.commit();
       return true;
     }

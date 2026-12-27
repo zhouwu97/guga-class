@@ -712,7 +712,8 @@ class ContextSearch {
   // null 只用于拒绝输入或缺少原始配对。回答受限时仍保留已授权的用户原话。
   ({_Omission? omission, Set<String> workspace})? _pair(ChatSession s, int i) {
     final q = s.messages[i], a = s.messages[i + 1];
-    if (q['role'] != 'user' ||
+    if (q.containsKey('continues') ||
+        q['role'] != 'user' ||
         a['role'] != 'assistant' ||
         q['content'] is! String ||
         ChatSession.privateInput(q) ||

@@ -116,6 +116,41 @@ const _move = {
 };
 
 void main() {
+  test('限额前后完全相同的课程、考试、计划只确认一次', () async {
+    final host = _Host();
+    final add = {
+      'courses': [
+        {
+          'name': '高数',
+          'weekday': 2,
+          'start_section': 3,
+          'end_section': 4,
+          'weeks': [2, 3],
+        },
+      ],
+      'exams': [
+        {'name': '高数', 'date': '2030-03-21', 'start': '09:00', 'end': '11:00'},
+      ],
+    };
+    expect((await host.change(add))['status'], 'applied');
+    host.actions.beginTurn();
+    for (final key in add.keys) {
+      expect((await host.change({key: add[key]}))['error'], contains('已经有了'));
+    }
+    expect(host.asked, hasLength(1));
+    final plan = {
+      'title': '备考',
+      'days': 7,
+      'tasks': [
+        {'subject': '高数', 'title': '做题', 'minutes': 15},
+      ],
+    };
+    expect((await host.plan(plan))['status'], 'saved');
+    host.saved.add(host.plans.single);
+    host.actions.beginTurn();
+    expect((await host.plan(plan))['error'], contains('已经有了'));
+    expect(host.plans, hasLength(1));
+  });
   group('动手工具', () {
     test('同意后返回实际改了什么，后续查询用新课表', () async {
       final host = _Host();

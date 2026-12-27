@@ -378,6 +378,32 @@ class AgentActions extends ActionReceipts {
     }
   }
 
+  // 只比较新增内容。调课、删除及修改仍按原目标和版本核对。
+  bool _exists(LocalTerm snapshot, AiChange item) {
+    if (item.course case final draft?) {
+      return snapshot.courses.any(
+        (course) =>
+            course.name == draft.name &&
+            course.meetings.any(
+              (meeting) =>
+                  (meeting.teacher ?? course.teacher ?? '') ==
+                      (draft.teacher ?? '') &&
+                  (meeting.room ?? '') == (draft.location ?? '') &&
+                  (meeting.note ?? '') == (draft.note ?? '') &&
+                  meeting.weekday == draft.weekday &&
+                  meeting.startSection == draft.startSection &&
+                  meeting.endSection == draft.endSection &&
+                  meeting.weeks.length == draft.weeks.length &&
+                  meeting.weeks.containsAll(draft.weeks),
+            ),
+      );
+    }
+    final exam = item.exam;
+    if (exam == null || item.previous != null || item.deleting) return false;
+    String fields(LocalExam e) => jsonEncode(e.toJson()..remove('id'));
+    return snapshot.exams.any((old) => fields(old) == fields(exam));
+  }
+
   /// 只核对和确认，写入由 [confirmChanges] 完成。
   Future<String> submitChanges(
     Data args, {
@@ -400,7 +426,11 @@ class AgentActions extends ActionReceipts {
     final blocked = items
         .where((item) => _targets(item).any(_refusals.containsKey))
         .toSet();
-    final pending = items.where((item) => !blocked.contains(item)).toList();
+    final existing = items.where((item) => _exists(old, item)).toSet();
+    if (existing.length == items.length) return toolError('课表里已经有了，没有重复新增。');
+    final pending = items
+        .where((item) => !blocked.contains(item) && !existing.contains(item))
+        .toList();
     if (pending.isEmpty && blocked.isNotEmpty) {
       return _refused(
         _targets(blocked.first).map((key) => _refusals[key]).nonNulls.first,
@@ -441,6 +471,7 @@ class AgentActions extends ActionReceipts {
           for (final item in items)
             if (!receipt.applied.contains(item)) line(item),
         ],
+      if (existing.isNotEmpty) 'existing': '相同课程或考试已经有了，没有重复新增。',
       if (blocked.isNotEmpty) 'message': '曾拒绝或未确认的操作未再提交，请直接说明。',
       'new_conflicts': fresh,
     });
@@ -475,6 +506,41 @@ class AgentActions extends ActionReceipts {
     });
   }
 
+  bool _sameTasks(List rows, List<StudyTask> tasks) {
+    if (rows.length != tasks.length) return false;
+    final left = [...tasks];
+    // 先匹配有固定时间的项，保留重复任务的数量。
+    for (final specificity in [2, 1, 0]) {
+      for (final row in rows) {
+        if (row is! Map ||
+            row['subject'] is! String ||
+            row['title'] is! String ||
+            row['minutes'] is! int) {
+          return false;
+        }
+        if ((row['start'] != null
+                ? 2
+                : row['date'] != null
+                ? 1
+                : 0) !=
+            specificity) {
+          continue;
+        }
+        final i = left.indexWhere(
+          (item) =>
+              item.subject == row['subject'].trim() &&
+              item.title == row['title'].trim() &&
+              item.plannedMinutes == row['minutes'] &&
+              (row['date'] == null || item.date == row['date']) &&
+              (row['start'] == null || item.start == row['start']),
+        );
+        if (i < 0) return false;
+        left.removeAt(i);
+      }
+    }
+    return left.isEmpty;
+  }
+
   StudyPlan _draft(Data args) {
     final title = args['title'], days = args['days'], rows = args['tasks'];
     if (title is! String || title.trim().isEmpty || title.length > 80) {
@@ -493,6 +559,13 @@ class AgentActions extends ActionReceipts {
         : existing.where((p) => p.id == id).firstOrNull;
     if (id != null && old == null) {
       throw const FormatException('没有这份计划，请先查询已有计划');
+    }
+    // 在自动排期之前比较指定的任务，避免已有计划占用了原时段后被排到另一天。
+    if (id == null &&
+        existing.any(
+          (p) => p.title == title.trim() && _sameTasks(rows, p.tasks),
+        )) {
+      throw const FormatException('相同的复习计划已经有了');
     }
     // 别的计划里没做完的任务也占着时间。
     final busy = [

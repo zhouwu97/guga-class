@@ -336,6 +336,10 @@ class AgentRuntime {
           if (tool.exhausted(limits)) {
             limits.check();
             beforeTool?.call();
+            if (limits.remainingTools <= 0 &&
+                limits.attempts(tool.name) < tool.maximum) {
+              run?.blockedByLimit = true;
+            }
             const message = '这个工具本轮次数已用完，这次没有执行，请用已有结果回答';
             replayable = false;
             // 已明确告知模型没有执行，不让连续失败保护提前中止交付。

@@ -24,6 +24,7 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
@@ -369,6 +370,7 @@ class _Fixture {
     String basis = _basis,
     MessageEdit? edit,
     Data? retry,
+    Data? continueFrom,
     AgentActions? actions,
     CardStateStore? cards,
     DateTime? at,
@@ -407,6 +409,7 @@ class _Fixture {
     }
     var waiting = true;
     final input = TurnInput.prepare(
+      continueFrom: continueFrom,
       now: at == null
           ? null
           : () => waiting ? at.subtract(const Duration(minutes: 7)) : at,
@@ -617,6 +620,219 @@ void main() {
     addTearDown(() => root.delete(recursive: true));
     f = _Fixture(root, await ModelLoopback.start());
   });
+
+  test('限额标记行不能作为原话取证、整理或搜索', () async {
+    f.model.reply('原回答');
+    await f.send();
+    final marker = f.session.record('user', '我喜欢松鼠图案')
+      ..['continues'] = 'old'
+      ..['reviewOrigin'] = f.dispatch.policy.providerOrigin;
+    f.session.record('assistant', '收到。');
+    expect(PeriodicMemoryReviewer.original(marker, f.dispatch.policy), isNull);
+    expect(f.session.canRecallPair(2), isFalse);
+    expect(await f.reviewed(['我喜欢松鼠图案']), isEmpty);
+    expect(await f.lookup(basis: '松鼠图案'), isNot(contains('我喜欢松鼠图案')));
+  });
+  for (final status in ['done', 'skipped', 'doing', 'todo']) {
+    test('限额工具已用完，步骤状态 $status', () async {
+      final b = AgentBudget();
+      for (var i = 0; i < AgentBudget.maxTools - 1; i++) {
+        b.tool('prior', AgentBudget.maxTools);
+      }
+      final actions = AgentActions(
+        read: () => f.term,
+        confirmChanges: (_) => throw StateError('没有写入'),
+      );
+      f.model.tool('plan_steps', {
+        'steps': [
+          {'title': '检查', 'status': status},
+        ],
+      });
+      f.model.reply('收到');
+      await f.send(continued: b, actions: actions);
+      final stop = f.session.messages.last['limitStop'];
+      expect(
+        stop?['reason'],
+        status == 'doing' || status == 'todo' ? 'tools' : null,
+      );
+    });
+  }
+  test('限额继续重试保留点名和标记，新清单替换旧清单', () async {
+    final skill = await f.skill();
+    final actions = AgentActions(
+      read: () => f.term,
+      confirmChanges: (_) => throw StateError('没有写入'),
+    );
+    f.model.tool('plan_steps', {
+      'steps': [
+        {'title': '原步骤', 'status': 'todo'},
+      ],
+    });
+    f.model.reply('开始');
+    await f.send(
+      question: '/提要 总结一下',
+      actions: actions,
+      continued: AgentBudget(requestLimit: 2),
+    );
+    final previous = f.session.messages.last;
+    f.model.replies.add((res) async {
+      res.statusCode = 400;
+    });
+    await expectLater(
+      f.send(continueFrom: previous, actions: actions),
+      throwsA(isA<AiEndpointException>()),
+    );
+    final failed = f.session.messages.last;
+    expect(failed['limitStop'], isNull);
+    f.model.tool('plan_steps', {
+      'steps': [
+        {'title': '新步骤', 'status': 'done'},
+      ],
+    });
+    f.model.reply('好了');
+    await f.send(retry: failed, actions: actions);
+    final marker = f.session.messages[2];
+    expect(marker['continues'], previous['runId']);
+    expect(marker['userSkills'].single['id'], skill.id);
+    expect(f.session.messages.last['taskSteps'].single['title'], '新步骤');
+  });
+  for (final mode in ['去重', '超长', '写出前改动', '凭据']) {
+    test('限额继续按整条保护课表和计划：$mode', () async {
+      final plans = <StudyPlan>[];
+      final actions = AgentActions(
+        read: () => f.term,
+        plans: () => plans,
+        confirmChanges: (_) => throw StateError('没有写入'),
+      );
+      f.model.tool('plan_steps', {
+        'steps': [
+          {'title': '检查', 'status': 'todo'},
+        ],
+      });
+      f.model.tool('get_study_plans', {});
+      f.model.tool('get_study_plans', {});
+      f.model.tool('get_exams', {});
+      f.model.reply('已开始');
+      await f.send(actions: actions, continued: AgentBudget(requestLimit: 5));
+      final previous = f.session.messages.last;
+      expect(previous['limitStop']['queries'], hasLength(2));
+      final extra = mode == '超长'
+          ? '甲' * 17000
+          : mode == '凭据'
+          ? f.model.endpoint.key
+          : '';
+      plans.add(
+        StudyPlan.create(
+          workspaceId: f.term.id,
+          title: '期末安排$extra',
+          startDate: '2030-01-01',
+          endDate: '2030-01-03',
+          tasks: const [],
+        ),
+      );
+      f.term.exams.add(
+        LocalExam(
+          id: 'e',
+          name: '拓扑期末',
+          date: '2030-01-21',
+          start: '08:13',
+          end: '12:00',
+        ),
+      );
+      f.model.reply('好了');
+      if (mode == '写出前改动') {
+        await expectLater(
+          f.send(
+            actions: actions,
+            continueFrom: previous,
+            beforeWrite: () async {
+              f.term.exams.single.start = '09:32';
+            },
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.model.bytes, hasLength(5));
+        return;
+      }
+      await f.send(actions: actions, continueFrom: previous);
+      final packet = jsonEncode(f.model.bodies.last['messages']);
+      expect(packet.contains('期末安排'), mode == '去重');
+      expect(packet, contains('拓扑期末'));
+      expect(f.turn.run.budget.hasToolAttempts, isFalse);
+    });
+  }
+  for (final mode in ['原样', '改时', '禁用', '损坏']) {
+    test('限额继续：清单和当前考试在下一轮第一包，$mode', () async {
+      f.term.exams.add(
+        LocalExam(
+          id: 'e',
+          name: '复变函数期末',
+          date: '2030-01-21',
+          start: '08:13',
+          end: '12:00',
+        ),
+      );
+      final actions = AgentActions(
+        read: () => f.term,
+        confirmChanges: (_) => throw StateError('没有写入'),
+      );
+      f.model.tool('plan_steps', {
+        'steps': [
+          {'title': '核对范围', 'status': 'doing'},
+        ],
+      });
+      f.model.tool('get_exams', {});
+      f.model.reply('已开始。');
+      await f.send(actions: actions, continued: AgentBudget(requestLimit: 3));
+      final result = f.session.messages.last;
+      expect(result['limitStop']['reason'], 'models');
+      expect(result['limitStop']['queries'], [
+        {'name': 'get_exams', 'args': {}, 'allExams': true},
+      ]);
+      expect(jsonEncode(result['limitStop']), isNot(contains('08:13')));
+      if (mode == '损坏') {
+        result['limitStop']['queries'].first['args'] = {'text': '不合规'};
+        await f.storage.save(f.session);
+      }
+      f.session = await f.disk(f.session);
+      final previous = f.session.messages.last;
+      if (mode == '损坏') {
+        expect(previous.containsKey('limitStop'), isFalse);
+        return;
+      }
+      if (mode == '改时') f.term.exams.single.start = '10:27';
+      f.model.reply('已完成。');
+      await f.send(
+        actions: actions,
+        continueFrom: previous,
+        capabilities: mode == '禁用'
+            ? const AiCapabilityPolicy(disabled: {AiCapability.readExams})
+            : AiCapabilityPolicy.allowAll,
+      );
+      expect(f.model.bodies, hasLength(4));
+      final rows = f.model.bodies.last['messages'] as List;
+      final packet = jsonEncode(rows);
+      expect(packet, contains('核对范围'));
+      expect(rows.where((r) => r['role'] == 'tool'), isEmpty);
+      if (mode == '禁用') {
+        expect(packet, isNot(contains('复变函数期末')));
+      } else {
+        expect(packet, contains('这是刚按当前课表查到的，不用再查'));
+        expect(packet, contains('复变函数期末'));
+        expect(packet, contains(f.term.exams.single.start));
+      }
+      if (mode == '改时') {
+        expect(
+          rows.map((r) => r['content']).join(),
+          isNot(contains('"start":"08:13"')),
+        );
+        expect(packet, contains('可能过时'));
+      }
+      expect(f.session.messages[2]['continues'], previous['runId']);
+      expect(f.session.messages.last['taskSteps'], previous['taskSteps']);
+      expect(f.session.messages.last['limitStop'], isNull);
+    });
+  }
 
   test('B1 原始消息前缀揭示旧说明插入造成的断点', () async {
     for (final q in ['第一问', '第二问', '第三问']) {

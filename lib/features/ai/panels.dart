@@ -1315,7 +1315,9 @@ extension _Panels on _AssistantState {
                           q.isEmpty ||
                           s.title.toLowerCase().contains(q) ||
                           s.messages.any(
-                            (m) => '${m['content']}'.toLowerCase().contains(q),
+                            (m) =>
+                                !m.containsKey('continues') &&
+                                '${m['content']}'.toLowerCase().contains(q),
                           ),
                     )
                     .toList()

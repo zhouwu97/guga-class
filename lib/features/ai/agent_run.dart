@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
+import 'limit_stop.dart';
+import 'session.dart' show Data;
+import '../workspaces/workspace.dart' show LocalTerm;
 import '../../ai_endpoint.dart';
 import '../../error_log.dart';
 import 'model_adapter.dart';
@@ -61,7 +65,9 @@ class AgentRunState {
   final _toolNames = <String>[];
   final _process = <ProcessStep>[];
   List<TaskStep> _tasks = const [];
-  List<TaskStep> get tasks => _tasks;
+  // 旧清单在上段卡片里显示。新一段只直播新清单，未更新时沿用旧清单归档。
+  List<TaskStep> inheritedTasks = const [];
+  List<TaskStep> get tasks => _tasks.isEmpty ? inheritedTasks : _tasks;
   List<ProcessStep> get processSteps => List.unmodifiable(_process);
   final _thinkingTime = Stopwatch();
   int? _toolIndex, _thoughtIndex;
@@ -89,7 +95,7 @@ class AgentRunState {
     }
     return {
       if (rows.isNotEmpty) 'processSteps': rows,
-      if (_tasks.isNotEmpty) 'taskSteps': [for (final t in _tasks) t.toJson()],
+      if (tasks.isNotEmpty) 'taskSteps': [for (final t in tasks) t.toJson()],
       if (!interrupted && _thoughtIndex != null)
         'thinkingMs': _thinkingTime.elapsedMilliseconds,
     };
@@ -244,6 +250,34 @@ class AgentRun {
     : budget = budget ?? AgentBudget();
   final bool directMcp;
   final AgentBudget budget;
+  // 区分主任务截止、单次接口错误与交付后的辅助请求。
+  bool mainPending = false, blockedByLimit = false;
+  String? limitReason;
+  bool recheckedLocal = false;
+  Data? previousLimit;
+  LocalTerm Function()? currentTerm;
+  final _queries = <String, Data>{};
+  void rememberQuery(String name, Data args, bool allExams) {
+    final normalized = Data.from(args)..removeWhere((_, v) => v == null);
+    if (name == LimitStop.plans && normalized['plan_id'] == null) {
+      normalized.remove('offset');
+    }
+    final query = LimitStop.query(name, normalized, allExams);
+    if (query == null || _queries.length >= AgentBudget.maxTools) return;
+    _queries[jsonEncode([name, query['args']])] = query;
+  }
+
+  bool get timeStop => mainPending && budget.deadlineHit;
+  Data? limitStop(LocalTerm term) {
+    final reason = timeStop ? 'time' : limitReason;
+    if (!aiBuiltinEnabled || reason == null) return null;
+    return {
+      'reason': reason,
+      'schedule': LimitStop.fingerprint(term),
+      'queries': _queries.values.toList(),
+    };
+  }
+
   bool usedUserSkill = false;
   bool usedImportedSkill = false;
   ModelAdapter? adapter;

@@ -18,6 +18,8 @@ class AnswerSources {
   bool _sentPrivateInput = false;
   // 读过历史课表结果后，本轮推理也可能含其中的字段，不能脱离原授权单独留存。
   bool replayedWorkspace = false;
+  // 步骤也可能引用原回答的资料。节选历史时仍保留这项来源依赖。
+  Data? continuedSteps;
   bool get allowsToolReplay =>
       !_sentPrivateInput &&
       !hasWeb &&
@@ -80,7 +82,10 @@ class AnswerSources {
     for (var i = start; i < session.messages.length - 1; i++) {
       final row = session.messages[i];
       final stamp = row['sentAt'];
-      if (row['role'] == 'user' && stamp is int && stamp > 0) {
+      if (!row.containsKey('continues') &&
+          row['role'] == 'user' &&
+          stamp is int &&
+          stamp > 0) {
         byTime[(stamp, 'm$i')] = i;
         // 未登记消息编号时，同一毫秒有多条原话就无法确定来源。
         byTime.update((stamp, null), (_) => -1, ifAbsent: () => i);
@@ -223,6 +228,10 @@ class AnswerSources {
         if (history[row] case final original? when !withheld.contains(row))
           (row, original),
     ];
+    final steps = continuedSteps;
+    if (steps != null && !rows.any((pair) => identical(pair.$2, steps))) {
+      rows.add(({'content': ''}, steps));
+    }
     var privateEarlier = false;
     if (earlier.isNotEmpty) {
       final registered = Set<Data>.identity()

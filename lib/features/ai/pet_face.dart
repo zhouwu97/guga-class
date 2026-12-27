@@ -118,7 +118,7 @@ extension _PetFacing on _AssistantState {
   String _askedNow() {
     if (_turn?.sent != true) return '';
     for (final m in session.messages.reversed) {
-      if (m['role'] != 'user') continue;
+      if (m.containsKey('continues') || m['role'] != 'user') continue;
       final text = originalInput(m).trim();
       return text.isEmpty && m['hasImages'] == true ? '［图片］' : text;
     }

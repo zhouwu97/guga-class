@@ -16,6 +16,10 @@ import 'tools.dart' show queryTerm, toolNames;
 part 'tool_replay.dart';
 
 final class ReasoningReplay {
+  static bool safeLocalData(Object? value, Set<String> credentials) =>
+      _ToolReplay._safe(value, credentials) &&
+      RepairPrivacy.permitsFigure(jsonEncode(value), credentials: credentials);
+
   static bool _valid(Object? text) =>
       text is String && text.length <= 8192 && text.trim().isNotEmpty;
 

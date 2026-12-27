@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import 'ask_user.dart';
+import 'limit_stop.dart';
 import 'chat_queue.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
@@ -399,6 +400,9 @@ class ChatSession {
         }
       }
       if (_sanitizeSources(row)) _cleanedSourcesOnRead = true;
+      if (row.containsKey('limitStop') && LimitStop.read(row) == null) {
+        row.remove('limitStop');
+      }
       messages.add(row);
     }
     // 旧摘要即使非空，也可能经历过重置后再次压缩。旧起点一律不可跨越。
@@ -602,8 +606,8 @@ class ChatSession {
 
   List<Data> messages = [];
 
-  Data record(String role, String text) {
-    if (title.isEmpty) {
+  Data record(String role, String text, {bool titleEligible = true}) {
+    if (titleEligible && title.isEmpty) {
       title = String.fromCharCodes(text.runes.take(24)).replaceAll('\n', ' ');
     }
     final message = <String, dynamic>{
@@ -695,7 +699,11 @@ class ChatSession {
   bool canRecallPair(int i) {
     if (i < accessFrom || i + 1 >= messages.length) return false;
     final q = messages[i], a = messages[i + 1];
-    if (q['role'] != 'user' || a['role'] != 'assistant') return false;
+    if (q.containsKey('continues') ||
+        q['role'] != 'user' ||
+        a['role'] != 'assistant') {
+      return false;
+    }
     if (a['contextRead'] == true || hasWebHistory(a)) return false;
     for (final row in [q, a]) {
       if (row['content'] is! String ||
@@ -903,6 +911,8 @@ class ChatSession {
         m['stopped'] == true ? '这一轮被用户中途停止，内容未写完' : '这一轮中断，内容未写完',
         if (m['committedChanges'] case final int n when n > 0) '已写入课表 $n 项修改',
         if (m['committedPlans'] case final int n when n > 0) '已保存 $n 份复习计划',
+        if (m['committedDetails'] case final List details)
+          ...details.whereType<String>(),
       ].join('。');
       return {
         'role': 'assistant',
@@ -1698,6 +1708,9 @@ class ChatStorage {
       // 旧明文档不具备应用更新的来源保证。
       decoded.remove('stateUpdates');
       session = ChatSession.read(decoded);
+      for (final row in session.messages) {
+        row.remove('limitStop');
+      }
     }
     if (session._invalidBounds) _invalidBoundaryReads++;
     // 重置尚未写入或写入失败时，侧栏重新打开的仍可能是重置前的文件。
@@ -1928,6 +1941,7 @@ class ChatStorage {
             !source.storySummary &&
             rows.length >= 2 &&
             rows.first['role'] == 'user' &&
+            !rows.first.containsKey('continues') &&
             rows[1]['role'] == 'assistant' &&
             !ChatSession.privateInput(rows.first) &&
             (rows.first['historyOrigin'] ?? rows.first['reviewOrigin']) ==
@@ -1938,6 +1952,7 @@ class ChatStorage {
         for (var i = source.accessFrom; i + 1 < rows.length; i++) {
           final q = rows[i], stamp = q['sentAt'];
           if (q['role'] == 'user' &&
+              !q.containsKey('continues') &&
               rows[i + 1]['role'] == 'assistant' &&
               (q['historyOrigin'] ?? q['reviewOrigin']) == origin &&
               stamp is int &&

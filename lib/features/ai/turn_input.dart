@@ -10,6 +10,7 @@ import 'generative_ui/decision_marker.dart';
 import 'memory/memory_protocol.dart';
 import 'research.dart' show publicKeywords;
 import 'session.dart';
+import 'limit_stop.dart';
 import 'skills.dart';
 import 'turn_access.dart';
 import 'user_skills.dart';
@@ -153,6 +154,7 @@ bool canRetryAnswer(ChatSession session, Data message) {
   if (rows.length < session.historyFrom + 2 ||
       !identical(rows.last, message) ||
       message['role'] != 'assistant' ||
+      LimitStop.read(message) != null ||
       message['failed'] != true ||
       message['status'] != null ||
       message['pendingMemory'] == true ||
@@ -200,6 +202,7 @@ class TurnInput {
     required this.compress,
     required this.fromCard,
     required this.retry,
+    required this.continueFrom,
     required this.webQuery,
     required this.edited,
     required this.hasAttachments,
@@ -222,7 +225,7 @@ class TurnInput {
 
   /// 上一条带图消息的原图，随本轮追问再发一次。不写进本条记录，也不重复显示。
   final List<ChatAttachment> carried;
-  final Data? retry;
+  final Data? retry, continueFrom;
   final String? webQuery;
   final DateTime Function() _now;
   late final DateTime spokenAt;
@@ -230,7 +233,7 @@ class TurnInput {
   bool get contextual => hasAttachments || fromCard;
   bool get canResearch =>
       webQuery == null && !compress && !decision.noTools && !contextual;
-  bool get keepDraft => retry != null || edited;
+  bool get keepDraft => continueFrom != null || retry != null || edited;
 
   static bool containsCredential(AiProfiles profiles, String query) =>
       profiles.items.any(
@@ -264,6 +267,7 @@ class TurnInput {
     bool compress = false,
     bool fromCard = false,
     Data? retry,
+    Data? continueFrom,
     String? webQuery,
     MessageEdit? edit,
     List<ChatAttachment> carried = const [],
@@ -294,7 +298,39 @@ class TurnInput {
             profiles.webMode == WebSearchMode.off)) {
       return null;
     }
-    final draft = retry == null
+    if (retry != null && rows[end].containsKey('continues')) {
+      if (end < 2 || rows[end - 1]['runId'] != rows[end]['continues']) {
+        return null;
+      }
+      continueFrom = rows[end - 1];
+    }
+    if (continueFrom != null) {
+      if (!aiBuiltinEnabled ||
+          profiles.endpoint == null ||
+          edit != null ||
+          compress ||
+          fromCard ||
+          webQuery != null ||
+          end < target.historyFrom + 2 ||
+          !identical(continueFrom, rows[end - 1]) ||
+          rows[end - 2]['role'] != 'user' ||
+          LimitStop.read(continueFrom) == null) {
+        return null;
+      }
+      final source = rows[end - 2];
+      selectedSkill =
+          AiSkill.byName(
+            source['namedSkill'] is String ? source['namedSkill'] : null,
+          ) ??
+          (source['fromCard'] == true || mergedAttachments(source)
+              ? null
+              : AiSkill.command(originalInput(source)));
+      files = const [];
+      carried = const [];
+    }
+    final draft = continueFrom != null
+        ? LimitStop.prompt
+        : retry == null
         ? webQuery ?? edit?.text ?? input.trim()
         : originalInput(rows[end]);
     var clean = draft;
@@ -305,7 +341,11 @@ class TurnInput {
         !fromCard &&
         !compress &&
         webQuery == null;
-    final refs = retry == null ? edit?.skillRefs : namedSkillRefs(rows[end]);
+    final refs = continueFrom != null
+        ? namedSkillRefs(rows[end - 2])
+        : retry == null
+        ? edit?.skillRefs
+        : namedSkillRefs(rows[end]);
     if (skillsEnabled && refs != null) {
       try {
         selected.addAll(resolveSkillRefs(refs, userSkills));
@@ -337,7 +377,9 @@ class TurnInput {
         return null;
       }
     }
-    final question = fromCard || attachedEdit ? '' : clean;
+    final question = continueFrom != null || fromCard || attachedEdit
+        ? ''
+        : clean;
     for (final skill in [
       selectedSkill,
       AiSkill.command(question),
@@ -393,6 +435,7 @@ class TurnInput {
       compress: compress,
       fromCard: fromCard,
       retry: retry,
+      continueFrom: continueFrom,
       webQuery: webQuery,
       edited: edit != null,
       hasAttachments:
@@ -488,12 +531,29 @@ class TurnInput {
     }
     // 等待授权、压缩和重发检查结束后才确定这一轮的发送时间。
     spokenAt = _now();
-    final message = session.record('user', text)
-      ..['sentAt'] = spokenAt.millisecondsSinceEpoch;
+    if (continueFrom != null && !identical(rows.lastOrNull, continueFrom)) {
+      throw const AiEndpointException(
+        '继续的消息已改变',
+        kind: AiErrorKind.unauthorized,
+      );
+    }
+    final message = session.record(
+      'user',
+      text,
+      titleEligible: continueFrom == null,
+    )..['sentAt'] = spokenAt.millisecondsSinceEpoch;
     if (original != null) message['originalInput'] = original;
     if (selected.isNotEmpty) {
       message['userSkills'] = [for (final skill in selected) skill.reference];
       message['excludeFromReview'] = true;
+    }
+    if (decision.explicitSkill case final skill?) {
+      message['namedSkill'] = skill.name;
+    }
+    if (continueFrom != null) {
+      message['continues'] = continueFrom!['runId'];
+      message['excludeFromReview'] = true;
+      return;
     }
     if (fromCard) message['fromCard'] = true;
     message['inputVersion'] = 2;

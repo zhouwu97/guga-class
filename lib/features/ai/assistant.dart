@@ -81,6 +81,7 @@ import 'plans/study_plan_store.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
+import 'limit_stop.dart';
 import 'web_search.dart';
 import 'search_view.dart';
 import 'skill_manager.dart';
@@ -1272,6 +1273,7 @@ class _AssistantState extends State<AssistantPage>
           i < session.accessFrom ||
           i + 1 >= rows.length ||
           rows[i]['sentAt'] != ev.timestamp ||
+          rows[i].containsKey('continues') ||
           rows[i]['role'] != 'user' ||
           rows[i + 1]['role'] != 'assistant' ||
           ev.quote == null ||
@@ -2122,6 +2124,10 @@ class _AssistantState extends State<AssistantPage>
                 '${tag ?? '新增'} · $title  $detail',
             ]);
           owner.turn.committedChanges = owner.written.length;
+          owner.turn.committedDetails
+            ..clear()
+            ..addAll(owner.written)
+            ..addAll(owner.saved);
           return (reply: ActionReply.applied, applied: applied, term: read());
         } catch (error, stack) {
           ErrorLog.instance.report(
@@ -2179,11 +2185,13 @@ class _AssistantState extends State<AssistantPage>
                         detectStudyPlanConflicts(next, read()).isEmpty,
                   );
                   owner.saved.add('复习计划「${next.title}」已改好，在侧栏可以查看。');
+                  owner.turn.committedDetails.add(owner.saved.last);
                   owner.turn.committedPlans = owner.saved.length;
                   return (reply: ActionReply.applied, plan: next);
                 }
                 await confirmation.confirm(answer, studyPlans!);
                 owner.saved.add('复习计划「${plan.title}」已保存，在侧栏可以查看。');
+                owner.turn.committedDetails.add(owner.saved.last);
                 owner.turn.committedPlans = owner.saved.length;
                 return (
                   reply: ActionReply.applied,
@@ -2776,6 +2784,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   Future<void> _restoreInput(Data source) async {
+    if (source.containsKey('continues')) return;
     if (source['role'] != 'user' || busy || _preparing) return;
     if (input.text.isNotEmpty || _items.isNotEmpty) {
       return notice('请先处理输入框里的草稿');
@@ -2828,6 +2837,7 @@ class _AssistantState extends State<AssistantPage>
     endTyping();
     final before = session;
     final source = before.messages[index];
+    if (source.containsKey('continues')) return;
     final current = endpoint;
     final refs = messageImages(source);
     final images = await _restoreImages(refs);
@@ -3096,6 +3106,7 @@ class _AssistantState extends State<AssistantPage>
     bool compress = false,
     bool fromCard = false,
     Data? retryExplanation,
+    Data? continueFrom,
     bool singleSearch = false,
     MessageEdit? edit,
     QueuedMessage? queued,
@@ -3140,7 +3151,9 @@ class _AssistantState extends State<AssistantPage>
       }
       // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
       final current = endpoint;
-      final question = edit?.text ?? original;
+      final question = continueFrom != null
+          ? LimitStop.prompt
+          : edit?.text ?? original;
       final search = singleSearch || edit?.searchOnly == true;
       if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
@@ -3195,6 +3208,7 @@ class _AssistantState extends State<AssistantPage>
       // 恢复输入绑定到原消息。排队、重试或后来追加的轮次不替换它。
       final index = session.messages.length - 2;
       final replacing =
+          continueFrom == null &&
           queued == null &&
           !fromCard &&
           !compress &&
@@ -3213,7 +3227,8 @@ class _AssistantState extends State<AssistantPage>
       }
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
-      if (!replacing &&
+      if (continueFrom == null &&
+          !replacing &&
           edit == null &&
           webQuery == null &&
           !compress &&
@@ -3248,6 +3263,7 @@ class _AssistantState extends State<AssistantPage>
         compress: compress,
         fromCard: fromCard,
         retry: retryExplanation,
+        continueFrom: continueFrom,
         webQuery: webQuery,
         edit: edit,
         carried: carried,
@@ -3503,7 +3519,7 @@ class _AssistantState extends State<AssistantPage>
       isCurrent: valid,
       onTimeout: () {
         if (turn.sent) turn.keepInterrupted = true;
-        if (!visible()) return;
+        if (!visible() || turn.run.timeStop) return;
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
         if (owner.keepRow && turn.sent) return;
         final kept = turn.captureStopped();
@@ -3555,6 +3571,7 @@ class _AssistantState extends State<AssistantPage>
     _petCalm?.cancel();
     _spoken = 0;
     livePet?.face = PetFace.calm;
+    turn.run.currentTerm = () => term;
     target.pendingTask = null;
     if (budget.policy.recovery &&
         !incognito &&
@@ -3717,12 +3734,25 @@ class _AssistantState extends State<AssistantPage>
       }
       final background = identical(_background, owner);
       final interrupted =
-          (background || visible()) && !turn.active() && turn.keepInterrupted
+          (background || visible()) &&
+              !turn.active() &&
+              (turn.keepInterrupted ||
+                  turn.sent && turn.run.timeStop && valid())
           ? turn.interruptedCopy()
           : null;
+      if (interrupted != null && turn.run.timeStop) {
+        interrupted.messages.last
+          ..['limitStop'] = turn.run.limitStop(term)
+          ..remove('error');
+      }
+      final limited =
+          dispatch.message?['limitStop'] != null ||
+          interrupted?.messages.last['limitStop'] != null;
       final accepted = turn.finish(success: ok);
-      if (accepted && ok && temporary) onSuccess();
-      if (accepted && !ok) target.queueFor(incognito: temporary).pause();
+      if (accepted && ok && temporary && !limited) onSuccess();
+      if (accepted && !ok || limited) {
+        target.queueFor(incognito: temporary).pause();
+      }
       final answer = dispatch.answer;
       if ((background || !accepted || !ok) && answer != null) {
         if (dispatch.message case final m?) _cancelWaitingRows(m);
@@ -3757,8 +3787,11 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (interrupted != null) {
-        interrupted.pendingTask = owner.recovery?.pending;
-        if (background || owner.keepRow || turn.run.budget.stopReason != null) {
+        interrupted.pendingTask = limited ? null : owner.recovery?.pending;
+        if (limited ||
+            background ||
+            owner.keepRow ||
+            turn.run.budget.stopReason != null) {
           target
             ..messages = interrupted.messages
             ..provider = interrupted.provider
@@ -3791,7 +3824,7 @@ class _AssistantState extends State<AssistantPage>
           };
         }
         final saved = await _persistSession(target);
-        if (saved && ok) onSuccess();
+        if (saved && ok && !limited) onSuccess();
         bool reviewing() =>
             mounted &&
             widget.active &&
@@ -3806,6 +3839,7 @@ class _AssistantState extends State<AssistantPage>
             !incognito;
         Future<void>? precompute;
         if (ok &&
+            !limited &&
             saved &&
             message != null &&
             summaries != null &&
@@ -4967,16 +5001,21 @@ class _AssistantState extends State<AssistantPage>
         userSkills = '$label：${names.join("、")}';
       }
     }
-    return _savedProcess(m, userSkills);
+    final next = session.messages.elementAtOrNull(index + 1);
+    final hasCard =
+        aiBuiltinEnabled &&
+        LimitStop.read(m) != null &&
+        (next == null || next['continues'] == m['runId']);
+    return _savedProcess(m, userSkills, hideTasks: hasCard);
   }
 
-  Widget _savedProcess(Data m, String? userSkills) {
+  Widget _savedProcess(Data m, String? userSkills, {bool hideTasks = false}) {
     final tasks = AgentActions.readSteps(m['taskSteps']) ?? const <TaskStep>[];
     // 只列了清单时没有过程行，避免旧档兼容逻辑把更新清单又列成一次查询。
     final steps = tasks.isNotEmpty && m['processSteps'] == null
         ? <ProcessStep>[]
         : ProcessStep.read(m);
-    if (steps.isNotEmpty || tasks.isNotEmpty) {
+    if (steps.isNotEmpty || !hideTasks && tasks.isNotEmpty) {
       // 离开会话会撤销确认卡，重开存档时只更新显示，保留回查限制。
       if (m['pendingMemory'] == true && !_unresolved.containsKey(m)) {
         for (final (i, step) in steps.indexed) {
@@ -4993,7 +5032,7 @@ class _AssistantState extends State<AssistantPage>
         AgentRunView(
           metrics: metrics,
           processSteps: steps,
-          tasks: tasks,
+          tasks: hideTasks ? const [] : tasks,
           thinkingMs: m['thinkingMs'] is int
               ? m['thinkingMs']
               : metrics['firstTextMs'] ?? 0,
@@ -5411,6 +5450,8 @@ class _AssistantState extends State<AssistantPage>
         child: const Text('重试回答'),
       )
     else if (!external &&
+        LimitStop.read(m) == null &&
+        (i < 1 || !session.messages[i - 1].containsKey('continues')) &&
         i == session.messages.length - 1 &&
         (m['failed'] == true || m['error'] != null))
       TextButton(
@@ -5427,8 +5468,30 @@ class _AssistantState extends State<AssistantPage>
       ),
   ];
 
+  Widget _limitProgress(int index, Data message, Data stop) {
+    final rows = session.messages;
+    final last = index == rows.length - 1;
+    final followed = !last && rows[index + 1]['continues'] == message['runId'];
+    final running = followed && index == rows.length - 2 && _turn != null;
+    if (!last && !followed || last && index < session.historyFrom + 1) {
+      return const SizedBox.shrink();
+    }
+    return LimitProgress(
+      tasks: AgentActions.readSteps(message['taskSteps']) ?? const [],
+      running: running,
+      history: !last && !running,
+      changed: last && stop['schedule'] != LimitStop.fingerprint(term),
+      onContinue: busy || external
+          ? null
+          : () => request(continueFrom: message),
+    );
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
+    if (aiBuiltinEnabled && m['role'] == 'user' && m.containsKey('continues')) {
+      return const SizedBox.shrink();
+    }
     final language = savedUiLanguage(m['uiLanguage']);
     final user = m['role'] == 'user';
     final steps = m['toolSteps'] is List ? m['toolSteps'] as List : const [];
@@ -5514,6 +5577,8 @@ class _AssistantState extends State<AssistantPage>
                         )
                   : null,
             ),
+          if (aiBuiltinEnabled)
+            if (LimitStop.read(m) case final stop?) _limitProgress(i, m, stop),
           if (aiBuiltinEnabled && researched && steps.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 14),
@@ -5596,25 +5661,33 @@ class _AssistantState extends State<AssistantPage>
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
             children: [
-              IconButton(
-                tooltip: '复制回答',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.copy_rounded, size: 17, color: ios.secondary),
-                onPressed: () => Clipboard.setData(
-                  ClipboardData(
-                    text: aiBuiltinEnabled
-                        ? copyableReply(
-                            visibleReply(text),
-                            applicationNote: m['applicationNote'] as String?,
-                            uiLanguage: language,
-                            sources: m['webSources'] is List
-                                ? m['webSources'] as List
-                                : const [],
-                          )
-                        : text,
+              if (!aiBuiltinEnabled ||
+                  text.isNotEmpty ||
+                  m['applicationNote'] != null ||
+                  LimitStop.read(m) == null)
+                IconButton(
+                  tooltip: '复制回答',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.copy_rounded,
+                    size: 17,
+                    color: ios.secondary,
+                  ),
+                  onPressed: () => Clipboard.setData(
+                    ClipboardData(
+                      text: aiBuiltinEnabled
+                          ? copyableReply(
+                              visibleReply(text),
+                              applicationNote: m['applicationNote'] as String?,
+                              uiLanguage: language,
+                              sources: m['webSources'] is List
+                                  ? m['webSources'] as List
+                                  : const [],
+                            )
+                          : text,
+                    ),
                   ),
                 ),
-              ),
               ..._undoButtons(m),
               ..._retryButtons(i, m),
             ],
@@ -6988,50 +7061,48 @@ class _AssistantState extends State<AssistantPage>
     if (aiBuiltinEnabled && incognito) {
       final editable = _blankChat;
       final sub = IosColors.of(context).secondary;
-      return AiPressable(
+      final pill = AiGlass(
         radius: 22,
-        onTap: editable ? _choosePersonalization : null,
-        child: AiGlass(
-          radius: 22,
-          child: Container(
-            height: 44,
-            constraints: const BoxConstraints(maxWidth: 190),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    '临时对话',
-                    style: TextStyle(
-                      fontSize: 14,
-                      height: 1.2,
-                      fontWeight: FontWeight.w600,
+        child: Container(
+          height: 44,
+          constraints: const BoxConstraints(maxWidth: 190),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '临时对话',
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.2,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      session.temporaryPersonalization ? '个性化：开' : '个性化：关',
+                      style: TextStyle(fontSize: 11.5, height: 1.2, color: sub),
                     ),
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        session.temporaryPersonalization ? '个性化：开' : '个性化：关',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.2,
-                          color: sub,
-                        ),
-                      ),
-                      if (editable) ...[
-                        const SizedBox(width: 2),
-                        Icon(Icons.keyboard_arrow_down, size: 11, color: sub),
-                      ],
+                    if (editable) ...[
+                      const SizedBox(width: 2),
+                      Icon(Icons.keyboard_arrow_down, size: 11, color: sub),
                     ],
-                  ),
-                ],
-              ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
+      );
+      if (!editable) return pill;
+      return AiPressable(
+        radius: 22,
+        onTap: _choosePersonalization,
+        child: pill,
       );
     }
     final pet = livePet;
