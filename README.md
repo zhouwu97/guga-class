@@ -26,7 +26,7 @@ Guga Class is a source-available, local-first university timetable and student l
 ## 为什么是咕嘎
 
 - **看今天**　正在上哪节、离下课还有多久、下一节在哪个教室，一屏看完。
-- **导课表**　内置 333 个教务入口。列表里找不到学校时，也可以填写教务网址或从文件导入。
+- **导课表**　内置 334 个教务入口。列表里找不到学校时，也可以填写教务网址或从文件导入。
 - **改安排**　停课、调课和换教室单独记录，刷新教务后保留本机修改，也能恢复原排课。
 - **学知识**　完整版可以逐步演示算法，讲解 PDF 课件，再按考试和课表空档安排复习。
 
@@ -41,7 +41,7 @@ Guga Class is a source-available, local-first university timetable and student l
 
 [最新正式版](https://github.com/zhouwu97/guga-class/releases/latest) · [全部版本](https://github.com/zhouwu97/guga-class/releases) · [Gitee 镜像](https://gitee.com/chunhezi/guga-class/releases)
 
-**想体验上图的互动教学，请选完整版。** 本页按正式版 2.0.1 介绍功能，升级前建议先导出课表备份。
+**想体验上图的互动教学，请选完整版。** 本页按正式版 2.0.6 介绍功能，升级前建议先导出课表备份。
 
 | 发行版 | 适合谁 | 更新方式 |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ Guga Class is a source-available, local-first university timetable and student l
 
 ## 支持的学校
 
-内置 **333 个教务入口**（按学校名称去重为 298 个）、319 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。其中 326 个入口有可查的 Android 离线启动通过记录，15 个入口另用合成课表核对了解析结果。实际登录和导入仍取决于学校系统。
+内置 **334 个教务入口**（按学校名称去重为 299 个）、320 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。其中 326 个入口有可查的 Android 离线启动通过记录，15 个入口另用合成课表核对了解析结果；东莞理工学院适配已在 Android 17 真机用本人账号完成导入核对，Android 自动化冒烟待补。实际登录和导入仍取决于学校系统。
 
 - [逐项学校矩阵](docs/school-matrix.md)：每个入口的来源、教务类型和验证状态
 - [校外可达性](docs/school-reachability.md)：部分学校只允许校内或国内网络访问
@@ -236,7 +236,7 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 
 ## 开发与构建
 
-环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 2.0.1+2016。
+环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 2.0.6+2021。
 
 ```sh
 flutter pub get
