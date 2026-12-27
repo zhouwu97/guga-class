@@ -1125,9 +1125,7 @@ void main() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = before);
     final chat = _Chat();
-    await tester.pumpWidget(
-      _app(AssistantPage(_Store(), storage: chat), scale: 1.22),
-    );
+    await tester.pumpWidget(_app(_lessonPage(chat), scale: 1.22));
     await tester.pumpAndSettle();
     final demo = find.text('体验互动图解');
     if (!aiBuiltinEnabled) {
@@ -1202,7 +1200,7 @@ void main() {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 852));
     _seed();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: _Chat())));
+    await tester.pumpWidget(_app(_lessonPage(_Chat())));
     await tester.pumpAndSettle();
     final input = find.byType(TextField);
     await tester.enterText(input, '这是草稿');
@@ -1402,6 +1400,13 @@ void main() {
   });
 }
 
+// 这些用例直接挂载页面，不能让默认计划仓库的异步读取跨过测试时钟。
+AssistantPage _lessonPage(ChatStorage storage) {
+  final plans = StudyPlanStore.ephemeral();
+  addTearDown(plans.dispose);
+  return AssistantPage(_Store(), storage: storage, studyPlanStore: plans);
+}
+
 void _lessonFlows() {
   testWidgets('同一会话从日程切换到独立知识题，首轮使用同一手册，追问保留该题', (tester) async {
     if (!aiBuiltinEnabled) return;
@@ -1413,7 +1418,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
     Future<List> turn(int index, String question, String answer) async {
       await tester.enterText(find.byType(TextField), question);
@@ -1474,7 +1479,7 @@ void _lessonFlows() {
       final client = _Client([...replies]);
       HttpOverrides.global = _Overrides(client);
       final storage = _Chat();
-      await tester.pumpWidget(_app(AssistantPage(_Store(), storage: storage)));
+      await tester.pumpWidget(_app(_lessonPage(storage)));
       await tester.pumpAndSettle();
       for (final (i, q) in turns.indexed) {
         await tester.enterText(find.byType(TextField), q);
@@ -1590,7 +1595,7 @@ void _lessonFlows() {
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
       final chat = _Chat();
-      await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+      await tester.pumpWidget(_app(_lessonPage(chat)));
       await tester.pumpAndSettle();
       if (temporary) {
         await tester.tap(find.byTooltip('更多'));
@@ -1693,7 +1698,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
     Future<void> ask(String q) async {
       await tester.enterText(find.byType(TextField), q);
@@ -2171,7 +2176,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
     Future<void> send(String text) async {
       await tester.enterText(find.byType(TextField), text);
@@ -2423,7 +2428,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
     Future<void> ask(String q) async {
       await tester.enterText(find.byType(TextField), q);
@@ -2506,7 +2511,7 @@ void _lessonFlows() {
       ..record('user', '旧提问')
       ..record('assistant', '旧回答');
     final chat = _ListChat([history]);
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
 
     Future<void> send(String text) async {
@@ -2636,7 +2641,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), '动态规划');
@@ -2716,7 +2721,7 @@ void _lessonFlows() {
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpWidget(_app(_lessonPage(chat)));
     await tester.pumpAndSettle();
 
     void reasoningBurst(String prefix, int lines) {
