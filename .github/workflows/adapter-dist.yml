@@ -1,0 +1,99 @@
+name: Publish school adapters
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - assets/schools.json
+      - assets/adapters/**
+      - assets/licenses/**
+      - assets/adapter-policy.json
+      - android/app/src/main/res/xml/school_network_security.xml
+      - lib/app_info.dart
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adapter-dist
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Audit and test the submitted school scripts
+        run: |
+          npm ci --prefix tool --ignore-scripts
+          node tool/audit_adapters.cjs > "$RUNNER_TEMP/schools.tsv"
+          node --test tool/test_*adapter*.cjs
+          python -m pip install cryptography==48.0.1
+          python tool/test_adapter_dist.py
+
+  publish:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.audit.outputs.sha }}
+          fetch-depth: 0
+      - name: Open the existing distribution or create an empty branch
+        run: |
+          python -m pip install cryptography==48.0.1
+          if git show-ref --verify --quiet refs/remotes/origin/adapter-dist; then
+            git worktree add --detach "$RUNNER_TEMP/dist" origin/adapter-dist
+          else
+            git worktree add --orphan -b adapter-dist "$RUNNER_TEMP/dist"
+          fi
+      - name: Build, sign and verify
+        env:
+          CI_PRIVATE_KEY: ${{ secrets.GUGA_ADAPTER_CI_KEY }}
+          CI_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_CI_PUBLIC_KEY }}
+          OFFLINE_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+        run: |
+          if [[ -z "$CI_PRIVATE_KEY" || -z "$CI_PUBLIC_KEY" || -z "$OFFLINE_PUBLIC_KEY" || "$CI_PUBLIC_KEY" == "$OFFLINE_PUBLIC_KEY" ]]; then
+            echo "::error::请单独配置适配自动签名密钥，见 docs/adapter-updates.md"
+            exit 1
+          fi
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/adapter-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$CI_PRIVATE_KEY" > "$key"
+          unset CI_PRIVATE_KEY
+          python tool/prepare_adapter_dist.py --dist "$RUNNER_TEMP/dist" \
+            --date "$(git show -s --format=%cI HEAD)" --key "$key" --public-key "$CI_PUBLIC_KEY"
+      - name: Publish the snapshot and index in one commit
+        env:
+          OWNER_ID: ${{ github.repository_owner_id }}
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          git add -- index.json adapters-*.json
+          if ! git diff --cached --quiet; then
+            git -c user.name="$GITHUB_REPOSITORY_OWNER" \
+              -c user.email="$OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com" \
+              commit -m "同步学校适配资源"
+          fi
+          git push origin HEAD:refs/heads/adapter-dist
+      - name: Fast-forward the same distribution to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_REPO: ${{ vars.GITEE_REPO || 'chunhezi/guga-class' }}
+        run: |
+          if [[ -z "$GITEE_TOKEN" ]]; then echo "::error::缺少 GITEE_TOKEN"; exit 1; fi
+          owner=${GITEE_REPO%%/*}
+          git -C "$RUNNER_TEMP/dist" push "https://$owner:$GITEE_TOKEN@gitee.com/$GITEE_REPO.git" HEAD:refs/heads/adapter-dist

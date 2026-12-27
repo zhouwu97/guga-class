@@ -84,15 +84,22 @@ class UpdateChecker extends ChangeNotifier {
       _state = {};
     }
     final stamp = await loadInstallStamp?.call() ?? installStamp;
-    if (_state['install'] != stamp) {
+    final changed = _state['install'] != stamp;
+    if (changed) {
       _state['install'] = stamp;
-      for (final kind in ['app', 'adapter', 'notice']) {
+      for (final kind in ['app', 'notice']) {
         _state['${kind}NotBefore'] = now()
             .add(const Duration(hours: 24))
             .toUtc()
             .toIso8601String();
         _state.remove('${kind}Attempt');
       }
+    }
+    // 升级后立即按新构建号选包，也兼容旧版留下的首日免检时间。
+    if (changed || _state.containsKey('adapterNotBefore')) {
+      _state.remove('adapterNotBefore');
+      _state.remove('adapterAttempt');
+      _state.remove('adapterSuccess');
       await _save();
     }
     try {
@@ -121,6 +128,7 @@ class UpdateChecker extends ChangeNotifier {
                 .where(
                   (c) =>
                       adapters.isCompatible(c) &&
+                      !adapters.skippedAfterRestore(c['sequence'] as int) &&
                       (c['sequence'] as int) > adapters.current.sequence &&
                       (c['sequence'] as int) >= adapters.highestResource,
                 )
@@ -178,6 +186,7 @@ class UpdateChecker extends ChangeNotifier {
     }
     await _save();
     _publish();
+    if (value) await syncSchoolAdapters();
   }
 
   Future<void> markAppSeen() async {
@@ -271,7 +280,11 @@ class UpdateChecker extends ChangeNotifier {
     _publish();
   }
 
-  bool due(String kind) {
+  bool due(
+    String kind, {
+    Duration interval = const Duration(hours: 24),
+    Duration retry = const Duration(hours: 6),
+  }) {
     final notBefore = DateTime.tryParse(
       _state['${kind}NotBefore'] as String? ?? '',
     );
@@ -284,10 +297,9 @@ class UpdateChecker extends ChangeNotifier {
         (_state['${kind}Failed'] == true ||
             success == null ||
             attempt.isAfter(success))) {
-      return now().difference(attempt) >= const Duration(hours: 6);
+      return now().difference(attempt) >= retry;
     }
-    return success == null ||
-        now().difference(success) >= const Duration(hours: 24);
+    return success == null || now().difference(success) >= interval;
   }
 
   void setForeground(bool value) {
@@ -316,11 +328,33 @@ class UpdateChecker extends ChangeNotifier {
     await Future.wait([
       if (due('app'))
         checkApp(automatic: true).then<void>((_) {}).catchError((_) {}),
-      if (due('adapter'))
-        checkAdapters(automatic: true).then<void>((_) {}).catchError((_) {}),
+      syncSchoolAdapters(),
       if (due('notice'))
         checkNotice(automatic: true).then<void>((_) {}).catchError((_) {}),
     ]);
+  }
+
+  /// 进入导入页时更及时地查一次。只请求公共索引，不发送搜索词。
+  Future<void> syncSchoolAdapters({bool openingDirectory = false}) async {
+    if (!enabled || !adapters.enabled || adapters.keys.isEmpty) return;
+    await initialize();
+    if (!foreground || !automatic || adapters.busy) return;
+    if (!due(
+      'adapter',
+      interval: openingDirectory
+          ? const Duration(minutes: 15)
+          : const Duration(hours: 24),
+      retry: openingDirectory
+          ? const Duration(minutes: 5)
+          : const Duration(hours: 6),
+    )) {
+      return;
+    }
+    try {
+      await checkAdapters(automatic: true);
+    } catch (_) {
+      // 自动请求失败已记录，目录继续使用上次成功的快照。
+    }
   }
 
   Future<Release?> checkApp({bool automatic = false}) {
@@ -386,14 +420,17 @@ class UpdateChecker extends ChangeNotifier {
 
   Future<AdapterCandidate?> _checkAdapters(bool auto) async {
     await initialize();
-    if (!enabled || !foreground) return null;
+    if (!enabled || !adapters.enabled || !foreground || (auto && !automatic)) {
+      return null;
+    }
     final token = DownloadCancel();
     _tokens.add(token);
     if (auto) _automaticTokens.add(token);
     _state['adapterAttempt'] = now().toUtc().toIso8601String();
     _state['adapterFailed'] = true;
-    await _save();
     try {
+      await _save();
+      token.check();
       final candidate = await adapters.checkUpdate(
         automatic: auto,
         cancel: token,
@@ -402,20 +439,28 @@ class UpdateChecker extends ChangeNotifier {
       _state['adapterIndex'] = candidate == null
           ? null
           : base64Encode(candidate.envelope);
+      if (auto && candidate != null) {
+        await adapters.install(candidate, cancel: token);
+        _state.remove('adapterIndex');
+      }
       _state['adapterSuccess'] = now().toUtc().toIso8601String();
       _state['adapterFailed'] = false;
       await _save();
       _publish();
-      return candidate;
+      return adapters.available;
     } catch (error, stack) {
-      if (!token.cancelled) {
+      if (token.cancelled) {
+        // 切后台或关闭开关不算失败，回到前台可以继续同步。
+        _state.remove('adapterAttempt');
+      } else {
         ErrorLog.instance.report(
           ErrorKind.update,
           error,
           stack,
-          title: '检查学校适配没成功',
+          title: auto ? '自动同步学校适配没成功' : '检查学校适配没成功',
         );
       }
+      await _save();
       rethrow;
     } finally {
       _tokens.remove(token);

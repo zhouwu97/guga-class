@@ -39,10 +39,11 @@ jobs:
         run: |
           python -m pip install cryptography==48.0.1
           python tool/test_adapter_bundle.py
+          python tool/test_adapter_dist.py
           python tool/test_update_config.py
           python tool/test_sync_gitee_release.py
           npm ci --prefix tool --ignore-scripts
           node tool/audit_adapters.cjs > build/adapter-audit.tsv
-          node --test tool/test_sylu_adapter.cjs
+          node --test tool/test_*adapter*.cjs
       - name: Full-edition tests
         run: flutter test --dart-define=GUGA_EDITION=full

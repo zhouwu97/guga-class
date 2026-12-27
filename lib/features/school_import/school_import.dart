@@ -20,6 +20,7 @@ import '../../glass_dock.dart';
 import '../../ios.dart';
 import '../../edition.dart';
 import '../../updates/adapters.dart';
+import '../../updates/checker.dart';
 import '../../updates/notice.dart';
 import '../workspaces/workspace.dart';
 import 'autofill.dart';
@@ -76,11 +77,13 @@ class SchoolDirectory extends StatefulWidget {
     this.store, {
     super.key,
     required this.query,
+    this.checker,
     this.onImported,
     this.onImportFile,
     this.bottomInset = 0,
   });
   final WorkspaceStore store;
+  final UpdateChecker? checker;
 
   /// 搜索词来自底栏的搜索框，本页只按它筛选。
   final TextEditingController query;
@@ -96,20 +99,35 @@ class SchoolDirectory extends StatefulWidget {
 class _DirectoryState extends State<SchoolDirectory> {
   // 列表刷新期间旧行仍可能被点到，每一行必须固定自己的资源快照。
   final rowSnapshots = Expando<AdapterSnapshot>();
+  late final updates = widget.checker ?? (fullEdition ? updateChecker : null);
+  late final repository = updates?.adapters ?? adapterRepository;
+  AdapterSnapshot? displayed;
   late Future<List<Json>> catalog = loadCatalog();
+
+  void syncAdapters() {
+    unawaited(
+      updates?.syncSchoolAdapters(openingDirectory: true).catchError((_) {}),
+    );
+  }
+
   Future<List<Json>> loadCatalog() async {
     final assets = DefaultAssetBundle.of(context);
     if (identical(assets, rootBundle)) {
-      await adapterRepository.initialize();
-      final snapshot = adapterRepository.current;
-      for (final row in snapshot.catalog) {
-        rowSnapshots[row] = snapshot;
-      }
-      return sortCatalog([...snapshot.catalog]);
+      syncAdapters();
+      await repository.initialize();
+      return showSnapshot(repository.current);
     }
     return assets
         .loadString('assets/schools.json')
         .then((s) => sortCatalog((jsonDecode(s) as List).cast<Json>()));
+  }
+
+  List<Json> showSnapshot(AdapterSnapshot snapshot) {
+    displayed = snapshot;
+    for (final row in snapshot.catalog) {
+      rowSnapshots[row] = snapshot;
+    }
+    return sortCatalog([...snapshot.catalog]);
   }
 
   List<Json> sortCatalog(List<Json> rows) => rows
@@ -122,7 +140,14 @@ class _DirectoryState extends State<SchoolDirectory> {
           : (a['title'] as String).compareTo(b['title']);
     });
   void resourceChanged() {
-    if (mounted) setState(() => catalog = loadCatalog());
+    if (!mounted || displayed == null) return;
+    if (!identical(displayed, repository.current)) {
+      setState(() {
+        catalog = SynchronousFuture(showSnapshot(repository.current));
+      });
+    } else if (search.isNotEmpty) {
+      setState(() {});
+    }
   }
 
   String search = '';
@@ -131,14 +156,15 @@ class _DirectoryState extends State<SchoolDirectory> {
   @override
   void initState() {
     super.initState();
+    search = widget.query.text.trim().toLowerCase();
     widget.query.addListener(filter);
-    adapterRepository.addListener(resourceChanged);
+    repository.addListener(resourceChanged);
   }
 
   @override
   void dispose() {
     widget.query.removeListener(filter);
-    adapterRepository.removeListener(resourceChanged);
+    repository.removeListener(resourceChanged);
     super.dispose();
   }
 
@@ -146,6 +172,7 @@ class _DirectoryState extends State<SchoolDirectory> {
     // 拼音还没上屏时不按拼音字母筛选，免得列表闪成「未收录」。
     if (widget.query.value.isComposingRangeValid) return;
     final text = widget.query.text.trim().toLowerCase();
+    if (displayed != null && search.isEmpty && text.isNotEmpty) syncAdapters();
     if (text != search) setState(() => search = text);
   }
 
@@ -317,8 +344,10 @@ class _DirectoryState extends State<SchoolDirectory> {
                     padding: const EdgeInsets.only(top: 24),
                     child: CampusStateCard(
                       icon: Icons.search_off_rounded,
-                      title: '未收录此学校',
-                      message: '可以先用教务网址导入，或到「课表」点＋手动添加',
+                      title: repository.busy ? '正在同步学校适配…' : '未收录此学校',
+                      message: repository.busy
+                          ? '同步后会自动刷新搜索结果'
+                          : '可以先用教务网址导入，或到「课表」点＋手动添加',
                       actions: [
                         TextButton.icon(
                           onPressed: opening ? null : editSchool,

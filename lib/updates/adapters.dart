@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../edition.dart';
 import '../app_info.dart';
+import 'app_release.dart' show giteeRepo, githubRepo;
 import 'strict_json.dart';
 import 'transport.dart';
 
@@ -21,9 +22,14 @@ const adapterKeyId = String.fromEnvironment(
   'GUGA_ADAPTER_KEY_ID',
   defaultValue: 'release-1',
 );
-const adapterPrimarySource =
-    'https://github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/';
-// 国内可达性验收完成前，镜像仅通过构建配置显式启用。
+// 自动发布密钥仅用于学校适配，不能签发公告。
+const adapterCiKeyId = 'adapter-ci-1';
+const adapterCiPublicKey = String.fromEnvironment('GUGA_ADAPTER_CI_PUBLIC_KEY');
+const adapterPrimarySource = 'https://gitee.com/$giteeRepo/raw/adapter-dist/';
+const adapterGithubSource =
+    'https://raw.githubusercontent.com/$githubRepo/adapter-dist/';
+const adapterReleaseSource =
+    'https://github.com/$githubRepo/releases/download/adapter-stable-v1/';
 const adapterMirror = String.fromEnvironment('GUGA_ADAPTER_MIRROR');
 
 class AdapterSnapshot {
@@ -59,10 +65,11 @@ dynamic _freeze(dynamic value) => value is Map<String, dynamic>
     : value;
 
 class AdapterCandidate {
-  AdapterCandidate(this.data, this.envelope, this.indexSequence);
+  AdapterCandidate(this.data, this.envelope, this.indexSequence, {this.source});
   final AdapterJson data;
   final Uint8List envelope;
   final int indexSequence;
+  final Uri? source;
   int get sequence => data['sequence'] as int;
   int get size => data['bytes'] as int;
   String get digest => data['sha256'] as String;
@@ -98,6 +105,8 @@ class AdapterRepository extends ChangeNotifier {
   int highestIndex = 0, highestResource = 0;
   String? recoveryNotice;
   AdapterCandidate? available;
+  bool get downloading => _downloading;
+  bool _downloading = false;
   bool busy = false;
   final progress = ValueNotifier<int>(0);
   Future<void>? _initializing;
@@ -284,6 +293,10 @@ class AdapterRepository extends ChangeNotifier {
 
   bool isCompatible(AdapterJson data) => _compatible(data);
 
+  // 恢复内置后允许手动重装，但自动同步要等到下一个资源版本。
+  bool skippedAfterRestore(int sequence) =>
+      sequence <= _positive(_state['restoredSequence']);
+
   Future<AdapterJson> verifyIndex(
     Uint8List raw, {
     bool enforceWatermark = true,
@@ -292,7 +305,10 @@ class AdapterRepository extends ChangeNotifier {
       throw const FormatException('索引过大');
     }
     final envelope = strictJson(raw) as AdapterJson;
-    final encodedKey = keys[envelope['keyId']];
+    final encodedKey =
+        envelope['keyId'] == adapterCiKeyId && adapterCiPublicKey.isNotEmpty
+        ? adapterCiPublicKey
+        : keys[envelope['keyId']];
     if (encodedKey == null) throw const FormatException('未知的适配签名密钥');
     final payload = base64Decode(envelope['payload'] as String);
     final signature = Signature(
@@ -609,9 +625,10 @@ class AdapterRepository extends ChangeNotifier {
           highestIndex = index['sequence'] as int;
           for (final data
               in (index['candidates'] as List).cast<AdapterJson>()) {
-            final c = AdapterCandidate(data, raw, highestIndex);
+            final c = AdapterCandidate(data, raw, highestIndex, source: source);
             _recordDigest(c);
             if (_compatible(data) &&
+                (!automatic || !skippedAfterRestore(c.sequence)) &&
                 c.sequence >= highestResource &&
                 c.sequence > current.sequence &&
                 (selected == null || c.sequence > selected.sequence)) {
@@ -646,6 +663,7 @@ class AdapterRepository extends ChangeNotifier {
       throw const FormatException('适配版本已经过期，请重新检查');
     }
     busy = true;
+    _downloading = true;
     progress.value = 0;
     notifyListeners();
     Directory? staging;
@@ -662,7 +680,12 @@ class AdapterRepository extends ChangeNotifier {
       Object? failure;
       Uint8List? bytes;
       AdapterSnapshot? snapshot;
-      for (final source in sources) {
+      // 主源不可用时，优先从刚刚成功返回索引的镜像取包，避免重复超时。
+      final preferred = candidate.source;
+      for (final source in {
+        if (preferred != null && sources.contains(preferred)) preferred,
+        ...sources,
+      }) {
         cancel?.check();
         try {
           final raw = await download(
@@ -700,8 +723,11 @@ class AdapterRepository extends ChangeNotifier {
           candidate.envelope,
         );
       }
-      final nextState = <String, dynamic>{..._state, 'active': id};
+      cancel?.check();
+      final nextState = <String, dynamic>{..._state, 'active': id}
+        ..remove('restoredSequence');
       final previous = _state;
+      final previousHighest = highestResource;
       _state = nextState;
       highestResource = candidate.sequence;
       _recordDigest(candidate);
@@ -709,6 +735,7 @@ class AdapterRepository extends ChangeNotifier {
         await _saveState();
       } catch (_) {
         _state = previous;
+        highestResource = previousHighest;
         rethrow;
       }
       _active = snapshot;
@@ -722,6 +749,7 @@ class AdapterRepository extends ChangeNotifier {
       } catch (_) {
         /* 下次启动清理残留下载。 */
       }
+      _downloading = false;
       busy = false;
       notifyListeners();
     }
@@ -731,7 +759,7 @@ class AdapterRepository extends ChangeNotifier {
     await initialize();
     if (!enabled || busy) return;
     final old = _state;
-    _state = {..._state}..remove('active');
+    _state = {..._state, 'restoredSequence': highestResource}..remove('active');
     try {
       await _saveState();
     } catch (_) {
@@ -739,6 +767,7 @@ class AdapterRepository extends ChangeNotifier {
       rethrow;
     }
     _active = null;
+    available = null;
     notifyListeners();
   }
 
@@ -857,9 +886,11 @@ AdapterRepository get adapterRepository => _repository ??= AdapterRepository(
   targetPlatform: Platform.isIOS ? 'ios' : 'android',
   keys: adapterPublicKey.isEmpty ? const {} : {adapterKeyId: adapterPublicKey},
   sources: fullEdition
-      ? [
+      ? {
           Uri.parse(adapterPrimarySource),
+          Uri.parse(adapterGithubSource),
           if (adapterMirror.isNotEmpty) Uri.parse(adapterMirror),
-        ]
+          Uri.parse(adapterReleaseSource),
+        }.toList()
       : const [],
 );

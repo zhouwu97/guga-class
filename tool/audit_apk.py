@@ -24,7 +24,9 @@ if '--update-config' in args:
 full = "--full" in sys.argv[1:] or "--play" in sys.argv[1:]
 if full:
     try:
-        expected_key = read_update_config(update_config)['GUGA_ADAPTER_PUBLIC_KEY'].encode('ascii')
+        config = read_update_config(update_config)
+        expected_keys = [config[name].encode('ascii') for name in
+                         ('GUGA_ADAPTER_PUBLIC_KEY', 'GUGA_ADAPTER_CI_PUBLIC_KEY') if name in config]
     except ValueError as error:
         raise SystemExit(str(error))
 apk = Path(args[0]) if args else app / "build/app/outputs/flutter-apk/app-release.apk"
@@ -128,10 +130,12 @@ with ZipFile(apk) as z:
         raise SystemExit(f"App-store build contains AI memory code: {memory_code}")
     update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases?per_page=",
                       b"github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/",
+                      b"gitee.com/chunhezi/guga-class/raw/adapter-dist/",
+                      b"raw.githubusercontent.com/zhouwu97/guga-class/adapter-dist/",
                       b"gitee.com/api/v5/repos/",
                       b"runtime/notice.json")
     binaries = [z.read(n) for n in names if n.endswith("/libapp.so")]
-    if full and (not binaries or any(expected_key not in content for content in binaries)):
+    if full and (not binaries or any(key not in content for key in expected_keys for content in binaries)):
         raise SystemExit('Full build does not contain the configured adapter public key')
     for update_marker in update_markers:
         present = any(update_marker in content for content in binaries)

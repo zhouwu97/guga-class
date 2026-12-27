@@ -84,7 +84,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('恢复内置适配？'),
-        content: const Text('下次打开学校页时生效，已导入的课程不受影响。'),
+        content: const Text('学校列表会立即恢复，已导入的课程不受影响。自动更新将跳过此版本。'),
         actions: [
           CupertinoDialogAction(
             isDefaultAction: true,
@@ -168,7 +168,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
             final candidate = repository.available;
             final last = checker.lastSuccess('adapter');
             final busy = working || repository.busy;
-            final downloading = working && cancel != null;
+            final downloading = repository.downloading || cancel != null;
             final fraction = candidate == null || candidate.size <= 0
                 ? null
                 : (repository.progress.value / candidate.size)
@@ -269,7 +269,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                             message = '学校适配已更新';
                           }),
                         ),
-                      if (downloading)
+                      if (cancel != null)
                         IosRow(
                           title: '取消下载',
                           titleColor: red,
@@ -285,7 +285,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                       title: busy ? '正在处理…' : '检查更新',
                       titleColor: scheme.primary,
                       chevron: false,
-                      enabled: !working,
+                      enabled: !busy,
                       trailing: busy && !downloading
                           ? const CupertinoActivityIndicator()
                           : null,
@@ -306,7 +306,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                 if (current.remote) ...[
                   const SizedBox(height: 20),
                   IosGroup(
-                    footer: '恢复后使用随安装包提供的适配，下次打开学校页时生效。',
+                    footer: '恢复后自动更新会跳过此版本，你仍可手动下载。',
                     children: [
                       IosRow(
                         title: '恢复内置适配',
@@ -419,7 +419,7 @@ class _UpdateSettingsGroupState extends State<UpdateSettingsGroup> {
         ),
         IosRow(
           title: '自动检查更新',
-          subtitle: '每天最多检查一次 App 与学校适配的新版本，只提醒不下载',
+          subtitle: 'App 新版仅提醒。学校适配会自动下载，校验通过后更新学校列表。',
           trailing: IosSwitch(
             value: updateChecker.automatic,
             onChanged: (v) => updateChecker.setAutomatic(v),

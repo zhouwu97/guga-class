@@ -29,6 +29,15 @@ class UpdateConfigTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b'--update-config', result.stdout + result.stderr)
 
+    def test_automation_key_is_optional_and_separate(self):
+        config = {'GUGA_ADAPTER_PUBLIC_KEY': PUBLIC}
+        for key in ('!', PUBLIC, None):
+            with self.assertRaises(ValueError):
+                validate_update_config(dict(config, GUGA_ADAPTER_CI_PUBLIC_KEY=key))
+        with self.assertRaises(ValueError):
+            validate_update_config(dict(config, GUGA_ADAPTER_KEY_ID='adapter-ci-1'))
+        validate_update_config(dict(config, GUGA_ADAPTER_CI_PUBLIC_KEY=base64.b64encode(b'y' * 32).decode()))
+
     def test_xcode_release_gate(self):
         for configuration, edition, key, success in (
             ('Debug', 'full', '', True), ('Release', 'store', '', True),

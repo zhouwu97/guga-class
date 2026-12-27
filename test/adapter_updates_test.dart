@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/app_info.dart';
+import 'package:guga_schedule/features/school_import/school_import.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/updates/adapters.dart';
 import 'package:guga_schedule/updates/adapter_page.dart';
 import 'package:guga_schedule/updates/checker.dart';
@@ -72,6 +74,12 @@ class PageChecker extends UpdateChecker {
     super.now,
   });
   Completer<AdapterCandidate?>? pending;
+  int directoryChecks = 0;
+  @override
+  Future<void> syncSchoolAdapters({bool openingDirectory = false}) async {
+    if (openingDirectory) directoryChecks++;
+  }
+
   @override
   Future<AdapterCandidate?> checkAdapters({bool automatic = false}) =>
       pending?.future ?? super.checkAdapters(automatic: automatic);
@@ -407,6 +415,71 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('导入页自动检查，新增学校立即匹配当前搜索，不用重新打开', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final query = TextEditingController(text: '新学校');
+    addTearDown(query.dispose);
+    final store = WorkspaceStore(File('${temp.path}/book.json'))
+      ..book = Workbook.initial();
+    late PageRepository repository;
+    await tester.runAsync(() async {
+      final r = await release(
+        mutate: (d) {
+          (d['catalog'] as List).add({
+            ...row,
+            'id': 'school/two',
+            'school': '新学校',
+            'title': '新学校本科生综合教务管理系统校内统一身份认证登录入口',
+          });
+        },
+      );
+      serve(r);
+      repository = PageRepository(
+        bundle: assets,
+        directory: () async => Directory('${temp.path}/resources'),
+        enabled: true,
+        targetPlatform: 'android',
+        download: download,
+        keys: {'test': publicKey},
+        sources: sources,
+        resource: r.resource,
+      );
+      await repository.initialize();
+    });
+    final checker = PageChecker(
+      adapters: repository,
+      stateFile: () async => File('${temp.path}/checks.json'),
+      enabled: true,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: SchoolDirectory(store, query: query, checker: checker),
+        ),
+      ),
+    );
+    await tester.runAsync(() async => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(checker.directoryChecks, 1);
+    expect(find.text('未收录此学校'), findsOneWidget);
+    await tester.runAsync(() async {
+      await repository.install((await repository.checkUpdate())!);
+    });
+    await tester.pumpAndSettle();
+    expect(query.text, '新学校');
+    expect(find.text('新学校'), findsOneWidget);
+    expect(find.text('找到 1 个入口'), findsOneWidget);
+    expect(checker.directoryChecks, 1);
+    await repository.restoreBundled();
+    await tester.pumpAndSettle();
+    expect(find.text('未收录此学校'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('严格 JSON 拒绝重复键、尾部与过深结构', () {
     for (final raw in [
       '{"a":1,"a":2}',
@@ -608,7 +681,7 @@ void main() {
     expect(requests, isEmpty);
   });
 
-  test('首次启动、24 小时节流、独立失败退避与查看后消红点', () async {
+  test('首次启动自动安装适配，App 保持首日免检、独立退避和未读提示', () async {
     serve(await release());
     var appCalls = 0;
     var fail = false;
@@ -635,13 +708,19 @@ void main() {
     );
     await checker.checkDue();
     expect(appCalls, 0);
-    expect(requests, isEmpty);
+    expect(checker.adapters.current.sequence, 1);
+    expect(requests, hasLength(2));
+    expect(requests.first.path, '/index.json');
+    expect(requests.last.path, startsWith('/adapters-1-'));
+    expect(checker.adapterUnread, isFalse);
+    await checker.checkDue();
+    expect(requests, hasLength(2));
     clock = clock.add(const Duration(hours: 24));
     await checker.checkDue();
     expect(appCalls, 1);
     expect(checker.appUnread, isTrue);
-    expect(checker.adapterUnread, isTrue);
-    expect(requests.length, 1); // automatic stops after the first valid source
+    expect(checker.adapterUnread, isFalse);
+    expect(requests, hasLength(3)); // 相同版本只取索引
     expect(checker.appPromptDue, isTrue);
     await checker.markAppPrompted();
     expect(checker.appPromptDue, isFalse, reason: '同一版本只自动弹一次');
@@ -662,11 +741,170 @@ void main() {
     clock = clock.add(const Duration(hours: 1));
     await checker.checkDue();
     expect(appCalls, 3);
-    expect(requests.length, 2); // adapters succeeded, so they still wait 24 h
+    expect(requests, hasLength(4));
     await checker.setAutomatic(false);
     clock = clock.add(const Duration(days: 2));
     await checker.checkDue();
     expect(appCalls, 3);
+    expect(requests, hasLength(4));
+  });
+
+  UpdateChecker schoolChecker(AdapterRepository repository) => UpdateChecker(
+    adapters: repository,
+    stateFile: () async => File('${temp.path}/checks.json'),
+    enabled: true,
+    now: () => clock,
+    fetchNotice: offlineNotice,
+  );
+
+  test('旧版首日免检记录不再挡住学校更新，升级仍保留用户关闭的开关', () async {
+    final file = File('${temp.path}/checks.json');
+    final old = {
+      'install': 'full-$appBuild',
+      'adapterNotBefore': clock.add(const Duration(days: 1)).toIso8601String(),
+      'adapterSuccess': clock.toIso8601String(),
+      'appNotBefore': clock.add(const Duration(days: 1)).toIso8601String(),
+    };
+    await file.writeAsString(jsonEncode(old));
+    serve(await release());
+    final checker = schoolChecker(repo());
+    await checker.syncSchoolAdapters();
+    expect(checker.adapters.current.sequence, 1);
+    expect(checker.due('app'), isFalse);
+    requests.clear();
+    await file.writeAsString(
+      jsonEncode({...old, 'install': 'old', 'automatic': false}),
+    );
+    final upgraded = schoolChecker(repo());
+    await upgraded.checkDue();
+    await upgraded.syncSchoolAdapters(openingDirectory: true);
+    expect(upgraded.automatic, isFalse);
+    expect(requests, isEmpty);
+  });
+
+  test('Gitee 返回错误资源时自动从备用源取回同一份签名包', () async {
+    final r = await release();
+    serve(r);
+    responses[sources.first.resolve(r.candidate['file']).toString()] =
+        Uint8List(1);
+    final checker = schoolChecker(repo());
+    await checker.syncSchoolAdapters();
+    expect(checker.adapters.current.sequence, 1);
+    expect(requests.map((u) => u.host), [
+      'primary.invalid',
+      'primary.invalid',
+      'mirror.invalid',
+    ]);
+    expect(requests.last.path, requests[1].path);
+    if (adapterRepository.sources.isNotEmpty) {
+      expect(adapterRepository.sources.first.toString(), adapterPrimarySource);
+      expect(adapterRepository.sources.first.host, 'gitee.com');
+      expect(adapterRepository.sources[1].host, 'raw.githubusercontent.com');
+    }
+  });
+
+  test('导入页自动同步走镜像，限频，恢复后跨重启跳过同版并允许手动检查', () async {
+    serve(await release(), primary: false);
+    var checker = schoolChecker(repo());
+    Future<void> open() => checker.syncSchoolAdapters(openingDirectory: true);
+    await Future.wait([open(), open(), checker.checkDue()]);
+    expect(checker.adapters.current.sequence, 1);
+    expect(requests, hasLength(3));
+    expect(requests.last.host, 'mirror.invalid');
+    await checker.adapters.restoreBundled();
+    checker = schoolChecker(repo());
+    await checker.adapters.initialize();
+    await open();
+    expect(requests, hasLength(3));
+    clock = clock.add(const Duration(minutes: 15));
+    await open();
+    expect(checker.adapters.current.remote, isFalse);
+    expect(checker.adapterUnread, isFalse);
+    expect((await checker.checkAdapters())!.sequence, 1);
+    expect(checker.adapters.current.remote, isFalse);
+    expect(checker.adapterUnread, isTrue);
+    await checker.markAdapterSeen();
+    expect(checker.adapterUnread, isFalse);
+    serve(await release(sequence: 2));
+    clock = clock.add(const Duration(minutes: 15));
+    await open();
+    expect(checker.adapters.current.sequence, 2);
+    expect(checker.adapterUnread, isFalse);
+    final restarted = repo();
+    await restarted.initialize();
+    expect(restarted.current.sequence, 2);
+  });
+
+  test('自动包摘要错误保留旧版，导入页稍后可重试，开关关闭时不下载', () async {
+    final checker = schoolChecker(repo());
+    serve(await release());
+    await checker.syncSchoolAdapters();
+    final next = await release(sequence: 2);
+    serve(next);
+    for (final source in sources) {
+      responses[source.resolve(next.candidate['file']).toString()] = Uint8List(
+        1,
+      );
+    }
+    clock = clock.add(const Duration(minutes: 15));
+    await checker.syncSchoolAdapters(openingDirectory: true);
+    expect(checker.adapters.current.sequence, 1);
+    expect(checker.adapters.available!.sequence, 2);
+    serve(next);
+    requests.clear();
+    await checker.syncSchoolAdapters(openingDirectory: true);
+    expect(requests, isEmpty);
+    await checker.setAutomatic(false);
+    clock = clock.add(const Duration(minutes: 5));
+    await checker.syncSchoolAdapters(openingDirectory: true);
+    expect(requests, isEmpty);
+    await checker.setAutomatic(true);
+    await checker.syncSchoolAdapters(openingDirectory: true);
+    expect(checker.adapters.current.sequence, 2);
+  });
+
+  test('关闭自动更新或进入后台会取消正在下载的适配，取消后可立即重试', () async {
+    serve(await release());
+    for (final background in [false, true]) {
+      final gate = Completer<void>();
+      final started = Completer<DownloadCancel>();
+      final repository = repo(
+        downloader:
+            (uri, {required limit, required timeout, cancel, progress}) async {
+              if (!uri.path.endsWith('index.json') && !started.isCompleted) {
+                started.complete(cancel);
+                await gate.future;
+              }
+              return download(
+                uri,
+                limit: limit,
+                timeout: timeout,
+                cancel: cancel,
+              );
+            },
+      );
+      final checker = schoolChecker(repository);
+      final pending = checker.syncSchoolAdapters();
+      final token = await started.future;
+      if (background) {
+        checker.setForeground(false);
+      } else {
+        await checker.setAutomatic(false);
+      }
+      expect(token.cancelled, isTrue);
+      gate.complete();
+      await pending;
+      expect(repository.current.remote, isFalse);
+      expect(repository.busy, isFalse);
+      expect(checker.due('adapter'), isTrue);
+      if (!background) {
+        await File('${temp.path}/checks.json').delete();
+      } else {
+        checker.setForeground(true);
+        await checker.checkDue();
+        expect(repository.current.sequence, 1);
+      }
+    }
   });
 
   test('手动与自动共享进行中的请求；后台取消', () async {

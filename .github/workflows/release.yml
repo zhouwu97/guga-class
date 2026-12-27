@@ -9,6 +9,7 @@ name: Release
 #   secrets.ANDROID_KEY_ALIAS         密钥别名
 #   secrets.ANDROID_KEY_PASSWORD      密钥密码
 #   vars.GUGA_ADAPTER_PUBLIC_KEY      学校适配更新的 Ed25519 公钥（Base64），与 iOS 构建共用
+#   vars.GUGA_ADAPTER_CI_PUBLIC_KEY   Android 自动同步学校适配的独立 Ed25519 公钥
 #   secrets.GITEE_TOKEN               可选：Gitee 私人令牌（需 projects 权限），配置后同步 Release 到 Gitee
 #   vars.GITEE_REPO                   可选：Gitee 仓库路径，默认 chunhezi/guga-class
 on:
@@ -99,6 +100,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ADAPTER_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_PUBLIC_KEY }}
+          ADAPTER_CI_PUBLIC_KEY: ${{ vars.GUGA_ADAPTER_CI_PUBLIC_KEY }}
         run: |
           for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD ADAPTER_PUBLIC_KEY; do
             if [ -z "${!v}" ]; then echo "::error::缺少发布配置 $v，见本文件开头的说明"; exit 1; fi
@@ -111,9 +113,12 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
             echo "keyPassword=$KEY_PASSWORD"
           } > android/key.properties
-          python3 - "$ADAPTER_PUBLIC_KEY" > "$RUNNER_TEMP/update-config.json" <<'PY'
+          python3 - "$ADAPTER_PUBLIC_KEY" "$ADAPTER_CI_PUBLIC_KEY" > "$RUNNER_TEMP/update-config.json" <<'PY'
           import json, sys
-          print(json.dumps({"GUGA_ADAPTER_PUBLIC_KEY": sys.argv[1], "GUGA_ADAPTER_KEY_ID": "release-1"}))
+          config = {"GUGA_ADAPTER_PUBLIC_KEY": sys.argv[1], "GUGA_ADAPTER_KEY_ID": "release-1"}
+          if sys.argv[2]:
+              config["GUGA_ADAPTER_CI_PUBLIC_KEY"] = sys.argv[2]
+          print(json.dumps(config))
           PY
 
       - name: Build ARM64 and universal APKs
