@@ -102,33 +102,21 @@ class SchoolCaptureTest {
         }
     }
 
-    /** 沈理选学期是一张从本学期往前数的列表；按今天的日期算出选到 [year] 年 [term] 学期要点哪几下。 */
-    private fun syluTermAnswers(year: Int, term: String): MutableList<String> {
-        val now = java.util.Calendar.getInstance()
-        val month = now.get(java.util.Calendar.MONTH) + 1
-        var y = now.get(java.util.Calendar.YEAR) - if (month <= 7) 1 else 0
-        var t = if (month in 2..7) "12" else "3"
-        val list = (0 until 13).map {
-            val item = y to t
-            if (t == "12") t = "3" else { t = "12"; y-- }
-            item
-        }
-        val i = list.indexOf(year to term)
-        check(i >= 0) { "$year-$term 已不在可选范围内" }
-        // 前 5 个直接在第一张列表里；更早的在「更早的学期」里，排在 3 个小学期后面。
-        return if (i < 5) mutableListOf("$i") else mutableListOf("5", "${i - 5 + 3}")
-    }
-
     private fun syluFixture(
         response: String = "",
         problem: Boolean = false,
         path: String = "/xtgl/index_initMenu.html",
-        answers: MutableList<String> = syluTermAnswers(2025, "12"),
+        answers: MutableList<String> = mutableListOf("__gugaCapture.question.value"),
         page: String = "",
         afterStart: ((WebView) -> Unit)? = null,
     ): JSONObject = runFixture(
         "sylu.js",
-        body = """$page<select id=xnm><option value=2025>2025</option></select>
+        // 固定在 2026 年秋季，让页面已选的 2025 学年下学期始终排在第二项。
+        body = """<script>
+            window.Date = class extends Date {
+                constructor(...args) { super(...(args.length ? args : [2026, 8, 1])); }
+            };
+            </script>$page<select id=xnm><option value=2025>2025</option></select>
             <select name=xqm><option value=12>第二学期</option></select>""",
         response = response,
         problem = problem,
@@ -162,9 +150,9 @@ class SchoolCaptureTest {
                 const native = Array.prototype[k];
                 Array.prototype[k] = function(f, c) { return native.call(this, (v, i, a) => f.call(c, i, v, a)); };
             }</script>""") { web ->
-            assertEquals("page year is selected", "\"2025\"", evaluate(web, "__gugaCapture.question.value"))
-            evaluate(web, """__gugaCapture.answer('20');true""")
-            assertEquals("named input validation", "\"请输入四位学年起始年份\"", evaluate(web, "__gugaCapture.question.error"))
+            assertEquals("\"select\"", evaluate(web, "__gugaCapture.question.kind"))
+            assertEquals("1", evaluate(web, "__gugaCapture.question.value"))
+            assertEquals("\"2025–2026 下学期\"", evaluate(web, "__gugaCapture.question.message[1]"))
         }
         check(result)
         assertEquals("2025-2026 第二学期", result.getString("term"))
