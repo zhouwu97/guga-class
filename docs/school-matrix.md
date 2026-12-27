@@ -2,7 +2,7 @@
 
 截至 2026-12-27，随包目录包含 334 个教务入口、299 个不同的学校名称和 320 个不同的适配脚本。同一学校的本科、研究生等入口分别计数，自定义学校不计入目录。
 
-2026-12-04 的 Android 离线启动汇总记载 327 个入口，逐项可查的通过记录有 326 条，其中 15 个另有合成课表结果断言。广州职业技术大学缺少逐项记录，另有 7 个入口待补冒烟测试。东莞理工学院为 2026-12-27 新增，已在 Android 17 真机用本人账号完成导入核对，Android 自动化冒烟待补。离线启动通过不代表本人账号已能登录或导入。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
+2026-12-27 的 Android 离线启动检查覆盖全部 334 个入口，其中 16 个另有合成课表用例。东莞理工学院的内置脚本和本地测试签名资源均已通过系统 WebView 合成课表验证。离线启动通过不代表本人账号已能登录或导入。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
 
 | 来源 | 固定提交 | 入口 | 不同脚本 |
 | --- | --- | ---: | ---: |
@@ -36,6 +36,7 @@
 | 青果 · 河南工学院 | hait/undergraduate | /hngxyjw 和另一合成上下文、学期列表、内部学号、GBK 课表网格单周、教学日历第 1 周日期作为开学日默认值。 | 待验证 |
 | 正方 · 湖北师范大学文理学院 | hbnuwl/undergraduate | 与文华学院共用 wenhua_01.js，沿用上面的正方夹具；入口为 IP 加端口的 HTTP 地址，Android 与 iOS 按精确主机放行明文。 | 待验证 |
 | 正方 · 沈阳理工大学本科 | sylu/undergraduate | 根路径 POST、页面学年默认值、第二及短学期、单双周、连节、同班多个教室、12 节共享作息、第一周日期、合法空表、登录失效及异常响应。 | 待验证 |
+| 强智新版 · 东莞理工学院本科 | dgut/undergraduate | 无 /jsxsd 前缀的个人课表、单双周、课程编号、跨月开学日、校历周数、11 节作息与 7 号教学楼独立钟点。 | [贡献者](https://github.com/zhouwu97/guga-class/pull/12)在 Android 17 真机核对过原版脚本。修订版真实账号与 iOS 待验证。 |
 
 ## 静态审计与桥接
 
@@ -56,23 +57,23 @@
 
 ## 逐入口 Android 冒烟
 
-Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每个 ID 创建新 WebView，加载内存生成的未登录页，禁用外网并拦截导航，用本地 401 响应驱动 Fetch。导航请求核对目标来源，本人登录等待作为独立观测项。每行均断言宿主返回启动成功、已进入该入口的脚本体、到达首个交互或可识别结果，并检查 JS 错误和未处理的 Promise 拒绝。遇到交互时本轮冒烟在首个问题处结束。15 个合成验证入口另用可回答问题的夹具走到结果断言。[原生测试](../android/app/src/androidTest/kotlin/app/guga/schedule/SchoolCaptureTest.kt) · 设备日志 · 逐入口原始输出
+Android API 35 x86_64 模拟器，系统 WebView `124.0.6367.219`。测试为每个 ID 创建新 WebView，加载内存生成的未登录页，禁用外网并拦截导航，用本地 401 响应驱动 Fetch。导航请求核对目标来源，本人登录等待作为独立观测项。每行均断言宿主返回启动成功、已进入该入口的脚本体、到达首个交互或可识别结果，并检查 JS 错误和未处理的 Promise 拒绝。遇到交互时本轮冒烟在首个问题处结束。16 个入口另有可回答问题的合成课表夹具。[原生测试](../android/app/src/androidTest/kotlin/app/guga/schedule/SchoolCaptureTest.kt) · 设备日志 · 逐入口原始输出
 
-2026-12-04 在 Android API 35 x86_64、系统 WebView `124.0.6367.219` 下覆盖安装并重跑，`SchoolCaptureTest` 全类 22 项通过。327 个入口的首个观测为提示交互 alert 226 个、提示交互 input 4 个、提示交互 select 6 个、未登录或未进入课表 85 个、离线教务请求失败 3 个、等待本人登录 1 个、请求打开学校目标页 2 个。所有入口均使用合成页面。搜索页对「暂不支持」入口显示原因并禁用采集。
+2026-12-27 全目录启动检查 334 项通过。首个观测为提示交互 alert 226 个、提示交互 input 3 个、提示交互 select 7 个、未登录或未进入课表 92 个、离线教务请求失败 3 个、等待本人登录 1 个、请求打开学校目标页 2 个。所有入口均使用合成页面。搜索页对「暂不支持」入口显示原因并禁用采集。
 
 | 目录 ID | 学校入口 | 包内脚本 | Android 冒烟观测 | 搜索状态 |
 | --- | --- | --- | --- | --- |
-| `sylu/undergraduate` | 沈阳理工大学本科教务 | [sylu.js](../assets/adapters/sylu.js) | 通过 · 提示交互 input | 已合成验证 |
+| `sylu/undergraduate` | 沈阳理工大学本科教务 | [sylu.js](../assets/adapters/sylu.js) | 通过 · 提示交互 select | 已合成验证 |
 | `zmu/undergraduate` | 遵义医科大学乘方教务 | [zmu.js](../assets/adapters/zmu.js) | 通过 · 提示交互 alert | 已合成验证 |
 | `hait/undergraduate` | 河南工学院青果教务 | [hait.js](../assets/adapters/hait.js) | 通过 · 提示交互 alert | 已合成验证 |
 | `hbnuwl/undergraduate` | 湖北师范大学文理学院正方教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 通过 · 未登录或未进入课表 · 导入失败: 课表页请求失败: 401 | 已合成验证 |
-| `hncu/undergraduate` | 湖南城市学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 待冒烟 | 有适配脚本·待实测 |
-| `hbpu/undergraduate` | 湖北理工学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 待冒烟 | 有适配脚本·待实测 |
-| `syuct/undergraduate` | 沈阳化工大学本科教务 | [syuct.js](../assets/adapters/syuct.js) | 待冒烟 | 有适配脚本·待实测 |
-| `sylu/postgraduate` | 沈阳理工大学研究生教务 | [sylu_yjs.js](../assets/adapters/sylu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
-| `zjgsu/undergraduate` | 浙江工商大学本科教务 | [zjgsu.js](../assets/adapters/zjgsu.js) | 待冒烟 | 有适配脚本·待实测 |
-| `zjgsu/postgraduate` | 浙江工商大学研究生教务 | [zjgsu_yjs.js](../assets/adapters/zjgsu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
-| `dgut/undergraduate` | 东莞理工学院本科教务 | [dgut.js](../assets/adapters/dgut.js) | 待冒烟（Android 17 真机导入已核对） | 有适配脚本·真机已导入 |
+| `hncu/undergraduate` | 湖南城市学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 通过 · 未登录或未进入课表 · 导入失败: 课表页请求失败: 401 | 有适配脚本·待实测 |
+| `hbpu/undergraduate` | 湖北理工学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 通过 · 未登录或未进入课表 · 导入失败: 课表页请求失败: 401 | 有适配脚本·待实测 |
+| `syuct/undergraduate` | 沈阳化工大学本科教务 | [syuct.js](../assets/adapters/syuct.js) | 通过 · 未登录或未进入课表 · 请在沈阳化工大学教务系统重新登录后再采集 | 有适配脚本·待实测 |
+| `sylu/postgraduate` | 沈阳理工大学研究生教务 | [sylu_yjs.js](../assets/adapters/sylu_yjs.js) | 通过 · 未登录或未进入课表 · 请在沈阳理工大学研究生教务重新登录后再采集 | 有适配脚本·待实测 |
+| `zjgsu/undergraduate` | 浙江工商大学本科教务 | [zjgsu.js](../assets/adapters/zjgsu.js) | 通过 · 未登录或未进入课表 · 请在浙江工商大学本科教务重新登录后再采集 | 有适配脚本·待实测 |
+| `zjgsu/postgraduate` | 浙江工商大学研究生教务 | [zjgsu_yjs.js](../assets/adapters/zjgsu_yjs.js) | 通过 · 未登录或未进入课表 · 请在浙江工商大学研究生教务重新登录后再采集 | 有适配脚本·待实测 |
+| `dgut/undergraduate` | 东莞理工学院本科教务 | [dgut.js](../assets/adapters/dgut.js) | 通过 · 未登录或未进入课表 · 请在东莞理工学院教务系统重新登录后再采集 | 已合成验证 |
 | `sg/BBGU_01` | 北部湾大学教务系统 | [sg-bbgu--bbgu.js](../assets/adapters/sg-bbgu--bbgu.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/BUPT_01` | 北京邮电大学本科教务 | [sg-bupt--bupt_01.js](../assets/adapters/sg-bupt--bupt_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/CQU` | 重庆大学教务 | [sg-cqu--cqu.js](../assets/adapters/sg-cqu--cqu.js) | 通过 · 未登录或未进入课表 · 未检测到登录状态 | 有适配脚本·待实测 |
@@ -376,7 +377,7 @@ Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每
 | `sg/ZSC_01` | 电子科技大学中山学院强智教务系统 | [sg-zsc--zsc_01.js](../assets/adapters/sg-zsc--zsc_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/WIT_01` | 武汉工程大学强智教务 | [sg-wit--wit_01.js](../assets/adapters/sg-wit--wit_01.js) | 通过 · 未登录或未进入课表 · 导入停止：教务请求失败：401 | 有适配脚本·待实测 |
 | `sg/GXSTNU_01` | 广西科技师范学院强智教务 | [sg-gxstnu--gxstnu_01.js](../assets/adapters/sg-gxstnu--gxstnu_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
-| `sg/GZPYP_01` | 广州职业技术大学（强智） | [sg-gzpyp--gzpyp.js](../assets/adapters/sg-gzpyp--gzpyp.js) | 待补逐项记录 | 有适配脚本·待实测 |
+| `sg/GZPYP_01` | 广州职业技术大学（强智） | [sg-gzpyp--gzpyp.js](../assets/adapters/sg-gzpyp--gzpyp.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/HUWAI` | 湖南外国语职业学院教务系统 | [sg-huwai--huwai.js](../assets/adapters/sg-huwai--huwai.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/FSPT_01` | 佛山职业技术学院综合教务（强智） | [sg-fspt--fspt_01.js](../assets/adapters/sg-fspt--fspt_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/JLUCT_01` | 吉林化工大学乘方教务 | [sg-jluct--jluct_01.js](../assets/adapters/sg-jluct--jluct_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |

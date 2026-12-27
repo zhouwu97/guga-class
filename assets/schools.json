@@ -215,15 +215,14 @@
   "source": "local",
   "path": "assets/adapters/dgut.js",
   "script": "dgut.js",
-  "status": "script",
+  "status": "synthetic",
   "origins": [
    "https://jwx.dgut.edu.cn",
    "http://jwx.dgut.edu.cn",
    "https://auth.dgut.edu.cn"
   ],
   "captureOrigins": [
-   "https://jwx.dgut.edu.cn",
-   "http://jwx.dgut.edu.cn"
+   "https://jwx.dgut.edu.cn"
   ],
   "family": "强智",
   "accessNote": "请先完成中央认证登录，进入教务后点击采集。"

@@ -216,6 +216,41 @@ class SchoolCaptureTest {
             assertTrue(r.getJSONArray("slots").length() > 0)
         }
     }
+    @Test fun dgutReadsWeeklyTableCalendarAndBuildingTimes() {
+        val host = "https://jwx.dgut.edu.cn"
+        val timetable = """
+            <select id=xnxq01id><option value="2026-2027-1" selected>秋季</option></select>
+            <table class=qz-weeklyTable>
+              <tr><th>周次</th><th>星期一</th></tr>
+              <tr><td>0304节</td><td><ul><li class=courselists-item>
+                <div class=qz-hasCourse-title>合成课程</div>
+                <span class=qz-hasCourse-abbrinfo>老师:测试;时间:1-5周(单)[03-04节];地点:7号教学楼(7B-101)</span>
+                <span name=kchSpan>课程编号:001</span>
+              </li></ul></td></tr>
+            </table>"""
+        val calendar = """
+            <table id=dataTable>
+              <tr><th>周次</th><th>星期一</th><th>星期日</th></tr>
+              <tr><td>第1周</td><td>31</td><td>09月06日</td></tr>
+              <tr><td>第18周</td><td>28</td><td>01月03日</td></tr>
+            </table>"""
+        val result = runFixture("dgut.js", pageOrigin=host, pagePath="/framework/xsMainV.htmlx",
+            answers=mutableListOf("0"), response="""
+                if (url === '$host/xskb/xskb_list.do?viweType=0') return ${JSONObject.quote(timetable)};
+                if (url === '$host/jxzl/jxzl_query?xnxq01id=2026-2027-1') return ${JSONObject.quote(calendar)};
+                throw Error('教务请求地址不匹配');""")
+        check(result)
+        assertEquals("秋季", result.getString("term"))
+        assertEquals(11, result.getJSONArray("slots").length())
+        assertEquals("2026-08-31", result.getJSONObject("config").getString("semesterStartDate"))
+        assertEquals(18, result.getJSONObject("config").getInt("semesterTotalWeeks"))
+        val row = result.getJSONArray("rows").getJSONObject(0)
+        assertEquals("001", row.getString("courseCode"))
+        assertEquals("[1,3,5]", row.getJSONArray("weeks").toString())
+        assertTrue(row.getBoolean("isCustomTime"))
+        assertEquals("10:30", row.getString("customStartTime"))
+        assertEquals("12:05", row.getString("customEndTime"))
+    }
     @Test fun shuwei() {
         val init="""bg.form.addInput(form,"ids","101"); <input name="semester.id" value="24">"""
         val result="""unitCount=14; activity = new TaskActivity("A","合成课程(01)","1","A101","01101"); index = 0 * unitCount + 0;"""

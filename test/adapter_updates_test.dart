@@ -168,7 +168,7 @@ void main() {
       'publishedAt': '2026-12-06T00:00:00Z',
       'notes': '修复课表',
       'compatibility': compatibility,
-      'catalog': [row],
+      'catalog': [Map<String, dynamic>.of(row)],
       'scripts': {'school.js': 'return 42;'},
       'licenses': {
         'warehouse-MIT.txt': 'MIT',
@@ -476,11 +476,38 @@ void main() {
     );
   });
 
+  test('仅用 HTTPS 的新学校可随签名资源加入，恢复内置后移除', () async {
+    const origin = 'https://new.invalid';
+    final update = await release(
+      mutate: (d) {
+        (d['catalog'] as List).add({
+          ...row,
+          'id': 'school/two',
+          'url': '$origin/login',
+          'origins': [origin],
+          'captureOrigins': [origin],
+          'script': 'new.js',
+        });
+        (d['scripts'] as Map)['new.js'] = 'return 2;';
+      },
+    );
+    serve(update);
+    final repository = repo();
+    final candidate = (await repository.checkUpdate())!;
+    expect(repository.current.catalog, hasLength(1));
+    await repository.install(candidate);
+    expect(repository.current.catalog.last['id'], 'school/two');
+    expect(await repository.current.loadScript('new.js'), 'return 2;');
+    await repository.restoreBundled();
+    expect(repository.current.catalog, hasLength(1));
+  });
+
   test('新增 HTTP、桥接脚本与缺失许可被拒绝', () async {
     final repository = repo();
     await repository.initialize();
     for (final mutate in <void Function(Map<String, dynamic>)>[
       (d) => ((d['catalog'] as List).first as Map)['origins'] = [
+        'https://school.invalid',
         'http://new.invalid',
       ],
       (d) => (d['scripts'] as Map)['bridge.js'] = 'evil',

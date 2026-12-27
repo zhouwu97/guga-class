@@ -11,9 +11,9 @@ const loginRequired = '请在东莞理工学院教务系统重新登录后再采
 const timetablePath = '/xskb/xskb_list.do';
 const calendarPath = '/jxzl/jxzl_query';
 
-if (!/^https?:\/\/jwx\.dgut\.edu\.cn$/.test(origin)) throw Error(loginRequired);
+// HTTP 仅用于中央认证回跳，等教务站点重定向回 HTTPS 后才能采集。
+if (origin !== 'https://jwx.dgut.edu.cn') throw Error(loginRequired);
 
-// 第三、四节在 7 号教学楼顺延 5 分钟，单一作息无法按楼栋表达，这里用标准时间。
 const slots = [
   {number: 1, startTime: '08:30', endTime: '09:15'},
   {number: 2, startTime: '09:25', endTime: '10:10'},
@@ -27,6 +27,19 @@ const slots = [
   {number: 10, startTime: '20:25', endTime: '21:10'},
   {number: 11, startTime: '21:15', endTime: '22:00'},
 ];
+
+// 只覆盖 7 号教学楼受影响的课次，保留全校节次和其他楼栋的默认作息。
+function buildingTime(position, {start, end}) {
+  if (!/(?:^|[^\d])(?:7|七)\s*号(?:教学)?楼/.test(position)) return {};
+  const from = {3: '10:30', 4: '11:20'}[start];
+  const to = {3: '11:15', 4: '12:05'}[end];
+  if (!from && !to) return {};
+  return {
+    isCustomTime: true,
+    customStartTime: from || slots[start - 1].startTime,
+    customEndTime: to || slots[end - 1].endTime,
+  };
+}
 
 function clean(value) {
   return String(value == null ? '' : value).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -149,11 +162,17 @@ function infoField(text, label) {
 }
 
 function sectionsFromBracket(text) {
-  const numbers = String(text || '').match(/\d+/g) || [];
-  if (!numbers.length) return null;
-  const start = Number(numbers[0]), end = Number(numbers[numbers.length - 1]);
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) return null;
-  return {start, end};
+  const value = clean(text).replace(/\s+/g, '').replace(/^第/, '').replace(/小?节$/, '');
+  const range = value.match(/^(\d{1,2})(?:[-~～—–至到](\d{1,2}))?$/);
+  if (range) {
+    const start = Number(range[1]), end = Number(range[2] || range[1]);
+    return start > 0 && end >= start ? {start, end} : null;
+  }
+  // 明列的节次只有连续时才可写作一个区间，避免在中间凭空增加课次。
+  if (!/^\d{1,2}(?:[,，、]\d{1,2})+$/.test(value)) return null;
+  const list = value.split(/[,，、]/).map(Number);
+  if (!list[0] || list.some((n, i) => n !== list[0] + i)) return null;
+  return {start: list[0], end: list[list.length - 1]};
 }
 
 // 行首节次兜底：「0102节」「11节」「0304节 (03、04小节)」。
@@ -204,8 +223,8 @@ function parseTimetable(doc, slotCount) {
     for (let index = 1; index < cells.length; index++) {
       while (occupied.has(gridRow + ':' + column)) column++;
       const cell = cells[index];
-      const rowspan = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
-      const colspan = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
+      const rowspan = Math.min(rows.length - r, Math.max(1, parseInt(cell.getAttribute('rowspan'), 10) || 1));
+      const colspan = Math.min(7, Math.max(1, parseInt(cell.getAttribute('colspan'), 10) || 1));
       for (let offset = 0; offset < colspan; offset++) {
         const day = dayByColumn[column + offset];
         if (!day) continue;
@@ -224,13 +243,13 @@ function parseTimetable(doc, slotCount) {
           const timeRaw = infoField(info, '时间');
           // 一个条目里可能有多个「周次[节次]」时间段；没有方括号时退回行首节次。
           const ranges = [];
-          const pattern = /([^\[\]]+?)\s*\[([^\[\]]+?)\]/g;
+          const pattern = /([^\[\]]+?)\s*\[([^\[\]]*)\]/g;
           let found;
           while ((found = pattern.exec(timeRaw)) !== null) ranges.push({weeksText: found[1], sectionsText: found[2]});
-          if (!ranges.length) ranges.push({weeksText: timeRaw, sectionsText: ''});
+          if (!ranges.length) ranges.push({weeksText: timeRaw});
           for (const range of ranges) {
             const weeks = weeksFor(range.weeksText);
-            const sections = sectionsFromBracket(range.sectionsText) || rowSections;
+            const sections = range.sectionsText === undefined ? rowSections : sectionsFromBracket(range.sectionsText);
             if (!weeks.length) {
               skip(name, `周次「${clean(range.weeksText) || '空'}」无法识别`);
               continue;
@@ -246,6 +265,7 @@ function parseTimetable(doc, slotCount) {
             courses.push({
               name, teacher, position, day,
               startSection: sections.start, endSection: sections.end, weeks,
+              ...buildingTime(position, sections),
               ...(courseCode ? {courseCode} : {}),
             });
           }
@@ -276,6 +296,8 @@ function isoDate(date) {
 // 教学周历 table#dataTable：第 1 周所在行的星期一格只写日号，周末格写「MM月DD日」；年份由学年学期推出。
 // 第一学期在起始年的秋季，第二学期在结束年的春季。
 function parseCalendar(doc, semesterValue) {
+  const termField = doc.getElementById('xnxq') || doc.querySelector('input[name="xnxq"]');
+  if (termField && termField.value && clean(termField.value) !== semesterValue) return null;
   const table = doc.getElementById('dataTable') || doc.querySelector('table.qz-weeklyTable');
   if (!table) return null;
   const rows = Array.from(table.querySelectorAll('tr'));
@@ -376,6 +398,10 @@ if (picked !== semesters.selected) {
   const query = 'viweType=0&xnxq01id=' + encodeURIComponent(chosen.value) + '&zc=' + (scheme ? '&kbjcmsid=' + encodeURIComponent(scheme) : '');
   const page = await requestPage(timetablePath + '?' + query, {method: 'GET'});
   if (!page.doc.querySelector('table.qz-weeklyTable')) throw Error('没有读到所选学期的课表，请确认该学期已开放后重试');
+  const returned = readSemesters(page.doc);
+  if (returned && returned.items[returned.selected].value !== chosen.value) {
+    throw Error('教务返回的课表与所选学期不一致，请在教务页面切换学期后重试');
+  }
   tableDoc = page.doc;
 }
 
@@ -384,7 +410,7 @@ if (!parsed.found) throw Error('没有找到个人课表表格，请确认已登
 if (!parsed.courses.length && !parsed.skipped.length) throw Error('所选学期没有课程，请确认学期后再试');
 
 const calendar = await readCalendar(chosen.value);
-let totalWeeks = Math.max(20, calendar && calendar.totalWeeks ? calendar.totalWeeks : 0);
+let totalWeeks = calendar?.totalWeeks || 20;
 for (const course of parsed.courses) for (const week of course.weeks) if (week > totalWeeks) totalWeeks = week;
 
 const config = {

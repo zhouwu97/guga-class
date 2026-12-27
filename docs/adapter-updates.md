@@ -2,6 +2,14 @@
 
 Android GitHub 完整版具备手动资源更新与前台低频检查；商店版保持随包适配。iOS 新增能力默认关闭，须在 macOS/iOS 完成验收后另行开放。更新检查不自动下载或执行资源。
 
+## 哪些改动可以免发版
+
+Android 完整版可通过「设置 → 关于 → 学校适配 → 下载并应用」安装签名资源。发布到更新源后才可用，合并学校 PR 不会自动发布。用户可以恢复内置适配。
+
+- 新增 HTTPS 教务入口、更新目录、作息和 JS 解析规则时，目标版本已有的桥接能力足够即可走资源更新。
+- 新增 HTTP 来源时，即使该地址只用于登录回跳，旧版也会拒绝整个资源包。先在新版内置目录和原生网络配置中登记该来源。东莞理工学院的认证会回跳到 `http://jwx.dgut.edu.cn`，因此带此入口的资源包不适用于 2.0.6（build 2021）。课表采集只允许在 HTTPS 教务页执行。
+- 需要新桥接方法、证书配置或其他原生改动时，先发布对应 App 版本。资源包不含 `bridge.js`。为旧版保留兼容候选时，须用旧版的内置目录和客户端校验候选资源。
+
 ## 发布前配置
 
 代码不信任任何测试公钥。公开发布前必须由维护者生成发布密钥；私钥只存仓库外，勿上传、勿加入构建配置或日志。
@@ -32,10 +40,10 @@ python tool/build_editions.py --update-config E:/private/guga-update-public.json
 
 ## 生成与验证资源
 
-依赖 Python `cryptography==48.0.1`。固定日期、说明和输入文件以保证产物可复现：
+依赖 Python `cryptography==48.0.1`。固定日期、说明和输入文件以保证产物可复现。先将 `$minBuild`、`$maxBuild` 设为通过验证的最低、最高 App 构建号。两项默认值都是 1，省略会导致当前客户端查不到更新。
 
 ```powershell
-python tool/build_adapter_bundle.py build --sequence 1 --index-sequence 1 --date 2026-12-06T00:00:00Z --notes "首次适配基线" --out build/adapter-release
+python tool/build_adapter_bundle.py build --sequence 1 --index-sequence 1 --min-build $minBuild --max-build $maxBuild --date 2026-12-06T00:00:00Z --notes "首次适配基线" --out build/adapter-release
 python tool/build_adapter_bundle.py sign --payload build/adapter-release/index-payload.json --key E:/private/guga-adapters.pem --out build/adapter-release/index.json
 python tool/build_adapter_bundle.py verify --index build/adapter-release/index.json --public-key "<Base64 公钥>" --extract build/adapter-audit
 npm ci --prefix tool --ignore-scripts

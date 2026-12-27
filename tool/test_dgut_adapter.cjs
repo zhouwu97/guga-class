@@ -471,6 +471,63 @@ test('没有学期列表、找不到课表或空课表时给出可读错误', as
   await assert.rejects(run({ firstHtml: emptyPage }), /所选学期没有课程/);
 });
 
-test('不在教务域时不执行采集', async () => {
-  await assert.rejects(run({ firstHtml: '', origin: 'https://auth.dgut.edu.cn' }), /重新登录后再采集/);
+test('仅允许在 HTTPS 教务页采集，认证页和 HTTP 回跳页不能取课表', async () => {
+  const entry = JSON.parse(fs.readFileSync(path.join(__dirname, '../assets/schools.json'), 'utf8'))
+    .find(row => row.id === 'dgut/undergraduate');
+  assert.deepEqual(entry.captureOrigins, [ORIGIN]);
+  for (const origin of ['https://auth.dgut.edu.cn', 'http://jwx.dgut.edu.cn']) {
+    assert.ok(entry.origins.includes(origin));
+    const error = await run({ firstHtml: '', origin }).catch(e => e);
+    assert.match(error.message, /重新登录后再采集/);
+    assert.deepEqual(error.saved.calls, []);
+  }
+});
+
+test('切换学期后教务仍返回原学期，不把旧课表记到选中学期', async () => {
+  const firstHtml = timetablePage({ tableHtml: weeklyTable(mainRows) });
+  await assert.rejects(run({ firstHtml, otherHtml: firstHtml, answers: [1] }), error => {
+    assert.match(error.message, /学期不一致/);
+    assert.equal(error.saved.courses, null);
+    return true;
+  });
+});
+
+test('校历用实际周数，学期不匹配时退回手动确认', async () => {
+  const firstHtml = timetablePage({ tableHtml: weeklyTable([termRow('0102节', '', [
+    dataCell([{ name: '短学期课', time: '1-8周[1-2节]' }]),
+  ])]) });
+  const calendarHtml = calendarPage({ totalWeeks: 18, firstWeek: ['31', '01', '02', '03', '04', '09月05日', '09月06日'] });
+  const saved = await run({ firstHtml, calendarHtml });
+  assert.equal(saved.config.semesterTotalWeeks, 18);
+  const wrong = await run({ firstHtml, calendarHtml: springCalendar });
+  assert.equal(wrong.config.semesterStartDate, undefined);
+  assert.equal(wrong.config.confirmSemesterStart, true);
+});
+
+test('显式节次有误不能套用行首或补齐中间节次，多段排课分别解析', async () => {
+  const firstHtml = timetablePage({ tableHtml: weeklyTable([termRow('0102节', '', [
+    dataCell([{ name: '待排', time: '1-8周[待定]' }, { name: '倒序', time: '1-8周[4-3节]' }]),
+    dataCell([{ name: '间隔', time: '1-8周[1,3节]' }]),
+    dataCell([{ name: '多段', time: '1-3周[01-02节]，5周[3、4节]' }]),
+  ])]) });
+  const saved = await run({ firstHtml });
+  assert.equal(saved.config.skippedRows, 3);
+  assert.deepEqual(saved.courses.map(c => [c.name, c.weeks, c.startSection, c.endSection]), [
+    ['多段', [1, 2, 3], 1, 2], ['多段', [5], 3, 4],
+  ]);
+});
+
+test('7 号教学楼第 3、4 节用独立钟点，其他楼栋和全校作息不变', async () => {
+  const firstHtml = timetablePage({ tableHtml: weeklyTable([termRow('0304节', '', [
+    dataCell([{ name: '连堂', time: '1周[3-4节]', place: '7号楼(7B-101)' }]),
+    dataCell([{ name: '单节', time: '2周[4节]', place: '7号教学楼' }]),
+    dataCell([{ name: '常规', time: '3周[3-4节]', place: '17号楼' }]),
+  ])]) });
+  const saved = await run({ firstHtml });
+  const [two, one, normal] = saved.courses;
+  assert.deepEqual([two.isCustomTime, two.customStartTime, two.customEndTime], [true, '10:30', '12:05']);
+  assert.deepEqual([one.isCustomTime, one.customStartTime, one.customEndTime], [true, '11:20', '12:05']);
+  assert.equal(normal.isCustomTime, undefined);
+  assert.equal(saved.slots[2].startTime, '10:25');
+  assert.equal(saved.slots[3].endTime, '12:00');
 });

@@ -1099,7 +1099,12 @@ void main() {
   });
 
   testWidgets('搜索结果显示对应学校的验证状态', (tester) async {
-    final ids = ['sg/WENHUA_01', 'sg/BBGU_01', 'sylu/undergraduate'];
+    final ids = [
+      'sg/WENHUA_01',
+      'sg/BBGU_01',
+      'sylu/undergraduate',
+      'dgut/undergraduate',
+    ];
     final rows =
         (jsonDecode(File('assets/schools.json').readAsStringSync()) as List)
             .cast<Json>()
@@ -1150,6 +1155,9 @@ void main() {
       ('沈阳理工', '已验证'),
       ('沈理', '已验证'),
       ('SYLU', '已验证'),
+      ('东莞理工学院', '已验证'),
+      ('莞工', '已验证'),
+      ('DGUT', '已验证'),
       ('sample', '暂不支持'),
     ]) {
       query.text = sample.$1;

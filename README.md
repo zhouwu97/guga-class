@@ -45,7 +45,7 @@ Guga Class is a source-available, local-first university timetable and student l
 
 | 发行版 | 适合谁 | 更新方式 |
 | --- | --- | --- |
-| GitHub 完整版（`full`） | 看课表、离线体验图解，或自备 HTTPS 接口与 API Key 使用 AI 对话 | 在「关于」检查新版、更新学校适配 |
+| GitHub 完整版（`full`） | 看课表、离线体验图解，或自备 HTTPS 接口与 API Key 使用 AI 对话 | 在「关于」检查新版，Android 另支持签名学校适配更新 |
 | 应用商店版（`store`） | 只用本机课表，也可复制提示词给外部 AI，再粘回结果核对 | 随应用商店更新，适配脚本随包提供 |
 
 两个版本共用应用标识。按设备选择文件后缀，具体以各发布页附件为准。
@@ -160,7 +160,7 @@ Guga Class is a source-available, local-first university timetable and student l
 
 ## 支持的学校
 
-内置 **334 个教务入口**（按学校名称去重为 299 个）、320 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。其中 326 个入口有可查的 Android 离线启动通过记录，15 个入口另用合成课表核对了解析结果；东莞理工学院适配已在 Android 17 真机用本人账号完成导入核对，Android 自动化冒烟待补。实际登录和导入仍取决于学校系统。
+内置 **334 个教务入口**（按学校名称去重为 299 个）、320 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。334 个入口均通过 Android 离线启动检查，16 个入口另有合成课表用例。东莞理工学院[适配贡献者](https://github.com/zhouwu97/guga-class/pull/12)报告已用本人账号在 Android 17 真机核对原版脚本的导入结果。实际登录和导入仍取决于学校系统。
 
 - [逐项学校矩阵](docs/school-matrix.md)：每个入口的来源、教务类型和验证状态
 - [校外可达性](docs/school-reachability.md)：部分学校只允许校内或国内网络访问
