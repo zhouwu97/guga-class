@@ -26,6 +26,8 @@ https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter/tree/03ae14ef2799
 
 浙江工商大学研究生教务为本项目自有适配，源码为 assets/adapters/zjgsu_yjs.js，入口为 https://yjszhgl.zjgsu.edu.cn/，适配 Allogene 研究生教育综合管理系统（/py/page/student/grkcb.htm）。
 
+东莞理工学院本科教务为本项目自有适配，源码为 assets/adapters/dgut.js，入口为 https://jwx.dgut.edu.cn/framework/xsMainV.htmlx，经 https://auth.dgut.edu.cn 中央认证登录，适配强智新版（无 /jsxsd 前缀）的个人课表 qz-weeklyTable 与教学周历；作息取教务部 2026 年 3 月起执行的《上课时间表》。
+
 每个入口在 assets/schools.json 中记录 id、source、path 和 script。拾光原文件位置为 resources/<path>，南哪原文件位置为 <path>，自有代码按应用目录相对路径登记。固定版本的学校登录与目标地址、校历和作息随应用提供。
 
 2026-12-03 本地修改
@@ -36,3 +38,6 @@ wenhua_01.js：兼容根路径和 /jwglxt，课表接口 404 交由采集桥接�
 hynu_01.js：从当前网址的 /jsxsd 段提取前缀，未匹配时请求根路径下的 /jsxsd 接口，404 交由采集桥接提示。
 hait.js：从当前网址的首段取青果上下文路径，找不到课表接口时由采集桥接提示核对登录网址。
 zmu.js：统一乘方导入标题，保留新旧接口选择，课表接口 404 交由采集桥接提示。
+
+2026-12-27 本地新增
+dgut.js：新增东莞理工学院强智新版教务适配，读取 #xnxq01id 学期下拉、table.qz-weeklyTable 个人课表与教学周历。

@@ -462,7 +462,7 @@ class SchoolCaptureTest {
                 out.flush()
             }
         }
-        assertEquals(333, ids.size)
+        assertEquals(334, ids.size)
         assertTrue(errors.joinToString("\n"), errors.isEmpty())
     }
 

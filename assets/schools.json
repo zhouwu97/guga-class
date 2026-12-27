@@ -206,6 +206,29 @@
   "accessNote": "请先完成研究生教育综合管理系统本人登录后点击采集。"
  },
  {
+  "id": "dgut/undergraduate",
+  "school": "东莞理工学院",
+  "title": "东莞理工学院本科教务",
+  "aliases": "莞工 DGUT",
+  "category": "BACHELOR_AND_ASSOCIATE",
+  "url": "https://jwx.dgut.edu.cn/framework/xsMainV.htmlx",
+  "source": "local",
+  "path": "assets/adapters/dgut.js",
+  "script": "dgut.js",
+  "status": "script",
+  "origins": [
+   "https://jwx.dgut.edu.cn",
+   "http://jwx.dgut.edu.cn",
+   "https://auth.dgut.edu.cn"
+  ],
+  "captureOrigins": [
+   "https://jwx.dgut.edu.cn",
+   "http://jwx.dgut.edu.cn"
+  ],
+  "family": "强智",
+  "accessNote": "请先完成中央认证登录，进入教务后点击采集。"
+ },
+ {
   "id": "sg/BBGU_01",
   "school": "北部湾大学",
   "title": "北部湾大学教务系统",
