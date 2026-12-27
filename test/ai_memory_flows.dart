@@ -1,5 +1,17 @@
 part of 'ai_lesson_test.dart';
 
+// 重启后先等真实存档扫描完成，再推进整理计时器。推进动画帧不会等待磁盘。
+class _ReviewStorage extends ChatStorage {
+  _ReviewStorage({required super.root, required super.keyProvider});
+  int completedScans = 0;
+
+  @override
+  Stream<ChatSession> newestEncrypted({ChatScan? scan}) async* {
+    yield* super.newestEncrypted(scan: scan);
+    completedScans++;
+  }
+}
+
 class _MemoryChat extends _Chat {
   _MemoryChat([Data options = const {}]) {
     preferences.addAll(options);
@@ -1438,7 +1450,7 @@ void _memoryFlows() {
       () => Directory.systemTemp.createTemp('review-resume-'),
     ))!;
     addTearDown(() => root.delete(recursive: true));
-    ChatStorage disk() => ChatStorage(
+    _ReviewStorage disk() => _ReviewStorage(
       root: Directory('${root.path}/chat'),
       keyProvider: () async => List.filled(32, 8),
     );
@@ -1469,8 +1481,10 @@ void _memoryFlows() {
     expect(f.client.requests, hasLength(1));
     Future<void> restart() async {
       await t.pumpWidget(const SizedBox());
+      final previous = storage.completedScans;
       await f.mount();
-      await f.flush();
+      await f.until(() => storage.completedScans > previous);
+      await t.pump(const Duration(minutes: 4));
     }
 
     first.messages.last['runMetrics']['modelRequests'] = 9;
@@ -1481,8 +1495,6 @@ void _memoryFlows() {
     };
     await t.runAsync(() => storage.save(first));
     await restart();
-    await f.flush(40);
-    await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 2);
     reviewed(f, 1, '{');
     await f.flush(20);
@@ -1498,8 +1510,6 @@ void _memoryFlows() {
     failed.reviewJob!['after'] = 0;
     await t.runAsync(() => storage.save(failed));
     await restart();
-    await f.flush(40);
-    await t.pump(const Duration(minutes: 4));
     await f.until(() => f.client.requests.length == 3);
     await t.runAsync(() => storage.save(failed, delete: true));
     reviewed(f, 2, jsonEncode([operation]));
