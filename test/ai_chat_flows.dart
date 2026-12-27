@@ -8,18 +8,22 @@ class _ChatFlow {
     this.chat,
     this.disk,
     WorkspaceStore? workspace,
-    this.plans,
+    StudyPlanStore? plans,
     this.memory,
     this.photos,
     this.readPage,
     List<String>? paths,
-  }) : store = workspace ?? _Store(),
-       client = _Client(responses, paths: paths);
+  }) : plans = plans ?? StudyPlanStore.ephemeral(),
+       store = workspace ?? _Store(),
+       client = _Client(responses, paths: paths) {
+    // 不测落盘的用例不应把异步加载放进跨测试共享的磁盘队列。
+    if (plans == null) addTearDown(this.plans.dispose);
+  }
 
   final WidgetTester tester;
   final _Client client;
   final _Chat? chat;
-  final StudyPlanStore? plans;
+  final StudyPlanStore plans;
   final MemoryStore? memory;
   final FakePhotoLibrary? photos;
   final Future<String> Function(SearchSource)? readPage;
@@ -3094,13 +3098,7 @@ void _chatFlowTests() {
     confirm();
     confirm();
     await flow.flush();
-    for (var i = 0; i < 40 && plans.plansFor(workspaceId).isEmpty; i++) {
-      // 写入包含文件系统 flush，推进虚拟动画时钟不会等待操作系统完成写盘。
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await flow.flush(1);
-    }
+    await flow.until(() => plans.plansFor(workspaceId).isNotEmpty);
     expect(plans.plansFor(workspaceId), hasLength(1));
     final saved = plans.plansFor(workspaceId).single;
     await flow.until(() => find.text('已保存').evaluate().isNotEmpty);
@@ -3206,7 +3204,7 @@ void _availabilityGateTests() {
 
   Future<ChatSession> checkNoCard(_ChatFlow flow) async {
     final saved = await stored(flow);
-    final plans = flow.plans!;
+    final plans = flow.plans;
     for (final term in flow.store.book.tables) {
       expect(plans.plansFor(term.id, includeArchived: true), isEmpty);
     }
@@ -3367,7 +3365,7 @@ void _availabilityGateTests() {
     expect(saved.messages.last['content'], contains(prose));
     expect(flow.client.requests, hasLength(2));
     expect(find.byTooltip('停止'), findsNothing);
-    expect(flow.plans!.plansFor(flow.store.book.active.id), isEmpty);
+    expect(flow.plans.plansFor(flow.store.book.active.id), isEmpty);
   });
 
   testWidgets('S2 空档查询随恢复的图片发送，保留正文与图片引用，不出卡或写计划', (tester) async {

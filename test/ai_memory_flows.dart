@@ -1245,6 +1245,13 @@ void _memoryFlows() {
     for (final (i, (input, fact)) in cases.indexed) {
       await f.ask(i, input);
       await f.complete(i, _legacy(fact));
+      // 切走会触发旧会话整理。等本轮整理完成，避免它取走下一轮的模拟结果。
+      final sessionId = f.chat!.saved!.id;
+      await t.pump(const Duration(minutes: 4));
+      await f.until(
+        () =>
+            f.chat!.saved?.id == sessionId && f.chat!.saved!.reviewJob == null,
+      );
       expect(await f.records(), isEmpty, reason: input);
       await f.fresh();
     }

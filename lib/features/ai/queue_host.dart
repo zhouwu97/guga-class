@@ -20,7 +20,7 @@ extension _QueueHost on _AssistantState {
   String? _invalidQueuedText(String text) {
     if (text.trim().isEmpty) return '请输入内容';
     if (TurnInput.containsCredential(profiles, text)) return '请先移除密钥';
-    if (estimateTokens(text) > profiles.effectiveWindow) return '内容太长，请缩短后再试';
+    if (estimateTokens(text) > _contextWindow) return '内容太长，请缩短后再试';
     return null;
   }
 
@@ -104,7 +104,7 @@ extension _QueueHost on _AssistantState {
       }
     }
     final text = draft.isEmpty ? item.text : '$draft\n${item.text}';
-    if (estimateTokens(text) > profiles.effectiveWindow) {
+    if (estimateTokens(text) > _contextWindow) {
       return notice('草稿太长，请先整理输入框');
     }
     if (!q.withdraw(item)) return notice('这条消息已变动，请先查看对话');

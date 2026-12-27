@@ -856,7 +856,7 @@ extension _Panels on _AssistantState {
     final action = await frosted<String>((ctx, update) {
       final ios = IosColors.of(ctx);
       final scheme = Theme.of(ctx).colorScheme;
-      final ratio = (tokens / profiles.effectiveWindow).clamp(0.0, 1.0);
+      final ratio = (tokens / _contextWindow).clamp(0.0, 1.0);
       return [
         sheetTitle('上下文'),
         Padding(
@@ -876,7 +876,7 @@ extension _Panels on _AssistantState {
                       ),
                     ),
                     TextSpan(
-                      text: ' / ${kilo(profiles.effectiveWindow)} Token',
+                      text: ' / ${kilo(_contextWindow)} Token',
                       style: TextStyle(fontSize: 15, color: ios.secondary),
                     ),
                   ],
@@ -1104,7 +1104,7 @@ extension _Panels on _AssistantState {
   Future<void> more() async {
     _dismissMemoryGuide();
     final has = session.messages.isNotEmpty;
-    final pct = (tokens / profiles.effectiveWindow * 100).clamp(0, 100);
+    final pct = (tokens / _contextWindow * 100).clamp(0, 100);
     final v = await showAiMenu<String>(
       context,
       top: MediaQuery.paddingOf(context).top + 56,

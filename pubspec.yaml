@@ -1,7 +1,7 @@
 name: guga_schedule
 description: 咕嘎课程表 · 本机课表与学校导入
 publish_to: none
-version: 2.0.3+2018
+version: 2.0.4+2019
 
 environment:
   sdk: '>=3.10.0 <4.0.0'

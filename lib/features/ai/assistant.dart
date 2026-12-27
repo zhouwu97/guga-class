@@ -458,6 +458,11 @@ class _AssistantState extends State<AssistantPage>
   late ChatSession session = ChatSession(termId);
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
+
+  // 商店版只展示本地窗口，不读取按模型地址保存的缩窗反馈。
+  int get _contextWindow => aiBuiltinEnabled
+      ? profiles.effectiveWindow
+      : AiProfiles.windowFor(profiles.limit, profiles.taskLimits.window);
   _PageTurn? _foreground, _background;
   QueuedMessage? _editingQueue;
   bool _addingQueue = false;
@@ -6787,7 +6792,7 @@ class _AssistantState extends State<AssistantPage>
                               !petRoom &&
                               !busy &&
                               !menuOpen &&
-                              tokens > profiles.effectiveWindow * .75)
+                              tokens > _contextWindow * .75)
                             Center(
                               child: Padding(
                                 padding: const EdgeInsets.only(bottom: 6),
