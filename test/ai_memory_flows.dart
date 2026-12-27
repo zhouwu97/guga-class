@@ -859,7 +859,6 @@ void _memoryFlows() {
       workspace: workspace,
     );
     await f.start();
-    await f.fresh();
     const old = '我在学法语', change = '我之前在学法语，现在改学意大利语了';
     await f.ask(0, old);
     await f.complete(0, _candidate(old, 'profile'));

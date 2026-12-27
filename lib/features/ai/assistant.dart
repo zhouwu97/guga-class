@@ -3741,9 +3741,10 @@ class _AssistantState extends State<AssistantPage>
           ? turn.interruptedCopy()
           : null;
       if (interrupted != null && turn.run.timeStop) {
-        interrupted.messages.last
-          ..['limitStop'] = turn.run.limitStop(readTerm())
-          ..remove('error');
+        final row = interrupted.messages.last;
+        row['limitStop'] = turn.run.limitStop(readTerm());
+        // 有正文时卡片已说明停在哪里。一个字都没写时，保留超时原因。
+        if ('${row['content']}'.trim().isNotEmpty) row.remove('error');
       }
       final limited =
           dispatch.message?['limitStop'] != null ||
