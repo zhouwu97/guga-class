@@ -1,8 +1,8 @@
 # 学校适配与证据矩阵
 
-截至 2026-12-17，随包目录包含 333 个教务入口、298 个不同的学校名称和 319 个不同的适配脚本。同一学校的本科、研究生等入口分别计数，自定义学校不计入目录。
+截至 2026-12-27，随包目录包含 334 个教务入口、299 个不同的学校名称和 320 个不同的适配脚本。同一学校的本科、研究生等入口分别计数，自定义学校不计入目录。
 
-2026-12-04 的 Android 离线启动汇总记载 327 个入口，逐项可查的通过记录有 326 条，其中 15 个另有合成课表结果断言。广州职业技术大学缺少逐项记录，另有 6 个入口待补冒烟测试。离线启动通过不代表本人账号已能登录或导入。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
+2026-12-04 的 Android 离线启动汇总记载 327 个入口，逐项可查的通过记录有 326 条，其中 15 个另有合成课表结果断言。广州职业技术大学缺少逐项记录，另有 7 个入口待补冒烟测试。东莞理工学院为 2026-12-27 新增，已在 Android 17 真机用本人账号完成导入核对，Android 自动化冒烟待补。离线启动通过不代表本人账号已能登录或导入。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
 
 | 来源 | 固定提交 | 入口 | 不同脚本 |
 | --- | --- | ---: | ---: |
@@ -13,6 +13,7 @@
 | 湖北师范大学文理学院、湖南城市学院、湖北理工学院，复用拾光 `wenhua_01.js` | — | 3 | 0 |
 | 沈阳化工大学本科、沈阳理工大学研究生 | `syuct.js`、`sylu_yjs.js` | 2 | 2 |
 | 浙江工商大学本科及研究生 | `zjgsu.js`、`zjgsu_yjs.js` | 2 | 2 |
+| 东莞理工学院本科，自有适配 | `dgut.js` | 1 | 1 |
 
 同一脚本可供多个入口复用，设备按目录 ID 分别执行。
 
@@ -40,7 +41,7 @@
 
 `node tool/audit_adapters.cjs` 解析包内 JS，检查每个脚本与实际桥接包装的组合语法。审计记录上游路径、四个桥接对象与别名、方法、自由标识符、显式 window 属性及计算属性。方法统计覆盖属性调用、解构与字符串分派，同一个入口调用同一方法只计一次。[逐入口 TSV](adapter-audit.tsv) · [审计代码](../tool/audit_adapters.cjs)
 
-`notifyTaskCompletion`（320）, `saveComboSchedule`（8）, `saveCourseConfig`（266）, `saveImportedCourses`（320）, `savePresetTimeSlots`（306）, `showAlert`（261）, `showPrompt`（82）, `showSingleSelection`（258）, `showToast`（317）。
+`notifyTaskCompletion`（321）, `saveComboSchedule`（8）, `saveCourseConfig`（267）, `saveImportedCourses`（321）, `savePresetTimeSlots`（307）, `showAlert`（261）, `showPrompt`（82）, `showSingleSelection`（259）, `showToast`（318）。
 
 | 使用方式 | 本机处理 |
 | --- | --- |
@@ -71,6 +72,7 @@ Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每
 | `sylu/postgraduate` | 沈阳理工大学研究生教务 | [sylu_yjs.js](../assets/adapters/sylu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
 | `zjgsu/undergraduate` | 浙江工商大学本科教务 | [zjgsu.js](../assets/adapters/zjgsu.js) | 待冒烟 | 有适配脚本·待实测 |
 | `zjgsu/postgraduate` | 浙江工商大学研究生教务 | [zjgsu_yjs.js](../assets/adapters/zjgsu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
+| `dgut/undergraduate` | 东莞理工学院本科教务 | [dgut.js](../assets/adapters/dgut.js) | 待冒烟（Android 17 真机导入已核对） | 有适配脚本·真机已导入 |
 | `sg/BBGU_01` | 北部湾大学教务系统 | [sg-bbgu--bbgu.js](../assets/adapters/sg-bbgu--bbgu.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/BUPT_01` | 北京邮电大学本科教务 | [sg-bupt--bupt_01.js](../assets/adapters/sg-bupt--bupt_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/CQU` | 重庆大学教务 | [sg-cqu--cqu.js](../assets/adapters/sg-cqu--cqu.js) | 通过 · 未登录或未进入课表 · 未检测到登录状态 | 有适配脚本·待实测 |

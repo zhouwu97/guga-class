@@ -55,9 +55,9 @@ with ZipFile(apk) as z:
         for source in {s["source"] for s in schools}
         if (rows := [s for s in schools if s["source"] == source])
     }
-    if (source_counts != {"warehouse": (310, 299), "nju": (13, 13), "local": (10, 8)}
-            or len({s["id"] for s in schools}) != 333
-            or len({s["script"] for s in schools}) != 319):
+    if (source_counts != {"warehouse": (310, 299), "nju": (13, 13), "local": (11, 9)}
+            or len({s["id"] for s in schools}) != 334
+            or len({s["script"] for s in schools}) != 320):
         raise SystemExit("Catalog or adapter coverage differs from pinned and local sources")
     for s in schools:
         if s.get("status") not in {"synthetic", "script", "unsupported"} or (s["status"] == "unsupported" and not s.get("reason")):

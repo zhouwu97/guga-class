@@ -74,6 +74,7 @@
         <domain includeSubdomains="false">jwnew.cqust.edu.ex2.http.80.ipv6.cqust.edu.cn</domain>
         <domain includeSubdomains="false">jwsso.xust.edu.cn</domain>
         <domain includeSubdomains="false">jwstudent.lnu.edu.cn</domain>
+        <domain includeSubdomains="false">jwx.dgut.edu.cn</domain>
         <domain includeSubdomains="false">jwx.gzmtu.edu.cn</domain>
         <domain includeSubdomains="false">jwxt.ahzyygz.edu.cn</domain>
         <domain includeSubdomains="false">jwxt.cqcivc.edu.cn</domain>

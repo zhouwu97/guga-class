@@ -1622,7 +1622,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 4. Live 333-School Instant Search
+   * 4. Live 334-School Instant Search
    * -------------------------------------------------------------------------- */
   function initSchoolFinder() {
     const schools = Array.isArray(window.GUGA_SCHOOLS) ? window.GUGA_SCHOOLS : [];
