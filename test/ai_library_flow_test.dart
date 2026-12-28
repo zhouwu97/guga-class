@@ -16,6 +16,7 @@ import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/library_page.dart';
 import 'package:guga_schedule/features/ai/files/library_store.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -55,8 +56,12 @@ class _LocalClient extends Fake implements HttpClient {
   @override
   Duration? connectionTimeout;
   @override
-  Future<HttpClientRequest> postUrl(Uri url) =>
-      inner.postUrl(Uri.parse('${model.endpoint.url}/chat/completions'));
+  Future<HttpClientRequest> postUrl(Uri url) {
+    final path = model.responses ? 'responses' : 'chat/completions';
+    expectSync(url.path, '/v1/$path');
+    return inner.postUrl(Uri.parse('${model.endpoint.url}/$path'));
+  }
+
   @override
   void close({bool force = false}) => inner.close(force: force);
 }
@@ -80,6 +85,21 @@ class _Picker extends FilePicker {
   }) async => FilePickerResult(files);
 }
 
+class _FlowStorage extends ChatStorage {
+  _FlowStorage({super.root, super.keyProvider});
+  int pending = 0;
+
+  @override
+  Future<void> save(ChatSession s, {bool delete = false}) async {
+    pending++;
+    try {
+      await super.save(s, delete: delete);
+    } finally {
+      pending--;
+    }
+  }
+}
+
 class _Flow {
   _Flow(this.t);
   final WidgetTester t;
@@ -90,7 +110,7 @@ class _Flow {
     root: Directory('${root.path}/library'),
     keyProvider: _key,
   );
-  late final disk = ChatStorage(
+  late final disk = _FlowStorage(
     root: Directory('${root.path}/sessions'),
     keyProvider: _key,
   );
@@ -243,22 +263,48 @@ class _Flow {
     await flush();
   }
 
-  Future<void> prepare({Size size = const Size(390, 844)}) async {
+  Future<void> prepare({
+    bool responses = false,
+    Size size = const Size(390, 844),
+  }) async {
     await init(size: size);
     await t.runAsync(() async {
       book = WorkspaceStore(File('${root.path}/book'))
         ..book = Workbook.initial();
       addTearDown(book.dispose);
-      model = await ModelLoopback.start();
+      model = await ModelLoopback.start()
+        ..responses = responses;
     });
     FlutterSecureStorage.setMockInitialValues({
       'ai.profiles': jsonEncode([
-        {'url': '$_origin/v1', 'key': model.endpoint.key, 'model': 'test'},
+        {
+          'url': '$_origin/v1',
+          'key': model.endpoint.key,
+          'model': 'test',
+          if (responses)
+            'observations': {
+              ModelAdapter.identity((
+                url: '$_origin/v1',
+                key: model.endpoint.key,
+                model: 'test',
+                effort: null,
+              )): {
+                'responses': true,
+              },
+            },
+        },
       ]),
     });
   }
 
+  // 回答可见时会话可能仍在写盘，此时界面已切回发送按钮，但不能发下一问。
+  Future<void> saved() => until(
+    () => find.byTooltip('停止').evaluate().isEmpty && disk.pending == 0,
+    '上一轮已结束并写盘',
+  );
+
   Future<void> send(String text) async {
+    await saved();
     await t.enterText(find.byType(TextField).first, text);
     await t.pump();
     await t.tap(find.byTooltip('发送'));
@@ -453,7 +499,8 @@ void main() {
       await f.see('已删除「甲.pdf」');
       await f.flush();
       await t.pump(const Duration(seconds: 6));
-      await f.flush(20);
+      // 倒计时结束才发起删除。等索引写回后，另一个实例才能读最终目录。
+      await f.until(() => f.library.versionGone(a.id, a.version), '删除已写盘');
       final again = LibraryStore(
         root: f.library.root,
         keyProvider: () async => List.filled(32, 5),
@@ -597,13 +644,16 @@ void main() {
         // 删除后，旧回答不再发送，文件名也不再出现。
         // 写入队列此时归界面时钟，不能放进真实异步区等。
         unawaited(f.library.remove(file.id));
-        await f.flush(20);
+        await f.until(
+          () => f.library.versionGone(file.id, file.version),
+          '文件版本已删除',
+        );
         f.model.reply('好的。');
         await f.send('那电容怎么选');
         await f.until(() => f.model.bytes.length == 5);
         expect(f.body(4), isNot(contains('起振要求')));
         expect(f.body(4), isNot(contains('模电课件.pdf')));
-        await f.flush();
+        await f.saved();
         expect(t.takeException(), isNull);
       });
     }
@@ -627,7 +677,7 @@ void main() {
       for (var i = 0; i < 2; i++) {
         expect(f.body(i), isNot(contains('机密名单')));
       }
-      await f.flush(10);
+      await f.saved();
     });
 
     testWidgets('从资料库选文件整份带入，不再提示保存', (t) async {
@@ -649,6 +699,7 @@ void main() {
       expect(find.byKey(const ValueKey('library-save')), findsNothing);
       f.model.reply('全文讲三章。');
       await f.send('总结全文');
+      await f.see('继续');
       await f.tap(find.text('继续'));
       await f.see('全文讲三章。');
       expect(f.body(0), contains('模电课件.pdf'));
@@ -707,34 +758,42 @@ void main() {
       await f.flush(10);
     });
 
-    testWidgets('打开「存入资料库」后发送，文件留在当前课表', (t) async {
-      final f = _Flow(t);
-      await f.prepare();
-      await f.assistant(allow: true);
-      await t.runAsync(
-        () => File('${f.root.path}/提纲.md').writeAsString('# 提纲\n一阶电路'),
-      );
-      final picker = _Picker()
-        ..files = [
-          PlatformFile(name: '提纲.md', size: 20, path: '${f.root.path}/提纲.md'),
-        ];
-      FilePicker.platform = picker;
-      await f.tap(find.byTooltip('添加附件'));
-      await f.tap(find.text('文件').last);
-      final toggle = find.byKey(const ValueKey('library-save'));
-      await f.until(() => toggle.evaluate().isNotEmpty, '保存开关');
-      await f.capture('save', Brightness.light);
-      expect(t.widget<IosSwitch>(toggle).value, isFalse);
-      await f.tap(toggle);
-      f.model.reply('收到。');
-      await f.send('看看提纲');
-      await f.tap(find.text('继续'));
-      await f.see('收到。');
-      await f.until(() => f.library.files.isNotEmpty);
-      expect(f.library.files.single.name, '提纲.md');
-      expect(f.library.files.single.workspaceId, f.term);
-      await t.pump(const Duration(seconds: 5));
-    });
+    for (final responses in [false, true]) {
+      testWidgets('打开「存入资料库」后发送，文件留在当前课表 responses=$responses', (t) async {
+        final f = _Flow(t);
+        await f.prepare(responses: responses);
+        await f.assistant(allow: true);
+        await t.runAsync(
+          () => File('${f.root.path}/提纲.md').writeAsString('# 提纲\n一阶电路'),
+        );
+        final picker = _Picker()
+          ..files = [
+            PlatformFile(name: '提纲.md', size: 20, path: '${f.root.path}/提纲.md'),
+          ];
+        FilePicker.platform = picker;
+        await f.tap(find.byTooltip('添加附件'));
+        await f.tap(find.text('文件').last);
+        final toggle = find.byKey(const ValueKey('library-save'));
+        await f.until(() => toggle.evaluate().isNotEmpty, '保存开关');
+        await f.capture('save', Brightness.light);
+        expect(t.widget<IosSwitch>(toggle).value, isFalse);
+        await f.tap(toggle);
+        f.model.reply('收到。');
+        await f.send('看看提纲');
+        await f.see('继续');
+        await f.tap(find.text('继续'));
+        await f.see('收到。');
+        await f.until(() => f.library.files.isNotEmpty);
+        expect(f.library.files.single.name, '提纲.md');
+        expect(f.library.files.single.workspaceId, f.term);
+        // 可见正文早于最终入档。等聊天写队列结束再清理文件，虚拟时钟不能推进真实 I/O。
+        await f.until(() => find.byTooltip('停止').evaluate().isEmpty, '交付');
+        List<ChatSession>? saved;
+        unawaited(f.disk.list(f.term).then((rows) => saved = rows));
+        await f.until(() => saved != null, '等待对话入档');
+        expect(saved!.single.messages.last['content'], '收到。');
+      });
+    }
   });
 }
 

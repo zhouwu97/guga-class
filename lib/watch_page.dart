@@ -1,8 +1,9 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'platform/projection.dart';
+import 'platform/watch_sync.dart';
 import 'ui.dart';
 
 /// 「手表」设置页：搜旁边手表上的咕嘎，手表点同意、手机输四位数字后就连上了，
@@ -17,6 +18,8 @@ class WatchPage extends StatefulWidget {
 class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   Map<String, dynamic>? state;
   bool busy = false, searching = false;
+
+  final ios = defaultTargetPlatform == TargetPlatform.iOS;
 
   String? get name => state?['name'] as String?;
 
@@ -41,10 +44,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   Future<void> load() async {
     try {
-      final value = await schedulePlatform.invokeMapMethod<String, dynamic>(
-        'watchState',
-      );
-      if (mounted) setState(() => state = value);
+      final value = await watchCall<Map<Object?, Object?>>('watchState');
+      if (mounted) setState(() => state = value?.cast<String, dynamic>());
     } on PlatformException {
       if (mounted) showDockToast(context, '读取手表状态失败');
     }
@@ -64,18 +65,19 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   Future<void> connect() => run(() async {
-    final allowed = await schedulePlatform.invokeMethod<bool>(
-      'watchPermission',
-    );
+    final allowed = await watchCall<bool>('watchPermission');
     if (!mounted) return;
     if (allowed != true) {
-      showDockToast(context, '需要「附近的设备」权限才能连接手表');
+      showDockToast(
+        context,
+        ios ? '没有蓝牙权限，请到系统设置里允许咕嘎使用蓝牙' : '需要「附近的设备」权限才能连接手表',
+      );
       return;
     }
     setState(() => searching = true);
     final String? watch;
     try {
-      watch = await schedulePlatform.invokeMethod<String>('watchFind');
+      watch = await watchCall<String>('watchFind');
     } finally {
       if (mounted) setState(() => searching = false);
     }
@@ -87,7 +89,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         final code = await _askCode(context, watch ?? '手表', wrong);
         if (code == null) return;
         try {
-          await schedulePlatform.invokeMethod('watchPair', code);
+          await watchCall('watchPair', code);
           paired = true;
           break;
         } on PlatformException catch (e) {
@@ -97,13 +99,13 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         }
       }
     } finally {
-      if (!paired) await schedulePlatform.invokeMethod('watchCancel');
+      if (!paired) await watchCall('watchCancel');
     }
     if (paired) await push();
   });
 
   Future<void> push() async {
-    await schedulePlatform.invokeMethod('watchSync');
+    await watchCall('watchSync');
     if (mounted) showDockToast(context, '课表已送到手表');
   }
 
@@ -133,7 +135,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                 ? '同步到手表需要 Android 12 或更高版本。'
                 : name == null
                 ? '手表上打开咕嘎，放在手机旁边。不用在系统蓝牙里配对，手表连着别的手机也可以。'
-                : '课表改动后自动同步，手表离开手机也能看。\n课前提醒用手机通知：打开「课程提醒」，和这台手机绑定的手表会一起收到。',
+                : '${ios ? '打开咕嘎或改了课表时自动同步' : '课表改动后自动同步'}，手表离开手机也能看。\n课前提醒用手机通知：打开「课程提醒」，和这台手机绑定的手表会一起收到。',
             children: [
               IosRow(
                 key: const ValueKey('guga-watch-connect'),
@@ -168,8 +170,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                   title: '停止同步',
                   enabled: !busy,
                   chevron: false,
-                  onTap: () =>
-                      run(() => schedulePlatform.invokeMethod('watchForget')),
+                  onTap: () => run(() => watchCall('watchForget')),
                 ),
               ],
             ),

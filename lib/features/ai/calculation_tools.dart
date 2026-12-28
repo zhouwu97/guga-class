@@ -4,12 +4,11 @@ import 'dart:math' as math;
 import 'agent_runtime.dart';
 import 'generative_ui/expression.dart';
 import 'generative_ui/lookup.dart';
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/protocol.dart';
 import 'session.dart' show Data;
 
 /// 与交互图解共用同一套受限表达式和查找轨迹。没有脚本解释器。
-final calculationTools = calculationsFor('', null);
+final calculationTools = calculationsFor();
 
 /// 模型常把连加、连乘写成一次多参调用。受限表达式只收两参，这里对半折成嵌套，
 /// 层数按对数增长，其余参数个数错误仍由校验报出。
@@ -37,11 +36,7 @@ Object? _pairwise(Object? node, [int depth = 0]) {
   return join(args);
 }
 
-List<AgentTool> calculationsFor(
-  String question,
-  void Function(LookupAnchor)? onLookup, [
-  LookupAnchor? previous,
-]) => [
+List<AgentTool> calculationsFor([void Function(String)? onLookup]) => [
   AgentTool(
     toolSchema(
       'calculate',
@@ -139,27 +134,22 @@ List<AgentTool> calculationsFor(
         return toolError('请提供合法查找参数');
       }
       try {
-        final requested = LookupAnchor.fromTask(question) ?? previous;
-        final start =
-            LookupAnchor.requestedIndex(question) ?? requested?.indexFrom;
-        final anchor = LookupAnchor.checked({
-          if (start != null) 'indexFrom': start,
-          ...args,
-        });
-        if ((requested != null && !requested.same(anchor)) ||
-            (start != null && anchor.indexFrom != start)) {
-          return toolError('请核对用户原始序列、目标、查找方法和下标起点，不能替换算例');
-        }
-        final items = anchor.items;
+        final items = lookupValues(args['items'], args['method']);
         final binary = args['method'] == 'binary';
-        final indexFrom = anchor.indexFrom;
+        final indexFrom = lookupIndexFrom(args);
+        final input = {
+          'items': items,
+          'method': args['method'],
+          'target': target,
+          'indexFrom': indexFrom,
+        };
         final frames = lookupTrace(
           items,
           target,
           binary: binary,
           indexFrom: indexFrom,
         );
-        onLookup?.call(anchor);
+        onLookup?.call(jsonEncode(input));
         return jsonEncode({
           'indexFrom': indexFrom,
           'index': frames.last.hit ? frames.last.current + indexFrom : -1,
@@ -172,7 +162,7 @@ List<AgentTool> calculationsFor(
                 'hit': f.hit,
               },
           ],
-          'input': anchor.parameters,
+          'input': input,
         });
       } on GugaUiProtocolException catch (e) {
         return toolError(e.message);

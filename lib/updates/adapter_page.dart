@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../error_log.dart';
 import '../ios.dart';
 import 'adapters.dart';
 import 'checker.dart';
@@ -248,7 +249,22 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                           enabled: !busy,
                           onTap: () => run(() async {
                             cancel = DownloadCancel();
-                            await repository.install(candidate, cancel: cancel);
+                            try {
+                              await repository.install(
+                                candidate,
+                                cancel: cancel,
+                              );
+                            } on UpdateCancelled {
+                              rethrow;
+                            } catch (error, stack) {
+                              ErrorLog.instance.report(
+                                ErrorKind.update,
+                                error,
+                                stack,
+                                title: '更新学校适配没成功',
+                              );
+                              rethrow;
+                            }
                             await checker.markAdapterSeen();
                             message = '学校适配已更新';
                           }),
@@ -343,11 +359,7 @@ class IosSubpage extends StatelessWidget {
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: Text(title),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: IosSettingsBar(title, actions: const []),
       body: center != null
           ? Center(child: center)
           : ListView(

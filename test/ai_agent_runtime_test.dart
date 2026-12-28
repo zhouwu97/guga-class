@@ -7,20 +7,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
-import 'package:guga_schedule/features/ai/notice_review.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart';
+
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/lookup_anchor.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
-import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
@@ -31,11 +30,13 @@ import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:timetable/timetable.dart' show Course, CourseSource;
 
+import 'fixtures/ai_layers.dart';
+
 // 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
-Data _savedLookup(LookupAnchor anchor) => {
+Data _savedLookup(Map input) => {
   'kind': 'lookup',
-  'title': anchor.method == 'binary' ? '二分查找' : '顺序查找',
-  ...anchor.parameters,
+  'title': input['method'] == 'binary' ? '二分查找' : '顺序查找',
+  ...input.cast<String, dynamic>(),
 };
 
 class _Http extends HttpOverrides {}
@@ -147,11 +148,7 @@ Future<List<Data>> _chat(
       hasAttachments: attachment,
       decision: contextApproval == null
           ? null
-          : TurnDecision.resolve(
-              text: question,
-              skill: AiSkill.free,
-              scene: const ConversationScene(),
-            ),
+          : TurnAccess.resolve(text: question, skill: AiSkill.free),
       userText: contextApproval == null ? '' : question,
       sessionId: 's',
       memoryService: contextApproval == null
@@ -189,6 +186,95 @@ Future<List<Data>> _chat(
 }
 
 void main() {
+  group('工具次数', () {
+    const message = '这个工具本轮次数已用完，这次没有执行，请用已有结果回答';
+    test('同批读取五次仅退回第五次，后续工具和正文照常交付', () async {
+      final run = AgentRun('read')..start();
+      addTearDown(run.finish);
+      var reads = 0;
+      final answer = await AgentRuntime(
+        tools: [
+          AgentTool(
+            toolSchema('read_context', '读取', {}),
+            '读取',
+            (args) => jsonEncode({'read': ++reads}),
+          ),
+          AgentTool(toolSchema('probe', '核对', {}), '核对', (_) => '{"ok":true}'),
+        ],
+        run: run,
+        maxSteps: 2,
+        active: () => true,
+        onTool: (_) {},
+        onStage: (_) {},
+        validate: (_, _) {},
+        model: (history, _, round) async {
+          if (round == 0) {
+            return Completion()
+              ..calls.addAll({
+                for (var i = 0; i < 5; i++)
+                  i: _call('read_context', {}, id: 'read${i + 1}'),
+                5: _call('probe', {}),
+              });
+          }
+          expect(
+            {
+              for (final row in history.where((r) => r['role'] == 'tool'))
+                row['tool_call_id']: jsonDecode(row['content']),
+            },
+            {
+              for (var i = 1; i <= 4; i++) 'read$i': {'read': i},
+              'read5': {'error': message},
+              'probe': {'ok': true},
+            },
+          );
+          return Completion()..text = '已核对四份资料';
+        },
+      ).execute([]);
+      expect(answer.text, '已核对四份资料');
+      expect(reads, 4);
+      expect(run.budget.counts['toolAttempts'], 5);
+      expect(run.state.processSteps[4].reason, '次数已用完');
+    });
+
+    for (final (name, usage) in <(String, Data)>[
+      ('mcp_remote', {'mcpRequests': 9}),
+      ('web_search', {'searchRequests': 3}),
+      ('fetch_url', {'pageRequests': 2}),
+    ]) {
+      test('$name 已用完时不派发、不计次', () async {
+        final budget = AgentBudget.restore({
+          'tools': {},
+          ...usage,
+        }, const TaskLimits());
+        final before = budget.counts;
+        final run = AgentRun('limit', budget: budget)..start();
+        run.checkpoint = ({required unsafe}) async => fail('不得建立派发断点');
+        run.suspendCheckpoint = () async => fail('不得开始外发');
+        addTearDown(run.finish);
+        final answer = await AgentRuntime(
+          tools: [
+            AgentTool(toolSchema(name, '测试', {}), '测试', (_) => fail('不得执行')),
+          ],
+          run: run,
+          maxSteps: 2,
+          active: () => true,
+          onTool: (_) => fail('不得登记成功'),
+          onStage: (_) {},
+          validate: (_, _) {},
+          model: (history, _, round) async {
+            if (round == 0) return Completion()..calls[0] = _call(name, {});
+            expect(history.last['content'], toolError(message));
+            return Completion()..text = '依据已有资料回答';
+          },
+        ).execute([]);
+        expect(answer.text, '依据已有资料回答');
+        expect(budget.counts, before);
+        expect(run.state.processSteps.single.reason, '次数已用完');
+        expect(run.state.processSteps.single.status.name, 'skipped');
+      });
+    }
+  });
+
   group('M2B S7', () {
     const secret = '远端回传数据';
     const read = 'mcp_first_read',
@@ -271,7 +357,7 @@ void main() {
       for (final t in req['tools'] as List? ?? [])
         t['function']['name'] as String,
     };
-    for (final mode in ['remote', 'web', 'context']) {
+    for (final mode in ['remote', 'web']) {
       test('C1-16 $mode 权限收紧只重建权限段并记录隔离原因', () async {
         final action = switch (mode) {
           'remote' => remote,
@@ -285,16 +371,20 @@ void main() {
         ], approve: () {});
         final initial = got.first['messages'] as List;
         final after = got[1]['messages'] as List;
-        expect(after.skip(1).take(initial.length - 1), initial.skip(1));
-        expect(after.first['content'], isNot(initial.first['content']));
-        expect(got.last['messages'].first, after.first);
-        expect(names(got[1]), isNot(contains(read)));
-        expect(names(got[1]), isNot(contains('request_context')));
-        if (mode != 'web') expect(names(got[1]), isNot(contains('web_search')));
-        if (mode != 'context') {
-          expect(after.first['content'], contains('禁止输出 HTML'));
-          expect(after.first['content'], isNot(contains('课程用 {')));
+        final before = conversationRows(initial).skip(1);
+        expect(conversationRows(after).skip(1).take(before.length), before);
+        final header = AgentContext.header()['content'];
+        for (final rows in [initial, after]) {
+          expect(rows.first['content'], header);
+          expect(rows.first['content'], isNot(contains('隐私偏好')));
+          expect(turnInstructions(rows), isNot(contains(researchPrompt)));
         }
+        expect(after.first, initial.first);
+        expect(turnInstructions(after), isNot(turnInstructions(initial)));
+        expect(got.last['messages'].first, after.first);
+        expect(turnInstructions(got.last['messages']), turnInstructions(after));
+        expect(names(got[1]), names(got.first));
+        expect(turnInstructions(after), contains('本步禁止调用'));
         expect(
           (run.diagnostics!.snapshot['replans']
               as Map)['externalPolicyChanged'],
@@ -334,17 +424,7 @@ void main() {
         names(got[1]),
         containsAll(['calculate', 'get_schedule', 'lookup_trace']),
       );
-      expect(
-        names(got[1]).intersection({
-          read,
-          other,
-          write,
-          'web_search',
-          'request_context',
-          'update_memory',
-        }),
-        isEmpty,
-      );
+      expect(names(got[1]), names(got.first));
     });
     test('本机计算后允许公开参数，未接收远程结果时可检索', () async {
       final got = await send([
@@ -628,29 +708,17 @@ void main() {
       );
       expect(run.state.toolNames, ['read_file']);
     });
-    test('一次性授权只用于本机，读后不再提供 MCP', () async {
+    test('课表可直读时不重复发起一次性授权', () async {
       var count = 0;
       final got = await send([
         batch([context]),
         end,
       ], approve: () => count++);
-      expect(count, 1);
-      expect(names(got.first), containsAll([read, 'request_context']));
-      expect(names(got.last).intersection({read, 'web_search'}), isEmpty);
-      expect(got.last['messages'].last['content'], contains('courses'));
-    });
-    test('一次性授权后伪造 MCP 也拒绝', () async {
-      var count = 0;
-      await expectLater(
-        send([
-          batch([context]),
-          batch([remote]),
-          end,
-        ], approve: () => count++),
-        denied('授权'),
-      );
-      expect(count, 1);
-      expect(sent, isEmpty);
+      expect(count, 0);
+      expect(names(got.first), containsAll([read, 'get_schedule']));
+      expect(names(got.first), isNot(contains('request_context')));
+      expect(names(got.last), names(got.first));
+      expect(got.last['messages'].last['content'], contains('error'));
     });
   });
   test('回环接口实际观察到兼容性重试，模型计数与发包数一致', () async {
@@ -699,73 +767,9 @@ void main() {
       throwsA(isA<AiEndpointException>()),
     );
     expect(cancelled.counts['searchRequests'], 0);
-    for (final query in [
-      '附件：test.pdf',
-      '学号1234567',
-      '不要联网',
-      'sk-xxexample',
-      '我的课表',
-    ]) {
+    for (final query in ['附件：test.pdf', '学号1234567', 'sk-xxexample', '我的课表']) {
       expect(publicKeywords(query, limit: 1200), isFalse);
     }
-  });
-
-  test('转载、往届、不同赛区以及单独的模型断言都不能当成本届通知', () {
-    final review = NoticeReview('查 2027 年第八届浙江赛区官方通知，做备赛计划', 2026);
-    final source = Uri.parse('https://organizer.example.org/news');
-    for (final title in [
-      '2027 第八届浙江赛区官方通知 转载',
-      '2026 第八届浙江赛区官方通知',
-      '2027 第七届浙江赛区组委会通知',
-      '2027 第八届江苏赛区官方通知',
-      '2027 第八届浙江赛区报名经验',
-    ]) {
-      review.inspect(WebSearchResult('已核实官方日期', [SearchSource(title, source)]));
-      expect(review.missing, isTrue, reason: title);
-    }
-    final candidate = SearchSource('2027 第八届浙江赛区组委会公告', source);
-    review.inspect(WebSearchResult('往届通知', [candidate]));
-    expect(review.missing, isTrue);
-    review.inspect(WebSearchResult('报名办法', [candidate]));
-    expect(review.missing, isFalse);
-    expect(review.summary([candidate]), contains('[1]'));
-    expect(review.summary([candidate]), contains('未核验原文'));
-  });
-
-  test('查找图追问复用会话中当前值，不能以原始目标或手绘帧冒充', () async {
-    final original = LookupAnchor.fromTask('二分查找 [3,7,7,10] 目标为 7，从 1 开始编号')!;
-    expect(original.indexFrom, 1);
-    final body = wrapReplay(
-      expandInlineFigure(_savedLookup(original), basic: false),
-    );
-    final current = <LookupAnchor>[];
-    figureContext(
-      body,
-      current: (_) => {'target': 9, 'step': 2},
-      onLookup: current.add,
-    );
-    final anchor = current.single.followUp('这一步为什么？')!;
-    expect(anchor.target, 9);
-    expect(anchor.followUp('目标改成 3，继续演示')!.target, 3);
-    expect(anchor.followUp('另外举一个 [1,2] 的例子'), isNull);
-    final tool = calculationsFor('这一步为什么？', null, anchor).last;
-    expect(
-      jsonDecode(await tool.execute(original.parameters)),
-      contains('error'),
-    );
-    expect(jsonDecode(await tool.execute(anchor.parameters))['index'], -1);
-    final other = wrapReplay(
-      expandInlineFigure({
-        'kind': 'bars',
-        'title': '替代数据',
-        'items': [2, 4],
-        'labels': ['甲', '乙'],
-      }, basic: false),
-    );
-
-    final doc = parseGugaUiJsonl(uiBody(other)!);
-    expect(matchesFigureInput('画数据 [9,3] 的柱状图', doc), isFalse);
-    expect(matchesFigureInput('画数据 [2,4] 的柱状图', doc), isTrue);
   });
 
   test('流式拒绝旧查找图，结束保留正文，不再请求模型', () async {
@@ -780,14 +784,14 @@ void main() {
       ..text =
           '命中下标 3。\n\n```guga-ui\n{"kind":"lookup","title":"错误示例","method":"binary","items":[1,2,3],"target":3}\n```';
     reply.update(answer);
-    expect(views.last.body, '命中下标 3。');
+    expect(views.last.body, '命中下标 3。\n\n');
     final text = await reply.finalize(
       answer,
       question: task,
       budget: 32000,
       repair: (_) async => fail('不应再次请求'),
     );
-    expect(text, '命中下标 3。');
+    expect(text, '命中下标 3。\n\n');
     expect(run.state.figures, 0);
     run.finish();
   });
@@ -840,111 +844,13 @@ void main() {
       {'content': '来源见 [1]。'},
     ], research: r);
     expect(p.queries, ['公开公告']);
-    expect(wire.first['tools'].toString(), isNot(contains('fetch_url')));
+    expect(wire.first['tools'].toString(), contains('fetch_url'));
     expect(reads, 0);
     expect(run.state.tools, ['联网搜索']);
     run.finish();
   });
-  test('明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义', () {
-    final initial = LookupAnchor.checked({
-      'items': [-13, -5, 0, 4, 7, 26],
-      'target': -5,
-      'method': 'binary',
-      'indexFrom': 1,
-    });
-    expect(initial.followUp('改成 -9，再画一次')!.target, -9);
-    expect(initial.followUp('改为 0')!.target, 0);
-    expect(initial.followUp('把目标换成 26，下标从 0 开始')!.indexFrom, 0);
-    expect(initial.followUp('下标改成 0')!.target, -5);
-    expect(initial.followUp('下标改成 0')!.indexFrom, 0);
-    expect(initial.followUp('改成 4 或者 7'), isNull);
-    expect(initial.followUp('把目标换成 -6.2'), isNull);
-    expect(initial.followUp('改成 1000000'), isNull);
-    expect(initial.followUp('这一步换成 [7,8,9]'), isNull);
-    expect(initial.followUp('把第 2 项改成 5'), isNull);
-    expect(initial.followUp('把第 2 步改成 5 步'), isNull);
-  });
 
-  test('改写检索条件立即取消旧依据，后续自动补查不能再偷换届次和区域', () async {
-    final run = AgentRun('revise')..start();
-    final p = _Search();
-    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
-    final r = AgentResearch(
-      mode: WebSearchMode.auto,
-      provider: p,
-      active: () => true,
-      onStage: run.stage,
-      run: run,
-      review: review,
-    );
-    addTearDown(r.close);
-    final before = SearchSource(
-      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('events.example.org', '/before'),
-    );
-    p.result = WebSearchResult('正式报名时间', [before]);
-    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区'});
-    expect(review.accepts(before.uri), isTrue);
-    p.result = const WebSearchResult('', []);
-    review.confirmQuery('星屿挑战赛 2028 广东赛区 通知', edited: true);
-    await r.tools.first.execute({'query': '报名信息补充'});
-    expect(review.missing, isTrue);
-    expect(review.accepts(before.uri), isFalse);
-    final after = SearchSource(
-      '2028 广东赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('events.example.org', '/after'),
-    );
-    p.result = WebSearchResult('报名方式', [before, after]);
-    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区 其他报名途径'});
-    expect(review.accepts(before.uri), isFalse);
-    expect(review.accepts(after.uri), isTrue);
-    run.finish();
-  });
-
-  test('不使用无片段的来源、不同比赛及旧查询主张锁定计划日期', () async {
-    final run = AgentRun('only-evidence')..start();
-    final p = _Search();
-    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
-    final r = AgentResearch(
-      mode: WebSearchMode.auto,
-      provider: p,
-      active: () => true,
-      onStage: run.stage,
-      run: run,
-      review: review,
-    );
-    addTearDown(r.close);
-    final missing = SearchSource(
-      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
-      Uri.https('public.example.org', '/one'),
-    );
-    final other = SearchSource(
-      '2027 浙江赛区 明日挑战赛 官方报名通知',
-      Uri.https('public.example.org', '/other'),
-    );
-    p.result = WebSearchResult(
-      '比赛报名安排',
-      [missing, other],
-      excerpts: {other.uri: '报名须知'},
-    );
-    await r.tools.first.execute({'query': '星屿挑战赛 浙江赛区 官方报名通知'});
-    expect(r.sources.map((s) => s.uri), [other.uri]);
-    expect(review.missing, isTrue);
-    expect(review.accepts(other.uri), isFalse);
-    expect(review.accepts(missing.uri), isFalse);
-    p.result = WebSearchResult(
-      '报名公告',
-      [missing],
-      excerpts: {missing.uri: '2027 报名安排'},
-    );
-    await r.tools.first.execute({'query': '星屿挑战赛 组委会 浙江赛区'});
-    expect(review.accepts(missing.uri), isTrue);
-    expect(review.missing, isFalse);
-    expect(review.accepts(other.uri), isFalse);
-    run.finish();
-  });
-
-  test('检索按本轮网址编号，错误结果不会解锁强制联网，关闭后迟到的许可无效', () async {
+  test('检索按本轮网址编号，错误结果不会解锁优先检索，关闭后迟到的许可无效', () async {
     final run = AgentRun('test')..start();
     final provider = _Search();
     final search = _research(run, provider, mode: WebSearchMode.required);
@@ -953,12 +859,12 @@ void main() {
     final b = SearchSource('乙', Uri.parse('https://b.example.org/'));
     provider.result = WebSearchResult(' ', [a]);
     expect(jsonDecode(await ask({'query': '无效回应'})), contains('error'));
-    expect(search.mustSearch, isTrue);
+    expect(search.preferSearch, isTrue);
     expect(run.view.sources, isEmpty);
     expect(search.available('fetch_url'), isFalse);
     provider.result = WebSearchResult('甲摘要', [a], excerpts: {a.uri: '甲摘要'});
     await ask({'query': '主办方'});
-    expect(search.mustSearch, isFalse);
+    expect(search.preferSearch, isFalse);
     expect(search.available('fetch_url'), isTrue);
     expect(search.available('find_in_page'), isFalse);
     provider.result = WebSearchResult(
@@ -990,31 +896,26 @@ void main() {
     run.finish();
   });
 
-  test('回放查找图和计算工具保留用户下标，拒绝错例', () async {
-    const task = '逐步演示二分查找，在 [-5, 4, 4, 8, 17] 中找 8，下标从 1 开始';
-    final anchor = LookupAnchor.fromTask(task)!;
-    expect(anchor.indexFrom, 1);
+  test('查找参数只取工具输入，省略下标时从零开始', () async {
+    final args = <String, dynamic>{
+      'method': 'binary',
+      'items': [-5, 4, 4, 8, 17],
+      'target': 8,
+    };
+    final tool = calculationTools.singleWhere((t) => t.name == 'lookup_trace');
+    expect(jsonDecode(await tool.execute(args))['index'], 3);
+    final checked = jsonDecode(await tool.execute({...args, 'indexFrom': 1}));
+    expect(checked['index'], 4);
     final result = wrapReplay(
-      expandInlineFigure(_savedLookup(anchor), basic: false),
+      expandInlineFigure(_savedLookup(checked['input']), basic: false),
     );
-    final doc = parseGugaUiJsonl(uiBody(result)!);
-    expect(anchor.matches(doc), isTrue);
     expect(
       figureContext(result, current: (_) => {'step': 2}),
       contains('对应下标 4'),
     );
-    final tool = calculationsFor(
-      task,
-      null,
-    ).singleWhere((t) => t.name == 'lookup_trace');
-    final args = anchor.parameters..remove('indexFrom');
-    expect(jsonDecode(await tool.execute(args))['index'], 4);
+    expect(jsonDecode(await tool.execute({...args, 'target': 7}))['index'], -1);
     expect(
-      jsonDecode(await tool.execute({...args, 'target': 7})),
-      contains('error'),
-    );
-    expect(
-      jsonDecode(await tool.execute({...args, 'indexFrom': 0})),
+      jsonDecode(await tool.execute({...args, 'indexFrom': 2})),
       contains('error'),
     );
   });
@@ -1080,10 +981,9 @@ void main() {
     Iterable<String> names(int i) => (requests[i]['tools'] as List).map(
       (t) => t['function']['name'] as String,
     );
-    expect(names(0), isNot(contains('fetch_url')));
-    expect(names(1), contains('fetch_url'));
-    expect(names(1), isNot(contains('find_in_page')));
-    expect(names(2), contains('find_in_page'));
+    expect(names(0), containsAll(['fetch_url', 'find_in_page']));
+    expect(names(1), names(0));
+    expect(names(2), names(0));
     expect(provider.queries, ['提议比赛公告', '核准报名细则']);
     expect(pages, 1);
     expect(run.view.sources, hasLength(1));
@@ -1127,36 +1027,25 @@ void main() {
     expect(replay.activities, run.view.activities);
   }, skip: !aiBuiltinEnabled);
 
-  test('强制联网只约束首个有效检索，接口直接作答或无证据时不泄漏伪答案', () async {
+  test('每次联网以本轮说明为准，用户可临时要求离线，检索失败不产生来源', () async {
     final provider = _Search();
     final run = AgentRun('local')..start();
     final forced = _research(run, provider, mode: WebSearchMode.required);
-    final seen = <String>[];
-    await expectLater(
-      _chat(
-        run,
-        [
-          {'content': '未经核验的答案'},
-        ],
-        research: forced,
-        onUpdate: (v) => seen.add(v.text),
-      ),
-      throwsA(isA<AiEndpointException>()),
-    );
-    expect(seen, isEmpty);
+    final offline = (await _chat(run, [
+      {'content': '这轮没有联网。'},
+    ], research: forced)).single;
+    expect(offline, isNot(contains('tool_choice')));
+    expect(jsonEncode(offline['messages']), contains('本轮明说不要联网时照他说的做'));
     final calls = {
       'tool_calls': [
         _call('web_search', {'query': '官方公告'}),
       ],
     };
     provider.empty = true;
-    await expectLater(
-      _chat(run, [
-        calls,
-        {'content': '假装搜索成功'},
-      ], research: _research(run, provider, mode: WebSearchMode.required)),
-      throwsA(isA<AiEndpointException>()),
-    );
+    await _chat(run, [
+      calls,
+      {'content': '没有来源'},
+    ], research: _research(run, provider, mode: WebSearchMode.required));
     expect(run.view.sources, isEmpty);
     expect(run.view.tools, isEmpty);
     provider.empty = false;
@@ -1164,7 +1053,7 @@ void main() {
       calls,
       {'content': '官方公告 [1]'},
     ], research: _research(run, provider, mode: WebSearchMode.required));
-    expect(requests.first['tool_choice']['function']['name'], 'web_search');
+    expect(requests.first.containsKey('tool_choice'), isFalse);
     expect(requests.last.containsKey('tool_choice'), isFalse);
     run.finish();
   }, skip: !aiBuiltinEnabled);
@@ -1219,7 +1108,7 @@ void main() {
     run.finish();
   });
 
-  test('教学可以执行确定性计算，不能请求业务数据', () async {
+  test('文字要求不改变可用工具，禁用考试权限阻止读取', () async {
     final run = AgentRun('test')..start();
     final requests = await _chat(run, [
       {
@@ -1231,14 +1120,21 @@ void main() {
       },
       {'content': '均值是 3'},
     ], teaching: true);
-    expect(jsonEncode(requests.first['tools']), isNot(contains('get_exams')));
+    expect(jsonEncode(requests.first['tools']), contains('get_exams'));
     expect(jsonDecode(requests.last['messages'].last['content'])['mean'], 3);
     await expectLater(
-      _chat(run, [
-        {
-          'tool_calls': [_call('get_exams', {})],
-        },
-      ], teaching: true),
+      _chat(
+        run,
+        [
+          {
+            'tool_calls': [_call('get_exams', {})],
+          },
+        ],
+        teaching: true,
+        capabilities: const AiCapabilityPolicy(
+          disabled: {AiCapability.readExams},
+        ),
+      ),
       throwsA(isA<AiEndpointException>()),
     );
     run.finish();
@@ -1345,8 +1241,6 @@ void main() {
       ),
       '可见文字',
     );
-    expect(declinesWeb('不要联网，帮我估算'), isTrue);
-    expect(declinesWeb('联网核实'), isFalse);
   });
 
   test('随机数据查找轨迹与原生图解共用参数，非法运算、超预算和乱序拒绝执行', () async {
@@ -1405,7 +1299,7 @@ void main() {
         'indexFrom': start,
       });
       final figure = expandInlineFigure(
-        _savedLookup(LookupAnchor.checked(result['input'])),
+        _savedLookup(result['input']),
         basic: false,
       );
       final model = parseGugaUiJsonl(figure);

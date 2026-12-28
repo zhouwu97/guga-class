@@ -47,6 +47,24 @@ void main() {
         ),
       );
 
+      final entry = (await storeA.load()).first;
+      await storeA.updateItem(
+        entry.copyWith(
+          important: true,
+          evidence: const MemoryEvidence(
+            sessionId: 'secret-session-id',
+            messageId: 'm0',
+            quote: '第一段原话',
+            additional: [
+              MemoryEvidence(
+                sessionId: '另一会话',
+                messageId: 'm6',
+                quote: '第二段原话',
+              ),
+            ],
+          ),
+        ),
+      );
       final pass = generateRecoveryPassphrase();
       expect(evaluatePassphraseStrength(pass), PassphraseStrength.strong);
       expect(evaluatePassphraseStrength('123456'), PassphraseStrength.weak);
@@ -71,6 +89,18 @@ void main() {
         passphrase: pass,
       );
       expect(decrypted.items.length, 2);
+      expect(
+        decrypted.items.singleWhere((m) => m.id == entry.id).important,
+        isTrue,
+      );
+      for (final raw in [
+        jsonEncode(decrypted.items),
+        exportMemoriesAsPlainJson(await storeA.load()),
+      ]) {
+        for (final secret in ['第一段原话', '第二段原话', '另一会话', 'secret-session-id']) {
+          expect(raw, isNot(contains(secret)));
+        }
+      }
       expect(decrypted.items.every((m) => m.sessionId == null), isTrue);
 
       final storeB = MemoryStore(root: dirB, keyProvider: () async => _devKeyB);
@@ -139,7 +169,9 @@ void main() {
       );
 
       // 3. 元数据篡改（修改 kdfParams.iterations 破坏 AAD）
-      final tamperedMeta = Map<String, dynamic>.from(jsonDecode(archive) as Map);
+      final tamperedMeta = Map<String, dynamic>.from(
+        jsonDecode(archive) as Map,
+      );
       tamperedMeta['kdfParams'] = {
         'memoryKiB': _fastSafeKdf.memoryKiB,
         'iterations': _fastSafeKdf.iterations + 1,
@@ -287,9 +319,7 @@ void main() {
       final merged = applyMemoryImportMerge(
         existing: [localSame, localLocked, localConflict],
         preview: preview,
-        conflictChoices: {
-          localConflict.id: MemoryConflictChoice.useImported,
-        },
+        conflictChoices: {localConflict.id: MemoryConflictChoice.useImported},
         now: now,
       );
       expect(merged.any((m) => m.text == '旧课表专属复习进度'), isFalse);
@@ -324,12 +354,14 @@ void main() {
       expect(upgraded.path, 'user/routine');
       expect(upgraded.scope, MemoryScope.global);
       expect(upgraded.pinned, isTrue);
+      expect(upgraded.important, isFalse);
 
       final md = exportMemoriesAsMarkdown([upgraded]);
       expect(md, contains('未加密明文'));
       expect(md, contains('午休半小时'));
 
-      final plainJson = jsonDecode(exportMemoriesAsPlainJson([upgraded])) as Map;
+      final plainJson =
+          jsonDecode(exportMemoriesAsPlainJson([upgraded])) as Map;
       expect((plainJson['items'] as List).length, 1);
     });
   });

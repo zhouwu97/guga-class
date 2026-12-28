@@ -9,7 +9,6 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
-import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
 import 'package:guga_schedule/features/ai/process_step.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
@@ -19,6 +18,7 @@ import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+import 'fixtures/ai_layers.dart';
 
 /// 开学在上周一，今天总在学期内。
 LocalTerm _term() {
@@ -52,10 +52,11 @@ class _Host {
   final plans = <StudyPlan>[];
   Future<void> Function()? wait;
 
+  bool failListing = false;
   final saved = <StudyPlan>[];
   late final actions = AgentActions(
     read: () => term,
-    plans: () => saved,
+    plans: () => failListing ? throw StateError('计划库细节') : saved,
     confirmChanges: (items) async {
       asked.add(items);
       await wait?.call();
@@ -115,6 +116,47 @@ const _move = {
 };
 
 void main() {
+  test('限额前后完全相同的课程、考试、计划只确认一次', () async {
+    final host = _Host();
+    final add = {
+      'courses': [
+        {
+          'name': '高数',
+          'weekday': 2,
+          'start_section': 3,
+          'end_section': 4,
+          'weeks': [2, 3],
+        },
+      ],
+      'exams': [
+        {'name': '高数', 'date': '2030-03-21', 'start': '09:00', 'end': '11:00'},
+      ],
+    };
+    expect((await host.change(add))['status'], 'applied');
+    host.actions.beginTurn();
+    for (final key in add.keys) {
+      final result = await host.change({key: add[key]});
+      expect(result['status'], 'exists');
+      expect(result['message'], contains('已经有了'));
+      expect(result, isNot(contains('error')));
+    }
+    expect(host.asked, hasLength(1));
+    final plan = {
+      'title': '备考',
+      'days': 7,
+      'tasks': [
+        {'subject': '高数', 'title': '做题', 'minutes': 15},
+      ],
+    };
+    expect((await host.plan(plan))['status'], 'saved');
+    host.saved.add(host.plans.single);
+    host.actions.beginTurn();
+    final result = await host.plan(plan);
+    expect(result['status'], 'exists');
+    expect(result['message'], contains('已经有了'));
+    expect(result, isNot(contains('error')));
+    expect(host.plans, hasLength(1));
+  });
   group('动手工具', () {
     test('同意后返回实际改了什么，后续查询用新课表', () async {
       final host = _Host();
@@ -446,7 +488,10 @@ void main() {
     host.saved.add(done);
     final list = jsonDecode(host.actions.listPlans())['plans'] as List;
     expect(list.single['id'], done.id);
-    expect(list.single['tasks'].map((t) => t['done']), [true, false]);
+    expect(list.single['remaining'], 0);
+    final detail = jsonDecode(host.actions.listPlans({'plan_id': done.id}));
+    expect(list.single, detail);
+    expect(detail['tasks'].map((t) => t['done']), [true, false]);
 
     final result = await host.plan({
       'plan_id': done.id,
@@ -546,8 +591,13 @@ void main() {
       bool actions = true,
       AgentBudget? budget,
       Future<void> Function()? wait,
+      void Function(Completion)? update,
+      void Function(String?)? onDisclosure,
+      String? previousNote,
+      void Function(_Host)? prepare,
     }) async {
       final host = _Host(reply)..wait = wait;
+      prepare?.call(host);
       final model = await HttpOverrides.runWithHttpOverrides(
         ModelLoopback.start,
         LoopbackHttp(),
@@ -565,7 +615,9 @@ void main() {
           [
             {'role': 'user', 'content': text},
           ],
-          update: (_) {},
+          update: update ?? (_) {},
+          onDisclosure: onDisclosure,
+          previousNote: previousNote,
           onTool: (_) {},
           budget: 32000,
           run: run,
@@ -580,6 +632,182 @@ void main() {
       for (final t in model.bodies[i]['tools'] as List? ?? const [])
         t['function']['name'] as String,
     ];
+
+    for (final n in [40, 41]) {
+      test('补1 全部计划合计$n项时列表按总量选择是否直接带任务', () async {
+        final plans = [
+          for (final size in [19, n - 19])
+            StudyPlan.create(
+              workspaceId: 't',
+              title: '复习$size',
+              startDate: '2026-03-01',
+              endDate: '2026-03-09',
+              tasks: [
+                for (var j = 0; j < size; j++)
+                  StudyTask.create(subject: '数学', title: '题$j'),
+              ],
+            ),
+        ];
+        final (_, run, host, m) = await play((m) {
+          m
+            ..tool('get_study_plans', {})
+            ..reply('两份计划。');
+        }, prepare: (h) => h.saved.addAll(plans));
+        expect(m.bodies, hasLength(2));
+        final result = jsonDecode(m.bodies.last['messages'].last['content']);
+        expect(result['total'], 2);
+        expect(run.state.processSteps.single.count, '2 份');
+        for (final (i, p) in plans.indexed) {
+          final row = result['plans'][i];
+          expect(row['task_count'], p.tasks.length);
+          if (n == 40) {
+            expect(row, jsonDecode(host.actions.listPlans({'plan_id': p.id})));
+            expect(row['remaining'], 0);
+          } else {
+            expect(row, isNot(contains('tasks')));
+            expect(row, isNot(contains('remaining')));
+          }
+        }
+      }, skip: !aiBuiltinEnabled);
+    }
+
+    test('列出全部计划后用第六份编号取详情，标明未列任务', () async {
+      final plans = [
+        for (var i = 1; i <= 6; i++)
+          StudyPlan.create(
+            workspaceId: 't',
+            title: '计划$i',
+            startDate: '2026-03-01',
+            endDate: '2026-03-09',
+            tasks: [
+              for (var j = 0; j < 43; j++)
+                StudyTask.create(subject: '数学', title: '题$j'),
+            ],
+          ),
+      ];
+      final (_, run, host, model) = await play((m) {
+        m
+          ..tool('get_study_plans', {})
+          ..tool('get_study_plans', {'plan_id': plans.last.id})
+          ..reply('还剩三项未列出。');
+      }, prepare: (h) => h.saved.addAll(plans));
+      final rows = [
+        for (final m in model.bodies.last['messages'] as List)
+          if (m['role'] == 'tool') jsonDecode(m['content']),
+      ];
+      expect(rows.first['total'], 6);
+      expect(
+        (rows.first['plans'] as List).map((p) => p['id']),
+        plans.map((p) => p.id),
+      );
+      expect(rows.first['plans'].last['task_count'], 43);
+      expect(rows.last['id'], plans.last.id);
+      expect(rows.last['tasks'], hasLength(40));
+      expect(rows.last['remaining'], 3);
+      expect(
+        jsonDecode(host.actions.listPlans({'plan_id': 'unknown'})),
+        contains('error'),
+      );
+      final tail = jsonDecode(
+        host.actions.listPlans({'plan_id': plans.last.id, 'offset': 40}),
+      );
+      expect(tail['tasks'], hasLength(3));
+      expect(tail['remaining'], 0);
+      expect(run.state.processSteps.map((s) => s.count), ['6 份', '40 项']);
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 调课已确认，后续查询异常保留回执且不再写入', () async {
+      final (answer, run, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('get_study_plans', {})
+          ..reply('调课已完成，计划未能查询。');
+      }, prepare: (host) => host.failListing = true);
+      final results = [
+        for (final row in model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool') jsonDecode(row['content']),
+      ];
+      expect(results, hasLength(2));
+      expect(results.first['status'], 'applied');
+      expect(results.last['error'], isNotEmpty);
+      expect(jsonEncode(model.bodies.last), isNot(contains('计划库细节')));
+      expect(host.asked, hasLength(1));
+      expect(run.budget.attempts('change_schedule'), 1);
+      expect(model.bodies, hasLength(3));
+      expect(answer.text, '调课已完成，计划未能查询。');
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 已确认但回执异常时不允许换参数再次提交', () async {
+      final (answer, _, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', {..._move, 'exams': []})
+          ..reply('调课结果无法确认，请核对。');
+      }, wait: () => throw StateError('内部回执异常'));
+      expect(host.asked, hasLength(1));
+      expect(model.bodies, hasLength(3));
+      for (final row in (model.bodies.last['messages'] as List).where(
+        (m) => m['role'] == 'tool',
+      )) {
+        expect(jsonDecode(row['content'])['error'], contains('核对'));
+      }
+      expect(jsonEncode(model.bodies.last), isNot(contains('内部回执异常')));
+      expect(answer.text, contains('无法确认'));
+    }, skip: !aiBuiltinEnabled);
+
+    test('G6 读取异常同时取消，不回传结果也不重复执行', () async {
+      final budget = AgentBudget();
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('change_schedule', _move)
+              ..reply('不应接受');
+          },
+          budget: budget,
+          wait: () {
+            budget.cancel(reason: '用户取消');
+            throw StateError('已取消');
+          },
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(1));
+    }, skip: !aiBuiltinEnabled);
+
+    test('同名同参同结果第二次才提醒，仍执行，换页和数据变化不提醒', () async {
+      final from = calendarDate(_term().start.add(const Duration(days: 14)));
+      final to = calendarDate(_term().start.add(const Duration(days: 18)));
+      final (_, run, _, model) = await play((m) {
+        m
+          ..tool('get_schedule', {'from': from, 'to': to})
+          ..tool('get_schedule', {'to': to, 'from': from})
+          ..tool('change_schedule', _move)
+          ..tool('get_schedule', {'from': from, 'to': to})
+          ..tool('get_schedule', {'from': to, 'to': to})
+          ..reply('已核对。');
+      });
+      final rows = [
+        for (final row in model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool') jsonDecode(row['content']),
+      ];
+      expect(rows, hasLength(5));
+      expect(rows.first, isA<List>());
+      expect(rows.first, isNotEmpty);
+      expect(rows[1], isA<Map>());
+      expect(rows[1]['result'], rows.first);
+      expect(rows[1]['reminder'], contains('相同'));
+      expect(rows[1]['reminder'], isNot(contains(from)));
+      expect(rows[3], isA<List>());
+      expect(rows[3], isNot(equals(rows.first)));
+      expect(rows[4], isA<List>());
+      expect(
+        run.state.processSteps.where((s) => s.status == StepStatus.done),
+        hasLength(5),
+      );
+    }, skip: !aiBuiltinEnabled);
 
     test('写错一次，看到原因后改正，确认后核对冲突再收尾', () async {
       final (answer, run, host, model) = await play((m) {
@@ -616,7 +844,212 @@ void main() {
       expect(run.state.processSteps[1].count, '已改 1 项');
     }, skip: !aiBuiltinEnabled);
 
-    test('自动记忆开着时说明它不算动手，关着时不提', () {
+    const exam = {
+      'name': '代数',
+      'date': '2030-03-21',
+      'start': '09:00',
+      'end': '11:00',
+    };
+    for (final (scenario, reply, status, note) in [
+      ('全部重复', ActionReply.applied, 'exists', null),
+      ('部分重复，其余已应用', ActionReply.applied, 'applied', null),
+      ('部分重复，其余被拒绝', ActionReply.declined, 'declined', '课表没有改动。'),
+    ]) {
+      test('已有考试的应用说明：$scenario', () async {
+        final notes = <String?>[];
+        final (_, _, host, model) = await play(
+          (m) => m
+            ..tool('change_schedule', {
+              'exams': [exam],
+              if (status != 'exists') ..._move,
+            })
+            ..reply('收到。'),
+          reply: reply,
+          prepare: (h) => h.term.exams.add(
+            LocalExam(
+              id: 'old',
+              name: '代数',
+              date: '2030-03-21',
+              start: '09:00',
+              end: '11:00',
+            ),
+          ),
+          onDisclosure: notes.add,
+        );
+        final result = jsonDecode(
+          model.bodies.last['messages'].last['content'],
+        );
+        expect(result['status'], status);
+        expect(result['not_applied'], isNull);
+        expect(
+          host.asked.expand((items) => items).any((c) => c.exam != null),
+          isFalse,
+        );
+        expect(host.asked, hasLength(status == 'exists' ? 0 : 1));
+        expect(notes.single, note);
+      }, skip: !aiBuiltinEnabled);
+    }
+
+    test('重复计划不附未保存的应用说明', () async {
+      final notes = <String?>[];
+      final (_, _, host, model) = await play(
+        (m) => m
+          ..tool('save_study_plan', {
+            'title': '备考',
+            'days': 7,
+            'tasks': [
+              {'subject': '高数', 'title': '做题', 'minutes': 15},
+            ],
+          })
+          ..reply('收到。'),
+        prepare: (h) => h.saved.add(
+          StudyPlan.create(
+            workspaceId: h.term.id,
+            title: '备考',
+            startDate: '2030-03-21',
+            endDate: '2030-03-22',
+            tasks: [
+              StudyTask.create(subject: '高数', title: '做题', plannedMinutes: 15),
+            ],
+          ),
+        ),
+        onDisclosure: notes.add,
+      );
+      expect(
+        jsonDecode(model.bodies.last['messages'].last['content'])['status'],
+        'exists',
+      );
+      expect(host.plans, isEmpty);
+      expect(notes.single, isNull);
+    }, skip: !aiBuiltinEnabled);
+
+    test('已有、获准和已拒绝的修改混在一起时只列出真正未写入的项', () async {
+      final host = _Host();
+      expect(
+        (await host.change({
+          'exams': [exam],
+        }))['status'],
+        'applied',
+      );
+      host.actions.beginTurn();
+      host.reply = ActionReply.declined;
+      expect((await host.change(_move))['status'], 'declined');
+      host.reply = ActionReply.applied;
+      final result = await host.change({
+        ..._move,
+        'exams': [
+          exam,
+          {...exam, 'name': '英语', 'date': '2030-03-22'},
+        ],
+      });
+      expect(result['applied'].single, contains('英语'));
+      expect(result['not_applied'].single, contains('线性代数'));
+      host.actions.settle(AgentActions.change, jsonEncode(result));
+      expect(host.actions.disclosure, '还有修改没有写入课表。');
+    }, skip: !aiBuiltinEnabled);
+
+    /// 课名没写对，本机退回。
+    const wrong = {
+      'courses': [
+        {
+          'op': 'cancel',
+          'name': '',
+          'weekday': 1,
+          'weeks': [3],
+        },
+      ],
+    };
+
+    test('写入参数无效时原样交付并把独立回执带进下一轮', () async {
+      for (final args in <Object>[wrong, '{"courses":[']) {
+        String? note;
+        final (answer, _, host, model) = await play(
+          (m) => m
+            ..tool('change_schedule', args)
+            ..reply('已经停课了。'),
+          onDisclosure: (s) => note = s,
+        );
+        expect(answer.text, '已经停课了。');
+        expect(note, '课表没有改动。');
+        expect(host.asked, isEmpty);
+        expect(host.term.overrides, isEmpty);
+        expect(model.bodies, hasLength(2));
+        final (_, _, _, next) = await play(
+          (m) => m.reply('收到'),
+          previousNote: note,
+          onDisclosure: (_) => fail('没有调用写工具'),
+        );
+        expect(
+          jsonEncode(next.bodies.single['messages']),
+          contains('上轮应用说明：课表没有改动。'),
+        );
+      }
+    }, skip: !aiBuiltinEnabled);
+
+    test('写入失败后可以原样再交，仍要用户再点一次', () async {
+      late _Host host;
+      final (answer, _, played, _) = await play(
+        (m) => m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', _move)
+          ..reply('调好了。'),
+        reply: ActionReply.failed,
+        prepare: (h) {
+          host = h;
+          h.wait = () async {
+            if (host.asked.length == 2) host.reply = ActionReply.applied;
+          };
+        },
+      );
+      expect(answer.text, '调好了。');
+      expect(played.asked, hasLength(2));
+      expect(played.term.overrides, hasLength(1));
+    }, skip: !aiBuiltinEnabled);
+
+    test('前面写入过、后面一次没成，说明还有没写入的', () async {
+      String? note;
+      final (answer, _, host, _) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..tool('change_schedule', wrong)
+          ..reply('都改好了。');
+      }, onDisclosure: (s) => note = s);
+      expect(host.term.overrides, hasLength(1));
+      expect(answer.text, '都改好了。');
+      expect(note, '还有修改没有写入课表。');
+    }, skip: !aiBuiltinEnabled);
+
+    test('B1 作息和权限分项不混入日期、用户记忆或系统协议', () {
+      final term = _term();
+      final parts = <({String calendar, String access})>[];
+      for (var i = 0; i < 2; i++) {
+        final prompt = agentPrompt(
+          term,
+          true,
+          AiSkill.free,
+          '私密$i',
+          '',
+          '',
+          AiCapabilityPolicy.allowAll,
+          '',
+          false,
+          null,
+          true,
+          null,
+          false,
+          true,
+          DateTime(2026, 12, 24 + i),
+          parts.add,
+        );
+        expect(prompt, contains('私密$i'));
+        expect(parts.last.calendar, contains('第一周'));
+        expect(parts.last.access, contains('开放的格式'));
+        expect(parts.last.toString(), isNot(contains('私密')));
+      }
+      expect(parts.last, parts.first);
+    });
+
+    test('应用状态只报告可用的记忆能力，确认规则由执行处决定', () {
       String prompt(String memory) => agentPrompt(
         _term(),
         true,
@@ -633,9 +1066,73 @@ void main() {
         false,
         true,
       );
-      expect(prompt(automaticCandidatePrompt), contains('记忆不算动手'));
-      expect(prompt(''), isNot(contains('记忆不算动手')));
+      expect(prompt('允许'), contains('记忆提议'));
+      expect(prompt(''), isNot(contains('记忆提议')));
     });
+
+    for (final reply in [ActionReply.declined, ActionReply.unanswered]) {
+      test('同轮拒绝或未答后改目标日不再确认，其他课程照常确认 $reply', () async {
+        final (_, _, host, model) = await play(
+          (m) {
+            m
+              ..batch(
+                'change_schedule',
+                3,
+                (i) => {
+                  'courses': [
+                    {
+                      ..._move['courses']!.single,
+                      if (i == 1) 'to_weekday': 4,
+                      if (i == 2) 'name': '数学',
+                    },
+                  ],
+                },
+              )
+              ..reply('没有改动。');
+          },
+          reply: reply,
+          prepare: (h) => h.term.saveManual((
+            name: '数学',
+            weekday: 1,
+            startSection: 1,
+            endSection: 2,
+            weeks: [3],
+            teacher: '',
+            location: '',
+            note: null,
+          )),
+        );
+        expect(host.asked, hasLength(2));
+        expect(host.term.overrides, isEmpty);
+        final results = (model.bodies.last['messages'] as List)
+            .where((m) => m['role'] == 'tool')
+            .toList();
+        expect(jsonDecode(results[1]['content'])['status'], reply.name);
+        expect(jsonDecode(results[1]['content'])['message'], contains('直接说明'));
+        final next = _Host(reply);
+        await next.change(_move);
+        expect(next.asked, hasLength(1));
+        // 批量入口会在不同问题之间复用回调对象。
+        model
+          ..tool('change_schedule', _move)
+          ..reply('这次也未修改。');
+        final again = LoopbackHttp().createHttpClient(null);
+        addTearDown(() => again.close(force: true));
+        await runAgent(
+          again,
+          model.endpoint,
+          host.term,
+          [
+            {'role': 'user', 'content': '请再试一次。'},
+          ],
+          budget: 32000,
+          actions: host.actions,
+          update: (_) {},
+          onTool: (_) {},
+        );
+        expect(host.asked, hasLength(3));
+      }, skip: !aiBuiltinEnabled);
+    }
 
     test('没同意就不记成已执行', () async {
       final (_, run, host, model) = await play((m) {
@@ -663,13 +1160,12 @@ void main() {
       expect(host.asked, isEmpty);
     });
 
-    test('页面没有提供时仍用原来的变更代码块', () async {
+    test('没有动手工具时系统不提示旧变更协议', () async {
       final (_, _, _, model) = await play((m) => m.reply('好的'), actions: false);
       expect(offered(model, 0), isNot(contains('change_schedule')));
-      expect(
-        (model.bodies[0]['messages'] as List).first['content'],
-        contains('json 围栏块'),
-      );
+      final rows = model.bodies[0]['messages'] as List;
+      expect(rows.first['content'], isNot(contains('json 围栏块')));
+      expect(turnInstructions(rows), isNot(contains('json 围栏块')));
     });
 
     test('提供动手工具时不再教模型写变更代码块', () async {
@@ -679,8 +1175,8 @@ void main() {
         containsAll(['change_schedule', 'save_study_plan', 'plan_steps']),
       );
       expect(
-        (model.bodies[0]['messages'] as List).first['content'],
-        allOf(contains('change_schedule'), isNot(contains('json 围栏块'))),
+        combinedInstructions(model.bodies[0]['messages']),
+        isNot(contains('json 围栏块')),
       );
     }, skip: !aiBuiltinEnabled);
 
@@ -719,6 +1215,73 @@ void main() {
         }
       }
     }, skip: !aiBuiltinEnabled);
+
+    test('G5 最后一包即使收到清单中的写入请求也不弹确认或执行', () async {
+      final budget = AgentBudget();
+      for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+        budget.model();
+      }
+      late _Host host;
+      late ModelLoopback model;
+      await expectLater(
+        play(
+          (m) {
+            model = m;
+            m
+              ..tool('get_exams', {})
+              ..tool('change_schedule', _move);
+          },
+          budget: budget,
+          prepare: (h) => host = h,
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bodies, hasLength(2));
+      expect(offered(model, 0), contains('change_schedule'));
+      expect(model.bodies.last['tools'], model.bodies.first['tools']);
+      expect(model.bodies.last['tool_choice'], 'none');
+      expect(host.asked, isEmpty);
+      expect(budget.attempts('change_schedule'), 0);
+      expect(budget.remainingModels, 0);
+    }, skip: !aiBuiltinEnabled);
+
+    for (final valid in [true, false]) {
+      test('A5 ${valid ? "有效" : "无效"}清单沿用普通步数和收尾限制', () async {
+        final (_, run, host, model) = await play((m) {
+          m.tool('plan_steps', {
+            'steps': [
+              if (valid) {'title': '计算平均值', 'status': 'doing'},
+            ],
+          });
+          if (valid) {
+            for (var i = 2; i < 5; i++) {
+              m.tool('describe_numbers', {
+                'values': [i, i + 1],
+              });
+            }
+          } else {
+            // 连续两次参数不合格后就应收尾，不借动手任务多试一轮。
+            m.tool('plan_steps', {
+              'steps': [
+                {'title': '', 'status': 'todo'},
+              ],
+            });
+          }
+          m.reply('已结束。');
+        }, text: '分别计算几组数字的平均值');
+        expect(offered(model, 0), contains('plan_steps'));
+        expect(run.view.tasks, hasLength(valid ? 1 : 0));
+        expect(host.asked, isEmpty);
+        expect(host.plans, isEmpty);
+        expect(model.bodies, hasLength(valid ? 5 : 3));
+        expect(run.metrics['stepLimit'], AgentBudget.maxModels);
+        if (!valid) expect(model.bodies.last['tool_choice'], 'none');
+        expect(
+          model.bodies.last['tools'],
+          model.bodies[model.bodies.length - 2]['tools'],
+        );
+      });
+    }
 
     test('清单和查询同一批发出，不多一次请求，只显示不占步骤', () async {
       final (_, run, _, model) = await play((m) {

@@ -24,6 +24,7 @@ const numeric = 'min={0} max={5} step={1} unit="m"';
 const series =
     'series={[{label:"A",value:1,color:"#3b82f6"},{label:"B",value:2,color:"rgba(3,80,36,0.5)"},{label:"C",value:3,color:"warning"}]}';
 const samples = [
+  '<button ask>换个例子？</button>',
   '''
 <card tone="green"><title tag="通过" tone="green">结果</title><box tone="purple">摘要</box></card>
 <grid><grid-item tone="blue">TCP</grid-item></grid>
@@ -86,7 +87,7 @@ const samples = [
 <table caption="A" columns={["X","Y"]} rows={[[1,2]]}/>
 <donut_chart center={6} centerLabel="A" digits={0} unit="m" $series/>
 <bar_chart title="B" digits={2} unit="m" $series scale="fixed" max={6}/>
-<line_chart title="C" digits={1} unit="m" color="#3b82f6" points={[{label:"X",value:1},{label:"Y",value:2}]}/>
+<line_chart title="C" width={3} dashed={true} digits={1} unit="m" color="#3b82f6" points={[{label:"X",value:1},{label:"Y",value:2}]}/>
 <code lang="dart" source="var x=1;" highlight={[1]}/>
 <cells items={[1,2]} states={["cur","skip"]} captions={["A","B"]} arcs={[{from:0,to:1,color:"success"}]} marks={[{at:1,label:"B",color:"#123"}]} range={{from:0,to:1,color:"rgba(22,44,66,0.8)"}} size="s" indexFrom={1}/>
 <cells items={["A","B","C"]} parents={[-1,0,0]}/>
@@ -136,21 +137,6 @@ Future<void> render(WidgetTester t, String source) async {
 }
 
 void main() {
-  testWidgets('M4-07 B 零加载五个常驻例子均可渲染，步进会改变焦点', (t) async {
-    final samples = gugaQuickFigures.split('\n');
-    expect(samples, hasLength(5));
-    for (final source in samples) {
-      for (final level in HandbookLevel.values) {
-        expect(level.handbook(hybrid: true), contains(source));
-      }
-      await render(t, source);
-    }
-    final first = GugaParser().parse(samples[2]).evaluate();
-    expect(first.drivesOutput(first.nodes.last), isTrue);
-    final next = first.nodes.last.events['onChange']!(1);
-    expect(next.nodes.first.props['focus'], 1);
-  });
-
   testWidgets('每个手册属性都有经过实际渲染的样例', (t) async {
     final seen = <String, Set<String>>{};
     for (final sample in samples) {

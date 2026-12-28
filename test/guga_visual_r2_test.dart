@@ -91,22 +91,7 @@ void main() {
   });
 
   test('R2 策略覆盖主动配图、装饰边界和交互条件', () {
-    for (final word in [
-      '报告',
-      '复盘',
-      '梳理',
-      '流程',
-      '对比',
-      '发展历程',
-      '默认',
-      '每节',
-      '图后',
-      '装饰卡片',
-      '纯文字',
-      '简单事实',
-      '调参',
-      '逐步',
-    ]) {
+    for (final word in ['图能帮助理解', '交互', '参数', '操作', '首帧', '读数', 'guga-patch']) {
       expect(gugaAnswerStrategy, contains(word));
     }
     for (final word in [

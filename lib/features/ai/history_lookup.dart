@@ -10,8 +10,6 @@ import 'memory/memory_filter.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
-import 'turn_shape.dart' show FigureEdit;
 
 /// 授权后只查本轮问题之前的原始问答，不查摘要、选窗副本或其他会话。
 Data lookupHistory(
@@ -35,17 +33,8 @@ Data lookupHistory(
     return missing;
   }
   int lowerBound() {
-    final scene = ConversationScene.resolve(
-      session,
-      '',
-      end: end,
-      forRecall: true,
-    );
-    if (scene.story) return end;
-    return math.max(
-      session.accessFrom,
-      math.max(sceneStart ?? 0, scene.from ?? 0),
-    );
+    final scene = session.legacySceneFrom(end: end, forRecall: true);
+    return math.max(session.accessFrom, math.max(sceneStart ?? 0, scene ?? 0));
   }
 
   final from = lowerBound();
@@ -75,10 +64,6 @@ Data lookupHistory(
   final today = schoolToday(spokenAt);
   final range = _dates(key, today);
   // 图解回查的引文可能只截取了图名。原话中的日期只能进一步收窄范围。
-  final figureRange =
-      figure && question is String && FigureEdit.requested(question)
-      ? figureDates(question, today)
-      : null;
   final candidates = <_Hit>[];
   final texts = <String>[];
   final checks = <bool Function()>[];
@@ -99,7 +84,7 @@ Data lookupHistory(
     }
     final stamp = q['sentAt'], run = a['runId'], language = a['uiLanguage'];
     final date = historyDate(stamp);
-    if (!withinDates(date, range) || !withinDates(date, figureRange)) {
+    if (!withinDates(date, range)) {
       continue;
     }
     final prose = historyProse(answer);
@@ -183,26 +168,6 @@ typedef HistoryDates = ({DateTime start, DateTime end});
 bool withinDates(DateTime? date, HistoryDates? range) =>
     range == null ||
     date != null && !date.isBefore(range.start) && date.isBefore(range.end);
-
-final _dateWords = RegExp(
-  r'上周|上星期|本周|这周|昨天|今天|\b(?:last week|this week|yesterday|today)\b|\d{4}-\d\d-\d\d',
-);
-
-bool hasHistoryDate(String question) =>
-    _dateWords.hasMatch(question.toLowerCase());
-
-HistoryDates? figureDates(String question, DateTime today) {
-  HistoryDates? result;
-  for (final match in _dateWords.allMatches(question.toLowerCase())) {
-    final range = _dates(match[0]!, today);
-    if (range == null || result != null && range != result) {
-      // 无效日期或多个不同限定不能退回最近图。
-      return (start: today, end: today);
-    }
-    result = range;
-  }
-  return result;
-}
 
 HistoryDates? _dates(String key, DateTime today) {
   DateTime offset(int days) =>

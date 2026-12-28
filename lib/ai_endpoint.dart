@@ -5,6 +5,9 @@ import 'edition.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/model_exchange.dart';
+import 'features/ai/responses.dart';
+import 'features/ai/completion.dart'
+    show readResponseObject, completionProblem, isStructuredRejection;
 import 'features/ai/token_usage.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
@@ -33,10 +36,18 @@ AiEndpointException? endpointTimeout(int status, Object? data) {
   const upstream = '上游服务响应超时，请稍后重试';
   const request = '接口报告请求超时，请稍后重试';
   if (status == HttpStatus.gatewayTimeout) {
-    return AiEndpointException(upstream, statusCode: status);
+    return AiEndpointException(
+      upstream,
+      statusCode: status,
+      kind: AiErrorKind.interrupted,
+    );
   }
   if (status == HttpStatus.requestTimeout) {
-    return AiEndpointException(request, statusCode: status);
+    return AiEndpointException(
+      request,
+      statusCode: status,
+      kind: AiErrorKind.interrupted,
+    );
   }
   // 保留鉴权、余额、模型不存在及限流等明确的状态。
   if (const {401, 402, 403, 404, 429}.contains(status)) return null;
@@ -48,9 +59,17 @@ AiEndpointException? endpointTimeout(int status, Object? data) {
     if (field is! String) continue;
     switch (field.toLowerCase()) {
       case 'upstream_timeout' || 'gateway_timeout':
-        return AiEndpointException(upstream, statusCode: status);
+        return AiEndpointException(
+          upstream,
+          statusCode: status,
+          kind: AiErrorKind.interrupted,
+        );
       case 'timeout' || 'timeout_error' || 'request_timeout':
-        return AiEndpointException(request, statusCode: status);
+        return AiEndpointException(
+          request,
+          statusCode: status,
+          kind: AiErrorKind.interrupted,
+        );
     }
   }
   return null;
@@ -132,6 +151,8 @@ Future<String> askAiEndpoint(
   HttpClient client,
   AiEndpoint e,
   String prompt, {
+  ({List<Map<String, dynamic>> rows, int tokens}) Function()? summaryHistory,
+  List<Map<String, dynamic>> summaryTools = const [],
   List<int>? image,
   String mime = 'image/jpeg',
   void Function()? beforeSend,
@@ -139,42 +160,60 @@ Future<String> askAiEndpoint(
   ModelAdapter? adapter,
   AgentBudget? budget,
   int inputTokens = 4096,
+  bool requireComplete = false,
 }) async {
   final limits = budget ?? AgentBudget();
   final model = adapter ?? ModelAdapter(e);
+  final wire = ResponseWire(e, model);
   try {
     return await limits.withinDeadline(() async {
       final exchange = ModelExchange(client, limits);
       var retry = false;
+      final triedHistory = <ReasoningHistory>{};
       while (true) {
-        final effort = model.effort;
-        final payload = utf8.encode(
-          jsonEncode({
-            'model': e.model,
-            if (maxOutput != null) 'max_tokens': maxOutput,
-            ...effort,
-            'messages': [
-              {
-                'role': 'user',
-                'content': image == null
-                    ? prompt
-                    : [
-                        {'type': 'text', 'text': prompt},
-                        {
-                          'type': 'image_url',
-                          'image_url': {
-                            'url': 'data:$mime;base64,${base64Encode(image)}',
-                          },
-                        },
-                      ],
-              },
-            ],
-          }),
-        );
+        late Map<String, dynamic> effort;
+        var padded = false;
+        final summarizing = summaryHistory != null;
         void write(HttpClientRequest req, bool transientRetry) {
+          // 连接和重试等待期间授权、课表都可能变化。每次写出前重新核对投影。
+          final projected = summaryHistory?.call();
+          effort = wire.effort;
+          padded =
+              projected?.rows.any((row) => row['reasoning_content'] == ' ') ??
+              false;
+          final payload = utf8.encode(
+            wire.encode(
+              jsonEncode({
+                'model': e.model,
+                if (maxOutput != null) 'max_tokens': maxOutput,
+                ...effort,
+                'messages': [
+                  ...?projected?.rows,
+                  {
+                    'role': 'user',
+                    'content': image == null
+                        ? prompt
+                        : [
+                            {'type': 'text', 'text': prompt},
+                            {
+                              'type': 'image_url',
+                              'image_url': {
+                                'url':
+                                    'data:$mime;base64,${base64Encode(image)}',
+                              },
+                            },
+                          ],
+                  },
+                ],
+                if (summaryTools.isNotEmpty) 'tools': summaryTools,
+                if (wire.responses && summaryTools.isNotEmpty)
+                  'tool_choice': 'none',
+              }),
+            ),
+          );
           beforeSend?.call();
           limits.model(
-            input: inputTokens,
+            input: projected?.tokens ?? inputTokens,
             output: maxOutput ?? 4096,
             compatibility: retry && !transientRetry,
             deferObservation: true,
@@ -184,10 +223,17 @@ Future<String> askAiEndpoint(
           req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
           req.add(payload);
           limits.sent();
-          model.sent(effort);
+          model.sent(effort, responses: wire.responses);
         }
 
         Future<String?> read(int status, Stream<List<int>> bytes) async {
+          // 鉴权拒绝与正文是否完整无关。不能因错误正文解码失败而继续发出本轮提问。
+          if (summarizing && (status == 401 || status == 403)) {
+            throw AiEndpointException(
+              'AI 服务拒绝了请求（$status）',
+              statusCode: status,
+            );
+          }
           final body = await bytes.transform(utf8.decoder).join();
           limits.check();
           Object? data;
@@ -196,8 +242,58 @@ Future<String> askAiEndpoint(
           } on FormatException {
             data = null;
           }
-          if (limits.observeUsage && data is Map) {
-            limits.observe(TokenUsage.parse(data['usage']));
+          // 摘要和后台整理可能收到已计费的截断或拒答，先结算再决定是否采用。
+          final settleBeforeValidation =
+              summarizing || wire.responses && requireComplete;
+          if ((limits.observeUsage || settleBeforeValidation) && data is Map) {
+            final usage = TokenUsage.parse(data['usage']);
+            if (limits.observeUsage) limits.observe(usage);
+            if (settleBeforeValidation && usage != null) {
+              // 正文截断也要结算完整的实报用量。只有部分数据时不释放预算。
+              if (status == 200 && usage.complete) {
+                limits.usage(usage.input!, usage.output!);
+              } else if (status == 200 && usage.total != null) {
+                limits.reserveReported(usage);
+                limits.totalUsage(usage.total);
+              } else {
+                limits.reserveReported(usage);
+              }
+            }
+          }
+          if (wire.retry(status, body, tools: summaryTools.isNotEmpty)) {
+            return null;
+          }
+          if (wire.responses) {
+            if (status != 200) throw completionProblem(status, body);
+            final answer = readResponseObject(data);
+            if (answer.finishReason == 'refusal' ||
+                answer.calls.isNotEmpty ||
+                answer.interrupted ||
+                answer.text.trim().isEmpty) {
+              throw AiEndpointException(
+                summarizing ? '摘要未完整生成，已保留上下文' : 'AI 服务没有返回完整文字',
+                kind: answer.finishReason == 'refusal'
+                    ? AiErrorKind.rejected
+                    : AiErrorKind.interrupted,
+              );
+            }
+            if (!settleBeforeValidation &&
+                answer.chatInputTokens != null &&
+                answer.chatOutputTokens != null) {
+              limits.usage(answer.chatInputTokens!, answer.chatOutputTokens!);
+            }
+            wire.accepted(effort);
+            return answer.text;
+          }
+          if (summarizing && (status == 400 || status == 422)) {
+            final detail = ModelAdapter.rejectionDetail(body);
+            if (detail.contains('reasoning_content')) {
+              if (model.disabled) {
+                throw const AiEndpointException(ModelAdapter.historyError);
+              }
+              model.rejectHistory(detail, triedHistory, padded: padded);
+              return null;
+            }
           }
           if (model.rejectEffort(status, body)) return null;
           if (endpointTimeout(status, data) case final error?) {
@@ -218,13 +314,71 @@ Future<String> askAiEndpoint(
               },
               statusCode: status,
               busy: modelBusy(body),
+              kind:
+                  (status == 429 && !isStructuredRejection(data)) ||
+                      status >= 500 ||
+                      modelBusy(body)
+                  ? AiErrorKind.interrupted
+                  : AiErrorKind.rejected,
             );
+          }
+          if (data case {
+            'choices': [final Map choice, ...],
+          } when requireComplete) {
+            final reason = choice['finish_reason'];
+            if (reason != null && reason != 'stop') {
+              if (data case {
+                'usage': {
+                  'prompt_tokens': final int input,
+                  'completion_tokens': final int output,
+                },
+              }) {
+                limits.usage(input, output);
+              }
+              throw const AiEndpointException(
+                '整理结果不完整',
+                kind: AiErrorKind.interrupted,
+              );
+            }
+          }
+          // 摘要是对后续历史的替代。被截断、拒绝或没有有效文字时不能提交。
+          if (data case {'choices': [final Map choice, ...]} when summarizing) {
+            final reason = choice['finish_reason'];
+            final message = choice['message'];
+            final calls = message is Map ? message['tool_calls'] : null;
+            // 自动压缩沿用工具表，只接收文字，调用信息永远不进入执行器。
+            final advertised = summaryTools.isNotEmpty;
+            if (reason != null &&
+                    reason != 'stop' &&
+                    !(advertised && reason == 'tool_calls') ||
+                !advertised &&
+                    calls != null &&
+                    (calls is! List || calls.isNotEmpty) ||
+                message is Map &&
+                    (message['function_call'] != null ||
+                        message['refusal'] != null)) {
+              throw const AiEndpointException(
+                '摘要未完整生成，已保留上下文',
+                kind: AiErrorKind.interrupted,
+              );
+            }
           }
           // 少数兼容接口把内容拆成多段 {type: text}。
           final content = switch (data) {
             {'choices': [{'message': {'content': final String c}}, ...]} => c,
             {'choices': [{'message': {'content': final List parts}}, ...]} =>
-              parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
+              parts
+                  .whereType<Map>()
+                  .where(
+                    (p) =>
+                        !summarizing ||
+                        p['type'] == null ||
+                        p['type'] == 'text' ||
+                        p['type'] == 'output_text',
+                  )
+                  .map((p) => p['text'])
+                  .whereType<String>()
+                  .join(),
             _ => null,
           };
           if (content == null || content.trim().isEmpty) {
@@ -238,29 +392,35 @@ Future<String> askAiEndpoint(
             throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
           }
           model.accepted(effort);
-          if (data case {
-            'usage': {
-              'prompt_tokens': final int input,
-              'completion_tokens': final int output,
-            },
-          }) {
-            limits.usage(input, output);
+          if (!summarizing && data is Map) {
+            final usage = TokenUsage.parse(data['usage']);
+            if (usage != null) {
+              if (usage.complete) {
+                limits.usage(usage.input!, usage.output!);
+              } else if (usage.total != null) {
+                limits.totalUsage(usage.total);
+              }
+            }
           }
           return content;
         }
 
         final answer = await exchange.send(
           e,
+          uri: wire.uri,
           write: write,
           read: read,
-          canRetry: () => limits.active,
+          canRetry: () => !wire.trial && limits.active,
         );
         if (answer != null) return answer;
         retry = true;
       }
     });
   } on SocketException {
-    throw const AiEndpointException('连不上 AI 服务，请检查网络');
+    throw const AiEndpointException(
+      '连不上 AI 服务，请检查网络',
+      kind: AiErrorKind.interrupted,
+    );
   } on HandshakeException {
     throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
   } on FormatException {
@@ -268,7 +428,10 @@ Future<String> askAiEndpoint(
   } on ArgumentError {
     throw const AiEndpointException('请检查接口地址和 API Key 格式');
   } on IOException {
-    throw const AiEndpointException('与 AI 服务的连接中断，请稍后重试');
+    throw const AiEndpointException(
+      '与 AI 服务的连接中断，请稍后重试',
+      kind: AiErrorKind.interrupted,
+    );
   }
 }
 
@@ -302,16 +465,35 @@ String _redact(String message, String key) {
   return safe.length > 160 ? '${safe.substring(0, 160)}…' : safe;
 }
 
+/// 结构化错误类别，由抛出点明确标注，供中断历史等策略区分。
+/// 默认取 [rejected]（fail-closed）：未显式标记为常规中断的异常不回放进后续历史。
+enum AiErrorKind {
+  /// 常规运行时中断（用户停止、超时、预算或次数耗尽、网络/连接中断、服务端 5xx/429/繁忙、输出达限）。
+  /// 已有可见正文时可保留进中断历史并附带中断说明。
+  interrupted,
+
+  /// 授权、身份、资料来源或本轮请求已失效。不得进中断历史。
+  unauthorized,
+
+  /// 越权操作、被拒提案或违反安全/外发边界。不得进中断历史。
+  forbidden,
+
+  /// 接口明确拒绝请求（鉴权失败、参数错误、内容被拒等）。不得进中断历史。
+  rejected,
+}
+
 class AiEndpointException implements Exception {
   const AiEndpointException(
     this.message, {
     this.statusCode,
     this.modelMissing = false,
     this.busy = false,
+    this.kind = AiErrorKind.rejected,
   });
   final int? statusCode;
   final bool modelMissing;
   final bool busy;
+  final AiErrorKind kind;
   final String message;
   @override
   String toString() => message;
@@ -400,10 +582,12 @@ bool rejectsEffort(int status, String body) =>
       r'\b(reasoning(?:[_ ]effort)?|thinking)\b',
       caseSensitive: false,
     ).hasMatch(body) &&
-    RegExp(
-      r'unsupported|not (supported|allowed|permitted)|does not support|only supports?|unknown|unrecognized|invalid|unexpected|extra inputs|不支持|无效|不允许',
-      caseSensitive: false,
-    ).hasMatch(body);
+    rejectsParameter(body);
+
+bool rejectsParameter(String body) => RegExp(
+  r'unsupported|not (supported|allowed|permitted)|does not support|only supports?|unknown|unrecognized|invalid|unexpected|extra inputs|不支持|无效|不允许',
+  caseSensitive: false,
+).hasMatch(body.toLowerCase().replaceAll('invalid_request', ''));
 
 Map<String, dynamic> effortFields(AiEndpoint e) {
   final v = selectedEffort(e);

@@ -12,10 +12,10 @@ typedef Json = Map<String, dynamic>;
 
 String localId() => const Uuid().v4();
 String calendarDate(DateTime date) => date.toIso8601String().split('T').first;
+DateTime schoolTime(DateTime instant) =>
+    instant.toUtc().add(const Duration(hours: 8));
 DateTime schoolToday([DateTime? instant]) {
-  final china = (instant ?? DateTime.now()).toUtc().add(
-    const Duration(hours: 8),
-  );
+  final china = schoolTime(instant ?? DateTime.now());
   return DateTime(china.year, china.month, china.day);
 }
 
@@ -836,7 +836,11 @@ class WorkspaceStore extends ChangeNotifier {
     }
   }
 
-  Future<void> change(void Function(Workbook) update, {int? expected}) async {
+  Future<void> change(
+    void Function(Workbook) update, {
+    int? expected,
+    bool Function()? canCommit,
+  }) async {
     if (_writing || expected != null && expected != revision) {
       throw StateError('课表已变化，请重新打开');
     }
@@ -850,6 +854,10 @@ class WorkspaceStore extends ChangeNotifier {
       }
       final pending = File('${file.path}.tmp');
       await pending.writeAsString(jsonEncode(next.toJson()), flush: true);
+      if (canCommit != null && !canCommit()) {
+        await pending.delete();
+        throw StateError('授权已变化，未写入课表');
+      }
       await pending.rename(file.path);
       book = next;
       revision++;

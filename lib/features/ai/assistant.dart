@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'decision_diagnostics.dart';
 import 'files/composer_attachments.dart';
 import 'files/document.dart' show SelectedDocument;
 import 'files/library_page.dart';
@@ -23,6 +24,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show OverflowBoxFit, RenderAbstractViewport, ScrollDirection;
 
+import '../../error_log.dart';
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
 import '../../ai_settings.dart';
@@ -38,7 +40,11 @@ import 'agent_actions.dart';
 import 'agent_budget.dart';
 import 'ai_theme.dart';
 import 'agent_run.dart';
+import 'ask_user.dart';
+import 'question_card.dart';
 import 'chat_turn.dart';
+import 'chat_queue.dart';
+import 'queue_composer.dart';
 import 'companion.dart';
 import 'chat_dispatch.dart';
 import 'run_progress.dart';
@@ -54,7 +60,6 @@ import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/render_probe.dart';
-import 'reply_intent.dart';
 import 'generative_ui/state.dart';
 import 'live2d/scene.dart';
 import 'live2d/stage.dart';
@@ -66,6 +71,7 @@ import 'memory/memory_page.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'memory/periodic_review.dart';
+import 'model_adapter.dart';
 import 'model_picker.dart';
 import 'plans/plan_confirmation.dart';
 import 'plans/study_plan_model.dart';
@@ -75,6 +81,7 @@ import 'plans/study_plan_store.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
+import 'limit_stop.dart';
 import 'web_search.dart';
 import 'search_view.dart';
 import 'skill_manager.dart';
@@ -83,11 +90,13 @@ import 'user_skills.dart';
 import 'theme_page.dart';
 import 'tools.dart';
 import 'turn_input.dart';
-import 'turn_decision.dart';
+import 'turn_history.dart';
+import 'turn_access.dart';
 import 'user_message.dart';
 
 part 'library_flow.dart';
 part 'panels.dart';
+part 'queue_host.dart';
 part 'pet_face.dart';
 
 enum _ComposerMenu { attachments, effort }
@@ -96,7 +105,20 @@ enum _AttachmentSource { camera, photos, files, library }
 
 /// 页面只保留当前轮和一个在其他会话继续的轮次。切换时整体交接。
 class _PageTurn {
-  _PageTurn(this.turn, this.consents);
+  _PageTurn(
+    this.turn,
+    this.consents,
+    this.temporary,
+    this.finished,
+    this.queued,
+  );
+  final Completer<void> finished;
+  final bool queued;
+  bool get keepRow =>
+      queued ||
+      target.hasQueuedMessages ||
+      target.questionOf(turn.run.runId) != null;
+  final bool temporary;
   final ChatTurn turn;
   final ProviderConsentStore consents;
   TaskRecovery? recovery;
@@ -104,6 +126,7 @@ class _PageTurn {
 
   /// 正在等用户确认的修改。切走再回来时确认卡还在。
   final ask = ValueNotifier<_TurnAsk?>(null);
+  _TurnQuestion? question;
 
   /// 本轮第一次写入前的课表和已写入的内容，整轮可以一次撤销。
   LocalTerm? before;
@@ -114,17 +137,45 @@ class _PageTurn {
   final saved = <String>[];
 }
 
+class _TurnQuestion {
+  _TurnQuestion(_PageTurn owner, this.callId, this.request)
+    : sessionId = owner.target.id,
+      runId = owner.turn.run.runId,
+      draft = QuestionDraft(request);
+  final String sessionId, runId, callId;
+  final AskRequest request;
+  final QuestionDraft draft;
+  final expires = DateTime.now().add(QuestionCard.lifetime);
+  final result = Completer<AskResult>();
+
+  void finish(AskResult value) {
+    if (result.isCompleted || !identical(value.request, request)) return;
+    result.complete(
+      DateTime.now().isBefore(expires) ? value : request.end(AskStatus.expired),
+    );
+  }
+
+  void expire() => finish(request.end(AskStatus.expired));
+}
+
 /// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
 class _TurnAsk {
-  _TurnAsk.changes(this.items, this.revision)
-    : plan = null,
-      chosen = {...items};
-  _TurnAsk.plan(StudyPlan this.plan)
+  _TurnAsk.changes(
+    this.items,
+    this.revision,
+    this.webInContext,
+    this.attachment,
+    bool external,
+  ) : plan = null,
+      chosen = items.where((c) => !external || !c.deleting).toSet();
+  _TurnAsk.plan(StudyPlan this.plan, this.attachment)
     : items = const [],
+      webInContext = false,
       chosen = const {},
       revision = 0;
   final List<AiChange> items;
   final Set<AiChange> chosen;
+  final bool webInContext, attachment;
   final int revision;
   final StudyPlan? plan;
   final _answer = Completer<Object?>();
@@ -325,6 +376,7 @@ class _AssistantState extends State<AssistantPage>
             (widget.storage == null ? LibraryStore.shared : null)
       : null;
   bool _saveFiles = false;
+  final _summaries = SummaryPrecompute();
   PeriodicMemoryReviewer? _periodicReviewer;
   PeriodicMemoryReviewer? get periodicReviewer => aiBuiltinEnabled
       ? (_periodicReviewer ??= PeriodicMemoryReviewer(store: memory!))
@@ -390,6 +442,12 @@ class _AssistantState extends State<AssistantPage>
   bool _photosOpen = false, _photosInstant = false, _photosYield = false;
   bool _originalImages = false;
   double _keyboardMemory = 0;
+  // 上一次收到的键盘高度，用来认出一帧跳到位的输入法。
+  double _lastKeyboard = 0;
+  // 这次输入用紧凑版还是常规版输入卡，收回底栏后清掉。
+  bool? _compactLocked;
+  // 上一帧显示的会话：换会话时欢迎区和对话直接切换，不做淡入淡出。
+  String? _pageSession;
   double _sheetSpace = 1;
   final _sheetPx = ValueNotifier(0.0);
   // 已发图片：本机加密保存，临时对话只放内存。
@@ -401,15 +459,42 @@ class _AssistantState extends State<AssistantPage>
   late ChatSession session = ChatSession(termId);
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
+
+  // 商店版只展示本地窗口，不读取按模型地址保存的缩窗反馈。
+  int get _contextWindow => aiBuiltinEnabled
+      ? profiles.effectiveWindow
+      : AiProfiles.windowFor(profiles.limit, profiles.taskLimits.window);
   _PageTurn? _foreground, _background;
+  QueuedMessage? _editingQueue;
+  bool _addingQueue = false;
+  int _resolvingMemory = 0;
   ChatTurn? get _turn => _foreground?.turn;
   StoppedTurn? _stopped;
+  Data? _restoredQuestion;
+
+  bool _replacesStopped(StoppedTurn stopped) {
+    final last = session.messages.lastOrNull;
+    return session.messages.length >= session.historyFrom + 2 &&
+        last?['interrupted'] == true &&
+        last?['runId'] == stopped.runId;
+  }
+
+  MessageEdit _stoppedEdit(StoppedTurn stopped) {
+    if (!_replacesStopped(stopped)) return stopped.edit;
+    final index = session.messages.length - 2;
+    return MessageEdit.fromMessage(
+      session.forkBefore(index, inPlace: true),
+      session.messages[index],
+    );
+  }
+
   bool saving = false;
   bool get busy => _turn != null || saving;
 
   /// 身前的对话框里有要确认的内容。
-  bool get _asking => _foreground?.ask.value != null;
-  bool autoCompact = false;
+  bool get _asking =>
+      _foreground?.ask.value != null || _foreground?.question != null;
+  bool autoCompact = true;
   int autoCompactThreshold = 75;
   bool get external => endpoint == null;
   int? usage;
@@ -474,11 +559,20 @@ class _AssistantState extends State<AssistantPage>
   int petTapCount = 0;
 
   Set<AiSkill> disabledSkills = const {};
+  AiSkill? _draftSkill;
+  String _suggestion = '';
+  void _selectSuggestion(AiSkill skill) {
+    _suggestion = input.text;
+    _draftSkill = skill;
+  }
+
   bool memoryEnabled = true;
   bool autoMemory = false;
   bool referenceChats = false;
   final _chatTitles = <String, String>{};
   bool memoryGuideSeen = false;
+  // 旧版只展示过开关状态。后台整理和跨聊的授权范围需要另行说明。
+  bool memoryReviewSeen = false;
   Data? _guidePrefs;
   bool _guideVisible = false;
 
@@ -533,8 +627,10 @@ class _AssistantState extends State<AssistantPage>
     bool cancelBudget = true,
     bool rebuild = false,
     bool deleting = false,
+    bool preserveSummary = false,
+    bool userStop = false,
   }) {
-    _periodicReviewer?.cancel();
+    if (!preserveSummary) _summaries.cancel();
     if (cancelBudget) {
       _activeBudget?.cancel();
       _activeBudget = null;
@@ -542,14 +638,30 @@ class _AssistantState extends State<AssistantPage>
     final running = _foreground;
     if (running == null) return;
     _foreground = null;
-    _cancel(running, deleting: deleting);
+    _cancel(running, deleting: deleting, userStop: userStop);
     if (rebuild && mounted) setState(() {});
   }
 
-  void _cancel(_PageTurn running, {bool deleting = false}) {
+  void _cancel(
+    _PageTurn running, {
+    bool deleting = false,
+    bool userStop = false,
+  }) {
     final turn = running.turn;
+    final question = running.question;
+    if (question != null && !question.result.isCompleted) {
+      final closed = question.request.end(AskStatus.dismissed);
+      running.target.recordQuestion(question.runId, closed);
+      question.finish(closed);
+    }
     final recovery = running.recovery;
-    if (!deleting && turn.keepInterrupted) {
+    // 回滚暂存消息之前先截取安全片段。队列已转为用户消息，不能随回滚消失。
+    final keep = !deleting && (userStop || running.keepRow) && turn.sent
+        ? turn.interruptedCopy(reason: '已停止')
+        : null;
+    if (keep != null) {
+      turn.keepInterrupted = true;
+    } else if (!deleting && turn.keepInterrupted) {
       unawaited(_saveInterrupted(running, stopped: true));
     } else if (!deleting && recovery != null) {
       unawaited(
@@ -559,6 +671,14 @@ class _AssistantState extends State<AssistantPage>
       );
     }
     turn.finish(success: false);
+    if (keep != null) {
+      running.target
+        ..messages = keep.messages
+        ..provider = keep.provider
+        ..title = keep.title
+        ..pendingTask = null;
+      if (!running.temporary) unawaited(_persistSession(running.target));
+    }
   }
 
   void _abortBackground({bool deleting = false}) {
@@ -571,9 +691,19 @@ class _AssistantState extends State<AssistantPage>
     bool cancelBudget = true,
     bool rebuild = false,
     bool includeBackground = true,
+    bool keepReviews = false,
+    bool preserveSummary = false,
   }) {
+    if (!keepReviews) {
+      _periodicReviewer?.cancel();
+    }
     _memoryEpoch++;
-    _abortTurn(cancelBudget: cancelBudget, rebuild: rebuild);
+    _queue.pause();
+    _abortTurn(
+      cancelBudget: cancelBudget,
+      rebuild: rebuild,
+      preserveSummary: preserveSummary,
+    );
     if (includeBackground) _abortBackground();
     providerConsents.clearOnce();
     _rejectConfirmations();
@@ -581,17 +711,42 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      for (final owner in [_foreground, _background]) {
+        final q = owner?.question;
+        if (q != null && !DateTime.now().isBefore(q.expires)) q.expire();
+      }
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _pauseQueue();
+    } else if (state == AppLifecycleState.resumed && _turn == null) {
+      unawaited(_sendNext());
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _summaries.stopWriting();
+    }
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _periodicReviewer?.flush();
+    }
     if (state == AppLifecycleState.paused) unawaited(_saveGuide());
     if (state == AppLifecycleState.paused &&
         (_turn != null || _background != null)) {
       // 已发出的一轮在后台继续，回到前台照常显示。只撤销待确认的记忆写入，
       // 并先把问题落盘，系统在后台回收进程时不会连问题带会话一起丢掉。
-      _periodicReviewer?.cancel();
       _rejectConfirmations();
       if (_foreground case final running?) {
         unawaited(_saveInterrupted(running));
       } else {
-        _invalidateMemory(includeBackground: false);
+        _invalidateMemory(
+          includeBackground: false,
+          preserveSummary: true,
+          keepReviews: true,
+        );
       }
       if (_background case final running?) {
         unawaited(_saveInterrupted(running));
@@ -599,10 +754,12 @@ class _AssistantState extends State<AssistantPage>
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       final kept = _captureRunning();
-      _invalidateMemory(rebuild: true);
+      _invalidateMemory(
+        rebuild: true,
+        preserveSummary: state == AppLifecycleState.paused,
+        keepReviews: state == AppLifecycleState.paused,
+      );
       if (kept != null && mounted) setState(() => _stopped = kept);
-    } else if (state != AppLifecycleState.resumed) {
-      _periodicReviewer?.cancel();
     }
   }
 
@@ -631,7 +788,7 @@ class _AssistantState extends State<AssistantPage>
     _PageTurn running, {
     bool stopped = false,
   }) async {
-    if (incognito || !running.turn.sent) return;
+    if (running.temporary || !running.turn.sent) return;
     final copy = running.turn.interruptedCopy(reason: stopped ? '已停止' : null);
     if (copy == null) return;
     running.turn.keepInterrupted = true;
@@ -642,6 +799,7 @@ class _AssistantState extends State<AssistantPage>
   /// 本轮被打断时保留问题，和手动停止一样可以重发或修改。
   StoppedTurn? _captureRunning() {
     final running = _turn;
+    if (_foreground?.keepRow == true && running?.sent == true) return null;
     if (running == null || !identical(running.target, session)) return null;
     final stopped = running.captureStopped();
     if (stopped?.process case final record?) _processOpen[record] = _runOpen;
@@ -676,6 +834,7 @@ class _AssistantState extends State<AssistantPage>
   ) async {
     if (_confirmations[message]?.remove(action) != true) return;
     _expiry.remove(action)?.cancel();
+    _resolvingMemory++;
     setState(() {});
 
     // 超时、离开会话或写入失败只关闭操作入口，仍然只允许回查用户的问题。
@@ -692,6 +851,15 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (!session.messages.contains(message)) return;
+      if (failure != null &&
+          (message['toolNames'] as List? ?? const []).any(
+            (e) => e == 'update_memory' || e == 'forget_memory',
+          )) {
+        message['applicationNote'] = ActionReceipts.withMemoryFailure(
+          message['applicationNote'] as String?,
+        );
+        changed = true;
+      }
       final i = _approvalRows[action];
       final steps = ProcessStep.read(message);
       if (i != null && i < steps.length && steps[i].waitingMemory) {
@@ -707,32 +875,40 @@ class _AssistantState extends State<AssistantPage>
       if (changed && !busy) unawaited(persist());
     }
 
-    if (accept != true) {
-      action.reject();
-      settled(
-        resolved: accept == false,
-        failure: accept == false ? '已拒绝' : '已过期',
-      );
-      return;
-    }
-    final epoch = _memoryEpoch;
     try {
-      final outcome = await memoryService!.confirm(
-        action,
-        policy: _buildMemoryPolicy(),
-        stillActive: () =>
-            mounted &&
-            widget.active &&
-            term.id == termId &&
-            epoch == _memoryEpoch,
-      );
-      if (!mounted) return;
-      notice(outcome.message);
-      settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
-      if (outcome.ok) await _refreshMemoryCache();
-    } catch (_) {
-      settled(resolved: false, failure: '更新失败');
-      if (mounted) notice('记忆更新失败');
+      if (accept != true) {
+        action.reject();
+        settled(
+          resolved: accept == false,
+          failure: accept == false ? '已拒绝' : '已过期',
+        );
+        return;
+      }
+      final epoch = _memoryEpoch;
+      try {
+        final outcome = await memoryService!.confirm(
+          action,
+          policy: _buildMemoryPolicy(),
+          stillActive: () =>
+              mounted &&
+              widget.active &&
+              term.id == termId &&
+              epoch == _memoryEpoch,
+        );
+        if (!mounted) return;
+        notice(outcome.message);
+        settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
+        if (outcome.ok) await _refreshMemoryCache();
+      } catch (_) {
+        settled(resolved: false, failure: '更新失败');
+        if (mounted) notice('记忆更新失败');
+      }
+    } finally {
+      _resolvingMemory--;
+      if (mounted) {
+        setState(() {});
+        unawaited(_sendNext());
+      }
     }
   }
 
@@ -777,6 +953,8 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
+      if (!input.text.startsWith(_suggestion)) _draftSkill = null;
+      if (input.text.isEmpty) _restoredQuestion = null;
       widget.dock?.refresh();
       livePet?.sync(mood, typed: input.text.characters.length);
     });
@@ -791,6 +969,7 @@ class _AssistantState extends State<AssistantPage>
         ? loadSettings(initial: true)
         : Future.value();
     _preferencesReady = _loadPreferences();
+    if (aiBuiltinEnabled) unawaited(_recoverReviews());
     library?.load();
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
@@ -816,6 +995,16 @@ class _AssistantState extends State<AssistantPage>
         capabilityPolicy = AiCapabilityPolicy(
           disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
         );
+        // 缺少设置时使用新默认值。损坏的开关不应触发额外付费请求。
+        autoCompact =
+            !p.containsKey('auto_compact') || p['auto_compact'] == true;
+        final threshold = p['auto_compact_threshold'];
+        if (threshold is int &&
+            threshold >= 25 &&
+            threshold <= 95 &&
+            threshold % 5 == 0) {
+          autoCompactThreshold = threshold;
+        }
         if (p['pet'] is String) pet = p['pet'];
         _syncLivePet();
         if (aiBuiltinEnabled) {
@@ -824,6 +1013,7 @@ class _AssistantState extends State<AssistantPage>
           autoMemory = p['auto_memory'] == true;
           referenceChats = p['reference_chats'] == true;
           memoryGuideSeen = p['memory_guide_seen'] == true;
+          memoryReviewSeen = p['memory_review_seen'] == true;
           if (!memoryGuideSeen) _guidePrefs = p;
           periodicReviewTurns =
               (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
@@ -841,6 +1031,7 @@ class _AssistantState extends State<AssistantPage>
     } catch (_) {
       if (!mounted || !aiBuiltinEnabled) return;
       setState(() {
+        autoCompact = false;
         memoryEnabled = false;
         autoMemory = false;
         periodicReviewTurns = 0;
@@ -870,6 +1061,7 @@ class _AssistantState extends State<AssistantPage>
         _memoryById
           ..clear()
           ..addAll({for (final m in list) m.id: m});
+        _restoreNotices();
         for (final changes in savedMemories.values) {
           changes.removeWhere(
             (n) => !n.undone && !_memoryById.containsKey(n.item.id),
@@ -879,22 +1071,250 @@ class _AssistantState extends State<AssistantPage>
     } catch (_) {}
   }
 
-  MemoryPolicy _buildMemoryPolicy({String? providerUrl, _PageTurn? owner}) =>
-      MemoryPolicy(
-        builtinEnabled: aiBuiltinEnabled,
-        incognito: incognito,
-        memoryEnabled: memoryEnabled,
-        autoMemory: autoMemory,
-        referenceChats: referenceChats,
-        credentials: profiles.reservedTokens,
-        periodicReviewTurns: periodicReviewTurns,
-        providerUrl: providerUrl ?? endpoint?.url,
-        consents: owner?.consents ?? providerConsents,
-        capabilities: capabilityPolicy,
-        activeWorkspaceId: termId,
-        activeSessionId: owner?.target.id ?? session.id,
-        storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  bool get _reviewIdle =>
+      _foreground == null && !_preparing && _background == null;
+  Completer<void>? _reviewWait;
+
+  void _wakeReview() {
+    if (!_reviewIdle) return;
+    _reviewWait?.complete();
+    _reviewWait = null;
+  }
+
+  Future<void> _awaitDelivery() async {
+    if (!mounted || _reviewIdle) return;
+    await (_reviewWait ??= Completer<void>()).future;
+  }
+
+  Future<void> _recoverReviews() async {
+    try {
+      await Future.wait([_preferencesReady, _profilesReady]);
+      if (!mounted ||
+          !memoryReviewSeen ||
+          !_buildMemoryPolicy()
+              .evaluate(MemoryOperation.periodicReview)
+              .isAllowed) {
+        return;
+      }
+      await for (final record in storage.newestEncrypted()) {
+        if (!mounted || incognito) return;
+        if (record.term != termId ||
+            record.reviewJob == null ||
+            record.id == session.id) {
+          continue;
+        }
+        _queueReview(record);
+      }
+    } catch (_) {
+      // 解不开的会话没有整理资格，不能为此读取旧明文存档。
+    }
+  }
+
+  void _queueReview(
+    ChatSession target, {
+    ModelAdapter? adapter,
+    Future<void>? afterSummary,
+  }) {
+    final reviewer = periodicReviewer;
+    final e = endpoint;
+    final job = target.reviewJob;
+    if (!memoryReviewSeen ||
+        reviewer == null ||
+        e == null ||
+        job == null ||
+        job['route'] != ModelAdapter.identity(e)) {
+      return;
+    }
+    final version = storage.versionOf(target.id);
+    MemoryPolicy? current() {
+      if (!mounted ||
+          incognito ||
+          endpoint != e ||
+          term.id != target.term ||
+          (!identical(session, target) &&
+              (session.id == target.id ||
+                  storage.versionOf(target.id) != version))) {
+        return null;
+      }
+      final policy = _buildMemoryPolicy(reviewSession: target.id);
+      return policy.evaluate(MemoryOperation.periodicReview).isAllowed
+          ? policy
+          : null;
+    }
+
+    reviewer.schedule(target.id, () async {
+      // 到达闲置线或切走时可能仍在写摘要。等同轮预写结算后，再核对授权和费用。
+      if (afterSummary != null) await afterSummary;
+      await _awaitDelivery();
+      final policy = current();
+      if (policy == null ||
+          !identical(job, target.reviewJob) ||
+          !reviewer.shouldTrigger(target, policy) ||
+          (job['after'] as int? ?? 0) > DateTime.now().millisecondsSinceEpoch) {
+        return;
+      }
+      final index = job['answer'];
+      if (index is! int ||
+          index < target.historyFrom ||
+          index >= target.messages.length) {
+        return;
+      }
+      final answer = target.messages[index];
+      final metrics = answer['runMetrics'];
+      final remaining = PeriodicMemoryReviewer.smallBudget(
+        profiles.taskLimits,
+        spentMicros: metrics is Map
+            ? (metrics['estimatedMicros'] as int? ?? 0)
+            : 0,
       );
+      if (remaining == null) return;
+      try {
+        final result = await reviewer.runIfDue(
+          session: target,
+          endpoint: e,
+          policy: policy,
+          currentPolicy: current,
+          // 重启补审或接着处理下一批时没有前台运行对象，仍沿用同一接口的已确认协议。
+          adapter: adapter ?? profiles.adapterFor(e),
+          budget: remaining,
+          canCommit: () => _reviewIdle,
+          waitForIdle: _awaitDelivery,
+        );
+        await _awaitDelivery();
+        if (current() == null ||
+            !identical(target.messages.elementAtOrNull(index), answer)) {
+          return;
+        }
+        final delta = result.usage;
+        if (metrics is Map && delta.isNotEmpty) {
+          for (final entry in delta.entries) {
+            metrics[entry.key] = (metrics[entry.key] ?? 0) + entry.value;
+          }
+          for (final (key, label) in const [
+            ('modelRequests', 'reviewRequests'),
+            ('inputTokens', 'reviewInputTokens'),
+            ('outputTokens', 'reviewOutputTokens'),
+            ('reportedTokens', 'reviewTokens'),
+          ]) {
+            if (delta[key] != null) {
+              metrics[label] = (metrics[label] ?? 0) + delta[key]!;
+            }
+          }
+          if (result.unknownRequests > 0) {
+            metrics['reviewUnknownRequests'] =
+                (metrics['reviewUnknownRequests'] ?? 0) +
+                result.unknownRequests;
+          }
+        }
+        DecisionDiagnostics.logMemoryReview(
+          requests: delta['modelRequests'] ?? 0,
+          totalTokens: result.reportedTokens,
+          inputTokens: delta['inputTokens'],
+          outputTokens: delta['outputTokens'],
+          unknownRequests: result.unknownRequests,
+        );
+        if (identical(target.reviewJob, job)) {
+          if (result.executed && !reviewer.shouldTrigger(target, policy)) {
+            target.reviewJob = null;
+          } else {
+            job.remove('budget');
+            if (!result.executed) {
+              final failures = ((job['failures'] as int? ?? 0) + 1).clamp(1, 6);
+              job['failures'] = failures;
+              job['after'] = DateTime.now()
+                  .add(Duration(minutes: 5 << (failures - 1)))
+                  .millisecondsSinceEpoch;
+            }
+          }
+        }
+        if (result.changes.isNotEmpty) {
+          setState(() {
+            for (final change in result.changes) {
+              for (final old in change.merged) {
+                _memoryById.remove(old.id);
+              }
+              _memoryById[change.item.id] = change.item;
+            }
+            if (identical(session, target)) _restoreNotices();
+          });
+        }
+        // 只写原会话。切走后不在新页面发消息，也不保存尚未提交的新提问。
+        await storage.save(target);
+        if (result.executed && identical(target.reviewJob, job)) {
+          _queueReview(target);
+        }
+      } finally {
+        remaining.cancel();
+      }
+    });
+  }
+
+  void _restoreNotices() {
+    if (incognito || !memoryEnabled) return;
+    final rows = session.messages;
+    for (final item in _memoryById.values) {
+      final ev = item.evidence;
+      if (item.source != MemorySource.periodic &&
+              item.source != MemorySource.explicit ||
+          ev == null ||
+          ev.sessionId != session.id ||
+          !_buildMemoryPolicy().canAccessScope(
+            scope: item.scope.name,
+            itemWorkspaceId: item.workspaceId,
+            itemSessionId: item.sessionId,
+          )) {
+        continue;
+      }
+      final id = ev.messageId;
+      final i = id != null && id.startsWith('m')
+          ? int.tryParse(id.substring(1))
+          : null;
+      if (i == null ||
+          i < session.accessFrom ||
+          i + 1 >= rows.length ||
+          rows[i]['sentAt'] != ev.timestamp ||
+          rows[i].containsKey('continues') ||
+          rows[i]['role'] != 'user' ||
+          rows[i + 1]['role'] != 'assistant' ||
+          ev.quote == null ||
+          !(rows[i]['content'] as String).contains(ev.quote!)) {
+        continue;
+      }
+      if (item.revision > 1 && item.undoItems.isEmpty) continue;
+      final list = savedMemories[rows[i + 1]] ??= [];
+      if (list.any((n) => n.item.id == item.id)) continue;
+      list.add(
+        SavedMemoryNotice(
+          item: item,
+          previous: item.undoItems.firstOrNull,
+          merged: item.undoItems.skip(1).toList(),
+          updatedExisting: item.undoItems.isNotEmpty,
+        ),
+      );
+    }
+  }
+
+  MemoryPolicy _buildMemoryPolicy({
+    String? providerUrl,
+    _PageTurn? owner,
+    String? reviewSession,
+  }) => MemoryPolicy(
+    builtinEnabled: aiBuiltinEnabled,
+    incognito: owner?.temporary ?? incognito,
+    temporaryPersonalization:
+        (owner?.target ?? session).temporaryPersonalization,
+    memoryEnabled: memoryEnabled && memoryReviewSeen,
+    autoMemory: autoMemory && memoryReviewSeen,
+    referenceChats: referenceChats && memoryReviewSeen,
+    credentials: profiles.reservedTokens,
+    periodicReviewTurns: periodicReviewTurns,
+    providerUrl: providerUrl ?? endpoint?.url,
+    consents: owner?.consents ?? providerConsents,
+    capabilities: capabilityPolicy,
+    activeWorkspaceId: owner?.target.term ?? termId,
+    activeSessionId: reviewSession ?? owner?.target.id ?? session.id,
+    storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  );
 
   @override
   void setState(VoidCallback fn) {
@@ -940,6 +1360,7 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      _queue.pause();
       unawaited(_saveGuide());
       _awaitKeyboard?.cancel();
       // 底栏也在监听该动画，切标签构建期间不能通知同级组件重建。
@@ -950,7 +1371,8 @@ class _AssistantState extends State<AssistantPage>
         });
       }
       final kept = _captureRunning();
-      _invalidateMemory();
+      _invalidateMemory(preserveSummary: true, keepReviews: true);
+      _periodicReviewer?.flush();
       if (kept != null) _stopped = kept;
       focus.unfocus();
       typing = false;
@@ -972,9 +1394,13 @@ class _AssistantState extends State<AssistantPage>
                   profiles.useTavily != p.useTavily ||
                   profiles.tavilyKey != p.tavilyKey)) {
             _invalidateMemory();
+            usage = null;
+          }
+          if (profiles.effectiveWindow != p.effectiveWindow) {
+            _summaries.cancel();
+            usage = null;
           }
           profiles = p;
-          usage = null;
         });
       }
     } catch (_) {
@@ -988,6 +1414,8 @@ class _AssistantState extends State<AssistantPage>
     _releaseDockGlass();
     WidgetsBinding.instance.removeObserver(this);
     _awaitKeyboard?.cancel();
+    _reviewWait?.complete();
+    _reviewWait = null;
     _composerMotion.dispose();
     store.removeListener(_workspaceChanged);
     _invalidateMemory();
@@ -1222,14 +1650,16 @@ class _AssistantState extends State<AssistantPage>
     await _persistSession(session);
   }
 
-  Future<void> _persistSession(ChatSession target) async {
+  Future<bool> _persistSession(ChatSession target) async {
     try {
       target.sanitize(
         stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
       );
       await storage.save(target);
+      return true;
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
+      return false;
     }
   }
 
@@ -1256,13 +1686,21 @@ class _AssistantState extends State<AssistantPage>
     _petHidden = null;
     livePet?.face = PetFace.calm;
     final normal = !incognito && !temporary;
-    final returning = normal && _background?.target.id == next.id
+    final returning = !temporary && _background?.target.id == next.id
         ? _background
         : null;
     final leaving = normal && _turn?.sent == true ? _foreground : null;
     if (leaving != null && _background != null && returning == null) {
       return notice('两个对话都在回复中，请等待其中一个完成或先停止回复');
     }
+    _queue.pause();
+    // 切走时尚未触发 onSent 的领取还没有成为用户消息，原位归还并暂停。
+    for (final item in _queue.items) {
+      if (item.state == QueueState.sending && _queue.returnUnsent(item)) {
+        unawaited(_saveQueued());
+      }
+    }
+    _editingQueue = null;
     final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
     if (leavingIncognito) {
       for (final id in _volatileImages.keys) {
@@ -1281,7 +1719,12 @@ class _AssistantState extends State<AssistantPage>
       _foreground = null;
       _activeBudget = null;
     }
-    _invalidateMemory(cancelBudget: !keepBudget, includeBackground: !normal);
+    _invalidateMemory(
+      cancelBudget: !keepBudget,
+      // 已分离的普通会话有自己的授权快照，不继承当前页的临时状态。
+      includeBackground: false,
+      keepReviews: normal,
+    );
     if (returning != null) _background = null;
     if (leaving != null) _background = leaving;
     setState(() {
@@ -1298,6 +1741,7 @@ class _AssistantState extends State<AssistantPage>
       _userDragging = false;
       _manualScrollDir = 0;
       incognito = aiBuiltinEnabled && temporary;
+      if (incognito) _saveFiles = false;
       usage = null;
       if (!keepDraft) {
         input.clear();
@@ -1313,8 +1757,53 @@ class _AssistantState extends State<AssistantPage>
       _answers.clear();
       savedMemories.clear();
       _chatTitles.clear();
+      _restoreNotices();
     });
+    if (normal) {
+      if (next.reviewJob != null) _queueReview(next);
+      _periodicReviewer?.flush();
+    }
     bottom(force: true);
+  }
+
+  /// 键盘打开程度：0 在底栏下沿或更低，1 到达记住的键盘高度。
+  double _keyboardProgress(double keyboard) {
+    final from = math.max(0.0, widget.bottomInset - GugaDock.height);
+    final to = _keyboardMemory;
+    if (to <= from + 1) return keyboard > from ? 1 : 0;
+    return ((keyboard - from) / (to - from)).clamp(0.0, 1.0);
+  }
+
+  /// 键盘逐帧变化时，输入卡轮廓跟着键盘走，不再与固定时长的动画错位。
+  /// 底栏也在监听 dock.expansion，所以在这里而不是 build 里改控制器。
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted || !docked || !widget.active) return;
+    final view = View.of(context);
+    final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
+    final jump = (keyboard - _lastKeyboard).abs();
+    _lastKeyboard = keyboard;
+    // 还没量到键盘、抽屉或菜单开着、减弱动态、一帧跳了大半段（不逐帧上报的输入法）：
+    // 交给固定时长的动画。
+    if (_keyboardMemory <= 120 ||
+        jump > _keyboardMemory * .6 ||
+        _photosOpen ||
+        menuOpen ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
+    final p = _keyboardProgress(keyboard);
+    if (typing) {
+      // 键盘一动就接管，只进不退，输入法回弹不会让卡片来回抖。
+      _composerMotion.stop();
+      _composerMotion.value = math.max(_composerMotion.value, p);
+    } else if (_awaitKeyboard?.isActive == true) {
+      // 收回时随键盘一起收窄，落到底栏下沿就收拢。
+      _composerMotion.stop();
+      _composerMotion.value = math.min(_composerMotion.value, p);
+      if (p == 0) _foldComposer();
+    }
   }
 
   void _moveComposer() {
@@ -1322,14 +1811,15 @@ class _AssistantState extends State<AssistantPage>
     if (!widget.active || MediaQuery.disableAnimationsOf(context)) {
       _composerMotion.value = typing && widget.active ? 1 : 0;
     } else if (typing) {
+      // 键盘开始逐帧上报后由 didChangeMetrics 接管；外接键盘时这段动画照常跑完。
       _composerMotion.animateTo(1, curve: Curves.easeInOut);
     } else {
       final view = View.of(context);
       if (view.viewInsets.bottom / view.devicePixelRatio > widget.bottomInset) {
-        // 点空白处会先失焦。输入卡随键盘下降，接近底栏后才收窄。
-        // 切到其他输入框时键盘可能一直显示，仍要结束这次过渡。
+        // 点空白处会先失焦。输入卡随键盘下降逐帧收窄（didChangeMetrics），
+        // 这里的计时只兜底：切到其他输入框时键盘可能一直显示，仍要结束这次过渡。
         _awaitKeyboard = Timer(
-          const Duration(milliseconds: 360),
+          const Duration(milliseconds: 600),
           _foldComposer,
         );
       } else {
@@ -1343,7 +1833,7 @@ class _AssistantState extends State<AssistantPage>
     _awaitKeyboard = null;
     if (!mounted || typing || !docked) return;
     await _composerMotion.animateBack(0, curve: const Cubic(.25, .08, .38, 1));
-    if (mounted && !typing) setState(() {});
+    if (mounted && !typing) setState(() => _compactLocked = null);
   }
 
   void beginTyping() {
@@ -1390,7 +1880,7 @@ class _AssistantState extends State<AssistantPage>
   void parse(
     Data m,
     int revision,
-    TurnDecision decision, {
+    TurnAccess decision, {
     bool expired = false,
     List<AiChange>? verified,
   }) {
@@ -1419,7 +1909,11 @@ class _AssistantState extends State<AssistantPage>
       m['status'] = pendingOperationStatus;
       if (expired) return;
       pending[m] = items;
-      checked[m] = items.where((c) => !c.deleting).toSet();
+      final external =
+          verified == null ||
+          m['webInContext'] == true ||
+          m['externalContent'] == true;
+      checked[m] = items.where((c) => !external || !c.deleting).toSet();
       stamps[m] = revision;
     } on FormatException catch (e) {
       m['error'] = e.message;
@@ -1449,11 +1943,21 @@ class _AssistantState extends State<AssistantPage>
     final before = term;
     setState(() => saving = true);
     try {
-      await store.change((b) {
-        for (final c in items) {
-          c.applyTo(b.active);
-        }
-      }, expected: stamps[m]);
+      await store.change(
+        (b) {
+          for (final c in items) {
+            c.applyTo(b.active);
+          }
+        },
+        expected: stamps[m],
+        canCommit: () =>
+            mounted &&
+            widget.active &&
+            !incognito &&
+            term.id == termId &&
+            pending.containsKey(m) &&
+            items.every((c) => capabilityPolicy.allowsKind(ChangeKind.of(c))),
+      );
       undo = (message: m, before: before, revision: store.revision);
       m['status'] = '已应用 ${items.length} 项';
       m['applied'] = [
@@ -1463,15 +1967,68 @@ class _AssistantState extends State<AssistantPage>
           '${tag ?? '新增'} · $title  $detail',
       ];
       pending.remove(m);
-      await persist();
+      if (!incognito && !await _persistSession(session)) _pauseQueue();
     } catch (_) {
       notice('未保存，课表可能已变化或调整有冲突');
     } finally {
-      if (mounted) setState(() => saving = false);
+      if (mounted) {
+        setState(() => saving = false);
+        unawaited(_sendNext());
+      }
     }
   }
 
   static const _askLifetime = Duration(minutes: 5);
+
+  bool _canAnswer(_PageTurn owner, _TurnQuestion q) =>
+      mounted &&
+      widget.active &&
+      identical(owner, _foreground) &&
+      identical(session, owner.target) &&
+      session.id == q.sessionId &&
+      owner.turn.run.runId == q.runId &&
+      owner.question?.callId == q.callId &&
+      identical(owner.question, q) &&
+      !q.result.isCompleted &&
+      owner.turn.active() &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  Future<AskResult> _askUser(
+    _PageTurn owner,
+    String id,
+    AskRequest request,
+  ) async {
+    final turn = owner.turn;
+    final q = _TurnQuestion(owner, id, request);
+    owner.question = q;
+    // 卡片属于本轮，切走不影响等待。仅提交动作需要原会话在前台。
+    if (!turn.active()) {
+      owner.question = null;
+      return request.end(AskStatus.unavailable);
+    }
+    // 没有现场调用就不能再提交，进程重启只显示只读卡。
+    owner.target.recordQuestion(q.runId, request.end(AskStatus.expired));
+    unawaited(_saveInterrupted(owner));
+    turn.reply.stage('等你回答');
+    if (identical(owner, _foreground)) {
+      setState(() => _pausedFollow = false);
+      bottom(force: true);
+    }
+    final timer = Timer(QuestionCard.lifetime, q.expire);
+    unawaited(turn.run.budget.whenCancelled.then((_) => q.expire()));
+    try {
+      final result = await q.result.future;
+      if (turn.active() && identical(owner.question, q)) {
+        owner.target.recordQuestion(q.runId, result);
+        unawaited(_saveInterrupted(owner));
+      }
+      return result;
+    } finally {
+      timer.cancel();
+      if (identical(owner.question, q)) owner.question = null;
+      if (mounted && identical(owner, _foreground)) setState(() {});
+    }
+  }
 
   /// 在回答中等用户点头。没回应、已停止都返回 null，不算同意。
   Future<Object?> _askInTurn(_PageTurn owner, _TurnAsk ask) async {
@@ -1498,23 +2055,38 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  AgentActions _actionsFor(_PageTurn owner, LocalTerm initial) {
-    LocalTerm read() =>
-        store.book.active.id == initial.id ? store.book.active : initial;
+  AgentActions _actionsFor(
+    _PageTurn owner,
+    LocalTerm Function() read,
+    bool Function() external,
+    bool attachment,
+  ) {
+    final initial = read();
+    bool eligible() =>
+        !owner.temporary && owner.turn.active() && term.id == initial.id;
     bool current() =>
-        mounted &&
-        widget.active &&
+        eligible() &&
         !incognito &&
-        identical(owner, _foreground) &&
-        owner.turn.active() &&
-        term.id == initial.id;
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        identical(owner, _foreground);
     return AgentActions(
       read: read,
       confirmChanges: (items) async {
         ChangeReceipt none(ActionReply reply) =>
             (reply: reply, applied: const [], term: read());
-        if (!mounted) return none(ActionReply.unanswered);
-        final ask = _TurnAsk.changes(items, store.revision);
+        if (!eligible() ||
+            !items.every(
+              (c) => capabilityPolicy.allowsKind(ChangeKind.of(c)),
+            )) {
+          return none(ActionReply.unanswered);
+        }
+        final ask = _TurnAsk.changes(
+          items,
+          store.revision,
+          owner.turn.sources.hasWeb,
+          attachment,
+          owner.turn.sources.hasWeb || external(),
+        );
         try {
           final answer = await _askInTurn(owner, ask);
           if (answer == false) return none(ActionReply.declined);
@@ -1528,11 +2100,19 @@ class _AssistantState extends State<AssistantPage>
           if (applied.isEmpty) return none(ActionReply.declined);
           if (!current()) return none(ActionReply.failed);
           final before = read();
-          await store.change((b) {
-            for (final item in applied) {
-              item.applyTo(b.active);
-            }
-          }, expected: ask.revision);
+          await store.change(
+            (b) {
+              for (final item in applied) {
+                item.applyTo(b.active);
+              }
+            },
+            expected: ask.revision,
+            canCommit: () =>
+                current() &&
+                applied.every(
+                  (c) => capabilityPolicy.allowsKind(ChangeKind.of(c)),
+                ),
+          );
           owner
             ..before ??= before
             ..revision = store.revision
@@ -1542,8 +2122,20 @@ class _AssistantState extends State<AssistantPage>
               ))
                 '${tag ?? '新增'} · $title  $detail',
             ]);
+          owner.turn.committedChanges = owner.written.length;
+          owner.turn.committedDetails
+            ..clear()
+            ..addAll(owner.written)
+            ..addAll(owner.saved);
           return (reply: ActionReply.applied, applied: applied, term: read());
-        } catch (_) {
+        } catch (error, stack) {
+          ErrorLog.instance.report(
+            ErrorKind.ai,
+            error,
+            stack,
+            title: '改课表没成功',
+            message: '确认后没能写入课表',
+          );
           return none(ActionReply.failed);
         }
       },
@@ -1551,14 +2143,23 @@ class _AssistantState extends State<AssistantPage>
       confirmPlan: studyPlans == null
           ? null
           : (plan) async {
+              bool authorized() =>
+                  current() && capabilityPolicy.allowsTool('find_free_time');
+              if (!eligible() ||
+                  !capabilityPolicy.allowsTool('find_free_time')) {
+                return (reply: ActionReply.failed, plan: null);
+              }
               final old = studyPlans!.byId(plan.id);
               final confirmation = PlanConfirmation(
                 workspace: store,
                 initial: plan,
                 allowSave: true,
-                current: current,
+                current: authorized,
               );
-              final answer = await _askInTurn(owner, _TurnAsk.plan(plan));
+              final answer = await _askInTurn(
+                owner,
+                _TurnAsk.plan(plan, attachment),
+              );
               if (answer == false) {
                 return (reply: ActionReply.declined, plan: null);
               }
@@ -1574,19 +2175,35 @@ class _AssistantState extends State<AssistantPage>
                       latest.updatedAt != old.updatedAt) {
                     return (reply: ActionReply.failed, plan: null);
                   }
-                  final next = await studyPlans!.savePlan(
-                    answer.copyWith(revisionSummary: '和咕嘎对话时调整'),
+                  final next = answer.copyWith(revisionSummary: '和咕嘎对话时调整');
+                  await studyPlans!.replaceConfirmed(
+                    old,
+                    next,
+                    canCommit: () =>
+                        confirmation.active &&
+                        detectStudyPlanConflicts(next, read()).isEmpty,
                   );
                   owner.saved.add('复习计划「${next.title}」已改好，在侧栏可以查看。');
+                  owner.turn.committedDetails.add(owner.saved.last);
+                  owner.turn.committedPlans = owner.saved.length;
                   return (reply: ActionReply.applied, plan: next);
                 }
                 await confirmation.confirm(answer, studyPlans!);
                 owner.saved.add('复习计划「${plan.title}」已保存，在侧栏可以查看。');
+                owner.turn.committedDetails.add(owner.saved.last);
+                owner.turn.committedPlans = owner.saved.length;
                 return (
                   reply: ActionReply.applied,
                   plan: studyPlans!.byId(plan.id) ?? answer,
                 );
-              } catch (_) {
+              } catch (error, stack) {
+                ErrorLog.instance.report(
+                  ErrorKind.ai,
+                  error,
+                  stack,
+                  title: '排计划没成功',
+                  message: '确认后没能保存复习计划',
+                );
                 return (reply: ActionReply.failed, plan: null);
               }
             },
@@ -1612,7 +2229,11 @@ class _AssistantState extends State<AssistantPage>
       pending.remove(m);
       m['status'] = '已忽略';
     });
-    await persist();
+    if (incognito || await _persistSession(session)) {
+      unawaited(_sendNext());
+    } else if (mounted) {
+      _pauseQueue();
+    }
   }
 
   Future<void> revert() async {
@@ -2162,6 +2783,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   Future<void> _restoreInput(Data source) async {
+    if (source.containsKey('continues')) return;
     if (source['role'] != 'user' || busy || _preparing) return;
     if (input.text.isNotEmpty || _items.isNotEmpty) {
       return notice('请先处理输入框里的草稿');
@@ -2185,6 +2807,7 @@ class _AssistantState extends State<AssistantPage>
       notice('部分原图无法恢复，已添加 ${images.length} 张图片');
     }
     input.text = text;
+    _restoredQuestion = source;
     _items.addAll(
       images.map((f) => ComposerItem.ready(f, key: const Uuid().v4())),
     );
@@ -2213,6 +2836,7 @@ class _AssistantState extends State<AssistantPage>
     endTyping();
     final before = session;
     final source = before.messages[index];
+    if (source.containsKey('continues')) return;
     final current = endpoint;
     final refs = messageImages(source);
     final images = await _restoreImages(refs);
@@ -2273,8 +2897,9 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void stop() {
+    _queue.pause();
     final captured = _captureRunning();
-    _abortTurn();
+    _abortTurn(userStop: true);
     if (mounted) setState(() => _stopped = captured);
   }
 
@@ -2302,7 +2927,7 @@ class _AssistantState extends State<AssistantPage>
     } else if (images.length < stopped.images.length) {
       notice('部分原图已不在本机，将重发剩余 ${images.length} 张图片');
     }
-    await request(edit: stopped.edit.withImages(images));
+    await request(edit: _stoppedEdit(stopped).withImages(images));
   }
 
   Future<void> _editStopped(StoppedTurn stopped) async {
@@ -2349,7 +2974,9 @@ class _AssistantState extends State<AssistantPage>
         _stopped != stopped) {
       return;
     }
-    await request(edit: stopped.edit.withText(text).withImages(images));
+    await request(
+      edit: _stoppedEdit(stopped).withText(text).withImages(images),
+    );
   }
 
   Future<void> resumeTask() async {
@@ -2405,9 +3032,39 @@ class _AssistantState extends State<AssistantPage>
       }
       final replace = target.hasInterruptedTask;
       final index = target.messages.length - 2;
+      final before = ChatCheckpoint(target);
       target.pendingTask = null;
       try {
-        await storage.save(target);
+        late final int version;
+        bool left() =>
+            mounted &&
+            !incognito &&
+            session.id != target.id &&
+            _background?.target.id != target.id &&
+            identical(store, originalStore) &&
+            store.revision == revision &&
+            identical(originalSettings, profiles) &&
+            endpoint == e &&
+            before.current &&
+            target.pendingTask == null &&
+            storage.versionOf(target.id) == version;
+
+        var cancelled = false;
+        final write = storage.saveWithSanitizer(
+          target,
+          cancelBeforeCommit: () => cancelled = left(),
+        );
+        // 写入在排队前同步登记版本，期间的重置、删除和新写入优先。
+        version = storage.versionOf(target.id);
+        await write;
+        if (cancelled || left()) {
+          // 切走时还没派发，保留原目标和预算。若已经在替换文件，补回断点。
+          if (before.current && storage.versionOf(target.id) == version) {
+            target.pendingTask = checkpoint;
+            if (!cancelled) await storage.save(target);
+          }
+          return;
+        }
       } catch (_) {
         if (visit == _memoryEpoch) target.pendingTask = checkpoint;
         rethrow;
@@ -2448,45 +3105,55 @@ class _AssistantState extends State<AssistantPage>
     bool compress = false,
     bool fromCard = false,
     Data? retryExplanation,
+    Data? continueFrom,
     bool singleSearch = false,
     MessageEdit? edit,
+    QueuedMessage? queued,
   }) async {
     if (busy || _preparing || !widget.active) return false;
-    _periodicReviewer?.cancel();
+    if (queued == null &&
+        session.hasQueuedMessages &&
+        _queue.items.any((item) => item.state == QueueState.sending)) {
+      return false;
+    }
+    final finished = Completer<void>();
     var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
     final requestProfile = profiles;
     _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
-    final original = input.text;
-    final attachments = [...files];
+    final original = queued?.text ?? input.text;
+    final attachments = queued == null ? [...files] : const <ChatAttachment>[];
+    bool stillClaimed() =>
+        queued != null &&
+        _canDispatch &&
+        !_queue.paused &&
+        _queue.items.contains(queued);
     bool currentDraft() =>
         mounted &&
         widget.active &&
         budget.active &&
         epoch == _memoryEpoch &&
         identical(session, initial) &&
-        original == input.text &&
-        listEquals(attachments, files);
+        (queued != null
+            ? stillClaimed()
+            : original == input.text && listEquals(attachments, files));
     var completed = false;
     String? webQuery;
     try {
       await Future.wait([_preferencesReady, _profilesReady]);
       if (!mounted || !currentDraft() || busy) return false;
       if (!identical(requestProfile, profiles)) {
-        if (continued != null) return false;
+        if (continued != null || queued != null) return false;
         budget.cancel();
         _activeBudget = budget = AgentBudget(policy: profiles.taskLimits);
       }
       // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
       final current = endpoint;
-      final question = edit?.text ?? input.text;
+      final question = continueFrom != null
+          ? LimitStop.prompt
+          : edit?.text ?? original;
       final search = singleSearch || edit?.searchOnly == true;
-      if (search &&
-          (TurnDecision.declinesTools(question) || declinesWeb(question))) {
-        notice('本轮已要求不使用工具或联网，未发出查询');
-        return false;
-      }
       if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
         return false;
@@ -2498,7 +3165,7 @@ class _AssistantState extends State<AssistantPage>
           !compress &&
           retryExplanation == null &&
           edit?.attached != true &&
-          (edit != null || files.isEmpty) &&
+          (edit != null || attachments.isEmpty) &&
           (search ||
               !TurnInput.containsCredential(profiles, question) &&
                   TurnInput.directSearch(
@@ -2530,11 +3197,38 @@ class _AssistantState extends State<AssistantPage>
         notice('点名技能请直接发送，不能使用单次搜索');
         return false;
       }
-      if (direct && !custom) webQuery = question.trim();
+      if (direct && !custom) {
+        webQuery = question.trim().replaceFirst(
+          RegExp(r'^/search\s+', caseSensitive: false),
+          '',
+        );
+      }
       if (search && webQuery == null) return false;
+      // 恢复输入绑定到原消息。排队、重试或后来追加的轮次不替换它。
+      final index = session.messages.length - 2;
+      final replacing =
+          continueFrom == null &&
+          queued == null &&
+          !fromCard &&
+          !compress &&
+          retryExplanation == null &&
+          edit == null &&
+          index >= session.historyFrom &&
+          identical(session.messages[index], _restoredQuestion) &&
+          session.messages.last['interrupted'] == true;
+      final requestSession = replacing
+          ? session.forkBefore(index, inPlace: true)
+          : session;
+      final skill = queued == null ? _draftSkill : _queuedSkill(queued);
+      if (queued?.skill != null && skill == null) {
+        notice('找不到这条消息选的技能，已暂停排队。请撤回后重新选择');
+        return false;
+      }
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
-      if (edit == null &&
+      if (continueFrom == null &&
+          !replacing &&
+          edit == null &&
           webQuery == null &&
           !compress &&
           !fromCard &&
@@ -2544,12 +3238,22 @@ class _AssistantState extends State<AssistantPage>
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
-          if (!currentDraft() || busy || _preparing) return false;
+          // _preparing 是这次发送自己设的，这里不能再查，否则追问永远发不出去。
+          if (!currentDraft() || busy) return false;
         }
       }
       final prepared = TurnInput.prepare(
         userSkills: skills,
-        session: session,
+        selectedSkill:
+            edit == null &&
+                !compress &&
+                retryExplanation == null &&
+                webQuery == null &&
+                !fromCard &&
+                !custom
+            ? skill
+            : null,
+        session: requestSession,
         input: original,
         files: attachments,
         profiles: profiles,
@@ -2558,19 +3262,35 @@ class _AssistantState extends State<AssistantPage>
         compress: compress,
         fromCard: fromCard,
         retry: retryExplanation,
+        continueFrom: continueFrom,
         webQuery: webQuery,
         edit: edit,
         carried: carried,
       );
       if (prepared == null) return false;
-      await _runRequest(budget, prepared, () => completed = true);
+      await _runRequest(
+        budget,
+        prepared,
+        () => completed = true,
+        finished,
+        queued,
+      );
       return completed;
     } finally {
       budget.cancel();
       if (identical(_activeBudget, budget)) {
         providerConsents.clearOnce();
         _activeBudget = null;
+        if (mounted && identical(session, initial) && _queue.items.isNotEmpty) {
+          if (completed) {
+            unawaited(_sendNext());
+          } else {
+            _pauseQueue();
+          }
+        }
       }
+      finished.complete();
+      _wakeReview();
     }
   }
 
@@ -2578,14 +3298,17 @@ class _AssistantState extends State<AssistantPage>
     AgentBudget budget,
     TurnInput prepared,
     VoidCallback onSuccess,
+    Completer<void> finished,
+    QueuedMessage? queued,
   ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
+    final readTerm = AgentRun.termReader(term, () => term);
     final target = prepared.session;
     final decision = prepared.decision;
     final webQuery = prepared.webQuery;
     final compress = prepared.compress;
     var epoch = _memoryEpoch;
-    FocusManager.instance.primaryFocus?.unfocus();
+    if (queued == null) FocusManager.instance.primaryFocus?.unfocus();
     final revision = store.revision;
     final e = endpoint;
     if (e == null) {
@@ -2617,8 +3340,11 @@ class _AssistantState extends State<AssistantPage>
         epoch == _memoryEpoch &&
         term.id == termId &&
         identical(requestSettings, profiles) &&
-        originalInput == input.text &&
-        listEquals(originalFiles, files) &&
+        (queued == null
+            ? originalInput == input.text && listEquals(originalFiles, files)
+            : _canDispatch &&
+                  !_queue.paused &&
+                  _queue.items.contains(queued)) &&
         store.revision == revision &&
         endpoint == e;
     bool active() => budget.active && stillHere();
@@ -2649,7 +3375,7 @@ class _AssistantState extends State<AssistantPage>
       }
       providerConsents.clearOnce();
     }
-    if (prepared.edited && !identical(target, session)) {
+    if (!identical(target, session)) {
       if (!active()) return;
       switchSession(
         target,
@@ -2664,13 +3390,45 @@ class _AssistantState extends State<AssistantPage>
         webQuery == null &&
         !prepared.hasAttachments &&
         decision.memory &&
-        !incognito &&
+        (!temporary || target.temporaryPersonalization) &&
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
+      final firstUse = !memoryReviewSeen;
+      if (firstUse) {
+        if (!mounted || !active()) return;
+        final both = autoMemory && referenceChats;
+        _dismissMemoryGuide();
+        final choice = await showMemoryPrivacy(
+          context,
+          host: Uri.parse(e.url).host,
+          bothEnabled: both,
+        );
+        if (choice == null || !active()) return;
+        setState(() {
+          memoryReviewSeen = true;
+          memoryGuideSeen = true;
+          if (choice == ProviderConsentDecision.allowAlways ||
+              choice == ProviderConsentDecision.deny) {
+            autoMemory = choice == ProviderConsentDecision.allowAlways;
+            referenceChats = autoMemory;
+          }
+          if (choice != ProviderConsentDecision.unset) {
+            // 升级前持久化的允许不能在单次许可消费后再次生效。
+            if (choice == ProviderConsentDecision.allowOnce) {
+              providerConsents.record(e.url, ProviderConsentDecision.unset);
+            }
+            providerConsents.record(e.url, choice);
+          }
+        });
+        await savePrefs();
+        if (!active()) return;
+        if (!temporary) unawaited(_recoverReviews());
+      }
       final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
-      if (prePolicy
-          .evaluate(MemoryOperation.autoRecall)
-          .requiresProviderConsent) {
+      if (!firstUse &&
+          prePolicy
+              .evaluate(MemoryOperation.autoRecall)
+              .requiresProviderConsent) {
         final loadedMemories = await memory!.load();
         if (!active()) return;
         final hasVisible = loadedMemories.any(
@@ -2680,10 +3438,7 @@ class _AssistantState extends State<AssistantPage>
             itemSessionId: m.sessionId,
           ),
         );
-        if (hasVisible ||
-            autoMemory ||
-            referenceChats ||
-            periodicReviewTurns > 0) {
+        if (hasVisible || autoMemory || referenceChats) {
           final decision = await askMemoryProviderConsent(
             Uri.parse(e.url).host,
           );
@@ -2702,7 +3457,7 @@ class _AssistantState extends State<AssistantPage>
             webQuery == null &&
             !prepared.contextual &&
             !incognito &&
-            decision.recallsFiles &&
+            decision.memory &&
             normalizedOrigin != null) {
       await files.load();
       if (!mounted || !active()) return;
@@ -2736,7 +3491,9 @@ class _AssistantState extends State<AssistantPage>
         mounted &&
         widget.active &&
         term.id == termId &&
-        incognito == temporary &&
+        term.id == target.term &&
+        (incognito == temporary ||
+            (!temporary && identical(_background, owner))) &&
         endpoint == e &&
         (turn.sent || stillHere()) &&
         (visible() || identical(_background, owner));
@@ -2744,10 +3501,16 @@ class _AssistantState extends State<AssistantPage>
       if (visible()) notice(text);
     }
 
+    bool foreground() =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     Future<bool> approve(Future<bool> Function() ask) async {
       if (!visible() || !turn.active()) return false;
       final visit = _memoryEpoch;
-      return await ask() && visit == _memoryEpoch && visible() && turn.active();
+      return await ask() &&
+          visit == _memoryEpoch &&
+          foreground() &&
+          visible() &&
+          turn.active();
     }
 
     turn = ChatTurn(
@@ -2755,9 +3518,10 @@ class _AssistantState extends State<AssistantPage>
       budget: budget,
       isCurrent: valid,
       onTimeout: () {
-        if (!visible()) return;
-        _periodicReviewer?.cancel();
+        if (turn.sent) turn.keepInterrupted = true;
+        if (!visible() || turn.run.timeStop) return;
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
+        if (owner.keepRow && turn.sent) return;
         final kept = turn.captureStopped();
         if (kept != null) setState(() => _stopped = kept);
         if (_stopped == null) {
@@ -2783,7 +3547,7 @@ class _AssistantState extends State<AssistantPage>
     // 固定本轮的服务商授权，不能借用另一个对话稍后取得的「本次允许」。
     final consents = ProviderConsentStore()
       ..record(e.url, providerConsents.decisionFor(e.url));
-    owner = _PageTurn(turn, consents);
+    owner = _PageTurn(turn, consents, temporary, finished, queued != null);
     if (webQuery == null) {
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
@@ -2807,6 +3571,7 @@ class _AssistantState extends State<AssistantPage>
     _petCalm?.cancel();
     _spoken = 0;
     livePet?.face = PetFace.calm;
+    turn.run.currentTerm = readTerm;
     target.pendingTask = null;
     if (budget.policy.recovery &&
         !incognito &&
@@ -2819,7 +3584,12 @@ class _AssistantState extends State<AssistantPage>
       owner.recovery = TaskRecovery(storage, turn, e, prepared.question, term)
         ..install();
     }
+    // 关闭长期记忆时仍可向同一接口预写本会话摘要。「本次允许」由调度时核对。
+    bool canPrecompute() => !memoryEnabled || memoryReviewSeen;
+    final summaries = canPrecompute() ? _summaries : null;
+    if (summaries == null) _summaries.cancel();
     final dispatch = ChatDispatch(
+      precompute: summaries,
       turn: turn,
       input: prepared,
       settings: requestSettings,
@@ -2836,23 +3606,47 @@ class _AssistantState extends State<AssistantPage>
     try {
       final done = await dispatch.execute(
         allowTavily: widget.allowTavily,
-        autoCompact:
-            autoCompact &&
-            tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
-            session.split > session.compactedTo,
+        autoCompact: autoCompact,
+        previousUsage: usage,
+        autoCompactThreshold: autoCompactThreshold,
         informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,
         approveMcp: (request) => approve(() => askMcp(context, request)),
         // ignore: invalid_use_of_visible_for_testing_member
         actions: aiBuiltinEnabled && AgentActions.enabled
-            ? _actionsFor(owner, term)
+            ? _actionsFor(
+                owner,
+                readTerm,
+                () =>
+                    prepared.contextual || dispatch.answer?.usedLibrary == true,
+                decision.userAttachment,
+              )
             : null,
+        askUser: (id, request) => _askUser(owner, id, request),
         approveContext: (access) => approve(
           () =>
               confirm(access.title, access.description(Uri.parse(e.url).host)),
         ),
         onSent: () {
           turn.markSent();
+          if (temporary) target.choiceLocked = true;
+          if (queued != null) {
+            if (!_queue.sent(queued, target.messages.last)) {
+              budget.cancel();
+              throw const AiEndpointException(
+                '待发消息已变化',
+                kind: AiErrorKind.unauthorized,
+              );
+            }
+            turn.keepInterrupted = true;
+            unawaited(_saveInterrupted(owner));
+            setState(() {
+              _figureOffset = null;
+              _pausedFollow = false;
+            });
+            bottom(force: true);
+            return;
+          }
           _keepImages(prepared.attachments);
           final keep = _saveFiles
               ? [
@@ -2879,7 +3673,8 @@ class _AssistantState extends State<AssistantPage>
           bottom(force: true);
         },
         notice: inform,
-        currentPolicy: () =>
+        currentPolicy: () => valid() ? _buildMemoryPolicy(owner: owner) : null,
+        foregroundPolicy: () =>
             valid() &&
                 (turn.reply.historyCurrent == null || visible()) &&
                 WidgetsBinding.instance.lifecycleState ==
@@ -2903,11 +3698,9 @@ class _AssistantState extends State<AssistantPage>
           message['status'] = pendingOperationStatus;
         }
       } else if (answer != null && message != null) {
-        for (final (i, source) in answer.evidence.sources.indexed) {
-          _chatTitles[source['id']] = answer.evidence.titles[i];
-        }
-        _memoryById.addAll(answer.cache);
-        _showChanges(message, answer.saved);
+        _chatTitles.addAll(answer.chatTitles);
+        if (!temporary) _memoryById.addAll(answer.cache);
+        if (answer.saved.isNotEmpty) _restoreNotices();
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }
@@ -2925,9 +3718,8 @@ class _AssistantState extends State<AssistantPage>
       }
       _recordWrites(owner, message);
       ok = true;
-      onSuccess();
-    } catch (error) {
-      dispatch.fail(error, inform);
+    } catch (error, stack) {
+      dispatch.fail(error, inform, stack);
       final last = target.messages.lastOrNull;
       if (last?['role'] == 'assistant' && last?['failed'] == true) {
         if (owner.saved.isNotEmpty) {
@@ -2942,10 +3734,26 @@ class _AssistantState extends State<AssistantPage>
       }
       final background = identical(_background, owner);
       final interrupted =
-          (background || visible()) && !turn.active() && turn.keepInterrupted
+          (background || visible()) &&
+              !turn.active() &&
+              (turn.keepInterrupted ||
+                  turn.sent && turn.run.timeStop && valid())
           ? turn.interruptedCopy()
           : null;
+      if (interrupted != null && turn.run.timeStop) {
+        final row = interrupted.messages.last;
+        row['limitStop'] = turn.run.limitStop(readTerm());
+        // 有正文时卡片已说明停在哪里。一个字都没写时，保留超时原因。
+        if ('${row['content']}'.trim().isNotEmpty) row.remove('error');
+      }
+      final limited =
+          dispatch.message?['limitStop'] != null ||
+          interrupted?.messages.last['limitStop'] != null;
       final accepted = turn.finish(success: ok);
+      if (accepted && ok && temporary && !limited) onSuccess();
+      if (accepted && !ok || limited) {
+        target.queueFor(incognito: temporary).pause();
+      }
       final answer = dispatch.answer;
       if ((background || !accepted || !ok) && answer != null) {
         if (dispatch.message case final m?) _cancelWaitingRows(m);
@@ -2980,14 +3788,18 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (interrupted != null) {
-        interrupted.pendingTask = owner.recovery?.pending;
-        if (background) {
+        interrupted.pendingTask = limited ? null : owner.recovery?.pending;
+        if (limited ||
+            background ||
+            owner.keepRow ||
+            turn.run.budget.stopReason != null) {
           target
             ..messages = interrupted.messages
+            ..provider = interrupted.provider
             ..title = interrupted.title
             ..pendingTask = interrupted.pendingTask;
         }
-        await _persistSession(interrupted);
+        if (!temporary) await _persistSession(interrupted);
       } else if (accepted &&
           !temporary &&
           (dispatch.sent || (compress && ok))) {
@@ -2996,7 +3808,24 @@ class _AssistantState extends State<AssistantPage>
           target.messages.last['runId'] = turn.run.runId;
         }
         final visit = _memoryEpoch;
-        await _persistSession(target);
+        final message = dispatch.message;
+        final reviewDue =
+            ok &&
+            message != null &&
+            dispatch.answer?.canReview == true &&
+            periodicReviewer?.shouldTrigger(target, dispatch.policy) == true;
+        if (reviewDue) {
+          final previous = target.reviewJob;
+          target.reviewJob = {
+            'route': ModelAdapter.identity(e),
+            'answer': target.messages.indexOf(message),
+            if (previous?['after'] != null) 'after': previous!['after'],
+            if (previous?['failures'] != null)
+              'failures': previous!['failures'],
+          };
+        }
+        final saved = await _persistSession(target);
+        if (saved && ok && !limited) onSuccess();
         bool reviewing() =>
             mounted &&
             widget.active &&
@@ -3009,32 +3838,59 @@ class _AssistantState extends State<AssistantPage>
             identical(session, target) &&
             !busy &&
             !incognito;
-        final message = dispatch.message;
+        Future<void>? precompute;
         if (ok &&
+            !limited &&
+            saved &&
             message != null &&
-            dispatch.answer?.canReview == true &&
-            reviewing()) {
-          periodicReviewer!.schedule(
-            session: target,
-            endpoint: e,
-            policy: dispatch.policy,
-            delivered: budget,
-            adapter: turn.run.modelFor(e),
+            summaries != null &&
+            autoCompact &&
+            reviewing() &&
+            (WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed ||
+                WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.inactive)) {
+          final threshold = autoCompactThreshold;
+          precompute = summaries.schedule(
+            dispatch,
+            // 切标签、系统失焦和只读浏览设置都不改变摘要授权。
+            // 以实时接口、窗口和权限核对，不依赖页面访问次数或配置对象身份。
             currentPolicy: () =>
-                reviewing() &&
-                    WidgetsBinding.instance.lifecycleState ==
-                        AppLifecycleState.resumed &&
-                    ModalRoute.of(context)?.isCurrent != false
-                ? _buildMemoryPolicy(owner: owner)
+                mounted &&
+                    canPrecompute() &&
+                    autoCompact &&
+                    threshold == autoCompactThreshold &&
+                    !incognito &&
+                    identical(session, target) &&
+                    profiles.effectiveWindow ==
+                        requestSettings.effectiveWindow &&
+                    endpoint == e &&
+                    term.id == termId
+                ? _buildMemoryPolicy()
                 : null,
-            finished: (result, remaining) {
-              setState(() {
-                (message['runMetrics'] as Map).addAll(remaining.counts);
-                _showChanges(message, result.changes);
-              });
-              unawaited(persist());
+            account: (remaining) {
+              final runMetrics = message['runMetrics'] as Map;
+              runMetrics.addAll(remaining.counts);
+              runMetrics.addAll(summaries.metricsFor(dispatch));
+              // 新一轮已有暂存提问时，计量随新一轮正常保存，不能提前写出草稿。
+              if (!busy && !_preparing) unawaited(persist());
             },
           );
+        }
+        if (reviewDue && saved && mounted) {
+          _queueReview(
+            target,
+            adapter: turn.run.modelFor(e),
+            afterSummary: precompute,
+          );
+          if (background ||
+              !widget.active ||
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed) {
+            _periodicReviewer?.flush();
+          }
+        } else if (precompute != null) {
+          unawaited(precompute);
         }
       } else if (!accepted &&
           !turn.keepInterrupted &&
@@ -3045,19 +3901,6 @@ class _AssistantState extends State<AssistantPage>
           if (mounted) notice('未能清除本次恢复点');
         }
       }
-    }
-  }
-
-  void _showChanges(Data message, List<MemoryChange> changes) {
-    for (final change in changes) {
-      _memoryById[change.item.id] = change.item;
-      (savedMemories[message] ??= []).add(
-        SavedMemoryNotice(
-          item: change.item,
-          previous: change.previous,
-          updatedExisting: change.previous != null,
-        ),
-      );
     }
   }
 
@@ -3213,7 +4056,8 @@ class _AssistantState extends State<AssistantPage>
           last?['role'] == 'assistant' &&
           last?['failed'] == true;
       final resting = pet.resting;
-      final retry = failed && resting && !external && isExplanation(last!);
+      final retry =
+          failed && resting && !external && canRetryAnswer(session, last!);
       final text = !resting
           ? pet.label.value
           : failed
@@ -3469,12 +4313,14 @@ class _AssistantState extends State<AssistantPage>
       final ios = IosColors.of(context);
       final ink = Theme.of(context).colorScheme.onSurface;
       final paper = ios.dark ? ios.page : Colors.white;
-      final running = _turn != null;
+      final running =
+          _turn != null ||
+          _queue.items.any((m) => m.state == QueueState.sending);
       final empty = input.text.trim().isEmpty && _shown.isEmpty;
       final waiting = !running && !empty && _attachmentsPending;
       final live = running || (!empty && !waiting);
       final still = MediaQuery.disableAnimationsOf(context);
-      return AiPressable(
+      final button = AiPressable(
         tooltip: running
             ? '停止'
             : external
@@ -3517,12 +4363,35 @@ class _AssistantState extends State<AssistantPage>
           ),
         ),
       );
+      if (_turn == null || input.text.trim().isEmpty) return button;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AiPressable(
+            onTap: _enqueue,
+            radius: 16,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Text(
+                '排队',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          button,
+        ],
+      );
     },
   );
 
   Future<void> saveEffort(String value) async {
     final profile = profiles.active;
     if (profile['effort'] == value) return;
+    _summaries.cancel();
     _abortBackground();
     final previous = profile['effort'];
     setState(() => profile['effort'] = value);
@@ -3720,6 +4589,8 @@ class _AssistantState extends State<AssistantPage>
         controller: input,
         focusNode: focus,
         autofocus: widget.autofocus,
+        textInputAction: _turn != null ? TextInputAction.send : null,
+        onSubmitted: _turn != null ? (_) => _enqueue() : null,
         minLines: 1,
         maxLines: maxLines,
         onTap: () {
@@ -3959,6 +4830,22 @@ class _AssistantState extends State<AssistantPage>
                   ),
             ],
           ),
+          if (ask?.attachment ?? m?['attachmentProposal'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '依据附件内容，请核对课程、考试和时间。',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ),
+          if (ask?.webInContext ?? m?['webInContext'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '这段对话里有网页内容，请核对课程、考试和时间。',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ),
           const SizedBox(height: 4),
           for (final (c, (title, detail, tag)) in rows)
             InkWell(
@@ -4111,16 +4998,25 @@ class _AssistantState extends State<AssistantPage>
           if (ref case {'name': final String name} when name.isNotEmpty) name,
       ];
       if (names.isNotEmpty) {
-        final label = namedSkillRefs(question) == null ? '自动选用' : '已用技能';
+        final label = namedSkillRefs(question) == null ? '已加载' : '已选择';
         userSkills = '$label：${names.join("、")}';
       }
     }
-    return _savedProcess(m, userSkills);
+    final next = session.messages.elementAtOrNull(index + 1);
+    final hasCard =
+        aiBuiltinEnabled &&
+        LimitStop.read(m) != null &&
+        (next == null || next['continues'] == m['runId']);
+    return _savedProcess(m, userSkills, hideTasks: hasCard);
   }
 
-  Widget _savedProcess(Data m, String? userSkills) {
-    final steps = ProcessStep.read(m);
-    if (steps.isNotEmpty) {
+  Widget _savedProcess(Data m, String? userSkills, {bool hideTasks = false}) {
+    final tasks = AgentActions.readSteps(m['taskSteps']) ?? const <TaskStep>[];
+    // 只列了清单时没有过程行，避免旧档兼容逻辑把更新清单又列成一次查询。
+    final steps = tasks.isNotEmpty && m['processSteps'] == null
+        ? <ProcessStep>[]
+        : ProcessStep.read(m);
+    if (steps.isNotEmpty || !hideTasks && tasks.isNotEmpty) {
       // 离开会话会撤销确认卡，重开存档时只更新显示，保留回查限制。
       if (m['pendingMemory'] == true && !_unresolved.containsKey(m)) {
         for (final (i, step) in steps.indexed) {
@@ -4137,7 +5033,7 @@ class _AssistantState extends State<AssistantPage>
         AgentRunView(
           metrics: metrics,
           processSteps: steps,
-          tasks: AgentActions.readSteps(m['taskSteps']) ?? const [],
+          tasks: hideTasks ? const [] : tasks,
           thinkingMs: m['thinkingMs'] is int
               ? m['thinkingMs']
               : metrics['firstTextMs'] ?? 0,
@@ -4153,10 +5049,13 @@ class _AssistantState extends State<AssistantPage>
         key: ObjectKey(m),
         open: _processOpen[m],
         onChanged: (open) => _processOpen[m] = open,
+        interrupted: m['failed'] == true || m['stopped'] == true,
         notice: m['insufficientEvidence'] == true
             ? '联网证据不足'
+            : m['stopped'] == true
+            ? '已停止'
             : m['failed'] == true
-            ? (m['stopped'] == true ? '已停止' : '未完成')
+            ? '未完成'
             : null,
         details: (_) => _activityRecord(m, userSkills, inSheet: true),
       );
@@ -4168,7 +5067,10 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
-    final failed = m['failed'] == true || m['insufficientEvidence'] == true;
+    final failed =
+        m['failed'] == true ||
+        m['stopped'] == true ||
+        m['insufficientEvidence'] == true;
     final metrics = m['runMetrics'];
     final ms = metrics is Map ? metrics['elapsedMs'] : null;
     final first = metrics is Map ? metrics['firstTextMs'] : null;
@@ -4181,7 +5083,8 @@ class _AssistantState extends State<AssistantPage>
         ? (m['memories'] ?? const [])
         : const [];
     final showSkill = skill != null && skill != AiSkill.free;
-    if (activities.isEmpty &&
+    if (!failed &&
+        activities.isEmpty &&
         thought == null &&
         !showSkill &&
         userSkills == null &&
@@ -4271,6 +5174,11 @@ class _AssistantState extends State<AssistantPage>
                 if (metrics is Map) ...[
                   if (metrics['modelRequests'] case final int n when n > 0)
                     Text('模型请求 $n 次', style: style),
+                  if (metrics['reviewRequests'] case final int n when n > 0)
+                    Text(
+                      '其中后台整理记忆 $n 次${metrics['reviewInputTokens'] != null ? ' · 输入 ${metrics['reviewInputTokens']}、输出 ${metrics['reviewOutputTokens']} token' : ''}',
+                      style: style,
+                    ),
                   if (metrics['compatibilityRetries'] case final int n
                       when n > 0)
                     Text('其中兼容重试 $n 次', style: style),
@@ -4370,16 +5278,7 @@ class _AssistantState extends State<AssistantPage>
 
   String _displayReply(int index, Data message, String text) {
     final body = visibleReply(withoutPayload(text));
-    if (!isReadOnlyReplay(message) ||
-        index == 0 ||
-        !isExplanation(message) ||
-        !body.contains('```')) {
-      return body;
-    }
-    final previous = session.messages[index - 1];
-    if (previous['role'] != 'user' ||
-        previous['content'] is! String ||
-        ReplyIntent.declined(previous['content'] as String)) {
+    if (!isReadOnlyReplay(message) || index == 0 || !body.contains('```')) {
       return body;
     }
     return ReplayDecoder().replayDrawings(body);
@@ -4419,13 +5318,19 @@ class _AssistantState extends State<AssistantPage>
           ),
           const SizedBox(height: 6),
         ],
-        if (stopped.reason case final reason?)
+        if (stopped.process?['applicationNote'] case final String note)
+          Text(
+            '应用说明：$note',
+            style: TextStyle(fontSize: 13, color: ios.secondary),
+          ),
+        if (stopped.reason case final reason? when reason != '已停止')
           Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
             const SizedBox(width: 6),
-            Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
+            if (stopped.process == null)
+              Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
             if (partial.isNotEmpty)
               IconButton(
                 tooltip: '复制回答',
@@ -4438,6 +5343,8 @@ class _AssistantState extends State<AssistantPage>
                             partial,
                             uiLanguage: stopped.uiLanguage,
                             sources: stopped.sources,
+                            applicationNote:
+                                stopped.process?['applicationNote'] as String?,
                           )
                         : partial,
                   ),
@@ -4538,12 +5445,14 @@ class _AssistantState extends State<AssistantPage>
         i == session.messages.length - 1 &&
         i > session.historyFrom &&
         m['failed'] == true &&
-        isExplanation(m))
+        canRetryAnswer(session, m))
       TextButton(
         onPressed: busy ? null : () => request(retryExplanation: m),
-        child: const Text('重试讲解'),
+        child: const Text('重试回答'),
       )
     else if (!external &&
+        LimitStop.read(m) == null &&
+        (i < 1 || !session.messages[i - 1].containsKey('continues')) &&
         i == session.messages.length - 1 &&
         (m['failed'] == true || m['error'] != null))
       TextButton(
@@ -4560,8 +5469,30 @@ class _AssistantState extends State<AssistantPage>
       ),
   ];
 
+  Widget _limitProgress(int index, Data message, Data stop) {
+    final rows = session.messages;
+    final last = index == rows.length - 1;
+    final followed = !last && rows[index + 1]['continues'] == message['runId'];
+    final running = followed && index == rows.length - 2 && _turn != null;
+    if (!last && !followed || last && index < session.historyFrom + 1) {
+      return const SizedBox.shrink();
+    }
+    return LimitProgress(
+      tasks: AgentActions.readSteps(message['taskSteps']) ?? const [],
+      running: running,
+      history: !last && !running,
+      changed: last && stop['schedule'] != LimitStop.fingerprint(term),
+      onContinue: busy || external
+          ? null
+          : () => request(continueFrom: message),
+    );
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
+    if (aiBuiltinEnabled && m['role'] == 'user' && m.containsKey('continues')) {
+      return const SizedBox.shrink();
+    }
     final language = savedUiLanguage(m['uiLanguage']);
     final user = m['role'] == 'user';
     final steps = m['toolSteps'] is List ? m['toolSteps'] as List : const [];
@@ -4599,6 +5530,13 @@ class _AssistantState extends State<AssistantPage>
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
               uiLanguage: language,
+              question: switch (session.questionOf(m['runId'])) {
+                final result? => QuestionCard.history(
+                  result,
+                  stopped: m['stopped'] == true,
+                ),
+                null => null,
+              },
               toolSteps: steps,
               sources: researched ? m['webSources'] as List : const [],
               firstFigureKey: i == session.messages.length - 1 && _turn == null
@@ -4607,12 +5545,17 @@ class _AssistantState extends State<AssistantPage>
               figureControls: _figureControls(m['runId'] as String? ?? 'm$i'),
               term: m['localFigures'] == false ? null : term,
               capabilities: capabilityPolicy,
-              verifiedLinks: researched
-                  ? _verifiedLinks(m['webSources'])
+              verifiedLinks: researched || m['webQuery'] == true
+                  ? _verifiedLinks(m['webSources'] ?? const [])
                   : null,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) =>
                         _nativeCard(body, fallback, message: m, index: i)
+                  : null,
+              figureNumber: (source) =>
+                  TurnHistory.figureNumber(session, i, source),
+              onDraftPrompt: !researched && !external && _messageCanAct(m, i)
+                  ? (value) => _draftFromReplay(m, i, value)
                   : null,
               uiBuilder: aiBuiltinEnabled && isReadOnlyReplay(m)
                   ? (body, blockIndex, blockStreaming, fallback) =>
@@ -4635,6 +5578,8 @@ class _AssistantState extends State<AssistantPage>
                         )
                   : null,
             ),
+          if (aiBuiltinEnabled)
+            if (LimitStop.read(m) case final stop?) _limitProgress(i, m, stop),
           if (aiBuiltinEnabled && researched && steps.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 14),
@@ -4655,13 +5600,13 @@ class _AssistantState extends State<AssistantPage>
             for (final action
                 in _confirmations[m] ?? const <PendingMemoryConfirmation>[])
               _memoryAsk(m, action),
-          if (aiBuiltinEnabled && m['chatReferences'] is List)
-            for (final source in (m['chatReferences'] as List).whereType<Map>())
-              if (source['id'] is String && source['sentAt'] is int)
+          if (aiBuiltinEnabled)
+            for (final (id, stamp) in chatSources(m))
+              if (id != session.id)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text(
-                    '参考聊天记录 · ${_chatTitles[source["id"]] ?? DateTime.fromMillisecondsSinceEpoch(source["sentAt"]).toLocal().toString().split(".").first}',
+                    '参考聊天记录 · ${_chatTitles[id] ?? DateTime.fromMillisecondsSinceEpoch(stamp).toLocal().toString().split(".").first}',
                     style: TextStyle(
                       fontSize: 12,
                       color: IosColors.of(context).secondary,
@@ -4709,28 +5654,41 @@ class _AssistantState extends State<AssistantPage>
                 padding: const EdgeInsets.only(left: 21),
                 child: Text('$item', style: small.copyWith(fontSize: 12)),
               ),
-          if (m['error'] != null)
+          if (m['applicationNote'] case final String note)
+            Text('应用说明：$note', style: small),
+          if (m['stopped'] == true && !m.containsKey('processSteps'))
+            Text('已停止', style: small),
+          if (m['error'] != null && m['stopped'] != true)
             Text(m['error'], style: TextStyle(color: scheme.error)),
           Row(
             children: [
-              IconButton(
-                tooltip: '复制回答',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(Icons.copy_rounded, size: 17, color: ios.secondary),
-                onPressed: () => Clipboard.setData(
-                  ClipboardData(
-                    text: aiBuiltinEnabled
-                        ? copyableReply(
-                            visibleReply(text),
-                            uiLanguage: language,
-                            sources: m['webSources'] is List
-                                ? m['webSources'] as List
-                                : const [],
-                          )
-                        : text,
+              if (!aiBuiltinEnabled ||
+                  text.isNotEmpty ||
+                  m['applicationNote'] != null ||
+                  LimitStop.read(m) == null)
+                IconButton(
+                  tooltip: '复制回答',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.copy_rounded,
+                    size: 17,
+                    color: ios.secondary,
+                  ),
+                  onPressed: () => Clipboard.setData(
+                    ClipboardData(
+                      text: aiBuiltinEnabled
+                          ? copyableReply(
+                              visibleReply(text),
+                              applicationNote: m['applicationNote'] as String?,
+                              uiLanguage: language,
+                              sources: m['webSources'] is List
+                                  ? m['webSources'] as List
+                                  : const [],
+                            )
+                          : text,
+                    ),
                   ),
                 ),
-              ),
               ..._undoButtons(m),
               ..._retryButtons(i, m),
             ],
@@ -4813,11 +5771,34 @@ class _AssistantState extends State<AssistantPage>
         : render();
   }
 
+  Widget? _liveQuestion() {
+    final owner = _foreground;
+    if (owner == null) return null;
+    final q = owner.question;
+    if (q == null) {
+      final result = owner.target.questionOf(owner.turn.run.runId);
+      return result == null ? null : QuestionCard.history(result);
+    }
+    return QuestionCard(
+      key: ObjectKey(q),
+      request: q.request,
+      draft: q.draft,
+      expiresAt: q.expires,
+      canSubmit: () => _canAnswer(owner, q),
+      containsCredential: (value) =>
+          TurnInput.containsCredential(profiles, value),
+      onResult: (value) {
+        if (_canAnswer(owner, q)) q.finish(value);
+      },
+    );
+  }
+
   /// 等待状态与正文分开保存，避免正文里的对勾、阶段字样被误作进度。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
     builder: (_, progress, _) {
       final researched = progress.sources.isNotEmpty;
+      final question = _liveQuestion();
       const language = UiLanguage.v2;
       return Column(
         key: _petAnswer,
@@ -4829,9 +5810,10 @@ class _AssistantState extends State<AssistantPage>
             open: _runOpen,
             onChanged: (open) => _runOpen = open,
           ),
-          if (progress.body.isNotEmpty)
+          if (progress.body.isNotEmpty || question != null)
             Answer(
               progress.body,
+              question: question,
               toolSteps: progress.toolSteps,
               sources: progress.sources,
               streaming: true,
@@ -4933,6 +5915,11 @@ class _AssistantState extends State<AssistantPage>
               ),
             ],
           ),
+          if (ask.attachment)
+            Text(
+              '依据附件内容，请核对计划和时间。',
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
           for (final MapEntry(key: date, value: tasks) in byDay.entries) ...[
             const SizedBox(height: 10),
             Text(
@@ -5121,6 +6108,7 @@ class _AssistantState extends State<AssistantPage>
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
+                _selectSuggestion(AiSkill.scan);
                 attach();
               },
             ),
@@ -5129,6 +6117,7 @@ class _AssistantState extends State<AssistantPage>
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
+                _selectSuggestion(AiSkill.freeTime);
                 beginTyping();
               },
             ),
@@ -5137,6 +6126,7 @@ class _AssistantState extends State<AssistantPage>
               '按通知调整课程',
               () {
                 input.text = '我收到一条调课通知：';
+                _selectSuggestion(AiSkill.adjust);
                 beginTyping();
               },
             ),
@@ -5147,6 +6137,7 @@ class _AssistantState extends State<AssistantPage>
                 '按考试安排复习计划',
                 () {
                   input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
+                  _selectSuggestion(AiSkill.study);
                   beginTyping();
                 },
               ),
@@ -5155,6 +6146,38 @@ class _AssistantState extends State<AssistantPage>
 
   Widget welcome(EdgeInsets pad) {
     final ios = IosColors.of(context);
+    if (aiBuiltinEnabled && incognito) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: pad,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                '临时对话',
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -.3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                session.temporaryPersonalization
+                    ? '可以参考记忆和旧对话。\n这次的内容不保存，也不会记住。'
+                    : '不使用记忆和旧对话。\n这次的内容不保存，也不会记住。',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.6,
+                  color: ios.secondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final next = nextClass();
     final exam = next == null ? examLine() : null;
     final suggestions = _suggestions();
@@ -5215,45 +6238,72 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ],
                 const Spacer(flex: 4),
-                for (final (i, (icon, label, onTap)) in suggestions.indexed)
-                  AiRise(
-                    key: ValueKey('sug-${session.id}-$i'),
-                    delay: Duration(milliseconds: 60 + 40 * i),
-                    child: AiPressable(
-                      scale: .985,
-                      onTap: busy ? null : onTap,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          children: [
-                            AiIcon(
-                              icon,
-                              size: 21,
-                              color: ink.withValues(alpha: .8),
-                            ),
-                            const SizedBox(width: 15),
-                            Expanded(
-                              child: Text(
-                                label,
-                                style: const TextStyle(fontSize: 16),
-                              ),
-                            ),
-                          ],
+                // 打字时问候语留在原处，建议项和数据去向说明随输入卡展开淡出，
+                // 不会在输入卡上沿被切掉一半。只重建这一段的透明度和位移。
+                AnimatedBuilder(
+                  animation: _composerMotion,
+                  builder: (context, child) {
+                    final t = docked ? _shape.value : 0.0;
+                    final fade = 1 - const Interval(0, .5).transform(t);
+                    return IgnorePointer(
+                      ignoring: t > .5,
+                      child: Opacity(
+                        key: const ValueKey('guga-welcome-suggestions'),
+                        opacity: fade,
+                        child: Transform.translate(
+                          offset: Offset(0, 8 * (1 - fade)),
+                          child: child,
                         ),
                       ),
-                    ),
+                    );
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (i, (icon, label, onTap))
+                          in suggestions.indexed)
+                        AiRise(
+                          key: ValueKey('sug-${session.id}-$i'),
+                          delay: Duration(milliseconds: 60 + 40 * i),
+                          child: AiPressable(
+                            scale: .985,
+                            onTap: busy ? null : onTap,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  AiIcon(
+                                    icon,
+                                    size: 21,
+                                    color: ink.withValues(alpha: .8),
+                                  ),
+                                  const SizedBox(width: 15),
+                                  Expanded(
+                                    child: Text(
+                                      label,
+                                      style: const TextStyle(fontSize: 16),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
+                      if (!external) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
+                          style: TextStyle(color: ios.secondary, fontSize: 12),
+                        ),
+                      ],
+                    ],
                   ),
-                // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
-                if (!external) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-                    style: TextStyle(color: ios.secondary, fontSize: 12),
-                  ),
-                ],
+                ),
               ],
             ),
           ),
@@ -5414,7 +6464,14 @@ class _AssistantState extends State<AssistantPage>
     final drawerHeight = _drawerHeight(height, safe.bottom);
     _sheetSpace = height - top;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
+    final storedCount =
+        session.messages.length -
+        (hasStopped && _replacesStopped(_stopped!) ? 2 : 0);
     final empty = session.messages.isEmpty && _turn == null && !hasStopped;
+    // 换了会话（新对话、打开历史）时直接切换；同一会话发出第一条消息才淡化。
+    final sessionChanged = _pageSession != null && _pageSession != session.id;
+    _pageSession = session.id;
+    final still = MediaQuery.disableAnimationsOf(context);
     final livePet = this.livePet;
     // 屏幕太矮时，对话里不放她。
     final petRoom = livePet != null && (empty || height >= 600);
@@ -5442,9 +6499,11 @@ class _AssistantState extends State<AssistantPage>
         (!docked || widget.fieldShown || typing);
     final inset = docked ? 16.0 : 12.0;
     // 输入卡收到底栏时高度刚好是 base，移除它时补回相同的留白。
-    final reserve = withComposer ? 0.0 : base;
+    final hasQueue = aiBuiltinEnabled && session.hasQueuedMessages;
+    final reserve = withComposer || hasQueue ? 0.0 : base;
     final pad = empty
-        ? EdgeInsets.fromLTRB(18, top + 64, 18, reserve + (showPet ? 74 : 22))
+        // 欢迎区本身已从 top + 56 开始，这里只补上原来多出的 8。
+        ? EdgeInsets.fromLTRB(18, 8, 18, reserve + (showPet ? 74 : 22))
         : EdgeInsets.fromLTRB(
             18,
             petRoom ? 38 : 12,
@@ -5465,6 +6524,10 @@ class _AssistantState extends State<AssistantPage>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: Stack(children: children)),
+        if (hasQueue && !petRoom)
+          Builder(
+            builder: (ctx) => _queueArea(ctx, bottom: withComposer ? 0 : base),
+          ),
         // 有附件时保留缩略图和滚动位置，重新弹出键盘的首帧无需再创建整条图片列表。
         if (withComposer || !petRoom && _items.isNotEmpty)
           Offstage(
@@ -5484,7 +6547,12 @@ class _AssistantState extends State<AssistantPage>
                     final bottom = _photosOpen
                         ? math.max(keyboard, math.min(sheet, drawerHeight))
                         : math.max(base, keyboard);
-                    final content = height - keyboard < 450 ? compact : regular;
+                    // 底栏模式量到键盘高度后，一次输入只选一次，键盘升到一半时
+                    // 不再换一套内边距和行数。
+                    final small = docked && _keyboardMemory > 120
+                        ? _compactLocked ??= height - _keyboardMemory < 450
+                        : height - keyboard < 450;
+                    final content = small ? compact : regular;
                     if (docked) {
                       return _dockedComposer(
                         ios,
@@ -5527,9 +6595,8 @@ class _AssistantState extends State<AssistantPage>
             key: ValueKey(session.id),
             controller: scroll,
             padding: pad,
-            count:
-                session.messages.length + (_turn != null || hasStopped ? 1 : 0),
-            buildEntry: (_, i) => i < session.messages.length
+            count: storedCount + (_turn != null || hasStopped ? 1 : 0),
+            buildEntry: (_, i) => i < storedCount
                 ? message(i)
                 : (_turn != null ? streaming() : _stoppedEntry(_stopped!)),
           ),
@@ -5571,9 +6638,46 @@ class _AssistantState extends State<AssistantPage>
                       onTap: _tapBlank,
                       child: petRoom
                           ? const SizedBox.expand()
-                          : empty
-                          ? welcome(pad)
-                          : messages(),
+                          // 欢迎区和对话的内容区上沿都在 top + 56，发出第一条消息时
+                          // 两者在原位交叉淡化，容器不跳。
+                          : Padding(
+                              padding: EdgeInsets.only(
+                                top: empty ? top + 56 : 0,
+                              ),
+                              child: AnimatedSwitcher(
+                                duration: sessionChanged || still
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 220),
+                                switchInCurve: Curves.easeOut,
+                                switchOutCurve: Curves.easeIn,
+                                layoutBuilder: (current, previous) => Stack(
+                                  fit: StackFit.expand,
+                                  children: [...previous, ?current],
+                                ),
+                                transitionBuilder: (child, animation) =>
+                                    FadeTransition(
+                                      opacity: animation,
+                                      child: SlideTransition(
+                                        position: Tween(
+                                          begin: const Offset(0, -.015),
+                                          end: Offset.zero,
+                                        ).animate(animation),
+                                        child: child,
+                                      ),
+                                    ),
+                                child: empty
+                                    ? KeyedSubtree(
+                                        key: ValueKey('welcome-${session.id}'),
+                                        child: welcome(pad),
+                                      )
+                                    : KeyedSubtree(
+                                        // 对话列表只能有一份：它的滚动控制器和内部 GlobalKey 不能同时挂两次，
+                                        // 换会话时由 ChatTimeline 自己按会话重建。
+                                        key: const ValueKey('chat'),
+                                        child: messages(),
+                                      ),
+                              ),
+                            ),
                     ),
                   ),
                   if (petRoom)
@@ -5592,7 +6696,13 @@ class _AssistantState extends State<AssistantPage>
                         paper: paper,
                         top: top + 56,
                         bottom: base + 8,
-                        composer: _petComposer(small: height < 700),
+                        composer: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasQueue) _queueArea(context, bottom: 0),
+                            _petComposer(small: height < 700),
+                          ],
+                        ),
                         lift: _sheetPx,
                         liftMost: _photosOpen ? drawerHeight : 0,
                         onKeyboard: (keyboard) =>
@@ -5605,7 +6715,7 @@ class _AssistantState extends State<AssistantPage>
                       ),
                     ),
                   // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
-                  if (!empty && !withComposer && !petRoom)
+                  if (!empty && !withComposer && !petRoom && !hasQueue)
                     Positioned(
                       left: 0,
                       right: 0,
@@ -5701,16 +6811,29 @@ class _AssistantState extends State<AssistantPage>
                                 AiPressable(
                                   scale: 1,
                                   radius: 22,
-                                  tooltip: '新对话',
+                                  tooltip: _blankChat
+                                      ? (incognito ? '退出临时对话' : '临时对话')
+                                      : '新对话',
                                   onTap: saving
                                       ? null
+                                      : _blankChat
+                                      ? toggleIncognito
                                       : () =>
                                             switchSession(ChatSession(termId)),
                                   child: SizedBox(
-                                    width: 46,
+                                    width: aiBuiltinEnabled ? 44 : 46,
                                     height: 44,
                                     child: Center(
-                                      child: AiIcon(AiIcons.edit, color: ink),
+                                      child: AiIcon(
+                                        _blankChat
+                                            ? AiIcons.temporary
+                                            : AiIcons.edit,
+                                        color: _blankChat && incognito
+                                            ? Theme.of(
+                                                context,
+                                              ).colorScheme.primary
+                                            : ink,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -5720,7 +6843,7 @@ class _AssistantState extends State<AssistantPage>
                                   tooltip: '更多',
                                   onTap: saving ? null : more,
                                   child: SizedBox(
-                                    width: 46,
+                                    width: aiBuiltinEnabled ? 44 : 46,
                                     height: 44,
                                     child: Center(
                                       child: AiIcon(AiIcons.more, color: ink),
@@ -5792,7 +6915,7 @@ class _AssistantState extends State<AssistantPage>
                               !petRoom &&
                               !busy &&
                               !menuOpen &&
-                              tokens > profiles.effectiveWindow * .75)
+                              tokens > _contextWindow * .75)
                             Center(
                               child: Padding(
                                 padding: const EdgeInsets.only(bottom: 6),
@@ -5889,7 +7012,100 @@ class _AssistantState extends State<AssistantPage>
     style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
   );
 
+  bool get _blankChat =>
+      aiBuiltinEnabled &&
+      session.messages.isEmpty &&
+      !session.choiceLocked &&
+      _turn == null &&
+      _stopped == null &&
+      !session.hasQueuedMessages &&
+      session.pendingTask == null;
+
+  Future<void> _choosePersonalization() async {
+    if (!_blankChat || !incognito || _preparing || saving) return;
+    final target = session;
+    final selected = await showAiMenu<bool>(
+      context,
+      top: MediaQuery.paddingOf(context).top + 54,
+      centered: true,
+      entries: [
+        AiMenuEntry(
+          true,
+          '使用个性化',
+          Icons.check,
+          subtitle: '参考长期记忆和旧对话',
+          checked: target.temporaryPersonalization,
+        ),
+        null,
+        AiMenuEntry(
+          false,
+          '不使用',
+          Icons.check,
+          subtitle: '记忆和旧对话都不会发送',
+          checked: !target.temporaryPersonalization,
+        ),
+      ],
+    );
+    if (!mounted ||
+        selected == null ||
+        !identical(session, target) ||
+        !_blankChat ||
+        _preparing ||
+        saving ||
+        !incognito) {
+      return;
+    }
+    setState(() => target.temporaryPersonalization = selected);
+  }
+
   Widget titlePill() {
+    if (aiBuiltinEnabled && incognito) {
+      final editable = _blankChat;
+      final sub = IosColors.of(context).secondary;
+      final pill = AiGlass(
+        radius: 22,
+        child: Container(
+          height: 44,
+          constraints: const BoxConstraints(maxWidth: 190),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '临时对话',
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.2,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      session.temporaryPersonalization ? '个性化：开' : '个性化：关',
+                      style: TextStyle(fontSize: 11.5, height: 1.2, color: sub),
+                    ),
+                    if (editable) ...[
+                      const SizedBox(width: 2),
+                      Icon(Icons.keyboard_arrow_down, size: 11, color: sub),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (!editable) return pill;
+      return AiPressable(
+        radius: 22,
+        onTap: _choosePersonalization,
+        child: pill,
+      );
+    }
     final pet = livePet;
     if (pet == null ||
         session.messages.isEmpty &&

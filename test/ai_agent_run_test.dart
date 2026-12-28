@@ -2,9 +2,35 @@ import 'dart:convert';
 
 import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart' show aiBuiltinEnabled;
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/limit_stop.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 void main() {
+  test('限额读取和摘要只跟随本轮课表的更新', () {
+    final initial = LocalTerm.create('原课表');
+    var active = initial;
+    final run = AgentRun('term')
+      ..currentTerm = AgentRun.termReader(initial, () => active)
+      ..limitReason = 'models';
+    final updated = LocalTerm.read(initial.toJson())
+      ..start = DateTime(2030, 3, 4);
+    active = updated;
+    expect(run.currentTerm!(), same(updated));
+    expect(
+      run.limitStop(run.currentTerm!())!['schedule'],
+      LimitStop.fingerprint(updated),
+    );
+    active = LocalTerm.create('其他课表');
+    expect(run.currentTerm!(), same(initial));
+    run.mainPending = true;
+    run.budget.expire();
+    final stop = run.limitStop(run.currentTerm!())!;
+    expect(stop['reason'], 'time');
+    expect(stop['schedule'], LimitStop.fingerprint(initial));
+    run.finish();
+  }, skip: !aiBuiltinEnabled);
   test('S6 累计流跨分片闭合两张 guga 图只各记一次，代码示例和业务卡不计', () async {
     final run = AgentRun('metrics')..start();
     final events = run.events.toList();

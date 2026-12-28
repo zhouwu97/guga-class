@@ -1,9 +1,7 @@
 import 'dart:convert';
 
-import '../reply_intent.dart';
 import 'figure_blocks.dart';
 import 'inline_steps.dart';
-import 'lookup_anchor.dart';
 import 'parser.dart';
 import 'replay_validation.dart';
 import 'svg_diagram.dart';
@@ -118,12 +116,6 @@ class ReplayDecoder {
           final block = jsonDecode(raw);
           if (block is Map<String, dynamic> &&
               inlineFigureKinds.contains(block['kind'])) {
-            if (block['kind'] == 'steps' &&
-                !block.containsKey('parents') &&
-                !block.containsKey('indexFrom')) {
-              final base = LookupAnchor.requestedIndex(question);
-              if (base != null) block['indexFrom'] = base;
-            }
             doc = expandInlineFigure(block, basic: basic);
             compiled = true;
           }
@@ -150,8 +142,7 @@ class ReplayDecoder {
               'text',
             }.contains(n.type),
           );
-      if (!matchesFigureInput(question, parsed) ||
-          compiled && parsed.nodes.values.any((n) => n.isDegraded) ||
+      if (compiled && parsed.nodes.values.any((n) => n.isDegraded) ||
           basic &&
               parsed.nodes.values.any(
                 (n) => !gugaUiBasicTypes.contains(n.type),
@@ -183,7 +174,7 @@ class ReplayDecoder {
     followups = null;
     final text = normalizeFigureBlocks(
       streaming ? input : input.trimRight(),
-      source: ReplyIntent.keepSvgCode(question),
+      source: false,
       teaching: explaining && allowFigures,
       streaming: streaming,
     );

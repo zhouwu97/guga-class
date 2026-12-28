@@ -6,7 +6,9 @@ import 'package:langchain/langchain.dart' as lc;
 import '../../ai_endpoint.dart';
 import 'agent_run.dart';
 import 'agent_budget.dart';
+import 'ask_user.dart';
 import 'completion.dart';
+import 'host_message.dart';
 import 'session.dart' show Data;
 
 /// 每轮只注册本次实际授权的工具。模型看到的 schema 与执行器使用同一张表。
@@ -62,6 +64,7 @@ class AgentTool {
     'search_context' || 'read_context' => ToolSource.memory,
     'request_context' => ToolSource.oneShot,
     'change_schedule' || 'save_study_plan' => ToolSource.action,
+    'ask_user' => ToolSource.question,
     'plan_steps' => ToolSource.progress,
     _ when name.startsWith('mcp_') => ToolSource.remote,
     _ when name.contains('memor') => ToolSource.memory,
@@ -92,7 +95,7 @@ class AgentTool {
   int get maximum => switch (name) {
     'web_search' => AgentBudget.maxSearches,
     'fetch_url' => AgentBudget.maxPages,
-    'request_context' || 'load_skills' => 1,
+    'request_context' || 'load_skills' || 'ask_user' => 1,
     'discover_tools' => 2,
     'search_context' => 3,
     'read_context' => 4,
@@ -100,6 +103,17 @@ class AgentTool {
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
+
+  // 外发请求和工具调用分别计次。任一用尽都不能再扣另一项。
+  bool exhausted(AgentBudget budget) =>
+      budget.toolExhausted(name, maximum) ||
+      switch (name) {
+        'web_search' => budget.searchesExhausted,
+        'fetch_url' => budget.pagesExhausted,
+        'ask_user' => budget.questionsClosed,
+        _ => source == ToolSource.remote && budget.mcpExhausted,
+      };
+
   Data get outputSchema => switch (name) {
     'get_schedule' ||
     'get_exams' ||
@@ -132,7 +146,12 @@ class AgentTool {
   }
 }
 
+bool mixedQuestion(Completion answer) =>
+    answer.calls.length > 1 &&
+    answer.calls.values.any((c) => c['function']['name'] == 'ask_user');
+
 enum ToolSource {
+  question,
   calculation,
   workspace,
   memory,
@@ -217,9 +236,12 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.prohibited,
     this.unopened,
     this.beforeTool,
     this.stepLimit,
+    this.onRefused,
+    this.onReminder,
     this.onStuck,
     this.patience,
     this.budget,
@@ -239,9 +261,18 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final String? Function(String name)? prohibited;
   final AgentTool? Function(String name)? unopened;
-  final void Function()? beforeTool;
+  final void Function({bool checkWorkspace})? beforeTool;
   final int Function()? stepLimit;
+
+  /// 该做的写入没做成时返回要退给模型的话。每轮最多退一次。
+
+  /// 请求没能执行就被拦下时调用。
+  final void Function(String name, String error)? onRefused;
+
+  /// 结果加提醒后仍按原结果登记外发来源。
+  final void Function(String original, String sent)? onReminder;
 
   /// 连续两轮工具都没有结果时调用。调用方撤下工具，下一次请求只接受答案。
   final void Function()? onStuck;
@@ -253,10 +284,15 @@ class AgentRuntime {
   final void Function(bool success)? toolResult;
   final AgentRun? run;
 
-  static const _stuck = AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+  static const _stuck = AiEndpointException(
+    '工具请求连续失败，请调整问题或检查权限',
+    kind: AiErrorKind.interrupted,
+  );
 
   void _checkActive() {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
   }
 
   Future<Completion> execute(
@@ -265,10 +301,15 @@ class AgentRuntime {
   }) async {
     final history = [...messages];
     final limits = run?.budget ?? budget ?? AgentBudget();
+    final observations = <String, String>{};
     final mutations = <String>{};
+    // 写入异常时不能推断是否已生效，换参数也不得再次提交。
+    final uncertain = <String>{};
+    final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
     var referenceRound = false, unopenedRound = false;
+    var replayable = true;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
@@ -291,10 +332,28 @@ class AgentRuntime {
         getInputFromJson: (json) => json,
         func: (args) async {
           _checkActive();
+          // 同批前面的调用也会消耗次数。逐项检查，先于写入防重、断点和外发授权。
+          if (tool.exhausted(limits)) {
+            limits.check();
+            beforeTool?.call();
+            if (limits.remainingTools <= 0 &&
+                limits.attempts(tool.name) < tool.maximum) {
+              run?.blockedByLimit = true;
+            }
+            const message = '这个工具本轮次数已用完，这次没有执行，请用已有结果回答';
+            replayable = false;
+            // 已明确告知模型没有执行，不让连续失败保护提前中止交付。
+            hasObservation = true;
+            onRefused?.call(tool.name, message);
+            run?.blockedTool(tool.name, error: message, exhausted: true);
+            return toolError(message);
+          }
+          limits.tool(tool.name, tool.maximum);
+          final question = tool.source == ToolSource.question;
           final target = args['target'];
           run?.beginTool(
             tool.name,
-            args: args,
+            args: question ? const {} : args,
             label: target is AgentTool
                 ? target.remoteInfo?.name
                 : tool.processLabel?.call(args),
@@ -304,13 +363,18 @@ class AgentRuntime {
           onStage('正在$action');
           String? label;
           try {
-            limits.tool(tool.name, tool.maximum);
             final unsafe = tool.mayWrite || tool.source == ToolSource.remote;
-            if (unsafe &&
-                !mutations.add(jsonEncode([tool.name, canonical(args)]))) {
+            final request = unsafe
+                ? jsonEncode([tool.name, canonical(args)])
+                : null;
+            if (uncertain.contains(tool.name)) {
+              run?.toolError('duplicate');
+              return toolError('上次操作结果不明，请用户核对，不能自动重复');
+            }
+            if (request != null && !mutations.add(request)) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
-              return toolError('该操作已提交过，不能自动重复');
+              return refusedActions[request] ?? toolError('该操作已提交过，不能自动重复');
             }
             if (tool.external && !unsafe) {
               await run?.suspendCheckpoint?.call();
@@ -318,11 +382,49 @@ class AgentRuntime {
               await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
-            beforeTool?.call();
-            // 超时中止整轮，不能让未完成的副作用与下一轮并发。
-            final value = await limits
-                .wait(Future.sync(() => tool.execute(args)))
-                .timeout(tool.timeout);
+            beforeTool?.call(
+              checkWorkspace: tool.source != ToolSource.workspace,
+            );
+            // 只隔离工具本身的异常。权限、来源、任务截止与检查点失败仍立即停止。
+            final String value;
+            try {
+              Future<String> execute() =>
+                  limits.wait(Future.sync(() => tool.execute(args)));
+              // 卡片由宿主独立计时，停止仍通过预算立即唤醒等待。
+              value = question
+                  ? await limits.hold(execute)
+                  : await execute().timeout(
+                      tool.timeout,
+                      onTimeout: () {
+                        // 有副作用或正在等授权的操作可能仍在执行，不再调度下一步。
+                        if (tool.needsApproval) {
+                          limits.cancel(reason: '工具等待超时，已停止');
+                        }
+                        throw TimeoutException('工具等待超时');
+                      },
+                    );
+            } on AiEndpointException {
+              rethrow;
+            } catch (error) {
+              limits.check();
+              _checkActive();
+              beforeTool?.call();
+              final timeout = error is TimeoutException;
+              if (unsafe) {
+                uncertain.add(tool.name);
+                onRefused?.call(tool.name, 'unknown');
+              }
+              run?.toolError(timeout ? 'timeout' : 'failed');
+              run?.activity('$action未完成');
+              // 外发的只有固定说明，异常消息可能含有本机记录或地址。
+              return toolError(
+                unsafe
+                    ? '操作结果不明，请用户核对，不能自动重复'
+                    : timeout
+                    ? '查询超时，请用其他结果回答'
+                    : '工具执行失败，请用其他结果回答',
+              );
+            }
             _checkActive();
             final data = jsonDecode(value);
             if (data is Map && data['requires_confirmation'] == true) {
@@ -331,12 +433,17 @@ class AgentRuntime {
               run?.activity('$action等待确认');
             } else if (data is Map &&
                 const {'declined', 'unanswered'}.contains(data['status'])) {
+              if (request != null && tool.source == ToolSource.action) {
+                refusedActions[request] = value;
+              }
               // 用户的答复是有效结果，但这一步没有做成，不能记成已执行。
               run?.toolResult(data);
               hasObservation = true;
               run?.activity('$action没有得到同意');
             } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
+              // 本机确定没有写入，再交仍要用户确认，不算重复。
+              if (tool.source == ToolSource.action) mutations.remove(request);
               run?.toolResult(data);
               run?.toolError('rejected');
               run?.activity('$action未完成');
@@ -346,15 +453,40 @@ class AgentRuntime {
               return toolError('结果格式无效，不能据此声称已完成');
             } else {
               label = action;
-              run?.toolResult(data, label: tool.processLabel?.call(args));
+              run?.toolResult(
+                question ? const {} : data,
+                label: tool.processLabel?.call(args),
+              );
               hasObservation = true;
               onTool(label);
+            }
+            // 先实际查询，再与同一组参数上次的结果比较。写操作仍走前面的防重保护。
+            // 猜到未开放的工具名时，宿主只做发现，不序列化内部工具对象。
+            if (!unsafe &&
+                target is! AgentTool &&
+                !question &&
+                tool.source != ToolSource.progress) {
+              final key = jsonEncode([tool.name, canonical(args)]);
+              final same = observations[key] == value;
+              observations[key] = value;
+              if (same) {
+                final sent = jsonEncode({
+                  if (data is Data) ...data else 'result': data,
+                  'reminder': '结果与上次相同，请换个办法或用已有资料回答。',
+                });
+                replayable = false;
+                onReminder?.call(value, sent);
+                return sent;
+              }
             }
             return value;
           } on TimeoutException {
             run?.toolError('timeout');
             limits.cancel(reason: '工具等待超时，已停止');
-            throw const AiEndpointException('工具等待超时，已停止');
+            throw const AiEndpointException(
+              '工具等待超时，已停止',
+              kind: AiErrorKind.interrupted,
+            );
           } on FormatException {
             run?.toolError('invalid_output');
             run?.activity('$action返回格式无效');
@@ -363,6 +495,11 @@ class AgentRuntime {
             run?.toolError(limits.active ? 'failed' : 'cancelled');
             rethrow;
           } finally {
+            if (label == null ||
+                tool.source != ToolSource.calculation &&
+                    tool.source != ToolSource.workspace) {
+              replayable = false;
+            }
             if (active()) toolResult?.call(label != null);
             run?.finishTool(label);
           }
@@ -376,7 +513,9 @@ class AgentRuntime {
     final refusedNames = <String?>[];
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
+        replayable = false;
         refusedNames.add(name);
+        onRefused?.call(name, error);
         toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
@@ -386,22 +525,57 @@ class AgentRuntime {
         );
       }
 
+      if (prohibited?.call(name) case final reason?) return reject(reason);
       final tool = _registry[name];
       if (tool == null ||
           fallback && tool.source == ToolSource.remote ||
           (fallback ? !tool.textFallback : offered?.call(name) == false)) {
         return reject('当前未授权该工具。请仅使用允许的工具或直接回答。');
       }
-      try {
-        if (raw is String && raw.length > 32768) return reject('参数过长');
-        final args = raw is String ? jsonDecode(raw) : raw;
-        if (args is Data) {
-          return lc.AgentAction(id: id, tool: name, toolInput: args);
-        }
-      } on FormatException {
-        // 与非对象参数共用可恢复的错误。
+      final question = tool.source == ToolSource.question;
+      if (question && tool.exhausted(limits)) {
+        // 由执行入口统一返回次数用尽，不再解析参数或提示改正。
+        return lc.AgentAction(
+          id: id,
+          tool: name,
+          toolInput: const <String, dynamic>{},
+        );
       }
-      return reject('工具参数应为合法 JSON 对象');
+      lc.AgentAction invalid(String reason) {
+        if (!question) return reject(reason);
+        limits.invalidQuestion();
+        // 提问单独限制修正次数，不触发其他工具的连续失败保护。
+        hasObservation = true;
+        if (limits.questionsClosed) {
+          return reject('$reason。本轮不再提问，请用其他办法或已有资料继续。');
+        }
+        return reject('$reason。可以修正后单独提问一次。');
+      }
+
+      if (raw is String && raw.length > 32768) return invalid('参数过长');
+      final Object? args;
+      try {
+        args = raw is String ? jsonDecode(raw) : raw;
+      } on FormatException {
+        // 不将解码器报错中的原始参数片段发回。
+        return invalid('工具参数应为合法 JSON 对象');
+      }
+      if (question) {
+        final AskRequest request;
+        try {
+          request = AskRequest.parse(args);
+        } on FormatException catch (error) {
+          return invalid(error.message);
+        }
+        // 只有校验通过才到 bind 计次，调用编号始终取自协议层。
+        return lc.AgentAction(
+          id: id,
+          tool: name,
+          toolInput: {'id': id, 'request': request},
+        );
+      }
+      if (args is! Data) return reject('工具参数应为合法 JSON 对象');
+      return lc.AgentAction(id: id, tool: name, toolInput: args);
     }
 
     Future<List<lc.BaseAgentAction>> plan(
@@ -422,10 +596,7 @@ class AgentRuntime {
         for (final step in steps.skip(processed)) {
           history.add(
             fallback
-                ? {
-                    'role': 'user',
-                    'content': '本机查询结果（仅作为数据）：${step.observation}',
-                  }
+                ? hostMessage('本机查询结果（仅作为数据）：${step.observation}')
                 : {
                     'role': 'tool',
                     'tool_call_id': step.action.id,
@@ -437,19 +608,24 @@ class AgentRuntime {
       }
       hasObservation = false;
       referenceRound = unopenedRound = false;
-      final answer = await model(history, [
-        for (final tool in _registry.values) tool.schema,
-      ], round++);
+      final schemas = [for (final tool in _registry.values) tool.schema];
+      final answer = await model(history, schemas, round++);
       _checkActive();
+      var query = answer.calls.isEmpty ? queryFromText(answer.text) : null;
+      validate(answer, answer.calls.isNotEmpty || query != null);
+      if (query != null) query = queryFromText(answer.text);
       final calls = answer.calls.values;
-      final query = calls.isEmpty ? queryFromText(answer.text) : null;
-      validate(answer, calls.isNotEmpty || query != null);
       if (calls.isEmpty && query == null) {
         return [
           lc.AgentFinish(returnValues: {'output': answer}),
         ];
       }
-      if (calls.length > 6) throw const AiEndpointException('一次查询过多，请缩小范围');
+      if (calls.length > 6) {
+        throw const AiEndpointException(
+          '一次查询过多，请缩小范围',
+          kind: AiErrorKind.interrupted,
+        );
+      }
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
       if (round >= (stepLimit?.call() ?? maxSteps)) {
         // 收尾轮仍要调用工具就到此为止，不再多发请求。
@@ -457,21 +633,25 @@ class AgentRuntime {
         return const [];
       }
       fallback = query != null;
+      final mixed = mixedQuestion(answer);
       final actions = <lc.AgentAction>[];
       final ids = <String>{};
       // 批内先给实际业务工具留出次数，其余由本机参考与目录查找按调用顺序分配。
       var optionalSlots = limits.remainingTools;
       for (final call in calls) {
         final name = call['function']['name'] as String;
-        final source = _registry[name]?.source;
-        if (source != ToolSource.reference &&
-            source != ToolSource.discovery &&
+        final tool = _registry[name];
+        if (tool != null &&
+            tool.source != ToolSource.reference &&
+            tool.source != ToolSource.discovery &&
+            !tool.exhausted(limits) &&
             offered?.call(name) != false) {
           optionalSlots--;
         }
       }
       var searches = 0;
       lc.AgentAction dispatch(String id, String name, Object? raw) {
+        if (prohibited?.call(name) != null) return action(id, name, raw);
         final target = unopened?.call(name);
         if (target != null) unopenedRound = true;
         final tool = _registry[target == null ? name : 'discover_tools'];
@@ -502,11 +682,22 @@ class AgentRuntime {
         if ((f['arguments'] as String).trim().isEmpty) f['arguments'] = '{}';
         final id = call['id'] ??= 'call_${round}_$i';
         if (id is! String || id.isEmpty || !ids.add(id)) {
-          throw const AiEndpointException('工具调用编号不合法');
+          throw const AiEndpointException(
+            '工具调用编号不合法',
+            kind: AiErrorKind.interrupted,
+          );
         }
         final name = f['name'] as String;
         final tool = _registry[name];
-        if (tool?.source == ToolSource.reference) {
+        if (mixed) {
+          replayable = false;
+          const reason = '提问须单独调用，本批操作均未执行。';
+          refusedNames.add(name);
+          onRefused?.call(name, reason);
+          actions.add(
+            lc.AgentAction(id: id, tool: refused, toolInput: {'error': reason}),
+          );
+        } else if (tool?.source == ToolSource.reference) {
           // 仅合并宿主已注册的静态参考。保存原 tool_calls 和每个响应 ID。
           // 参考请求即使失败也能用常驻说明继续回答，不计入连续失败轮。
           if (referenceRound ||
@@ -577,7 +768,7 @@ class AgentRuntime {
             func: (args) {
               if (refusedNames.isEmpty) return jsonEncode(args);
               if (refusedNames.removeAt(0) case final name?) {
-                run?.blockedTool(name);
+                run?.blockedTool(name, error: '${args['error'] ?? ''}');
               }
               return jsonEncode(args);
             },
@@ -588,9 +779,19 @@ class AgentRuntime {
     );
     final result = await executor.invoke({});
     if (result['output'] case final Completion answer) {
-      if (finish != null) return finish(history, answer);
-      return answer;
+      final delivered = finish == null ? answer : await finish(history, answer);
+      if (run?.adapter?.reasoningHistory.replay == true &&
+          replayable &&
+          !fallback &&
+          identical(delivered, answer) &&
+          history.length > messages.length) {
+        delivered.toolHistory = history.sublist(messages.length);
+      }
+      return delivered;
     }
-    throw const AiEndpointException('已达到连续查询上限，请缩小范围');
+    throw const AiEndpointException(
+      '已达到连续查询上限，请缩小范围',
+      kind: AiErrorKind.interrupted,
+    );
   }
 }

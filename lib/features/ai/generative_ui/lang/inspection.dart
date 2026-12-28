@@ -45,6 +45,7 @@ class GugaInspection {
     this.error,
     this.renderError,
     this.editFailure,
+    this.unchanged = false,
     this.editChanges = const [],
     this.editLosses = const [],
     this.samples = 0,
@@ -65,6 +66,7 @@ class GugaInspection {
   final GugaLangException? error;
   final String? renderError;
   final String? editFailure;
+  final bool unchanged;
   final List<String> editChanges;
 
   /// 修改稿比原图少了哪些可操作的内容。是否符合要求由模型对照用户原话判断。
@@ -110,6 +112,7 @@ class GugaInspection {
     sampleFailure: sample,
   );
   String get summary {
+    if (unchanged) return '图解内容未发生变化';
     if (editFailure != null) return '原件对照失败，$editFailure';
     if (stage == '围栏' || stage == '校验') return renderError!;
     if (empty) return '无可见节点，未抽样';
@@ -169,7 +172,18 @@ GugaInspection inspectGuga(
   final editChanges = editSource == null ? const <String>[] : <String>[];
   final editLosses = editSource == null ? const <String>[] : <String>[];
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
+  final frameWarnings = <String>{};
+  void collectIssues(GugaResult result) {
+    for (final n in result.allNodes) {
+      final message = n.type == '#omitted'
+          ? '${n.text}（${n.props['reason']}）'
+          : n.scatterNotice;
+      if (message != null && frameWarnings.add(message)) warnings.add(message);
+    }
+  }
+
   void sample(GugaResult result) {
+    collectIssues(result);
     if (frames.length < frameLimit) frames.add(result.state);
   }
 
@@ -254,6 +268,7 @@ GugaInspection inspectGuga(
               keep('控件 ${block.type} $writes');
             }
             for (final key in {
+              if (block.type == 'button') 'ask',
               'unit',
               'label',
               'title',
@@ -311,19 +326,31 @@ GugaInspection inspectGuga(
     if (syntax != null) return finish(error: syntax);
     if (editSource != null) {
       stage = '原件对照';
-      final reason = _checkEdit(
+      final changed = _recordEditChanges(
         GugaParser().parse(editSource),
         template,
         editChanges,
         editLosses,
       );
-      if (reason != null) {
-        return GugaInspection(stage, editFailure: reason, anchors: anchors);
+      if (!changed) {
+        return GugaInspection(
+          stage,
+          unchanged: true,
+          editFailure: '图解内容未发生变化',
+          anchors: anchors,
+        );
       }
     }
     stage = '首次求值';
     final run = _Runtime(template, delivery: true);
     final first = run.render(const {});
+    collectIssues(first);
+    if (editSource != null &&
+        editLosses.isEmpty &&
+        run._omissions.any((part) => _controls.contains(part.$1.type))) {
+      // 坏控件仍在 AST 中，不能仅靠节点数量通过对照。
+      editLosses.add('未能显示的控件');
+    }
     for (final entry in first.state.entries) {
       if (readings.length == 6) break;
       if (entry.value is num || entry.value is bool) {
@@ -345,7 +372,7 @@ GugaInspection inspectGuga(
         .where((n) => _controls.contains(n.type))
         .toList();
     for (final (i, node) in inputs.indexed) {
-      if (node.events.isNotEmpty) {
+      if (node.events.isNotEmpty || node.draftQuestion != null) {
         controls.add(node.type);
         for (final label in [
           ...node.eventTargets,
@@ -355,7 +382,7 @@ GugaInspection inspectGuga(
           labels.add('${node.type}:$label');
         }
       }
-      if (!first.drivesOutput(node)) {
+      if (node.draftQuestion == null && !first.drivesOutput(node)) {
         warnings.add('控件 ${i + 1} <${node.type}> 未驱动可见输出');
       }
     }

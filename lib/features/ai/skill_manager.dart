@@ -16,7 +16,7 @@ import 'user_skills.dart';
 part 'user_skill_pages.dart';
 
 /// 技能管理页（入口在 AI 页右上角「···」菜单，仅完整版编入）。
-/// 对话时系统按内容自动匹配已启用的技能，无需每次手动挑选；用户可在此查看权限并按需开关。
+/// 查看内置技能的用途、权限和开关。
 class SkillManagerPage extends StatefulWidget {
   const SkillManagerPage({
     super.key,
@@ -24,6 +24,7 @@ class SkillManagerPage extends StatefulWidget {
     required this.onChanged,
     this.userSkillStore,
     this.onTry,
+    this.onSelect,
   });
 
   final Set<AiSkill> disabled;
@@ -32,6 +33,7 @@ class SkillManagerPage extends StatefulWidget {
 
   /// 详情页「在对话中试用」和示例问题：回到对话并填好文字，不自动发送。
   final ValueChanged<String>? onTry;
+  final ValueChanged<AiSkill>? onSelect;
 
   @override
   State<SkillManagerPage> createState() => _SkillManagerPageState();
@@ -120,7 +122,12 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         skill: skill,
         disabled: _disabled,
         onToggle: _toggle,
-        onTry: widget.onTry,
+        onTry: widget.onTry == null
+            ? null
+            : (text) {
+                widget.onTry!(text);
+                widget.onSelect?.call(skill);
+              },
       ),
     ),
   );
@@ -136,31 +143,9 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-        centerTitle: true,
-        title: Text(
-          '技能',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurface,
-          ),
-        ),
-        leading: IconButton(
-          tooltip: '返回',
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 19,
-            color: scheme.onSurface,
-          ),
-        ),
-      ),
+      appBar: const IosSettingsBar('技能', actions: []),
       body: ListenableBuilder(
         listenable: Listenable.merge([_disabled, _users]),
         builder: (context, _) => _list(context, ios),
@@ -235,7 +220,7 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 10, 32, 0),
           child: Text(
-            '$enabledCount 个已开启 · 咕嘎会按你的问题自动挑选',
+            '$enabledCount 个已开启 · 在菜单里选择或输入 /技能名',
             style: TextStyle(
               fontSize: 13,
               color: ios.secondary,
@@ -268,7 +253,8 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(36, 14, 36, 0),
           child: Text(
-            '关掉的技能咕嘎不会再调用。自由对话始终开启，负责兜底。',
+            '关掉的技能不会再被自动挑选或点名使用，相关提问交给始终开启的自由对话。'
+            '要禁止读取课表、考试或提出改动，请到 AI 设置 → 能力权限。',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.45,
@@ -393,7 +379,10 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 4,
                             children: [
                               Text(
                                 free.title,
@@ -404,7 +393,6 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                                   color: scheme.onSurface,
                                 ),
                               ),
-                              const SizedBox(width: 6),
                               SkillTag(
                                 '兜底',
                                 background: scheme.primary.withValues(
@@ -554,24 +542,25 @@ class _SkillRow extends IosRow {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Row(
+                            // 技能名放不下时权限标签换行，不把名字挤成省略号。
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 6,
+                              runSpacing: 2,
                               children: [
-                                Flexible(
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 200),
-                                    style: TextStyle(
-                                      fontSize: 16.5,
-                                      height: 1.25,
-                                      color: on ? ink : ios.secondary,
-                                    ),
-                                    child: Text(
-                                      skill.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
+                                AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 200),
+                                  style: TextStyle(
+                                    fontSize: 16.5,
+                                    height: 1.25,
+                                    color: on ? ink : ios.secondary,
+                                  ),
+                                  child: Text(
+                                    skill.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                                 AnimatedOpacity(
                                   opacity: on ? 1 : .65,
                                   duration: const Duration(milliseconds: 200),

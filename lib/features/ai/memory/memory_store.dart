@@ -3,9 +3,11 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show Listenable, ValueNotifier;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../security/memory_policy.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
 
@@ -123,11 +125,67 @@ class MemoryStore {
   int _generation = 0;
   int get generation => _generation;
   // 外发回查结果只绑定内容变更，成功交付后的使用次数更新不撤销原件。
-  int _contentGeneration = 0;
-  int get contentGeneration => _contentGeneration;
+  final _contentGeneration = ValueNotifier<int>(0);
+  int _clearEpoch = 0;
+  int get clearEpoch => _clearEpoch;
+  int get contentGeneration => _contentGeneration.value;
+  // 通知在途请求重新核对自己的来源，不广播记忆正文或标识。
+  Listenable get contentChanges => _contentGeneration;
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
+
+  // 写出请求前不能再异步读盘。只保留范围、期限和证据标识，不缓存正文。
+  final _access =
+      <
+        String,
+        ({
+          MemoryScope scope,
+          int revision,
+          String? workspace,
+          String? session,
+          int? expires,
+          MemoryEvidenceKey? evidence,
+        })
+      >{};
+  int _reviewAfter = 0;
+  int get reviewAfter => _reviewAfter;
+
+  void _indexAccess(List<MemoryItem> active, int reviewAfter) {
+    _reviewAfter = reviewAfter;
+    _access.clear();
+    for (final m in active) {
+      if (!usableMemory(m)) continue;
+      _access[m.id] = (
+        scope: m.scope,
+        revision: m.revision,
+        workspace: m.workspaceId,
+        session: m.sessionId,
+        expires: m.expires,
+        evidence: m.originalUserEvidence,
+      );
+    }
+  }
+
+  bool accessible(
+    String id,
+    MemoryPolicy policy, {
+    MemoryEvidenceKey? evidence,
+    int? revision,
+  }) {
+    final item = _access[id];
+    return !readOnlyProtected &&
+        item != null &&
+        (revision == null || revision == item.revision) &&
+        (evidence == null || item.evidence == evidence) &&
+        (item.expires == null ||
+            item.expires! > DateTime.now().millisecondsSinceEpoch) &&
+        policy.canAccessScope(
+          scope: item.scope.name,
+          itemWorkspaceId: item.workspace,
+          itemSessionId: item.session,
+        );
+  }
 
   Future<File> file() async {
     final dir =
@@ -378,7 +436,18 @@ class MemoryStore {
     final items = <MemoryItem>[];
     for (final entry in doc['items'] as List) {
       if (entry is! Map) continue;
-      final item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      var item = MemoryItem.fromJson(Map<String, dynamic>.from(entry));
+      if (raw['enc'] == 'aes-256-gcm' &&
+          entry['undo'] is List &&
+          (item.source == MemorySource.periodic ||
+              item.source == MemorySource.explicit)) {
+        item = item.copyWith(
+          undoItems: [
+            for (final old in (entry['undo'] as List).whereType<Map>().take(8))
+              MemoryItem.fromJson(Map<String, dynamic>.from(old)),
+          ],
+        );
+      }
       if (item.id.isNotEmpty &&
           item.text.isNotEmpty &&
           item.isActive &&
@@ -394,7 +463,7 @@ class MemoryStore {
       for (final entry in doc['tombstones'] as List) {
         if (entry is! Map) continue;
         final t = MemoryTombstone.fromJson(Map<String, dynamic>.from(entry));
-        reviewAfter = max(reviewAfter, t.deletedAt);
+        if (!t.review) reviewAfter = max(reviewAfter, t.deletedAt);
         if (t.textHash.isNotEmpty && t.deletedAt >= cutoff) {
           tombstones.add(t);
         }
@@ -418,6 +487,7 @@ class MemoryStore {
     _lastStatus = state.status;
     _lastError = state.errorMessage;
     _readOnlyProtected = state.status.isFailure;
+    _indexAccess(state.items, state.reviewAfter);
     if (throwOnFailure && state.status.isFailure) {
       throw MemoryStoreException(
         state.status,
@@ -440,7 +510,14 @@ class MemoryStore {
       jsonEncode({
         'v': _maxSupportedDocVersion,
         if (reviewAfter > 0) 'reviewAfter': reviewAfter,
-        'items': [for (final item in active) item.toJson()],
+        'items': [
+          for (final item in active)
+            {
+              ...item.toJson(),
+              if (item.undoItems.isNotEmpty)
+                'undo': [for (final m in item.undoItems) m.toJson()],
+            },
+        ],
         if (trimmedTombstones.isNotEmpty)
           'tombstones': [for (final t in trimmedTombstones) t.toJson()],
       }),
@@ -537,8 +614,9 @@ class MemoryStore {
         snap.deleteSync();
       }
       pending.renameSync(f.path);
+      _indexAccess(active, reviewAfter);
       _generation++;
-      if (!usageOnly) _contentGeneration++;
+      if (!usageOnly) _contentGeneration.value++;
     } finally {
       if (pending.existsSync()) pending.deleteSync();
       if (snapPending.existsSync()) snapPending.deleteSync();
@@ -689,6 +767,7 @@ class MemoryStore {
     required int reviewAfter,
     required Map<String, MemoryItem?> changes,
     Set<String> superseded = const {},
+    bool review = false,
     required bool Function() canCommit,
     DateTime? now,
   }) => _serialize(() async {
@@ -710,6 +789,7 @@ class MemoryStore {
             id: item.id,
             textHash: syncMemoryTextFingerprint(item.text),
             deletedAt: clock.millisecondsSinceEpoch,
+            review: review,
           ),
         );
       }
@@ -721,7 +801,8 @@ class MemoryStore {
         ...changes.values.whereType<MemoryItem>(),
       ],
       tombstones,
-      reviewAfter: forget
+      // 模型整理会为被替换的旧值留下删除标记，但不能吞掉其他会话待整理的原话。
+      reviewAfter: forget && !review
           ? max(state.reviewAfter, clock.millisecondsSinceEpoch)
           : state.reviewAfter,
       now: clock,
@@ -771,49 +852,53 @@ class MemoryStore {
       });
 
   /// 删除指定会话派生的记忆（删除来源会话时由用户选择调用）。
-  Future<int> removeBySession(String sessionId, {DateTime? now}) =>
-      _serialize(() async {
-        final state = await _readRaw(now: now, throwOnFailure: true);
-        final ids = [
-          for (final item in state.items)
-            if (item.sessionId == sessionId ||
-                item.evidence?.sessionId == sessionId)
-              item.id,
-        ];
-        if (ids.isEmpty) return 0;
-        final clock = now ?? DateTime.now();
-        final ts = clock.millisecondsSinceEpoch;
-        final idSet = ids.toSet();
-        final remaining = <MemoryItem>[];
-        final nextTombstones = List<MemoryTombstone>.from(state.tombstones);
-        for (final item in state.items) {
-          if (idSet.contains(item.id)) {
-            nextTombstones.add(
-              MemoryTombstone(
-                id: item.id,
-                textHash: syncMemoryTextFingerprint(item.text),
-                deletedAt: ts,
-              ),
-            );
-          } else {
-            remaining.add(item);
-          }
+  Future<int> removeBySession(String sessionId, {DateTime? now}) => _serialize(
+    () async {
+      final state = await _readRaw(now: now, throwOnFailure: true);
+      final ids = [
+        for (final item in state.items)
+          if (item.sessionId == sessionId ||
+              item.evidence?.sessionId == sessionId ||
+              item.evidence?.additional.any((e) => e.sessionId == sessionId) ==
+                  true)
+            item.id,
+      ];
+      if (ids.isEmpty) return 0;
+      final clock = now ?? DateTime.now();
+      final ts = clock.millisecondsSinceEpoch;
+      final idSet = ids.toSet();
+      final remaining = <MemoryItem>[];
+      final nextTombstones = List<MemoryTombstone>.from(state.tombstones);
+      for (final item in state.items) {
+        if (idSet.contains(item.id)) {
+          nextTombstones.add(
+            MemoryTombstone(
+              id: item.id,
+              textHash: syncMemoryTextFingerprint(item.text),
+              deletedAt: ts,
+            ),
+          );
+        } else {
+          remaining.add(item);
         }
-        await _writeRaw(
-          remaining,
-          nextTombstones,
-          reviewAfter: max(state.reviewAfter, ts),
-          now: clock,
-          purgeSnapshot: true,
-        );
-        return ids.length;
-      });
+      }
+      await _writeRaw(
+        remaining,
+        nextTombstones,
+        reviewAfter: max(state.reviewAfter, ts),
+        now: clock,
+        purgeSnapshot: true,
+      );
+      return ids.length;
+    },
+  );
 
   /// 撤销单次变更并校验 revision，避免旧操作覆盖后来更新的记忆。
   Future<bool> undoChange({
     required String itemId,
     required int expectedRevision,
     MemoryItem? previous,
+    List<MemoryItem> merged = const [],
     DateTime? now,
   }) => _serialize(() async {
     final state = await _readRaw(now: now, throwOnFailure: true);
@@ -824,6 +909,30 @@ class MemoryStore {
     }
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
     final tombstones = [...state.tombstones];
+    if (merged.isNotEmpty) {
+      final changed = state.items[idx];
+      if (previous == null ||
+          changed.source != MemorySource.periodic ||
+          state.reviewAfter > changed.updated ||
+          merged.map((m) => m.id).toSet().length != merged.length) {
+        return false;
+      }
+      for (final m in merged) {
+        final hash = syncMemoryTextFingerprint(m.text);
+        if (m.isExpired(now) ||
+            state.items.any((v) => v.id == m.id) ||
+            !tombstones.any(
+              (t) =>
+                  t.id == m.id &&
+                  t.deletedAt == changed.updated &&
+                  t.textHash == hash,
+            )) {
+          return false;
+        }
+        tombstones.removeWhere((t) => t.id == m.id && t.textHash == hash);
+        state.items.add(m.copyWith(revision: m.revision + 1, updated: ts));
+      }
+    }
     if (previous == null) {
       final removed = state.items.removeAt(idx);
       tombstones.add(
@@ -885,9 +994,10 @@ class MemoryStore {
         );
       });
 
-  /// 记录记忆被召回使用，更新 lastUsedAt 与 useCount。
+  /// 记录实际由工具读到的记忆，更新 lastUsedAt 与 useCount。
   Future<void> recordUsage(
     Iterable<String> ids, {
+    Map<String, int>? revisions,
     DateTime? now,
     bool Function()? canCommit,
   }) => _serialize(() async {
@@ -899,7 +1009,9 @@ class MemoryStore {
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
     var changed = false;
     for (var i = 0; i < state.items.length; i++) {
-      if (idSet.contains(state.items[i].id)) {
+      final item = state.items[i];
+      if (idSet.contains(item.id) &&
+          (revisions == null || revisions[item.id] == item.revision)) {
         state.items[i] = state.items[i].copyWith(
           lastUsedAt: ts,
           useCount: state.items[i].useCount + 1,
@@ -936,15 +1048,16 @@ class MemoryStore {
 
   /// 清除全部记忆、删除标记及恢复快照。只保留加密的时间边界，
   /// 避免其他会话中尚未处理的原话在下次周期整理时重新生成个人资料。
-  Future<void> clearAll({DateTime? now}) => _serialize(
-    () => _writeRaw(
+  Future<void> clearAll({DateTime? now}) => _serialize(() async {
+    _clearEpoch++;
+    await _writeRaw(
       const [],
       const [],
       now: now,
       purgeSnapshot: true,
       reviewAfter: (now ?? DateTime.now()).millisecondsSinceEpoch,
-    ),
-  );
+    );
+  });
 
   /// 从加密恢复快照恢复记忆库，解除只读保护态。
   Future<MemoryLoadResult> recoverFromSnapshot({DateTime? now}) =>

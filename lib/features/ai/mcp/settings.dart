@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../../ui.dart';
 import '../agent_budget.dart';
 import 'catalog.dart';
 import 'mcp.dart' show McpRequest;
@@ -11,15 +13,14 @@ import 'schema.dart';
 
 Future<bool> askMcp(BuildContext context, McpRequest request) async {
   if (!context.mounted || !request.budget.active) return false;
-  final navigator = Navigator.of(context);
-  final route = DialogRoute<bool>(
+  final navigator = Navigator.of(context), theme = Theme.of(context);
+  final route = CupertinoDialogRoute<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: Text(request.readOnly ? '允许本次远程调用？' : '确认可能产生变更的操作'),
-      scrollable: true,
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    builder: (context) => IosTheme(
+      data: theme,
+      child: CupertinoAlertDialog(
+        title: Text(request.readOnly ? '允许本次远程调用？' : '确认可能产生变更的操作'),
+        content: _DialogBody([
           Text('接收方\n${request.endpoint}\n\n工具\n${request.name}'),
           const SizedBox(height: 12),
           Text(request.authenticated ? '附带此服务专用令牌，发送以下参数' : '发送以下参数'),
@@ -33,18 +34,19 @@ Future<bool> askMcp(BuildContext context, McpRequest request) async {
             '结果将发送给 ${request.modelHost} 用于回答。'
             '外部服务的声明无法独立验证，请核对参数和后果。已发出的请求无法撤回。',
           ),
+        ]),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('拒绝'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('仅允许本次'),
+          ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('拒绝'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, true),
-          child: const Text('仅允许本次'),
-        ),
-      ],
     ),
   );
   void dismiss() {
@@ -59,6 +61,25 @@ Future<bool> askMcp(BuildContext context, McpRequest request) async {
   } finally {
     timer.cancel();
   }
+}
+
+/// 弹窗里的长说明：左对齐，便于逐条核对。
+class _DialogBody extends StatelessWidget {
+  const _DialogBody(this.children);
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: DefaultTextStyle.merge(
+      textAlign: TextAlign.start,
+      style: const TextStyle(height: 1.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    ),
+  );
 }
 
 class McpSettingsPage extends StatefulWidget {
@@ -80,6 +101,7 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
   AgentBudget? connecting;
   String? error;
   bool legacy = false, busy = false;
+  final expanded = <String>{};
 
   @override
   void initState() {
@@ -144,56 +166,75 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
 
   Future<void> _configure(McpService service, McpTool tool) async {
     final current = service.access[tool.name] ?? McpAccess.off;
-    final choice = await showDialog<McpAccess>(
+    var format = false;
+    final choice = await showIosDialog<McpAccess>(
       context: context,
-      builder: (context) => AlertDialog(
+      barrierDismissible: true,
+      builder: (context) => CupertinoAlertDialog(
         title: Text(tool.name),
-        scrollable: true,
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('服务提供的说明\n${tool.description}'),
-            const SizedBox(height: 12),
-            Text(
-              '启用后，工具定义和调用结果将发送给 ${service.modelHost}。'
-              '仅信任你核验过的服务，工具说明可能与实际行为不符。',
+        content: _DialogBody([
+          Text('服务提供的说明\n${tool.description}'),
+          const SizedBox(height: 12),
+          Text(
+            '启用后，工具定义和调用结果将发送给 ${service.modelHost}。'
+            '仅信任你核验过的服务，工具说明可能与实际行为不符。',
+          ),
+          if (tool.canTrust)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('只有你确认该操作只读、无参数且返回内容可公开时，才能允许免确认调用。'),
             ),
-            if (tool.canTrust)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: Text('只有你确认该操作只读、无参数且返回内容可公开时，才能允许免确认调用。'),
-              ),
-            ExpansionTile(
-              title: const Text('查看数据格式'),
-              tilePadding: EdgeInsets.zero,
+          StatefulBuilder(
+            builder: (context, update) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SelectableText(
-                  const JsonEncoder.withIndent('  ').convert(tool.toJson()),
+                Semantics(
+                  expanded: format,
+                  child: IosPressable(
+                    pressedScale: .97,
+                    onTap: () => update(() => format = !format),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Text(
+                        format ? '收起数据格式' : '查看数据格式',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
+                if (format)
+                  SelectableText(
+                    const JsonEncoder.withIndent('  ').convert(tool.toJson()),
+                    style: const TextStyle(fontFamily: 'monospace'),
+                  ),
               ],
             ),
-          ],
-        ),
-        actions: [
-          if (current != McpAccess.off)
-            TextButton(
-              onPressed: () => Navigator.pop(context, McpAccess.off),
-              child: const Text('停用并撤销'),
-            ),
-          if (tool.canTrust && current != McpAccess.trusted)
-            TextButton(
-              onPressed: () => Navigator.pop(context, McpAccess.trusted),
-              child: const Text('我已核验，持续允许'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
           ),
+        ]),
+        actions: [
           if (current != McpAccess.ask)
-            FilledButton(
+            CupertinoDialogAction(
+              isDefaultAction: true,
               onPressed: () => Navigator.pop(context, McpAccess.ask),
               child: const Text('每次确认'),
             ),
+          if (tool.canTrust && current != McpAccess.trusted)
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(context, McpAccess.trusted),
+              child: const Text('我已核验，持续允许'),
+            ),
+          if (current != McpAccess.off)
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(context, McpAccess.off),
+              child: const Text('停用并撤销'),
+            ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
         ],
       ),
     );
@@ -203,17 +244,18 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
   }
 
   Future<void> _remove(McpService service) async {
-    final yes = await showDialog<bool>(
+    final yes = await showIosDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => CupertinoAlertDialog(
         title: const Text('移除远程服务？'),
         content: Text('删除 ${service.endpoint} 的本机凭据和工具授权。远端令牌需要在服务方撤销。'),
         actions: [
-          TextButton(
+          CupertinoDialogAction(
             onPressed: () => Navigator.pop(context),
             child: const Text('取消'),
           ),
-          FilledButton(
+          CupertinoDialogAction(
+            isDestructiveAction: true,
             onPressed: () => Navigator.pop(context, true),
             child: const Text('移除'),
           ),
@@ -225,114 +267,176 @@ class _McpSettingsPageState extends State<McpSettingsPage> {
     }
   }
 
-  Widget _entry(McpService service) => Card(
-    child: ExpansionTile(
-      key: PageStorageKey(service.id),
-      title: Text(service.endpoint.host),
-      subtitle: Text(
-        '已启用 ${service.access.length} / ${service.tools.length} 项 · ${service.legacy ? mcpLegacy : mcpCurrent}',
-      ),
-      children: [
-        ListTile(
-          title: Text('${service.endpoint}'),
-          subtitle: Text(
-            '仅供 ${service.modelHost} 使用'
-            '${service.unsupported > 0 ? '\n${service.unsupported} 项定义暂不支持' : ''}',
-          ),
-        ),
-        for (final tool in service.tools)
-          ListTile(
-            title: Text(tool.name),
-            subtitle: Text(switch (service.access[tool.name]) {
-              McpAccess.ask => '每次确认',
-              McpAccess.trusted => '持续允许 · 仅限无参只读',
-              _ => '已停用',
-            }),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: busy ? null : () => _configure(service, tool),
-          ),
-        TextButton.icon(
-          onPressed: busy ? null : () => _remove(service),
-          icon: const Icon(Icons.delete_outline_rounded),
-          label: const Text('移除并撤销授权'),
-        ),
-      ],
-    ),
-  );
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('MCP 远程工具')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(18),
+  Widget _entry(McpService service, {required bool first}) {
+    final open = expanded.contains(service.id);
+    final ios = IosColors.of(context);
+    return Padding(
+      padding: EdgeInsets.only(top: first ? 0 : 12),
+      child: IosGroup(
+        header: first ? '已连接的服务' : null,
         children: [
-          Text('当前模型接口', style: Theme.of(context).textTheme.labelLarge),
-          Text(widget.modelHost.isEmpty ? '请先填写 HTTPS 模型地址' : widget.modelHost),
-          const SizedBox(height: 14),
-          if (error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+          Semantics(
+            expanded: open,
+            child: IosRow(
+              title: service.endpoint.host,
+              subtitle:
+                  '已启用 ${service.access.length} / ${service.tools.length} 项 · ${service.legacy ? mcpLegacy : mcpCurrent}',
+              trailing: AnimatedRotation(
+                turns: open ? .25 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: const IosChevron(),
+              ),
+              onTap: () => setState(
+                () => open
+                    ? expanded.remove(service.id)
+                    : expanded.add(service.id),
               ),
             ),
-          if (catalog == null && !busy)
-            TextButton(
-              onPressed: () => _work(McpCatalog.load),
-              child: const Text('重新读取'),
+          ),
+          if (open) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: Text(
+                  '${service.endpoint}\n仅供 ${service.modelHost} 使用'
+                  '${service.unsupported > 0 ? '\n${service.unsupported} 项定义暂不支持' : ''}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.5,
+                    color: ios.secondary,
+                  ),
+                ),
+              ),
             ),
-          if (busy) const LinearProgressIndicator(),
-          for (final entry in catalog?.services ?? const <McpService>[])
-            _entry(entry),
-          const SizedBox(height: 18),
-          Text('连接受信任的服务', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const Text(
-            '连接会向下方地址发送专用令牌和协议请求以读取工具列表。工具默认停用。'
-            '配置仅保存在本机安全存储，移除后可重新连接更新目录。',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: address,
-            enabled: !busy,
-            autocorrect: false,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: 'HTTPS 服务地址',
-              hintText: 'https://…/mcp',
+            for (final tool in service.tools)
+              IosRow(
+                title: tool.name,
+                subtitle: switch (service.access[tool.name]) {
+                  McpAccess.ask => '每次确认',
+                  McpAccess.trusted => '持续允许 · 仅限无参只读',
+                  _ => '已停用',
+                },
+                enabled: !busy,
+                onTap: () => _configure(service, tool),
+              ),
+            IosRow(
+              title: '移除并撤销授权',
+              titleColor: Theme.of(context).colorScheme.error,
+              chevron: false,
+              enabled: !busy,
+              onTap: () => _remove(service),
             ),
-          ),
-          TextField(
-            controller: token,
-            enabled: !busy,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: const InputDecoration(labelText: '专用 Bearer 令牌（可选）'),
-          ),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('兼容旧版协议'),
-            subtitle: Text(legacy ? '$mcpLegacy / 2025-06-18' : mcpCurrent),
-            value: legacy,
-            onChanged: busy ? null : (v) => setState(() => legacy = v),
-          ),
-          if (connecting != null)
-            TextButton(
-              onPressed: () => connecting?.cancel(),
-              child: const Text('取消连接'),
-            )
-          else
-            FilledButton(
-              onPressed: busy || catalog == null || widget.modelHost.isEmpty
-                  ? null
-                  : _connect,
-              child: const Text('连接并发现工具'),
-            ),
+          ],
         ],
       ),
-    ),
-  );
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const spinner = CupertinoActivityIndicator();
+    return IosGroupedPage(
+      title: 'MCP 远程工具',
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 32),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        children: [
+          IosGroup(
+            header: '当前模型接口',
+            children: [
+              IosRow(
+                title: widget.modelHost.isEmpty
+                    ? '请先填写 HTTPS 模型地址'
+                    : widget.modelHost,
+              ),
+            ],
+          ),
+          if (catalog == null) ...[
+            const SizedBox(height: 18),
+            IosGroup(
+              children: [
+                IosRow(
+                  title: busy ? '正在读取…' : '重新读取',
+                  titleColor: scheme.primary,
+                  chevron: false,
+                  enabled: !busy,
+                  trailing: busy ? spinner : null,
+                  onTap: () => _work(McpCatalog.load),
+                ),
+              ],
+            ),
+          ],
+          for (final (i, entry)
+              in (catalog?.services ?? const <McpService>[]).indexed)
+            _entry(entry, first: i == 0),
+          IosGroup(
+            header: '连接受信任的服务',
+            footer:
+                '连接会向上方地址发送专用令牌和协议请求以读取工具列表。工具默认停用。'
+                '配置仅保存在本机安全存储，移除后可重新连接更新目录。',
+            children: [
+              IosFieldRow(
+                label: '服务地址',
+                hint: 'https://…/mcp',
+                controller: address,
+                enabled: !busy,
+                keyboardType: TextInputType.url,
+              ),
+              IosFieldRow(
+                label: '专用令牌',
+                hint: 'Bearer 令牌，可选',
+                controller: token,
+                enabled: !busy,
+                secret: true,
+              ),
+              IosRow(
+                title: '兼容旧版协议',
+                subtitle: legacy ? '$mcpLegacy / 2025-06-18' : mcpCurrent,
+                trailing: IosSwitch(
+                  value: legacy,
+                  onChanged: busy ? null : (v) => setState(() => legacy = v),
+                ),
+              ),
+            ],
+          ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(36, 12, 36, 0),
+              child: Text(
+                error!,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: scheme.error,
+                ),
+              ),
+            ),
+          const SizedBox(height: 18),
+          IosGroup(
+            children: [
+              if (connecting != null)
+                IosRow(
+                  title: '取消连接',
+                  titleColor: scheme.error,
+                  chevron: false,
+                  trailing: spinner,
+                  onTap: () => connecting?.cancel(),
+                )
+              else
+                IosRow(
+                  title: '连接并发现工具',
+                  titleColor: scheme.primary,
+                  chevron: false,
+                  enabled:
+                      !busy && catalog != null && widget.modelHost.isNotEmpty,
+                  onTap: _connect,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

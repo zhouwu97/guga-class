@@ -10,6 +10,7 @@ import '../security/capabilities.dart';
 import '../../workspaces/workspace.dart';
 import 'actions.dart';
 import 'expression.dart';
+import 'line_style.dart';
 import 'local_views.dart';
 import 'parser.dart';
 import 'plots.dart';
@@ -1266,14 +1267,16 @@ Widget _buildSegmented(
                   child: InkWell(
                     key: ValueKey('guga-seg-$bind-$optValue'),
                     borderRadius: BorderRadius.circular(20),
-                    onTap: render.v2 && render.streaming ? null : () {
-                      if (!selected) {
-                        HapticFeedback.selectionClick();
-                        try {
-                          render.controller.set(bind, optValue);
-                        } catch (_) {}
-                      }
-                    },
+                    onTap: render.v2 && render.streaming
+                        ? null
+                        : () {
+                            if (!selected) {
+                              HapticFeedback.selectionClick();
+                              try {
+                                render.controller.set(bind, optValue);
+                              } catch (_) {}
+                            }
+                          },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 160),
                       padding: const EdgeInsets.symmetric(
@@ -1342,14 +1345,16 @@ Widget _buildSelect(
                   child: Text(raw['label'] as String),
                 ),
             ],
-            onChanged: render.v2 && render.streaming ? null : (v) {
-              if (v != null) {
-                HapticFeedback.selectionClick();
-                try {
-                  render.controller.set(bind, v);
-                } catch (_) {}
-              }
-            },
+            onChanged: render.v2 && render.streaming
+                ? null
+                : (v) {
+                    if (v != null) {
+                      HapticFeedback.selectionClick();
+                      try {
+                        render.controller.set(bind, v);
+                      } catch (_) {}
+                    }
+                  },
           ),
         ),
       ),
@@ -1375,12 +1380,14 @@ Widget _buildCheckbox(
     child: InkWell(
       key: ValueKey('guga-checkbox-$bind'),
       borderRadius: BorderRadius.circular(12),
-      onTap: render.v2 && render.streaming ? null : () {
-        HapticFeedback.selectionClick();
-        try {
-          render.controller.set(bind, !checked);
-        } catch (_) {}
-      },
+      onTap: render.v2 && render.streaming
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              try {
+                render.controller.set(bind, !checked);
+              } catch (_) {}
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
@@ -1795,6 +1802,7 @@ Widget _buildLineChart(
     node.props['color'] as String? ?? 'blue',
     dark: dark,
   );
+  final stroke = GugaLineStyle(node.props, GugaLineStyle.chartWidth);
   final points = <({String label, double value})>[];
   for (final raw in node.props['points'] as List) {
     final p = raw as Map;
@@ -1847,7 +1855,10 @@ Widget _buildLineChart(
             final stride = count == 1 ? 1 : (last / (count - 1)).ceil();
             final cell = math.min(width, bounds.maxWidth / math.min(2, count));
             return Semantics(
-              label: labels.join('，'),
+              label: [
+                if (stroke.explicit) stroke.describe('折线'),
+                ...labels,
+              ].join('，'),
               excludeSemantics: true,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1859,6 +1870,7 @@ Widget _buildLineChart(
                       painter: _LineChartPainter(
                         values: [for (final p in points) p.value],
                         lineColor: color,
+                        stroke: stroke,
                         gridColor: ios.separator,
                         inset: cell / 2,
                       ),
@@ -1890,6 +1902,8 @@ Widget _buildLineChart(
             );
           },
         ),
+      if (stroke.explicit)
+        GugaLineLegend([(label: '折线', color: color, style: stroke)]),
     ],
   );
 }
@@ -1898,12 +1912,14 @@ class _LineChartPainter extends CustomPainter {
   const _LineChartPainter({
     required this.values,
     required this.lineColor,
+    required this.stroke,
     required this.gridColor,
     required this.inset,
   });
 
   final List<double> values;
   final Color lineColor;
+  final GugaLineStyle stroke;
   final Color gridColor;
   final double inset;
 
@@ -1939,10 +1955,10 @@ class _LineChartPainter extends CustomPainter {
       path.lineTo(pts[i].dx, pts[i].dy);
     }
     canvas.drawPath(
-      path,
+      stroke.dashed ? gugaDashedPath(path) : path,
       Paint()
         ..color = lineColor
-        ..strokeWidth = 2.4
+        ..strokeWidth = stroke.width
         ..style = PaintingStyle.stroke
         ..strokeJoin = StrokeJoin.round,
     );
@@ -1957,6 +1973,8 @@ class _LineChartPainter extends CustomPainter {
   bool shouldRepaint(_LineChartPainter old) =>
       old.values != values ||
       old.lineColor != lineColor ||
+      old.stroke.width != stroke.width ||
+      old.stroke.dashed != stroke.dashed ||
       old.gridColor != gridColor ||
       old.inset != inset;
 }
@@ -1986,19 +2004,25 @@ Widget _buildButton(
           foregroundColor: ink,
           side: BorderSide(color: ios.separator),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
           minimumSize: const Size(0, 44),
         ),
         onPressed: enabled && render.dispatcher.callbacks.onDraftPrompt != null
             ? () => render.dispatcher.dispatch(
-                context: context, controller: render.controller, action: action,
+                context: context,
+                controller: render.controller,
+                action: action,
               )
             : null,
-        child: Row(children: [
-          Expanded(child: Text(label)),
-          const SizedBox(width: 8),
-          Icon(Icons.north_west_rounded, size: 16, color: ios.secondary),
-        ]),
+        child: Row(
+          children: [
+            Expanded(child: Text(label)),
+            const SizedBox(width: 8),
+            Icon(Icons.north_west_rounded, size: 16, color: ios.secondary),
+          ],
+        ),
       ),
     );
   }

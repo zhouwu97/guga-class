@@ -10,6 +10,17 @@ const requiredSettings = [
   'GUGA_EVAL_MODEL',
 ];
 
+int? evalWindow(String? value) {
+  if (value == null) return null;
+  final window = int.tryParse(value, radix: 10);
+  if (window == null || window < 1024 || window > 10000000) {
+    throw const FormatException(
+      'GUGA_EVAL_WINDOW 须为已核实的 1024 至 10000000 之间的整数',
+    );
+  }
+  return window;
+}
+
 int evalMcpPadKB(String? value) {
   if (value == null || value == '0') return 0;
   final kb = int.tryParse(value, radix: 10);
@@ -20,8 +31,11 @@ int evalMcpPadKB(String? value) {
 }
 
 String _safeLine(String line) {
-  final key = Platform.environment['GUGA_EVAL_API_KEY'];
-  return key == null || key.isEmpty ? line : line.replaceAll(key, '***');
+  for (final name in requiredSettings.take(2)) {
+    final value = Platform.environment[name];
+    if (value != null && value.isNotEmpty) line = line.replaceAll(value, '***');
+  }
+  return line;
 }
 
 Future<int> _worker(
@@ -40,7 +54,6 @@ Future<int> _worker(
       'expanded',
       if (!assets) '--no-test-assets',
       '--dart-define=GUGA_EDITION=full',
-      '--dart-define=GUGA_HYBRID_SKILLS=${environment["GUGA_EVAL_SKILLS"] == "B"}',
       if (Platform.environment['CJK_FONT'] case final font?)
         '--dart-define=CJK_FONT=$font',
       if (Platform.environment['SYMBOL_FONT'] case final font?)
@@ -134,6 +147,9 @@ Future<int> _parallel({
   };
   final warm = await _worker({
     ...common,
+    'GUGA_EVAL_PROBE_STAGE': pending.isEmpty ? 'skip' : 'start',
+    'GUGA_EVAL_PROBE_OUT': out.absolute.path,
+    'GUGA_EVAL_PROBE_RESUME': resume.toString(),
     'GUGA_EVAL_OUT': prepared.absolute.path,
     'GUGA_EVAL_RESUME': 'false',
     'GUGA_EVAL_METRICS_ONLY': 'true',
@@ -234,6 +250,7 @@ Future<int> _parallel({
   final metricStatus = await _worker(
     {
       ...common,
+      'GUGA_EVAL_PROBE_STAGE': pending.isEmpty ? 'reuse' : 'finish',
       'GUGA_EVAL_OUT': out.absolute.path,
       'GUGA_EVAL_RESUME': 'true',
       'GUGA_EVAL_METRICS_ONLY': 'true',
@@ -263,40 +280,63 @@ Future<int> _parallel({
       : 0;
 }
 
-// 缺少档位字段的旧版是完整手册 A。即使重跑也不能覆盖另一档的样本。
-bool _sameVariant(Directory out, String variant) {
+// 旧版手册默认 A。续跑复用已完成题，还要核对全部尝试中有实录的配置。
+String? evalConfigConflict(
+  Directory out,
+  String variant, {
+  ({String model, int? window})? resume,
+}) {
+  const skills = 'GUGA_EVAL_SKILLS';
   final metrics = File('${out.path}/metrics.md');
   if (metrics.existsSync()) {
     final old = RegExp(
       r'^skillsVariant=(\w+)',
       multiLine: true,
     ).firstMatch(metrics.readAsStringSync())?.group(1);
-    if ((old ?? 'A') != variant) return false;
+    if ((old ?? 'A') != variant) return skills;
   }
   // 上次运行可能在汇总前退出，或只保留了 summary.csv。
   final summary = File('${out.path}/summary.csv');
-  if (!summary.existsSync()) return true;
+  if (!summary.existsSync()) return null;
   final rows = evalCsvRows(summary.readAsStringSync()).iterator;
-  if (!rows.moveNext()) return true;
+  if (!rows.moveNext()) return null;
   final column = rows.current.indexOf('turns');
   while (rows.moveNext()) {
     final value = column < 0 ? '' : rows.current.elementAtOrNull(column) ?? '';
     if (value.isEmpty) {
-      if (variant != 'A') return false;
+      if (variant != 'A') return skills;
       continue;
     }
     final turns = jsonDecode(value);
-    if (turns is! List) return false;
+    if (turns is! List) return skills;
     for (final row in turns) {
-      if (row is! Map || (row['skillsVariant'] ?? 'A') != variant) return false;
+      if (row is! Map || (row['skillsVariant'] ?? 'A') != variant) {
+        return skills;
+      }
+      if (resume == null) continue;
+      final model = row['configuredModel'];
+      if (model != null && model != '' && model != resume.model) {
+        return 'GUGA_EVAL_MODEL';
+      }
+      // 旧版仅记录实际窗口，当时它就是原配置。未核实按工作进程默认的 32K 比对。
+      final effective = row['effectiveWindow'];
+      final hasConfigured = row.containsKey('configuredWindow');
+      if (!hasConfigured && (effective == null || effective == '')) continue;
+      final configured = hasConfigured ? row['configuredWindow'] : effective;
+      if (configured is! int ||
+          configured != (resume.window ?? 32000) ||
+          effective is! int ||
+          effective < 1024 ||
+          effective > configured) {
+        return 'GUGA_EVAL_WINDOW';
+      }
     }
   }
-  return true;
+  return null;
 }
 
 // 并发分片可能在写出总目录的 metrics 和 summary 前中断。
 bool _claimVariant(Directory out, String variant) {
-  if (!_sameVariant(out, variant)) return false;
   out.createSync(recursive: true);
   final marker = File('${out.path}/.skillsVariant');
   try {
@@ -390,9 +430,17 @@ Future<void> main(List<String> args) async {
     exitCode = 64;
     return;
   }
+  int? window;
   if (!replay) {
+    final baseline = env['GUGA_EVAL_BASELINE_EXTRA'];
+    if (baseline != null && (int.tryParse(baseline) ?? -1) < 0) {
+      stderr.writeln('GUGA_EVAL_BASELINE_EXTRA 需要非负整数');
+      exitCode = 64;
+      return;
+    }
     try {
       evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']);
+      window = evalWindow(env['GUGA_EVAL_WINDOW']);
     } on FormatException catch (e) {
       stderr.writeln(e.message);
       exitCode = 64;
@@ -411,8 +459,8 @@ Future<void> main(List<String> args) async {
   final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-v2').absolute;
   final priorMetrics = File('${out.path}/metrics.md');
   final variant = env['GUGA_EVAL_SKILLS'] ?? 'A';
-  if (!replay && !const {'A', 'B'}.contains(variant)) {
-    stderr.writeln('GUGA_EVAL_SKILLS 仅接受 A 或 B');
+  if (!replay && variant != 'A') {
+    stderr.writeln('GUGA_EVAL_SKILLS 仅支持 A（混合手册模式已移除）');
     exitCode = 64;
     return;
   }
@@ -440,13 +488,23 @@ Future<void> main(List<String> args) async {
     'GUGA_EVAL_OUT': out.path,
     'GUGA_EVAL_MODEL_TIMEOUT': timeout?.toString() ?? '',
     'GUGA_EVAL_SHARD': 'false',
+    'GUGA_EVAL_PROBE_STAGE': 'both',
     'GUGA_EVAL_METRICS_ONLY': 'false',
   };
   try {
-    if (!replay && !_claimVariant(out, variant)) {
-      stderr.writeln('输出目录与 GUGA_EVAL_SKILLS 档位不一致，请分目录评测');
-      exitCode = 64;
-      return;
+    if (!replay) {
+      final conflict = evalConfigConflict(
+        out,
+        variant,
+        resume: resume
+            ? (model: _safeLine(env['GUGA_EVAL_MODEL']!), window: window)
+            : null,
+      );
+      if (conflict != null || !_claimVariant(out, variant)) {
+        stderr.writeln('输出目录与 ${conflict ?? 'GUGA_EVAL_SKILLS'} 档位不一致，请分目录评测');
+        exitCode = 64;
+        return;
+      }
     }
     exitCode = concurrency == 1
         ? await _worker(common)

@@ -16,7 +16,7 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show calendarDate, schoolToday;
 
@@ -33,8 +33,7 @@ class _ObservedStorage extends ChatStorage {
   }
 }
 
-TurnDecision decide(String text) =>
-    TurnDecision.resolve(text: text, scene: const ConversationScene());
+TurnAccess decide(String text) => TurnAccess.resolve(text: text);
 
 void main() {
   const url = 'https://example.org/v1';
@@ -68,16 +67,11 @@ void main() {
     bool memory = true,
     bool builtin = true,
     String text = question,
-    bool story = false,
     Set<AiCapability> disabled = const {},
     Set<AiCapability> hostDisabled = const {},
     Future<bool> Function()? pending,
   }) {
-    final decision = TurnDecision.resolve(
-      text: text,
-      skill: AiSkill.free,
-      scene: ConversationScene(story: story),
-    );
+    final decision = TurnAccess.resolve(text: text, skill: AiSkill.free);
     return ContextRequestTool(
       decision: decision,
       question: text,
@@ -919,6 +913,24 @@ var v = <int>{4};
       }
     });
 
+    test('归属：提问没有新增资料依赖，回查能看到原回答', () async {
+      final s = old('蓝靛布', '缝法是锁边针。');
+      s.messages.last.addAll({
+        'tools': ['询问你'],
+        'toolNames': ['ask_user'],
+      });
+      await disk.save(s);
+      final tools = search(
+        history: true,
+        archive: disk,
+        memory: false,
+      ).tools(SearchPrivacy(), () => true);
+      final hit = jsonDecode(
+        await tools.first.execute({'query': '锁边针'}),
+      )['candidates'].single;
+      final row = jsonDecode(await tools.last.execute({'id': hit['id']}));
+      expect(row['data'], {'question': '蓝靛布', 'answer': '缝法是锁边针。'});
+    });
     test('R4 空搜索没有带回资料，候选与读取保留整对且不带操作说明', () async {
       final s = old('蓝靛布', '缝法是锁边针。');
       s.messages.last.addAll({
@@ -1183,11 +1195,43 @@ var v = <int>{4};
         '沙枣花 Bearer abcdefghijklmno',
         '沙枣花 violetKey',
         '沙枣花${"瓣" * 240}',
-        '沙枣花。考试时间另定。',
         '沙枣花，禁止保存。',
       ]) {
         await expectHidden(old(question, '窗棂纸'));
       }
+      // 不按“考试”字样猜来源。未授权的原话整对排除，撤销考试权限后
+      // 本人明确授权的原话仍是历史，考试工具返回的回答和旧标题均不可读。
+      const question = '沙枣花。考试时间另定。';
+      final s = old(question, '窗棂纸')..title = '窗棂纸';
+      s.messages.last['toolNames'] = ['get_exams'];
+      s.messages.first.remove('historyOrigin');
+      await expectHidden(s);
+      s.messages.first['historyOrigin'] = origin;
+      await disk.save(s);
+      final privacy = SearchPrivacy();
+      final engine = search(
+        history: true,
+        memory: false,
+        archive: disk,
+        disabled: {AiCapability.readExams},
+      );
+      final tools = engine.tools(privacy, () => true);
+      expect(
+        await engine.directory(privacy, () => true),
+        isNot(contains('窗棂纸')),
+      );
+      final result = jsonDecode(await tools.first.execute({'query': '沙枣花'}));
+      final hit = result['candidates'].single;
+      expect(hit['source'], 'history');
+      expect(hit['snippet'], question);
+      expect(hit['title'], question);
+      final read = jsonDecode(await tools.last.execute({'id': hit['id']}));
+      expect(read['data'], {'question': question});
+      expect(
+        jsonDecode(await tools.first.execute({'query': '窗棂纸'}))['candidates'],
+        isEmpty,
+      );
+      await disk.save(s, delete: true);
     });
 
     test('R6 归属不符、来源或时间无效、重置和剧情摘要整对排除', () async {
@@ -1568,9 +1612,11 @@ var v = <int>{4};
 
   test('AG-3a 记忆搜索按工作区隔离，受保护值与只读结果一致', () async {
     for (final workspace in ['here', 'elsewhere']) {
+      String? previous;
       for (int i = 0; i < 5; i++) {
-        await store.upsert(
+        final result = await store.upsert(
           MemoryDraft(
+            replaces: previous,
             category: MemoryCategory.preference,
             scope: MemoryScope.workspace,
             workspaceId: workspace,
@@ -1579,6 +1625,7 @@ var v = <int>{4};
           ),
           sessionId: 'this',
         );
+        previous = result.saved!.id;
       }
     }
     final before = jsonEncode(
@@ -1618,7 +1665,6 @@ var v = <int>{4};
       make(incognito: true),
       make(memory: false),
       make(builtin: false),
-      make(story: true),
       make(disabled: {AiCapability.readMemory}),
       make(hostDisabled: {AiCapability.readMemory}),
       make(text: '解释分散练习，不要读取记忆。'),
@@ -1653,7 +1699,6 @@ var v = <int>{4};
     for (final tool in [
       make(disabled: {AiCapability.readExams}),
       make(hostDisabled: {AiCapability.readSchedule}),
-      make(text: '请解释分散练习，不用访问我的课表'),
     ]) {
       expect(jsonDecode(await tool.execute(base)), contains('error'));
     }

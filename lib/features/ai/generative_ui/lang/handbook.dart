@@ -1,42 +1,59 @@
 import 'guga_lang.dart';
 
-const gugaAnswerStrategy = '''先找用户目标、难点和易误读处，换题重选深度、篇幅和形式。
-带范围标注的偏好只在问题属于该范围时遵循，其余情况忽略。
-只给单个知识点名称时，先讲直觉与用途，用小例子说明关键步骤、成立条件和常见误区，再归纳。
-分析、复盘、比较、梳理、发展历程和报告须分节，至少两个分析维度，给出明确结论和依据，不能只列目录或摘要。内容多可长答，按需覆盖总览、分项、建议和行动清单。
-流程、对比等用图更易懂时主动配图，复杂报告默认每节一张静态图，图后解释结论，不用装饰卡片复述正文。寒暄、简单事实或要求纯文字时简答不配图。仅调参或逐步操作能揭示难点时用交互，说明操作和观察点。
-研究可先写简短框架再用工具查证。沿前文扩展，不重复已写段落。证据推翻前文须明确修正，结论对应来源。无新增价值就停。
-交付前核对双轴是否误用同一变量、箭头起终点、单位、初始读数与正文一致。检查极值，曲线不越界。每个围栏首帧须有可见元素。只用手册语法，禁用 JavaScript 专有语句和库。''';
+const gugaAnswerStrategy =
+    '''可用 Markdown。只在图能帮助理解时配图，说明看什么。交互须能展示参数或操作的影响。核对首帧、极值、坐标轴、单位和读数，解释可见控件，读数只代表采样时刻。只用手册语法，不用外部库。
+改图时，对话里已看得到“〔图 N 原件〕”就直接按它改，看不到才用 search_context 查找；用一个 guga-patch 围栏写由 ["唯一原文","新片段"] 组成的 JSON 数组，片段不可重叠，不夹带业务操作。另画新图才重给完整源码。''';
 
 const _principles = r'''# 咕嘎图解手册
 
 ## 回答与用图
-1. 文字建立直觉，图解说明流程、对比、构成、趋势、时间线或分层。按需用排名条、目标进度、侧图例环形图、可勾选打卡清单、时序图或路线图。
-2. 图服务于结论，不重复正文。交互用步进展示关键状态或用滑杆、切换联动画面与读数。
-3. 正文只提已有控件与读数。
-4. 用原始数据和表达式计算，勿手写结论。核对轴、刻度、单位和读数。
-5. 优先用用户数据。
-6. 寒暄、简单事实或要求纯文字时不画图。
-7. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
-8. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
+1. 文字讲直觉，图示流程、对比、构成、趋势、时间线或分层。可用排名条、目标进度、侧图例环图、打卡清单、时序图或路线图。
+2. 步进展示关键状态，滑杆、切换联动画面和读数。只提已有控件与读数。
+3. 优先用户数据，用表达式计算，核对轴、刻度、单位和读数。
+4. 寒暄、简单事实或只要文字时不画图。
+5. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
+6. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
 
 final _icons = '图标名可用 ${gugaIconPaths.keys.join(" ")}。';
 
-final gugaSyntax = _syntax(_icons);
-String _syntax(String icons) =>
-    r'''## 语法
-每图独立用 Markdown 围栏，首行 ```guga，末行 ```。只写组件语言，多根上下排列，围栏间变量独立。
-<box gap={8}>内容</box> 或 <divider/>，区分大小写。
-字符串用引号，其余属性用花括号，如 border={{size:1}}。
-无值属性即 true。正文混排 **粗体**、`代码`、\(公式\) 和 {表达式}。
-{@state x=2} 可变状态，初值只算一次。
+const _declarations = r'''字符串用引号，其余属性用花括号。无值属性即 true。
+<box gap={8} border={{size:1}}>**粗体** `代码` \(公式\) {表达式}</box><divider/>
+{@state x=2,k=0} 可变状态，初值只算一次。
 {@const y=x*2} 派生值按依赖重算。先声明再引用。
-{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 开始，可省略下标。
-{#if x>1}多{:else if x===1}一{:else}无{/if} 可以嵌套。
+{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 起，可省。
+''';
+
+const _basics =
+    r'''## 语法
+每图独立，首行 ```guga，末行 ```。多根竖排，区分大小写。
+''' +
+    _declarations +
+    r'''{#if x>1}多{:else if x===1}一{:else}无{/if} 可以嵌套。
 bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
 onClick={()=>x=x+1} 只赋值给已声明的 state。
-多次赋值如 onClick={()=>(x=1,k=0)}，从左到右执行。
-表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
+多次赋值如 onClick={()=>(x=1,k=0)} 从左到右执行。
+<button ask>为何是{x}？</button> 点按把问题和读数填入空草稿，自行发送。限单行纯文字80字。
+<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
+可多组，点按查值。trend 可选，应用按组内全部数据拟合直线。''';
+
+const _coreSyntax =
+    r'''## 语法
+每图独立，独行 ```guga 至 ```，多根竖排。区分大小写。
+''' +
+    _declarations +
+    r'''{#if x}甲{:else if y}乙{:else}丙{/if} 可嵌套。
+bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
+onClick={()=>x=x+1} 只写state。
+onClick={()=>(x=1,k=0)} 从左到右赋值。
+<button ask>为何是{x}？</button> 点按把可见问题和读数填入空草稿，自行发送。单行纯文字限80字。
+<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
+多组点按查值，trend可选，应用按全组拟合直线。
+fn/points width:1~4,dashed''';
+
+final gugaSyntax = _syntax(_icons);
+String _syntax(String icons) =>
+    '$_basics\n'
+    r'''表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
 支持算术、比较、!、&&、||、??、?:、属性、下标与可选链，== 按 === 比较。
 箭头函数只有表达式体，如 (v,i)=>v*i。没有语句、new、循环语句、原型、全局对象或 I/O。
 内置 Math、Number、String、Array.from({length:n},(_,i)=>i)，Object.keys/values/entries。
@@ -55,12 +72,14 @@ progress 显示 value/max，max 默认 100，showMax={false} 隐分母。before 
 横条与环图 series 用 {label,value,color?}，value 非负。环图 percent 显示占比。横条默认量程取最大值，ranked 按增量降序。分组柱图设 labels（1–16 项）和 1–4 系列各自等长的非负 values 替代 value，点按查值。
 slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
 布局可混用 <svg>。以下图自闭合，可绑派生值。
-plot 的 x、y 是递增范围，默认 [-5,5]。curves 数组每项用单参箭头函数、{fn:函数} 或 {points:[[x,y],…]} 轨迹，后两种可加 color 和 fill:true 填至零线。断点用 null。marks 用 [[x,y,"短标签"]]，guides 用 {x:[值],y:[值]}。范围外的标注点和参考线不画。标签自动避让，过密时用引线、缩短或只留点。
-plane 的 points 用 {A:[x,y],B:[x,y],…}。segments、vectors、lengths 是点名对数组，polygons 是点名数组的数组，circles 为 [[圆心名,半径]]，angles 为 [["A","B","C"]]，在 B 标小角。长度自动计算。
+plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。
+plot 的 fn/points 每条线可加 label、width（1–4）和 dashed:true 虚线，line_chart 也可设线宽和虚线。
+plane points 用 {A:[x,y],B:[x,y]}。segments、vectors、lengths 用点名对数组，长度自动算。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 在 B 标小角。
 tiles 的 values 是等长行组成的二维数组，matrix 加括号，index 标下标。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。下标从 0 起，网格按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 未算出或已排除，tones 用 {下标:"颜色"}。单行 tiles 加 arcs 画 from 到 result 的递推弧线，边界不连线。
-数据色含义固定：blue、purple 为两个来源或左右边界，green 结果，orange 当前焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果必须标色。plot 的 marks 项与 guides 值可加颜色，如 [1,1,"P","green"]、[2,"orange"]；plane 的 segments、vectors、lengths 及 network 的 edges 项末尾可加颜色，plane 的 tones 用 {A:"green"}。SVG 图元和 text 的 color 也用这些名字。
-SVG 的 viewBox 用 "0 0 340 180"，坐标向右向下增加，样式属性用 camelCase，g 的样式由子图元继承。
-SVG 文字用 <text>，填充用 fill，描边用 stroke。数据用上述颜色名，仅 SVG 另支持 currentColor、hex、rgba() 和 none。arrow 的 from/to 与 label 的 at 用 [x,y]。
+数据色含义固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
+plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 用这些颜色名。
+SVG viewBox="0 0 340 180"，向右向下递增。样式用 camelCase，子图元继承 g 样式。
+文字用 <text>，fill 填充，stroke 描边。仅 SVG 另支持 currentColor、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
 每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';
 
 const _compatibilityOnly = {
@@ -163,56 +182,12 @@ const _examples = r'''## 结构示例
 
 /// 不含日期、用户数据、技能或本轮意图，始终置于系统消息开头。
 final gugaHandbook = '$_reference\n\n$_examples';
-// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
+
+/// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
-    '# 咕嘎图解手册\n${gugaSyntax.split('\n').take(12).join('\n')}\n'
-    '组件：${handbookProperties.keys.join(" ")}。每图独立，SVG 画布宽约 340，给文字留边距。';
+    '# 咕嘎图解手册\n$_coreSyntax\n'
+    '组件：${handbookProperties.keys.join(" ")}。SVG 宽约340，文字留边。';
 String get gugaHandbookWithoutExamples => _reference;
-
-/// 两份参考与完整手册共用同一张属性表和范例。修图仍使用完整 gugaSyntax。
-final gugaVisualDetail = '$_icons\n\n$_table';
-const gugaVisualExamples = _examples;
-
-const gugaQuickFigures = '''<plot curves={[x=>x*x]}/>
-<plane points={{A:[0,0],B:[2,1]}} segments={[["A","B"]]}/>
-{@state i=0}<tiles values={[[2,4,1]]} focus={i}/><stepper min={0} max={2} bind:value={i}/>
-<network nodes={["甲","乙"]} edges={[[0,1]]} directed/>
-<sequence actors={["甲","乙"]} messages={[[0,1,"请求"]]}/>''';
-
-const _quickProperties = '''## 常用属性
-card title subtitle tone；box row col grid 用 gap padding，row 可 wrap，grid 用 columns。
-text value size weight color；math value block；metric label value digits unit
-button label variant onClick；slider stepper 用 min max step label，segmented select 用 options，checkbox 用 label。均可 bind:value（button 除外）。
-list marker connector；list-item title label tag icon tone group current
-progress label value max unit before target；callout value tone inline；table columns rows
-bar_chart labels series max ranked；donut_chart series percent；line_chart 的 points 项为 {label,value}
-svg viewBox；rect x y width height；circle cx cy r；line x1 x2 y1 y2；path d
-timeline 和 week_grid 受本轮本机权限限制。''';
-
-const _directory = '''## 可选参考
-常规问题直接答。若需补充且已开放 load_skills，一次用 ids 列全。仅作语法参考，不授予权限。
-visual-detail 完整组件属性、SVG 与图标名
-visual-examples 递推、步进联动、同量程比较、打卡重置、路线图''';
-
-final _shortSyntax = _syntax('常用图标名：book brain chart clock check arrow-right。');
-final hybridHandbook = [
-  _principles,
-  _shortSyntax,
-  _quickProperties,
-  '## 自闭合图示例\n$gugaQuickFigures',
-  _directory,
-].join('\n\n');
-final hybridHandbookCompact = [
-  _shortSyntax,
-  '## 自闭合图示例\n$gugaQuickFigures',
-  _directory,
-].join('\n\n');
-final hybridHandbookCore = [
-  gugaHandbookCore,
-  '下标从 0 起，时序消息为 [发送下标,接收下标,消息]。数据色 blue、purple 表示来源，green 结果，orange 焦点，red 错误。',
-  gugaQuickFigures,
-  _directory,
-].join('\n');
 
 /// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。
 enum HandbookLevel {
@@ -220,14 +195,12 @@ enum HandbookLevel {
   reference,
   core;
 
-  String handbook({bool hybrid = false}) => switch (this) {
-    full => hybrid ? hybridHandbook : gugaHandbook,
-    reference => hybrid ? hybridHandbookCompact : gugaHandbookWithoutExamples,
-    core => hybrid ? hybridHandbookCore : gugaHandbookCore,
+  String handbook() => switch (this) {
+    full => gugaHandbook,
+    reference => gugaHandbookWithoutExamples,
+    core => gugaHandbookCore,
   };
 
-  String compose(String capabilities, {bool hybrid = false}) {
-    final prefix = handbook(hybrid: hybrid);
-    return '$prefix\n$gugaAnswerStrategy\n$capabilities';
-  }
+  String compose(String capabilities) =>
+      '${handbook()}\n$gugaAnswerStrategy\n$capabilities';
 }

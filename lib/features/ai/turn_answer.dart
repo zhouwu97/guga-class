@@ -7,7 +7,9 @@ import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
 import 'agent_actions.dart';
+import 'agent_context.dart';
 import 'agent_runtime.dart';
+import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
 import 'decision_diagnostics.dart';
@@ -16,39 +18,41 @@ import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
 import 'context_search.dart';
 import 'files/library_store.dart';
-import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
-import 'memory/memory_evidence.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
-import 'reply_protocol.dart';
+import 'reasoning_replay.dart';
+import 'responses_replay.dart';
+import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'skills.dart';
-import 'turn_decision.dart';
+import 'state_projection.dart';
+import 'model_adapter.dart';
+import 'turn_access.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
 import 'user_skills.dart';
-import 'web_search.dart';
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
 class TurnAnswer {
   TurnAnswer({
+    this.beforeHistoryFit,
+    this.onFirstWrite,
+    this.appendState = false,
+    this.compactedWindow,
     required this.approveContext,
+    this.askUser,
     required this.turn,
     required this.endpoint,
     required this.settings,
     required this.term,
     required this.decision,
     required this.history,
-    this.previousTopic,
-    this.continuedLessonRunId,
-    this.retry = false,
     this.edited = false,
     required this.question,
     required this.contextualInput,
@@ -69,16 +73,20 @@ class TurnAnswer {
   /// 立绘小咕嘎的说话方式，没开时为空。
   final String persona;
 
+  final BeforeHistoryFit? beforeHistoryFit;
+  final void Function(SummaryPrefix)? onFirstWrite;
+  final bool appendState;
+  StateProjection? updates;
+  final int? compactedWindow;
   final ChatTurn turn;
   final ApproveContext? approveContext;
+  final AskUser? askUser;
   final AiEndpoint endpoint;
   final AiProfiles settings;
   final LocalTerm term;
-  final TurnDecision decision;
+  final TurnAccess decision;
   final TurnHistory history;
-  final LessonTopic? previousTopic;
-  final String? continuedLessonRunId;
-  final bool retry, edited;
+  final bool edited;
   final String question;
   final bool contextualInput;
   final DateTime spokenAt;
@@ -86,11 +94,21 @@ class TurnAnswer {
   final MemoryService service;
   final ChatStorage? archive;
   final LibraryStore? library;
-  ChatEvidence evidence = const ChatEvidence();
   ContextSearch? _search;
-  int? _historyRevision;
-  bool get _evidenceCurrent =>
-      evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
+  Map<String, String> get chatTitles => _search?.chatTitles ?? const {};
+  // 导入可沿用编号和版本。已送出的记忆还要核对它所依据的原话。
+  late final _evidence = {
+    for (final item in turn.sources.available)
+      if (item.originalUserEvidence case final evidence?) item.id: evidence,
+  };
+  bool _memoriesCurrent() => turn.sources.memoriesCurrent(
+    service.store.reviewAfter,
+    (id) => service.store.accessible(
+      id,
+      policy,
+      evidence: turn.sources.localOrigins[id]?.evidence ?? _evidence[id],
+    ),
+  );
   final List<AgentTool> extraTools;
 
   /// 本轮可以动手时提供。确认写入后课表以它为准。
@@ -98,6 +116,7 @@ class TurnAnswer {
   LocalTerm get _now => actions?.term ?? term;
   final List<UserSkill> selected, automatic;
   final bool hasAttachments;
+  bool get usedLibrary => _search?.usedLibrary == true;
   bool get _remote =>
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
   final proposed = <PendingMemoryConfirmation>[];
@@ -105,34 +124,21 @@ class TurnAnswer {
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
+      turn.run.previousLimit == null &&
+      turn.run.limitReason == null &&
       !turn.run.usedUserSkill &&
-      !_attempted &&
-      !_insufficient &&
-      !contextualInput &&
-      !retry &&
-      !edited &&
-      _allowed(MemoryOperation.periodicReview);
+      selected.isEmpty &&
+      proposed.isEmpty &&
+      changes.isEmpty &&
+      !TurnInput.containsCredential(settings, question) &&
+      policy.evaluate(MemoryOperation.periodicReview).isAllowed;
+  // 旧调用方只统计主回答内直接写入的变更。后台变更由整理入口返回。
+  final saved = <MemoryChange>[];
   int _savedCount = 0;
   final MemoryLoadResult? memorySnapshot;
   bool _coreOnly = false;
-  List<MemoryChange> saved = const [];
-  bool get _auto =>
-      selected.isEmpty &&
-      !turn.run.usedUserSkill &&
-      memorySnapshot?.readOnlyProtected == false &&
-      !retry &&
-      !edited &&
-      !contextualInput &&
-      !_attempted &&
-      !explicitMemoryIntent(question) &&
-      !declinesMemoryStorage(question) &&
-      !TurnInput.containsCredential(settings, question) &&
-      _allowed(MemoryOperation.autoWrite);
-  bool get _canPropose =>
-      _auto &&
-      !_insufficient &&
-      proposed.isEmpty &&
-      turn.run.state.toolNames.every(ContextSearch.isLookup);
+  List<MemoryItem> get _sentMemories =>
+      updates?.sentItems.toList() ?? _recalled;
   var _recalled = const <MemoryItem>[];
   String _section = '';
   bool _insufficient = false;
@@ -147,17 +153,23 @@ class TurnAnswer {
       policy.evaluate(op).isAllowed;
 
   void _check() {
-    if (turn.reply.historyCurrent?.call() == false) {
+    if (turn.reply.historyCurrent?.call() == false ||
+        updates?.current == false) {
       turn.run.present('');
-      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+      throw const AiEndpointException(
+        '本次授权或历史资料已变化，请重新发送',
+        kind: AiErrorKind.unauthorized,
+      );
     }
     if (!turn.active() ||
-        !_evidenceCurrent ||
         term.id != _session.term ||
         policy.activeWorkspaceId != term.id ||
         policy.activeSessionId != _session.id ||
         policy.providerUrl != endpoint.url) {
-      throw const AiEndpointException('本轮请求已失效');
+      throw const AiEndpointException(
+        '本轮请求已失效',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 
@@ -166,58 +178,30 @@ class TurnAnswer {
     final loaded = memorySnapshot;
     if (loaded == null) return;
     _check();
-    _historyRevision = archive?.historyRevision;
-    if (loaded.readOnlyProtected) notice('记忆库处于只读保护态，已暂停记忆写入');
+    if (loaded.readOnlyProtected) {
+      notice('记忆库处于只读保护态，已暂停记忆写入');
+      return;
+    }
     final available = loaded.items
         .where((m) => MemoryService.canShare(m, policy))
         .toList();
     final result = recallMemoriesHierarchical(
       available,
-      skill: decision.effectiveSkill,
+      skill: decision.skill,
       query: question,
-      recentContext: history.recent,
-      requireRelevanceForUnpinnedUser: true,
+      previouslyUsed: {
+        for (final row in turn.sources.visibleHistory)
+          for (final entry in usedRevisions(row).entries)
+            (entry.key, entry.value),
+      },
+      maxTokens: overviewTokens(compactedWindow ?? settings.effectiveWindow),
       workspaceId: term.id,
       sessionId: _session.id,
     );
-    if (result.overflow) notice('核心画像已达上限，请在「管理记忆」中精简或置顶');
-    final disk = archive;
-    if (disk != null &&
-        policy.referenceChats &&
-        decision.recallsChats &&
-        !loaded.readOnlyProtected &&
-        ChatEvidence.needed(question) &&
-        !TurnInput.containsCredential(settings, question)) {
-      final watch = Stopwatch()..start();
-      try {
-        evidence = await ChatEvidence.retrieve(
-          storage: disk,
-          policy: policy,
-          query: question,
-          reviewAfter: loaded.reviewAfter,
-          tombstones: loaded.tombstones,
-          memories: available,
-          current: turn.active,
-        );
-      } on Exception {
-        notice('未能检索聊天记录');
-      }
-      _check();
-      turn.run.activity(
-        '参考聊天记录 · ${evidence.sources.length} 个对话 · ${watch.elapsedMicroseconds} µs',
-      );
-      if (evidence.section.isNotEmpty) {
-        turn.research?.privacy.protectText(evidence.section, quotable: true);
-      }
-    }
-    _section = [
-      if (result.section.isNotEmpty) result.section,
-      if (evidence.section.isNotEmpty) evidence.section,
-    ].join('\n');
+    _section = result.section;
     _coreOnly =
-        result.userMemories.isNotEmpty &&
-        result.contextMemories.isEmpty &&
-        evidence.sources.isEmpty;
+        result.userMemories.isNotEmpty && result.contextMemories.isEmpty;
+    turn.sources.recalled = result;
     _recalled = result.all;
     turn.run.activity('检索记忆 · ${_recalled.length} 条相关记录');
     for (final m in _recalled) {
@@ -232,24 +216,106 @@ class TurnAnswer {
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {
     final reply = turn.reply;
     var candidate = history.edit;
+    reply.pendingEdit = () => candidate;
+    if (appendState) {
+      final allowMemory =
+          _allowed(MemoryOperation.autoRecall) &&
+          memorySnapshot?.readOnlyProtected == false;
+      final transient =
+          policy.incognito ||
+          policy.consents?.decisionFor(endpoint.url) ==
+              ProviderConsentDecision.allowOnce;
+      updates = StateProjection(
+        session: _session,
+        route: ModelAdapter.identity(endpoint),
+        scope: StateUpdate.digest([
+          decision.legacyStart,
+          decision.schedule,
+          decision.noTools,
+          allowMemory,
+          policy.referenceChats,
+          policy.autoMemory,
+          policy.incognito,
+          if (policy.incognito) policy.personalReads,
+          policy.capabilities.disabled.map((c) => c.name).toList()..sort(),
+        ]),
+        persistent: !transient,
+        authorized: (calendar) {
+          final live = currentPolicy();
+          return live != null &&
+              live.activeSessionId == _session.id &&
+              live.activeWorkspaceId == term.id &&
+              live.providerUrl == endpoint.url &&
+              live.incognito == policy.incognito &&
+              live.personalReads == policy.personalReads &&
+              settings.endpoint == endpoint &&
+              policy.credentials.containsAll(live.credentials) &&
+              (!calendar ||
+                  !live.capabilities.disabled.contains(
+                    AiCapability.readSchedule,
+                  ));
+        },
+        positions: history.positions,
+        available: allowMemory ? turn.sources.available : const [],
+        recall: allowMemory ? turn.sources.recalled : null,
+        evidence: '',
+        allows: (id, revision) =>
+            turn.sources.replayAllowed?.call(id, revision) == true,
+      );
+    }
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
+    if (turn.sources.historyCurrent case final valid?) {
+      checks.add(valid);
+      reply.historyCurrent = historyCurrent;
+    }
+    final files = [
+      for (final row in turn.sources.visibleHistory) ...[
+        if (row['libraryRefs'] case final List refs) ...refs,
+        if (row['inheritedLibraryRefs'] case final List refs) ...refs,
+      ],
+    ];
+    if (files.isNotEmpty) {
+      checks.add(
+        () =>
+            library?.allowsRefs(files, term.id, policy.providerOrigin) == true,
+      );
+      reply.historyCurrent = historyCurrent;
+    }
     if (candidate case final target?) {
       // 发送前由 runAgent 对入窗原件核验。缩窗重发不再引用它时解除依赖。
       checks.add(() => !target.sent || target.current());
       reply.historyCurrent = historyCurrent;
     }
+    final credentials = settings.reservedTokens;
+    final replayCurrent = ReasoningReplay.guard(
+      history.messages,
+      now: () => _now,
+      authorized: (names) {
+        final live = currentPolicy();
+        return live != null &&
+            !live.incognito &&
+            live.activeSessionId == _session.id &&
+            live.activeWorkspaceId == term.id &&
+            live.providerUrl == endpoint.url &&
+            settings.endpoint == endpoint &&
+            credentials.containsAll(settings.reservedTokens) &&
+            policy.credentials.containsAll(live.credentials) &&
+            decision.memory &&
+            names.every(
+              (name) =>
+                  AgentTool.sourceFor(name) == ToolSource.calculation ||
+                  decision.allowsQuery(name, live.capabilities),
+            );
+      },
+    );
     bool sourcesCurrent() =>
         historyCurrent() &&
-        (memorySnapshot == null ||
-            service.store.generation == memorySnapshot!.generation) &&
-        _evidenceCurrent;
-    final credentials = settings.reservedTokens;
+        updates?.current != false &&
+        _memoriesCurrent() &&
+        replayCurrent();
     final search =
-        settings.endpoint == null ||
-            contextualInput ||
-            decision.story ||
-            decision.noTools
+        settings.endpoint == null || contextualInput || decision.noTools
         ? null
         : ContextSearch(
             session: _session,
@@ -260,13 +326,30 @@ class TurnAnswer {
             live: currentPolicy,
             credentials: credentials,
             decision: decision,
-            evidence: evidence,
+            evidence: const ChatEvidence(),
+            answerSources: turn.sources,
             // 只在实际拿到候选或目录后绑定可见会话。仅发布工具不应中断后台回答。
             onAccess: () => reply.historyCurrent = historyCurrent,
             onFigure: (source) =>
                 candidate = FigureEditTarget(source, historyCurrent),
           );
     _search = search;
+    turn.interruptedSources = (partial) {
+      final refs = search?.libraryRefs(partial) ?? const [];
+      return {
+        if (_remote) 'externalTool': true,
+        if (search?.usedArchive == true) 'contextRead': true,
+        if (refs.isNotEmpty) 'libraryRefs': refs,
+        if (_recalled.isNotEmpty || turn.sources.hasMemory) ...{
+          'memoryOrigin': policy.providerOrigin,
+          'memoryAt': spokenAt.millisecondsSinceEpoch,
+          'memoryRevisions': {
+            for (final item in _recalled) item.id: item.revision,
+            ...sourceRevisions(turn.sources.fields(partial)['exposedMemories']),
+          },
+        },
+      };
+    };
     if (search != null) {
       checks.add(
         () =>
@@ -283,9 +366,12 @@ class TurnAnswer {
         endpoint,
         term,
         history.messages,
+        updates: updates,
+        beforeHistoryFit: beforeHistoryFit,
+        onFirstWrite: onFirstWrite,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
-        budget: settings.effectiveWindow,
+        budget: compactedWindow ?? settings.effectiveWindow,
         extraTools: extraTools,
         selected: selected,
         automatic: automatic,
@@ -296,14 +382,17 @@ class TurnAnswer {
           _excludeFromReview();
         },
         contextSearch: search,
+        answerSources: turn.sources,
         actions: actions,
         persona: persona,
         hasAttachments: contextualInput,
         approveContext: approveContext,
+        askUser: askUser,
         capabilities: policy.capabilities,
         memorySection: _section,
         currentPolicy: currentPolicy,
         sourceCurrent: sourcesCurrent,
+        reservedTokens: credentials,
         memoryCurrent: memorySnapshot == null
             ? null
             : () {
@@ -312,16 +401,16 @@ class TurnAnswer {
                     live.providerUrl == endpoint.url &&
                     live.activeWorkspaceId == term.id &&
                     live.activeSessionId == _session.id &&
-                    live.evaluate(MemoryOperation.autoRecall).isAllowed &&
-                    (evidence.section.isEmpty || live.referenceChats);
+                    policy.credentials.containsAll(live.credentials) &&
+                    live.evaluate(MemoryOperation.autoRecall).isAllowed;
               },
         decision: decision,
         run: turn.run,
         research: turn.research,
         onStage: reply.stage,
-        automaticCandidates: _auto,
         memoryService: service,
         userText: question,
+        memoryMessageIndex: _session.messages.length - 1,
         spokenAt: spokenAt,
         stillActive: turn.active,
         memoryPolicy: policy,
@@ -330,100 +419,17 @@ class TurnAnswer {
         onMemorySaved: (n) => _savedCount += n,
         onTool: (_) {},
         onToolRound: reply.nextRound,
+        previousNote: _session.messages.length >= 2
+            ? _session.messages[_session.messages.length - 2]['applicationNote']
+            : null,
+        onDisclosure: (note) => reply.disclosure = note,
         onLookup: reply.verifiedLookup,
-        previousLookup: history.lookup,
-        previousTopic: previousTopic,
         onFreeTime: turn.availability.observe,
         update: reply.update,
       ),
     );
     if (candidate?.sent == true) reply.edit = candidate;
     return answer;
-  }
-
-  void _checkEvidence(Completion answer, String previous) {
-    final review = turn.review;
-    final refs = turn.research?.sources ?? const <SearchSource>[];
-    final badCitation =
-        _researched && !WebSearchResult(answer.text, refs).referencesMatch();
-    _insufficient =
-        review.missing || (_attempted && !_researched) || badCitation;
-    if (!_insufficient && !review.needsReview) return;
-    // 末段不可信时只保留经独立复核的前文。通知仍须专门核验，不带回业务卡。
-    answer.text = [
-      if (previous.isNotEmpty &&
-          !review.needsReview &&
-          WebSearchResult(previous, refs).referencesMatch())
-        ReplyProtocol(question).present(previous, streaming: false),
-      if (badCitation)
-        '这段回答的引用与本轮检索结果不符，已保留实际取得的来源供核对。'
-      else if (review.needsReview)
-        review.summary(refs)
-      else
-        '本轮未取得联网证据，不能据此给出联网结论。',
-      if (decision.guidance.isNotEmpty)
-        if (_insufficient || !decision.guidance.contains(AiSkill.study))
-          turn.availability.localReport
-        else
-          turn.availability.preview(answer.text),
-    ].join('\n\n');
-  }
-
-  // 只核对允许自动写入的用户原话。纯回查轮可作证，工具结果与助手回复都不作证。
-  bool _eligibleEarlier(int i) {
-    final rows = _session.messages;
-    if (i < _session.historyFrom || i + 1 >= rows.length) return false;
-    final q = rows[i], a = rows[i + 1];
-    final stamp = q['sentAt'];
-    final names = a['toolNames'];
-    final lookupOnly = ContextSearch.onlyLookups(names);
-    return q['role'] == 'user' &&
-        a['role'] == 'assistant' &&
-        q['autoOrigin'] != null &&
-        q['autoOrigin'] == policy.providerOrigin &&
-        stamp is int &&
-        stamp > memorySnapshot!.reviewAfter &&
-        stamp <= spokenAt.millisecondsSinceEpoch &&
-        q['content'] is String &&
-        !TurnInput.containsCredential(settings, q['content']) &&
-        !declinesMemoryStorage(q['content']) &&
-        (lookupOnly ||
-            names == null &&
-                !(a['tools'] is List && (a['tools'] as List).isNotEmpty)) &&
-        [q, a].every(
-          (m) =>
-              ChatSession.inConversation(m) &&
-              !ChatSession.privateInput(m) &&
-              m['excludeFromReview'] != true &&
-              m['scene'] == null &&
-              m['story'] != true &&
-              m['status'] == null,
-        );
-  }
-
-  MemoryProposal _proposal(MemoryDraft draft, int index) {
-    final current = (
-      draft: draft,
-      input: question,
-      index: index,
-      spokenAt: spokenAt,
-    );
-    // 本轮有匹配但被否定、转述或引用时，不能翻找旧消息来绕过拦截。
-    if (alignEvidence(draft.text, question) != null) return current;
-    for (var i = index - 2; i >= _session.historyFrom; i--) {
-      if (!_eligibleEarlier(i)) continue;
-      final row = _session.messages[i];
-      final input = row['content'] as String;
-      if (alignEvidence(draft.text, input) != null) {
-        return (
-          draft: draft,
-          input: input,
-          index: i,
-          spokenAt: DateTime.fromMillisecondsSinceEpoch(row['sentAt'] as int),
-        );
-      }
-    }
-    return current;
   }
 
   // 自动审查继续看 excludeFromReview。主动回查还需知道输入本身是否已被排除。
@@ -440,9 +446,13 @@ class TurnAnswer {
     // 只读过文件的回答仍可用于追问，由文件的当前状态决定能否再发送。
     final contextRead = _search?.usedArchive == true;
     final libraryRefs = _search?.libraryRefs(content) ?? const [];
-    // 已核实的公开检索仍由 webQuery / webSources 隔离普通历史和自动审查。
+    // 已核实的公开检索仍由 webQuery / webSources 隔离自动审查。
     // 不覆盖输入侧已有的排除标记，主动回查还要逐项核验实际工具来源。
     final exclude = _remote || _attempted && (!_researched || _insufficient);
+    if (state.tools.contains(contextRequestLabel)) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
+    }
     if (exclude || state.tools.contains(contextRequestLabel)) {
       _excludeFromReview();
     }
@@ -451,43 +461,51 @@ class TurnAnswer {
       if (_attempted) user['webQuery'] = true;
       if (_remote) user['externalTool'] = true;
     }
-    if (_canPropose) {
-      _session.messages.last['autoOrigin'] = policy.providerOrigin;
+    if (!canReview) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
     }
+    final fields = turn.sources.fields(content);
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
+      ...fields,
       ...state.processRecord(),
       if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
       'uiLanguage': 'v2',
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
+      if (turn.reply.disclosure case final note?) 'applicationNote': note,
+      if (content.trim().isEmpty &&
+          proposed.isEmpty &&
+          _savedCount == 0 &&
+          turn.reply.disclosure == null)
+        'error': '未收到可交付的正文',
       if (exclude || hasAttachments) 'excludeFromReview': true,
       if (_remote) 'externalTool': true,
       if (_researched) ...{
         'agentSearch': true,
         'webSources': turn.research!.records(content),
-        if (_insufficient || turn.review.needsReview)
-          'planSources': [
-            if (!_insufficient)
-              for (final source in turn.research!.sources)
-                if (turn.review.accepts(source.uri)) source.uri.toString(),
-          ],
+        'planSources': [
+          if (!_insufficient)
+            for (final record in turn.research!.records(content))
+              if (record['evidence'] != null && record['claim'] != null)
+                record['url'],
+        ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.startsTopic && decision.openConversation ||
-          continuedLessonRunId != null ||
-          state.figures > 0 ||
-          retry)
-        'explanation': true,
-      if (decision.story) ...{'story': true, 'excludeFromReview': true},
-      if (decision.startsTopic) 'startsTopic': true,
       'tools': state.tools,
       // tools 只有成功步骤的展示名。保留实际派发的编号，含等待确认和未完成的调用。
       if (state.toolNames.isNotEmpty) 'toolNames': state.toolNames,
+      if (turn.sources.hasWeb &&
+          (changes.isNotEmpty || state.toolNames.contains(AgentActions.change)))
+        'webInContext': true,
+      if (contextualInput || usedLibrary) 'externalContent': true,
+      if (decision.userAttachment && changes.isNotEmpty)
+        'attachmentProposal': true,
       if (proposed.isNotEmpty) 'pendingMemory': true,
-      if (contextRead) 'contextRead': true,
+      if (contextRead || fields['readChats'] != null) 'contextRead': true,
       if (libraryRefs.isNotEmpty) 'libraryRefs': libraryRefs,
       if (state.activities.isNotEmpty) 'activities': state.activities,
       'runMetrics': run.metrics,
@@ -496,7 +514,8 @@ class TurnAnswer {
         'reasoning': withoutMemoryPayload(
           stripGugaUiDecisionMarker(state.reasoning),
         ),
-      if (_recalled.isNotEmpty ||
+      if (turn.sources.hasMemory ||
+          _recalled.isNotEmpty ||
           hadMemory ||
           proposed.isNotEmpty ||
           state.toolNames.any((name) => name.contains('memor'))) ...{
@@ -504,14 +523,13 @@ class TurnAnswer {
         'memoryAt': spokenAt.millisecondsSinceEpoch,
         'memoryRevisions': {
           for (final item in _recalled) item.id: item.revision,
-          for (final change in saved) change.item.id: change.item.revision,
+          ...sourceRevisions(fields['exposedMemories']),
         },
-        if (_coreOnly) 'coreOnly': true,
+        if (_coreOnly && updates?.sentRelated != true) 'coreOnly': true,
       },
-      if (evidence.sources.isNotEmpty) 'chatReferences': evidence.sources,
-      if (_recalled.isNotEmpty)
+      if (_sentMemories.isNotEmpty)
         'memories': [
-          for (final item in _recalled)
+          for (final item in _sentMemories)
             {
               'id': item.id,
               'category': item.category.title,
@@ -527,13 +545,18 @@ class TurnAnswer {
   Future<Data> finish({
     required void Function(String) notice,
     required MemoryPolicy? Function() currentPolicy,
+    MemoryPolicy? Function()? foregroundPolicy,
   }) async {
+    final forWrite = foregroundPolicy ?? currentPolicy;
     _check();
     await _recall(notice);
     _check();
-    final Completion answer;
+    Completion answer;
     try {
       answer = await _complete(currentPolicy);
+    } on LimitWithoutAnswer {
+      // 保留工具调用前已交付的正文，仍经组装、来源核对和撤销恢复点。
+      answer = Completion()..finished = true;
     } on IOException {
       // 关闭连接也可能是本轮超时的结果。若依赖的来源已经失效，
       // 走与正常收包相同的撤回和提示；只有有效请求才上报传输错误。
@@ -543,12 +566,13 @@ class TurnAnswer {
     }
     _check();
     usage = answer.contextUsage;
+    final finalText = answer.text;
+    final native = ResponsesReplay.take(answer);
+    final toolHistory = native?.tools ?? answer.toolHistory;
+    answer.toolHistory = const [];
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
-    final kinds = decision.proposalKinds(
-      question,
-      imported: turn.run.usedImportedSkill,
-    );
+    final kinds = decision.proposalKinds(imported: turn.run.usedImportedSkill);
     if (previous.isNotEmpty) {
       validatedChanges(
         turn.reply.edit != null ? stripEditBusiness(answer.text) : answer.text,
@@ -558,7 +582,19 @@ class TurnAnswer {
         external: external,
       );
     }
-    _checkEvidence(answer, previous);
+    // 错号只剥离该编号。包括工具前的正文在内，只要仍有一处可核对的引用，就保留来源资格。
+    _insufficient =
+        _attempted &&
+        (!_researched ||
+            turn.reply.removedCitation &&
+                !turn.research!
+                    .records(answer.text)
+                    .any((source) => source['claim'] != null));
+    if (answer.interrupted) {
+      final reason = answer.finishReason == 'length' ? '输出达到限制' : '回复中断';
+      turn.run.activity('$reason，已保留收到的正文');
+      notice('$reason，已保留收到的正文，可继续提问让它接着写');
+    }
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
     if (turn.run.checkpoint != null) {
       await turn.run.beforeDispatch(unsafe: true);
@@ -569,11 +605,11 @@ class TurnAnswer {
         withoutMemoryPayload(modelText).trim() != modelText.trim();
     final budget = turn.run.budget;
     final sources = {
-      if (decision.story) RepairSource.story,
+      if (turn.run.recheckedLocal) RepairSource.localTool,
       if (hasAttachments) RepairSource.attachment,
-      if (contextualInput || evidence.sources.isNotEmpty) RepairSource.context,
+      if (contextualInput || _search?.usedArchive == true) RepairSource.context,
       if (_remote) RepairSource.remote,
-      if (_attempted || turn.review.needsReview) RepairSource.search,
+      if (_attempted) RepairSource.search,
       if (hadMemory) RepairSource.memoryProtocol,
     };
     final audit = GugaReplyAudit();
@@ -598,17 +634,20 @@ class TurnAnswer {
                 turn.active() &&
                     _session.term == term.id &&
                     settings.endpoint == endpoint &&
-                    (_recalled.isEmpty ||
-                        service.store.generation == memorySnapshot?.generation)
-                ? currentPolicy()
+                    updates?.current != false &&
+                    _memoriesCurrent()
+                ? forWrite()
                 : null,
             sources: {...sources, ...turn.reply.repairSources},
-            recalled: _recalled,
+            recalled: _sentMemories,
             credentials: settings.reservedTokens,
             protected: turn.research?.privacy,
             resent: [
               if (turn.reply.edit case final edit? when edit.current()) ...[
-                edit.source,
+                if (edit.originals.isEmpty)
+                  edit.source
+                else
+                  ...edit.originals.values,
                 jsonEncode(question),
               ],
             ],
@@ -624,6 +663,9 @@ class TurnAnswer {
       ),
     );
     _check();
+    if (audit.notice case final notice?) {
+      turn.reply.disclosure = (turn.reply.disclosure ?? '') + notice;
+    }
     // 拼接、去协议和卡片校验均可能改变正文，只允许最终通过的对象进入确认队列。
     changes = validatedChanges(
       content,
@@ -632,12 +674,16 @@ class TurnAnswer {
       policy.capabilities,
       external: external,
     );
-    if (_recalled.isNotEmpty && !policy.incognito) {
+    final reads = turn.sources.toolReads;
+    if (reads.isNotEmpty && !policy.incognito) {
       try {
         await service.store.recordUsage(
-          [for (final item in _recalled) item.id],
+          reads.keys,
+          revisions: reads,
           canCommit: () =>
-              turn.active() && turn.reply.historyCurrent?.call() != false,
+              turn.active() &&
+              forWrite() != null &&
+              turn.reply.historyCurrent?.call() != false,
         );
       } on Exception {
         // 使用统计不影响回复或记忆本身。
@@ -646,76 +692,70 @@ class TurnAnswer {
       }
     }
     _check();
-    if (_canPropose &&
-        hadMemory &&
-        !audit.before.any((r) => r.editFailure != null)) {
-      final index = _session.messages.length - 1;
-      final sources = <MemoryProposal>[];
+    if (audit.before.any((r) => r.editFailure != null)) {
+      _session.messages.last.remove('reviewOrigin');
+      _session.messages.last.remove('typedReviewOrigin');
+    }
+    final live = proposed.isEmpty ? null : forWrite();
+    if (proposed.isNotEmpty &&
+        proposed.every((p) => p.automatic) &&
+        proposed.fold<int>(0, (n, p) => n + p.count) <= 3 &&
+        !external &&
+        !contextualInput &&
+        !hasAttachments &&
+        !turn.run.usedUserSkill &&
+        _search?.usedLibrary != true &&
+        !answer.interrupted &&
+        live != null &&
+        live.evaluate(MemoryOperation.autoWrite).isAllowed) {
       bool current() {
-        final live = currentPolicy();
-        final row = _session.messages.elementAtOrNull(index);
+        final now = forWrite();
         return turn.active() &&
             turn.reply.historyCurrent?.call() != false &&
-            live != null &&
-            live.activeWorkspaceId == term.id &&
-            live.activeSessionId == _session.id &&
-            live.providerUrl == endpoint.url &&
-            live.evaluate(MemoryOperation.autoWrite).isAllowed &&
-            row?['role'] == 'user' &&
-            row?['content'] == question &&
-            row?['failed'] != true &&
-            sources.every(
-              (p) =>
-                  p.index == index ||
-                  _eligibleEarlier(p.index) &&
-                      _session.messages[p.index]['content'] == p.input &&
-                      _session.messages[p.index]['sentAt'] ==
-                          p.spokenAt.millisecondsSinceEpoch,
-            );
+            updates?.current != false &&
+            now != null &&
+            now.providerUrl == live.providerUrl &&
+            now.activeSessionId == live.activeSessionId &&
+            now.activeWorkspaceId == live.activeWorkspaceId &&
+            live.credentials.containsAll(now.credentials) &&
+            now.evaluate(MemoryOperation.autoWrite).isAllowed;
       }
 
-      try {
-        final proposals = parseMemoryPayloads(
-          modelText,
-          allowAuto: true,
-          workspaceId: term.id,
-        ).auto;
-        for (final draft in proposals.take(16)) {
-          sources.add(_proposal(draft, index));
-        }
-        final beforeSave = service.store.contentGeneration;
-        final outcome = await service.candidates(
-          snapshot: memorySnapshot!,
-          policy: policy,
-          current: current,
-          proposals: sources,
-          currentIndex: index,
-        );
-        saved = outcome.saved;
-        if (saved.isNotEmpty) _search?.didSaveMemory(beforeSave);
-        _savedCount += saved.length;
+      final result = await service.saveOnDelivery(
+        proposed,
+        policy: live,
+        current: current,
+      );
+      proposed.clear();
+      turn.run.settleMemorySteps(result.ok);
+      if (result.ok) {
+        saved.addAll(result.saved);
+        _savedCount += result.savedCount;
         for (final change in saved) {
           cache[change.item.id] = change.item;
         }
-      } catch (_) {
-        if (turn.active()) notice('本次自动记忆未保存');
+      } else {
+        _check();
+        notice('记忆未更新，原话或授权已变化');
       }
-      _check();
     }
-    var body = content;
-    if (body.trim().isEmpty) {
-      body = emptyReplyFallback(
-        savedCount: _savedCount,
-        pendingConfirmations: proposed.length,
-        hadMemoryPayload: hadMemory,
+    // 工具返回后才发现整轮需要确认，补登记实际展示的确认卡。
+    for (final action in proposed) {
+      if (action.automatic) turn.run.requestApproval('memory');
+    }
+    final memoryWrite = turn.run.state.toolNames.any(
+      (name) => name == 'update_memory' || name == 'forget_memory',
+    );
+    if (memoryWrite && _savedCount == 0 && proposed.isEmpty) {
+      turn.reply.disclosure = ActionReceipts.withMemoryFailure(
+        turn.reply.disclosure,
       );
-    } else if (_savedCount == 0 &&
-        proposed.isEmpty &&
-        !body.endsWith(unsavedMemoryNote) &&
-        promisesFutureMemory(body)) {
-      body = '$body\n$unsavedMemoryNote';
     }
-    final message = _record(body, hadMemory: hadMemory);
+    final message = _record(content, hadMemory: hadMemory);
+    if (answer.interrupted) {
+      message.addAll(turn.interruption(content));
+      if (_researched && !_insufficient) message.remove('unverifiedWeb');
+    }
     if (audit.delivered.isNotEmpty) {
       if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
         message['privateFigures'] = true;
@@ -724,15 +764,44 @@ class TurnAnswer {
       }
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
-    if (decision.openConversation &&
-        sources.isEmpty &&
-        _recalled.isEmpty &&
-        !_insufficient &&
-        turn.run.state.toolNames.isEmpty) {
-      _session.lastLessonRunId = decision.startsTopic
-          ? turn.run.runId
-          : continuedLessonRunId;
+    ResponsesReplay.prune(_session.messages, turn.run.adapter);
+    if (answer.interrupted ||
+        turn.run.budget.attempted('ask_user') ||
+        turn.run.budget.questionErrors > 0) {
+      return message;
     }
+    ReasoningReplay.save(
+      turn.run.adapter,
+      _session.messages[_session.messages.length - 2],
+      message,
+      turn.run.adapter?.usesResponses == true
+          ? (policy.incognito || hadMemory || turn.run.usedUserSkill
+                ? ''
+                : native?.text ?? '')
+          : answer.reasoning,
+      turn.sources,
+      encrypted: native?.encrypted,
+      calendarSource: updates?.calendarSource,
+      receivedCalendar: updates?.includesCalendar == true,
+      tools:
+          !hadMemory &&
+              !turn.run.usedUserSkill &&
+              !policy.incognito &&
+              _search?.hasDirectory != true &&
+              _search?.listsFiles != true &&
+              _search?.used != true &&
+              changes.isEmpty &&
+              !contextualInput &&
+              audit.delivered.isEmpty
+          ? toolHistory
+          : const [],
+      finalText: finalText,
+      term: term,
+      sessionId: _session.id,
+      allExams: actions != null,
+      credentials: settings.reservedTokens,
+      protected: history.protected,
+    );
     return message;
   }
 }

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:cryptography/dart.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
@@ -15,7 +14,6 @@ import 'package:guga_schedule/features/ai/mcp/mcp.dart';
 import 'package:guga_schedule/features/ai/mcp/transport.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
-import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
 import '../tool/eval_csv.dart';
 import '../tool/eval_session.dart';
@@ -176,7 +174,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Fixture f;
   setUp(() => f = _Fixture());
-  Future<void> freezePackets(int detail, List<String> expected) async {
+  Future<void> freezePackets(int detail) async {
     await f.setup(_definitions(12, detail: detail));
     if (detail == 0) {
       expect(f.schemaBytes, lessThanOrEqualTo(8192));
@@ -191,50 +189,24 @@ void main() {
     f.model.reply('找到两本书');
     await f.send();
     expect(f.calls, ['library_search']);
-    expect(f.names(0).where((n) => n.startsWith('mcp_')), hasLength(12));
-    final day = schoolToday();
-    final current =
-        '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
-    final hashes = [
-      for (final bytes in f.model.bytes)
-        base64Encode(
-          const DartSha256()
-              .hashSync(
-                utf8.encode(
-                  utf8
-                      .decode(bytes)
-                      .replaceFirst(current, '今天是 2026-12-20，周日。'),
-                ),
-              )
-              .bytes,
-        ),
-    ];
+    expect(f.names(0).where((name) => name.startsWith('mcp_')), [
+      for (var i = 0; i < 12; i++) _id(i),
+    ]);
+    expect(jsonEncode(f.schemas(0)), jsonEncode(f.schemas(1)));
     expect(f.model.bytes[2], orderedEquals(f.model.bytes[1]));
-    expect(hashes, expected);
+    final again = _Fixture();
+    await again.setup(_definitions(12, detail: detail));
+    again.model
+      ..tool(_id(0), {})
+      ..reply('找到两本书');
+    await again.send();
+    for (final index in [0, 1]) {
+      expect(again.model.bytes[index], orderedEquals(f.model.bytes[index]));
+    }
   }
 
-  // 原始出站字节仅固定当天日期、星期。第三包为 503 后的传输重试。
-  const skipFreeze =
-      !aiBuiltinEnabled || bool.fromEnvironment('GUGA_HYBRID_SKILLS');
-  test(
-    'B01 12 项远程工具首包、调用后和重试逐包冻结',
-    () => freezePackets(0, const [
-      // b9b5e65
-      'annc5kg9NKdRkPBI4W3iFjhheNKlKPweAM0wprlq59w=',
-      'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
-      'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
-    ]),
-    skip: skipFreeze,
-  );
-  test(
-    'B37 07322f6 12 项 15838 字节目录首包、调用后和重试逐包冻结',
-    () => freezePackets(75, const [
-      '6m3EDz3qTtWx5hPkbujoo8ZS3qpKyUh0oHkY0ogNx0w=',
-      'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
-      'KbGkRu7Vb3QJcXcKWTrCMQ4nDZsPHQ6uG9JF43+CZTE=',
-    ]),
-    skip: skipFreeze,
-  );
+  test('B01 12 项远程工具首包、调用后和重试逐包冻结', () => freezePackets(0));
+  test('B37 12 项 15838 字节目录首包、调用后和重试逐包冻结', () => freezePackets(75));
   for (final bytes in [8191, 8192, 8193, 24575, 24576, 24577]) {
     test('B02 定义合计 $bytes 字节按 UTF-8 判断', () async {
       await f.setup(_definitions(12, detail: bytes > 8193 ? 120 : 0));
@@ -284,15 +256,12 @@ void main() {
     expect(f.result(1)['name'], _id(0));
     expect(f.result(1)['notice'], contains('已开放，请用此名称重新调用'));
     expect(f.names(1), [
-      ...f.names(0).where((n) => n != 'discover_tools'),
+      ...f.names(0),
       for (var i = 1; i <= 5; i++) _id(i),
       _id(0),
     ]);
     expect(f.run.budget.attempts('discover_tools'), 2);
-    expect(
-      f.names(2).any((n) => n.startsWith('mcp_') || n == 'discover_tools'),
-      isFalse,
-    );
+    expect(f.names(2), f.names(1));
     expect(f.approvals, ['library_search']);
     expect(f.calls, ['library_search']);
     expect(f.run.budget.counts['toolAttempts'], 3);
@@ -449,7 +418,7 @@ void main() {
       expect(result['error'], contains('上限'));
     }
     expect(f.names(1).where((n) => n.startsWith('mcp_')), [_id(0)]);
-    expect(f.names(1), isNot(contains('discover_tools')));
+    expect(f.names(1), contains('discover_tools'));
     expect(f.run.budget.attempts('discover_tools'), 2);
     expect(f.approvals, isEmpty);
     expect(f.run.budget.counts['mcpRequests'], isNull);
@@ -554,6 +523,26 @@ void main() {
     expect(f.approvals, isEmpty);
     expect(f.calls, isEmpty);
   });
+  test('小目录在组包后写出前撤权，直连定义同样不能发出', () async {
+    await f.setup(_definitions(2, detail: 0));
+    f.run.checkpoint = ({required bool unsafe}) async {
+      final catalog = await McpCatalog.load();
+      await catalog.save(catalog.services.single, remove: true);
+    };
+    await expectLater(
+      f.send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          'message',
+          contains('授权已更改'),
+        ),
+      ),
+    );
+    expect(f.model.bytes, isEmpty);
+    expect(f.approvals, isEmpty);
+    expect(f.calls, isEmpty);
+  });
   test('B36 本机工具同名优先，伪造内部参数不能开放远程工具', () async {
     final entries = _definitions(13);
     entries[0]['name'] = 'calculate';
@@ -628,27 +617,31 @@ void main() {
       expect(f.result(i)['notice'], contains('关键词'));
       expect(f.names(i).any((n) => n.startsWith('mcp_')), isFalse);
     }
-    expect(f.names(2), isNot(contains('discover_tools')));
+    expect(f.names(2), contains('discover_tools'));
     expect(f.run.budget.counts['mcpRequests'], isNull);
   });
-  for (final text in [false, true]) {
-    test('B06 未发现调用可恢复，不审批不消耗远程次数 text=$text', () async {
-      await f.setup(_definitions(13));
-      if (text) {
-        f.model.reply(jsonEncode({'tool': _id(0)}));
-      } else {
-        f.model.tool(_id(0), {});
-      }
-      f.model.reply('完成');
-      await f.send();
-      expect(utf8.decode(f.model.bytes[1]), contains('已开放，请用此名称重新调用'));
-      expect(f.names(1), containsAll(['discover_tools', _id(0)]));
-      expect(f.run.state.toolNames, ['discover_tools']);
-      expect(f.run.budget.counts['toolAttempts'], 1);
-      expect(f.run.budget.counts['mcpRequests'], isNull);
-      expect(f.approvals, isEmpty);
-      expect(f.calls, isEmpty);
-    });
+  for (final responses in [false, true]) {
+    for (final text in [false, true]) {
+      test('B06 未发现调用可恢复，不审批不消耗远程次数 text=$text responses=$responses', () async {
+        await f.setup(_definitions(13));
+        f.model.responses = responses;
+        if (responses) f.run.modelFor(f.model.endpoint).confirmResponses();
+        if (text) {
+          f.model.reply(jsonEncode({'tool': _id(0)}));
+        } else {
+          f.model.tool(_id(0), {});
+        }
+        f.model.reply('完成');
+        await f.send();
+        expect(utf8.decode(f.model.bytes[1]), contains('已开放，请用此名称重新调用'));
+        expect(f.names(1), containsAll(['discover_tools', _id(0)]));
+        expect(f.run.state.toolNames, ['discover_tools']);
+        expect(f.run.budget.counts['toolAttempts'], 1);
+        expect(f.run.budget.counts['mcpRequests'], isNull);
+        expect(f.approvals, isEmpty);
+        expect(f.calls, isEmpty);
+      });
+    }
   }
   test('B07 查找后仍须审批，拒绝后关闭全部远程入口', () async {
     await f.setup(_definitions(13));
@@ -660,8 +653,8 @@ void main() {
     expect(f.names(1), contains(_id(0)));
     expect(f.approvals, ['library_search']);
     expect(f.calls, isEmpty);
-    expect(f.names(2), isNot(contains('discover_tools')));
-    expect(f.names(2), isNot(contains(_id(0))));
+    expect(f.names(2), contains('discover_tools'));
+    expect(f.names(2), contains(_id(0)));
   });
   test('B08 已发现工具在审批前撤权，不能执行', () async {
     await f.setup(_definitions(13));
@@ -687,7 +680,7 @@ void main() {
     f.model.reply('完成');
     await f.send();
     expect(f.run.budget.counts['toolAttempts'], 2);
-    expect(f.names(1), isNot(contains('discover_tools')));
+    expect(f.names(1), contains('discover_tools'));
     expect(f.names(1), isNot(contains(_id(0))));
     for (final msg in (f.model.bodies[1]['messages'] as List).where(
       (m) => m['role'] == 'tool',
@@ -708,9 +701,9 @@ void main() {
       await x.setup(_definitions(13));
       x.model.reply('完成');
       await x.send(attached: kind == 'attached');
-      expect(x.names(0), isNot(contains('discover_tools')));
+      expect(x.names(0).contains('discover_tools'), kind != 'attached');
       expect(x.names(0), isNot(contains(_id(0))));
-      if (kind == 'last') expect(x.names(0), isEmpty);
+      if (kind == 'last') expect(x.model.bodies.first['tool_choice'], 'none');
     }
   });
   for (final padKB in [0, 20, 24, 32, 64]) {
@@ -840,8 +833,7 @@ void main() {
       } else {
         await x.send();
         expect(x.approvals, ['library_search']);
-        expect(x.names(2), isNot(contains('discover_tools')));
-        expect(x.names(2).any((n) => n.startsWith('mcp_')), isFalse);
+        expect(x.names(2), x.names(1));
         if (kind == 'changed') {
           expect(utf8.decode(x.model.bytes[2]), contains('定义已变更'));
         }
@@ -998,7 +990,7 @@ void main() {
     await f.send();
     expect(f.run.budget.counts['toolAttempts'], 24);
     expect(f.run.state.toolNames, ['calculate']);
-    expect(f.names(1), isNot(contains('discover_tools')));
+    expect(f.names(1), contains('discover_tools'));
     expect(f.model.bytes, hasLength(2));
   });
 }

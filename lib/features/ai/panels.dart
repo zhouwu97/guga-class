@@ -9,7 +9,7 @@ extension _Panels on _AssistantState {
           content: Text(
             '允许后，$host 可在每轮收到稳定背景、讲解偏好及相关记忆。自动记忆${autoMemory ? "已开启" : "已关闭"}，开启时本机会核对原话后保存，可撤销。\n'
             '${referenceChats ? "已开启参考聊天记录，同一接口可按需查阅本课表下的历史问答和图解原件。\n" : ""}'
-            '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
+            '本次允许仅限本轮及工具调用。后台整理会额外使用额度，需始终允许。可在记忆管理中重置授权。',
           ),
           actions: [
             CupertinoDialogAction(
@@ -170,11 +170,15 @@ extension _Panels on _AssistantState {
     try {
       await storage.savePrefs({
         'pet': pet,
+        if (!autoCompact) 'auto_compact': false,
+        if (autoCompactThreshold != 75)
+          'auto_compact_threshold': autoCompactThreshold,
         if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
           'disabled_skills': [for (final s in disabledSkills) s.name],
         if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
         if (aiBuiltinEnabled) 'auto_memory': autoMemory,
-        if (aiBuiltinEnabled && referenceChats) 'reference_chats': true,
+        if (aiBuiltinEnabled) 'reference_chats': referenceChats,
+        if (aiBuiltinEnabled && memoryReviewSeen) 'memory_review_seen': true,
         if (aiBuiltinEnabled && memoryGuideSeen) 'memory_guide_seen': true,
         if (aiBuiltinEnabled && periodicReviewTurns > 0)
           'periodic_review_turns': periodicReviewTurns,
@@ -213,12 +217,6 @@ extension _Panels on _AssistantState {
     await savePrefs();
   }
 
-  Future<void> savePeriodicReviewTurns(int value) async {
-    _invalidateMemory();
-    setState(() => periodicReviewTurns = value);
-    await savePrefs();
-  }
-
   Future<void> saveCapabilityPolicy(AiCapabilityPolicy next) async {
     _invalidateMemory();
     setState(() => capabilityPolicy = next);
@@ -237,7 +235,9 @@ extension _Panels on _AssistantState {
           userSkillStore: _skillStore,
           onChanged: saveDisabledSkills,
           // 试用技能：回到对话，把示例问题填进输入框，等用户自己发送。
+          onSelect: _selectSuggestion,
           onTry: (text) {
+            _draftSkill = null;
             Navigator.popUntil(context, (r) => r == here || r.isFirst);
             input.value = TextEditingValue(
               text: text,
@@ -251,7 +251,6 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
-    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
     await Navigator.push(
@@ -270,8 +269,6 @@ extension _Panels on _AssistantState {
             setState(() => referenceChats = value);
             savePrefs();
           },
-          periodicReviewTurns: periodicReviewTurns,
-          onPeriodicReviewChanged: savePeriodicReviewTurns,
           activeWorkspaceId: termId,
           workspaceNames: workspaceNames,
           consents: providerConsents,
@@ -339,6 +336,7 @@ extension _Panels on _AssistantState {
         itemId: item.item.id,
         expectedRevision: item.item.revision,
         previous: item.previous,
+        merged: item.merged,
       );
     } catch (_) {
       notice('未能撤销记忆，请重试');
@@ -357,8 +355,12 @@ extension _Panels on _AssistantState {
   void toggleIncognito() {
     if (!aiBuiltinEnabled || saving) return;
     final next = !incognito;
-    switchSession(ChatSession(termId), temporary: next);
-    notice(next ? '已进入临时对话：不读记忆、不写记忆、不保存记录' : '已退出临时对话');
+    switchSession(
+      ChatSession(termId)..temporaryPersonalization = next,
+      temporary: next,
+      keepDraft: _blankChat,
+    );
+    if (!next) notice('已退出临时对话');
   }
 
   bool _messageCanAct(Data message, int index) =>
@@ -630,12 +632,15 @@ extension _Panels on _AssistantState {
     Future<void> change(
       BuildContext ctx,
       StateSetter update,
-      void Function() fn,
-    ) async {
+      void Function() fn, {
+      bool recheckedWindow = false,
+    }) async {
       if (!ctx.mounted || !mounted) return;
+      _summaries.cancel();
+      usage = null;
       fn();
       try {
-        await profiles.persist();
+        await profiles.persist(recheckedWindow: recheckedWindow);
       } catch (_) {
         notice('未能保存设置，请重试');
       }
@@ -708,6 +713,7 @@ extension _Panels on _AssistantState {
                 icon: Icons.speed_rounded,
                 title: '任务预算与恢复',
                 onTap: () async {
+                  var rechecked = false;
                   final limits = await Navigator.push<TaskLimits>(
                     ctx,
                     aiRoute(
@@ -716,6 +722,8 @@ extension _Panels on _AssistantState {
                         initial: profiles.taskLimits,
                         model: e.model,
                         window: profiles.limit,
+                        feedbackWindow: profiles.feedbackWindow,
+                        onWindowRechecked: () => rechecked = true,
                       ),
                     ),
                   );
@@ -725,7 +733,7 @@ extension _Panels on _AssistantState {
                         ...?profiles.active['taskLimits'] as Map?,
                         e.model: limits.toJson(),
                       };
-                    });
+                    }, recheckedWindow: rechecked);
                   }
                 },
               ),
@@ -835,6 +843,8 @@ extension _Panels on _AssistantState {
       List<String>.from(profiles.active['models'] ?? []),
     );
     if (v == null || v == e.model || !mounted) return;
+    _summaries.cancel();
+    usage = null;
     _abortBackground();
     profiles.active['model'] = v;
     profiles.active['effort'] = profiles.endpoint?.effort;
@@ -845,10 +855,12 @@ extension _Panels on _AssistantState {
   String kilo(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
 
   Future<void> contextPanel() async {
+    await _preferencesReady;
+    if (!mounted) return;
     final action = await frosted<String>((ctx, update) {
       final ios = IosColors.of(ctx);
       final scheme = Theme.of(ctx).colorScheme;
-      final ratio = (tokens / profiles.effectiveWindow).clamp(0.0, 1.0);
+      final ratio = (tokens / _contextWindow).clamp(0.0, 1.0);
       return [
         sheetTitle('上下文'),
         Padding(
@@ -868,7 +880,7 @@ extension _Panels on _AssistantState {
                       ),
                     ),
                     TextSpan(
-                      text: ' / ${kilo(profiles.effectiveWindow)} Token',
+                      text: ' / ${kilo(_contextWindow)} Token',
                       style: TextStyle(fontSize: 15, color: ios.secondary),
                     ),
                   ],
@@ -894,7 +906,10 @@ extension _Panels on _AssistantState {
         IosGroup(
           children: [
             IosRow(title: '历史消息', value: '${session.messages.length} 条'),
-            IosRow(title: '参与对话', value: '${session.context.length} 条（含摘要）'),
+            IosRow(
+              title: '参与对话',
+              value: '${session.estimatedMessageCount} 条（含摘要）',
+            ),
             if (session.summary.isNotEmpty)
               IosRow(
                 title: '当前摘要',
@@ -920,13 +935,18 @@ extension _Panels on _AssistantState {
         ),
         if (!external) ...[
           IosGroup(
-            footer: '达到设定比例后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
+            footer:
+                '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。接近上限时会在后台提前整理，额外调用当前接口，即使摘要没用上也会产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
             children: [
               IosRow(
-                title: '本次打开期间自动压缩',
+                title: '自动压缩',
                 trailing: IosSwitch(
                   value: autoCompact,
-                  onChanged: (v) => update(() => autoCompact = v),
+                  onChanged: (v) {
+                    if (!v) _summaries.cancel();
+                    update(() => autoCompact = v);
+                    unawaited(savePrefs());
+                  },
                 ),
               ),
               if (autoCompact)
@@ -949,6 +969,10 @@ extension _Panels on _AssistantState {
                         label: '$autoCompactThreshold%',
                         onChanged: (v) =>
                             update(() => autoCompactThreshold = v.round()),
+                        onChangeEnd: (_) {
+                          _summaries.cancel();
+                          unawaited(savePrefs());
+                        },
                       ),
                     ],
                   ),
@@ -997,18 +1021,30 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> _saveSessionMeta(ChatSession s) async {
-    final owner = identical(_background?.target, s) ? _background : _foreground;
-    if (owner != null && identical(s, owner.target)) {
+    final owner = _background?.target.id == s.id ? _background : _foreground;
+    if (owner != null && s.id == owner.target.id) {
+      owner.target
+        ..title = s.title
+        ..pinned = s.pinned;
       final running = owner.turn;
       running.syncTitle(s.title);
       if (running.keepInterrupted) return _saveInterrupted(owner);
-      if (!running.hasCommittedMessages) return;
+      if (!running.hasCommittedMessages && !owner.target.hasQueuedMessages) {
+        return;
+      }
       final copy = running.committedCopy();
       await storage.save(copy);
       s.updated = copy.updated;
       return;
     }
-    await storage.save(s);
+    if (s.id == session.id) {
+      session
+        ..title = s.title
+        ..pinned = s.pinned;
+      await persist();
+    } else {
+      await storage.save(s);
+    }
   }
 
   Future<void> rename([ChatSession? target]) async {
@@ -1072,7 +1108,7 @@ extension _Panels on _AssistantState {
   Future<void> more() async {
     _dismissMemoryGuide();
     final has = session.messages.isNotEmpty;
-    final pct = (tokens / profiles.effectiveWindow * 100).clamp(0, 100);
+    final pct = (tokens / _contextWindow * 100).clamp(0, 100);
     final v = await showAiMenu<String>(
       context,
       top: MediaQuery.paddingOf(context).top + 56,
@@ -1279,7 +1315,9 @@ extension _Panels on _AssistantState {
                           q.isEmpty ||
                           s.title.toLowerCase().contains(q) ||
                           s.messages.any(
-                            (m) => '${m['content']}'.toLowerCase().contains(q),
+                            (m) =>
+                                !m.containsKey('continues') &&
+                                '${m['content']}'.toLowerCase().contains(q),
                           ),
                     )
                     .toList()

@@ -87,6 +87,8 @@
 	</array>
 	<key>FlutterDeepLinkingEnabled</key>
 	<false/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>咕嘎课程表需要蓝牙权限，用于把课表传到旁边手表上的咕嘎。</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>咕嘎课程表需要日历权限，用于更新应用创建的课表日历。使用 iCloud 或其他同步账户时，课程会随该账户同步。</string>
 	<key>NSCalendarsUsageDescription</key>

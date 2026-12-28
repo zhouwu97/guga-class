@@ -47,9 +47,12 @@ class TaskLimits {
 }
 
 /// 每次发送创建一个预算。兼容重试、辅助请求及从安全断点继续时沿用同一账本。
+enum ContinuationReason { truncated, empty }
+
 class AgentBudget {
   AgentBudget({
     this.observeUsage = observeTokenUsage,
+    this.requestLimit = maxModels,
     this.deadline = const Duration(minutes: 3),
     this.policy = const TaskLimits(),
   });
@@ -57,30 +60,22 @@ class AgentBudget {
   final Duration deadline;
   final TaskLimits policy;
   final bool observeUsage;
+  final int requestLimit;
   // counts 会随消息写盘，snapshot 会进恢复点。观测仅覆盖本次进程实际发出的请求。
   final _requests = <Map<String, int>>[];
   List<Map<String, int>> get requestUsage => [
     for (final row in _requests) Map.unmodifiable(row),
   ];
-  Map<String, int> get usageCounts {
-    if (!observeUsage) return const {};
-    final sums = {
-      'usageRequests': _requests.length,
-      'reportedRequests': 0,
-      'cacheComparableRequests': 0,
-      'cacheAnomalies': 0,
-    };
-    for (final row in _requests) {
-      row.forEach((key, value) => sums[key] = (sums[key] ?? 0) + value);
-    }
-    return sums;
-  }
+  Map<String, int> get usageCounts =>
+      observeUsage ? TokenUsage.summarize(_requests) : const {};
 
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
-  int _repairs = 0, _compatibility = 0, _supplements = 0;
+  int _repairs = 0, _compatibility = 0, _truncated = 0, _empty = 0;
   int get repairRequests => _repairs;
-  bool get reportSupplemented => _supplements != 0;
+  bool canContinue(ContinuationReason reason) =>
+      remainingModels > 0 &&
+      (reason == ContinuationReason.truncated ? _truncated : _empty) < 2;
   int _input = 0,
       _output = 0,
       _reportedIn = 0,
@@ -88,11 +83,36 @@ class AgentBudget {
       _reportedTotal = 0;
   int? _reservedInput, _reservedOutput;
   final _tools = <String, int>{};
+  // 校验失败只占用修正机会，不算已向用户提过问，也不扣工具总数。
+  int _questionErrors = 0;
+  int get questionErrors => _questionErrors;
+  bool get questionsClosed => _questionErrors >= 2;
+  void invalidQuestion() {
+    if (!questionsClosed) _questionErrors++;
+  }
+
   final _stopped = Completer<void>();
   Future<void> get whenCancelled => _stopped.future;
   bool get _cancelled => _stopped.isCompleted;
   Duration get elapsed => _elapsed.elapsed + Duration(milliseconds: _spentMs);
-  bool get expired => elapsed >= deadline;
+  bool _deliveryOnly = false;
+  bool get expired => _deliveryOnly || elapsed >= deadline;
+  // 只允许交付已收到的正文。active、check 和所有额度入口仍拒绝新请求与操作。
+  bool get canDeliver => !_cancelled && (_deliveryOnly || !expired);
+
+  /// 只在等待模型时登记。两个截止计时器可能同时触发，用户取消始终优先。
+  bool Function()? interruptDraft;
+  bool deadlineHit = false;
+  void expire() {
+    if (_cancelled || _deliveryOnly) return;
+    deadlineHit = true;
+    if (interruptDraft?.call() == true) {
+      _deliveryOnly = true;
+    } else {
+      cancel(reason: timeoutMessage);
+    }
+  }
+
   Duration get remaining => expired ? Duration.zero : deadline - elapsed;
   bool get active => !_cancelled && !expired;
   String? stopReason;
@@ -124,7 +144,10 @@ class AgentBudget {
   Future<T> wait<T>(Future<T> work) => Future.any([
     work,
     whenCancelled.then<T>(
-      (_) => throw AiEndpointException(stopReason ?? '已停止'),
+      (_) => throw AiEndpointException(
+        stopReason ?? '已停止',
+        kind: AiErrorKind.interrupted,
+      ),
     ),
   ]);
 
@@ -133,7 +156,7 @@ class AgentBudget {
   /// 独立调用者也有整轮截止点。整个工具循环共用，重试时不重新开始。
   Future<T> withinDeadline<T>(Future<T> Function() work) async {
     check();
-    final timer = watch(() => cancel(reason: timeoutMessage));
+    final timer = watch(expire);
     try {
       return await wait(work());
     } finally {
@@ -142,21 +165,45 @@ class AgentBudget {
   }
 
   void check({bool model = false, bool search = false, bool page = false}) {
-    if (_cancelled) throw AiEndpointException(stopReason ?? '已停止');
-    if (expired) throw AiEndpointException(timeoutMessage);
-    if (model && _models >= maxModels) {
-      throw const AiEndpointException('模型请求次数已达上限');
+    if (_cancelled) {
+      throw AiEndpointException(
+        stopReason ?? '已停止',
+        kind: AiErrorKind.interrupted,
+      );
     }
-    if (search && _searches >= maxSearches) {
-      throw const AiEndpointException('搜索次数已达上限');
+    if (expired) {
+      deadlineHit = true;
+      throw AiEndpointException(timeoutMessage, kind: AiErrorKind.interrupted);
     }
-    if (page && _pages >= maxPages) throw const AiEndpointException('读页次数已达上限');
+    if (model && remainingModels <= 0) {
+      throw const AiEndpointException(
+        '模型请求次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
+    if (search && searchesExhausted) {
+      throw const AiEndpointException(
+        '搜索次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
+    if (page && pagesExhausted) {
+      throw const AiEndpointException(
+        '读页次数已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
   }
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
   bool get hasToolAttempts => _attempts > 0;
-  int get remainingModels => maxModels - _models;
+  int get remainingModels => math.min(requestLimit, maxModels) - _models;
   int get remainingTools => maxTools - _attempts;
+  bool get searchesExhausted => _searches >= maxSearches;
+  bool get pagesExhausted => _pages >= maxPages;
+  bool get mcpExhausted => _mcp >= 9;
+  bool toolExhausted(String name, int maximum) =>
+      remainingTools <= 0 || attempts(name) >= maximum;
   int attempts(String name) => _tools[name] ?? 0;
   bool attempted(String name) => _tools.containsKey(name);
   bool reserveAnswer = false;
@@ -169,16 +216,23 @@ class AgentBudget {
           _price(_input + input, _output + output) <= policy.cost * 1000000);
   void tool(String name, int maximum) {
     check();
-    final n = _tools[name] ?? 0;
-    if (n >= maximum || _attempts >= maxTools) {
-      throw const AiEndpointException('本轮工具调用已达上限');
+    if (toolExhausted(name, maximum)) {
+      throw const AiEndpointException(
+        '本轮工具调用已达上限',
+        kind: AiErrorKind.interrupted,
+      );
     }
-    _tools[name] = n + 1;
+    _tools[name] = attempts(name) + 1;
   }
 
   void mcp() {
     check();
-    if (_mcp >= 9) throw const AiEndpointException('本轮远程工具请求已达上限');
+    if (mcpExhausted) {
+      throw const AiEndpointException(
+        '本轮远程工具请求已达上限',
+        kind: AiErrorKind.interrupted,
+      );
+    }
     _mcp++;
   }
 
@@ -188,7 +242,10 @@ class AgentBudget {
     if (input < 0 ||
         requested <= 0 ||
         policy.input > 0 && _input + input > policy.input) {
-      throw const AiEndpointException('本轮输入 Token 预算不足');
+      throw const AiEndpointException(
+        '本轮输入 Token 预算不足',
+        kind: AiErrorKind.interrupted,
+      );
     }
     var out = policy.output > 0
         ? math.min(requested, policy.output - _output)
@@ -204,7 +261,12 @@ class AgentBudget {
             .floor(),
       );
     }
-    if (out < 1) throw const AiEndpointException('本轮输出或费用预算不足');
+    if (out < 1) {
+      throw const AiEndpointException(
+        '本轮输出或费用预算不足',
+        kind: AiErrorKind.interrupted,
+      );
+    }
     return out;
   }
 
@@ -212,20 +274,29 @@ class AgentBudget {
     int input = 4096,
     int output = 4096,
     bool repair = false,
-    bool supplement = false,
+    ContinuationReason? continuation,
     bool compatibility = false,
     bool deferObservation = false,
   }) {
-    if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
-    if (supplement && reportSupplemented) {
-      throw const AiEndpointException('本轮已发起报告补充');
+    if (repair && _repairs != 0) {
+      throw const AiEndpointException('本轮已发起修订', kind: AiErrorKind.interrupted);
+    }
+    if (continuation != null && !canContinue(continuation)) {
+      throw const AiEndpointException(
+        '本轮续写次数已用完',
+        kind: AiErrorKind.interrupted,
+      );
     }
     if (allocation(input, output) < output) {
-      throw const AiEndpointException('本轮模型预算不足');
+      throw const AiEndpointException(
+        '本轮模型预算不足',
+        kind: AiErrorKind.interrupted,
+      );
     }
     _models++;
     if (repair) _repairs++;
-    if (supplement) _supplements++;
+    if (continuation == ContinuationReason.truncated) _truncated++;
+    if (continuation == ContinuationReason.empty) _empty++;
     if (compatibility) _compatibility++;
     _input += input;
     _output += output;
@@ -236,8 +307,17 @@ class AgentBudget {
 
   /// 主请求需先预留并写检查点，到实际写出时才计入观测分母。
   void sent() {
-    if (observeUsage) _requests.add({'estimatedInputTokens': _reservedInput!});
+    onSent?.call();
+    if (observeUsage) {
+      _requests.add({
+        'estimatedInputTokens': _reservedInput!,
+        'cacheUnknownRequests': 1,
+      });
+    }
   }
+
+  // 后台摘要可能被随时取消，写出即登记，收到实报再结算。
+  void Function()? onSent;
 
   void observe(TokenUsage? report) {
     if (!observeUsage ||
@@ -248,7 +328,20 @@ class AgentBudget {
         _requests.last.containsKey('reportedRequests')) {
       return;
     }
-    _requests.last.addAll(report.counts);
+    _requests.last
+      ..remove('cacheUnknownRequests')
+      ..addAll(report.counts);
+  }
+
+  /// 摘要即使被截断也可能计费。先补足实报超过预留的部分，完整返回后再正常结算。
+  void reserveReported(TokenUsage usage) {
+    if (_reservedInput == null || !active) return;
+    final input = math.max(_reservedInput!, usage.input ?? 0);
+    final output = math.max(_reservedOutput!, usage.output ?? 0);
+    _input += input - _reservedInput!;
+    _output += output - _reservedOutput!;
+    _reservedInput = input;
+    _reservedOutput = output;
   }
 
   /// 只在供应商返回拆分用量时结算预留。失败或没有计量的调用保留预估。
@@ -273,7 +366,10 @@ class AgentBudget {
   void search({required bool responses}) {
     check(model: responses, search: true);
     if (responses && reserveAnswer && remainingModels <= 1) {
-      throw const AiEndpointException('剩余请求仅供最终回答');
+      throw const AiEndpointException(
+        '剩余请求仅供最终回答',
+        kind: AiErrorKind.interrupted,
+      );
     }
     if (responses) model();
     _searches++;
@@ -287,7 +383,8 @@ class AgentBudget {
   Map<String, int> get counts => {
     'modelRequests': _models,
     if (_repairs > 0) 'repairRequests': _repairs,
-    if (reportSupplemented) 'reportSupplements': _supplements,
+    if (_truncated > 0) 'truncatedContinuations': _truncated,
+    if (_empty > 0) 'emptyContinuations': _empty,
     if (_compatibility > 0) 'compatibilityRetries': _compatibility,
     'searchRequests': _searches,
     'pageRequests': _pages,
@@ -305,6 +402,7 @@ class AgentBudget {
     ...counts,
     'spentMs': elapsed.inMilliseconds,
     'tools': {..._tools},
+    if (_questionErrors > 0) 'questionErrors': _questionErrors,
     'input': _input,
     'output': _output,
   };
@@ -319,8 +417,10 @@ class AgentBudget {
 
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
+      .._questionErrors = read('questionErrors')
       .._repairs = read('repairRequests')
-      .._supplements = read('reportSupplements')
+      .._truncated = read('truncatedContinuations') + read('reportSupplements')
+      .._empty = read('emptyContinuations') + read('reportSupplements')
       .._compatibility = read('compatibilityRetries')
       .._searches = read('searchRequests')
       .._pages = read('pageRequests')

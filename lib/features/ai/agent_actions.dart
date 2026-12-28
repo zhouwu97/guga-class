@@ -6,6 +6,7 @@ import '../../ai_import.dart';
 import '../workspaces/workspace.dart';
 import 'agent_runtime.dart';
 import 'generative_ui/actions.dart' show StudyPlanDraft;
+import 'generative_ui/figure_notice.dart';
 import 'plans/plan_confirmation.dart' show scheduleStudyDraft;
 import 'plans/study_plan_model.dart';
 import 'process_step.dart';
@@ -23,10 +24,88 @@ typedef ChangeReceipt = ({
 });
 typedef PlanReceipt = ({ActionReply reply, StudyPlan? plan});
 
+/// 本轮的写入回执。禁用执行器时也要记录模型误报的写入。
+class ActionReceipts {
+  /// 每个工具最近一次提交没有写入的原因。用户答复过就算有了结论。
+  /// 模型怎么说都不算，回答收尾前以这里为准。
+  final _unwritten = <String>{};
+  bool _applied = false;
+  static const _uncertain = '写入结果未能确认，请核对。';
+  bool _unknown = false;
+  void uncertain() {
+    _unknown = true;
+  }
+
+  static const _imported = '使用导入的技能时不能改课表。去掉这个技能再说一次就行。';
+  bool _blockedBySkill = false;
+  void rejectImportedChange() {
+    _blockedBySkill = true;
+  }
+
+  static const _memory = '记忆没有更新。';
+  static const _none = '课表没有改动。', _partial = '还有修改没有写入课表。', _plan = '复习计划没有保存。';
+  static String withMemoryFailure(String? note) =>
+      note?.endsWith(_memory) == true ? note! : (note ?? '') + _memory;
+  static String? previous(Object? stored) {
+    if (stored is! String || stored.isEmpty) return null;
+    if (stored.length > 160) return null;
+    var rest = stored;
+    // 按交付顺序只接受完整的固定说明。
+    for (final first in [_none, _partial, _uncertain]) {
+      if (rest.startsWith(first)) {
+        rest = rest.substring(first.length);
+        break;
+      }
+    }
+    if (rest.startsWith(_plan)) rest = rest.substring(_plan.length);
+    if (rest.startsWith(_imported)) rest = rest.substring(_imported.length);
+    if (rest.endsWith(_memory)) {
+      rest = rest.substring(0, rest.length - _memory.length);
+    }
+    if (rest.isEmpty || FigureNotice.valid(rest)) return '上轮应用说明：$stored';
+    return null;
+  }
+
+  void settle(String tool, String result) {
+    final data = jsonDecode(result);
+    // 已有项无需写入，也不能冲掉同轮其他操作的失败说明。
+    if (data is Map && data['status'] == 'exists') return;
+    if (data is Map &&
+        tool == AgentActions.change &&
+        data['status'] == 'applied') {
+      _applied = true;
+      if (data['not_applied'] == null) {
+        _unwritten.remove(tool);
+        return;
+      }
+    } else if (data is Map &&
+        tool == AgentActions.plan &&
+        data['status'] == 'saved') {
+      _unwritten.remove(tool);
+      return;
+    }
+    _unwritten.add(tool);
+  }
+
+  String? get disclosure {
+    final notes = [
+      if (_unknown)
+        _uncertain
+      else ...[
+        if (_unwritten.contains(AgentActions.change))
+          _applied ? _partial : _none,
+        if (_unwritten.contains(AgentActions.plan)) _plan,
+      ],
+      if (_blockedBySkill) _imported,
+    ];
+    return notes.isEmpty ? null : notes.join();
+  }
+}
+
 /// 让模型在同一轮里动手，并看到真实结果再决定下一步。
 /// 这里只负责核对参数、整理回执。弹确认、写入和撤销都由页面完成，
 /// 没有用户点头，任何工具都不能改动数据。
-class AgentActions {
+class AgentActions extends ActionReceipts {
   AgentActions({
     required this.read,
     required this.confirmChanges,
@@ -73,7 +152,7 @@ class AgentActions {
     };
     return toolSchema(
       change,
-      '修改课表或考试。用户提出要改就调用，同一件事的改动一次交齐。'
+      '修改课表或考试。今天已经过去的时间不能再安排。用户提出要改就调用，同一件事的改动一次交齐。'
       '本机核对后请用户确认，同意的部分才写入，返回实际结果。返回 error 时按原因改正再交。'
       '缺少必要信息先追问，不要猜。',
       {
@@ -92,7 +171,7 @@ class AgentActions {
                       'restore 把这次调课、停课、换教室恢复原样，delete 删除整门手动课',
               ].join('，'),
             },
-            'name': text(adjust ? '已有课程写课表里的全名' : null),
+            'name': text(adjust ? '已有课程写课表里的全名，不知道先查课表' : null),
             'date': text('原来或新增的上课日期 YYYY-MM-DD，可代替 weekday 和 weeks'),
             'weekday': whole('1 到 7'),
             'weeks': {
@@ -166,30 +245,61 @@ class AgentActions {
 
   static final plansSchema = toolSchema(
     listing,
-    '查看用户已保存的复习计划和完成情况。问到计划，或要修改、续排时先查。',
-    const {},
+    '查全部计划和完成情况。合计不超过40项直接返回任务，否则用 plan_id 查看，每页最多40项。remaining 大于0时用 offset 续读，修改前读全。',
+    const {
+      'plan_id': {'type': 'string', 'description': '简表中的 id'},
+      'offset': {'type': 'integer', 'minimum': 0, 'description': '已读任务数'},
+    },
+    optional: const {'plan_id', 'offset'},
   );
 
-  String listPlans() => jsonEncode({
-    'plans': [
-      for (final p in (plans?.call() ?? const <StudyPlan>[]).take(5))
-        {
-          'id': p.id,
-          'title': p.title,
-          'tasks': [
-            for (final t in p.tasks.take(40))
-              {
-                'date': ?t.date,
-                'start': ?t.start,
-                'subject': t.subject,
-                'title': t.title,
-                'minutes': t.plannedMinutes,
-                'done': t.completed,
-              },
-          ],
-        },
-    ],
-  });
+  String listPlans([Data args = const {}]) {
+    final all = plans?.call() ?? const <StudyPlan>[];
+    Data brief(StudyPlan p) => {
+      'id': p.id,
+      'title': p.title,
+      'start': p.startDate,
+      'end': p.endDate,
+      'task_count': p.tasks.length,
+      'completed': p.completedCount,
+    };
+    const limit = 40;
+    Data detail(StudyPlan plan, int offset) {
+      final page = plan.tasks.skip(offset).take(limit).toList();
+      return {
+        ...brief(plan),
+        'tasks': [
+          for (final t in page)
+            {
+              'date': ?t.date,
+              'start': ?t.start,
+              'subject': t.subject,
+              'title': t.title,
+              'minutes': t.plannedMinutes,
+              'done': t.completed,
+            },
+        ],
+        'remaining': plan.tasks.length - offset - page.length,
+      };
+    }
+
+    final id = args['plan_id'];
+    if (id == null) {
+      final inline =
+          all.fold<int>(0, (count, p) => count + p.tasks.length) <= limit;
+      return jsonEncode({
+        'total': all.length,
+        'plans': [for (final p in all) inline ? detail(p, 0) : brief(p)],
+      });
+    }
+    final plan = all.where((p) => p.id == id).firstOrNull;
+    if (plan == null) return toolError('没有找到该计划，请重新查看计划编号');
+    final offset = args['offset'] ?? 0;
+    if (offset is! int || offset < 0 || offset > plan.tasks.length) {
+      return toolError('请按已经读取的任务数填写 offset');
+    }
+    return jsonEncode(detail(plan, offset));
+  }
 
   static final stepsSchema = toolSchema(
     steps,
@@ -220,6 +330,82 @@ class AgentActions {
     return steps.length == raw.length ? steps : null;
   }
 
+  // 批量入口可能复用回调。只在一轮开始时清理，工具循环和传输重试都不重置。
+  void beginTurn() {
+    _refusals.clear();
+    _unwritten.clear();
+    _unknown = false;
+    _applied = false;
+    _blockedBySkill = false;
+  }
+
+  // 只记原操作对象，不记用户拒绝的目标参数。
+  final _refusals = <Record, ActionReply>{};
+
+  static Iterable<Record> _targets(AiChange item) sync* {
+    if (item.course case final course?) {
+      yield ('addCourse', course.name);
+    } else if (item.exam case final exam?) {
+      yield item.previous == null
+          ? ('addExam', exam.name)
+          : ('exam', item.previous!.id, item.deleting);
+    } else if (item.rule case final rule?) {
+      for (final week in item.weeks) {
+        yield ('restore', rule.id, week);
+      }
+    } else {
+      final block = item.block!;
+      if (item.deleting) {
+        yield ('delete', block.courseKey);
+      } else {
+        for (final week in item.weeks) {
+          yield (
+            item.type,
+            block.courseKey,
+            block.meetingKey,
+            block.weekday,
+            block.startSection,
+            week,
+          );
+        }
+      }
+    }
+  }
+
+  void _remember(Iterable<Record> keys, ActionReply reply) {
+    if (reply == ActionReply.declined || reply == ActionReply.unanswered) {
+      for (final key in keys) {
+        _refusals[key] = reply;
+      }
+    }
+  }
+
+  // 只比较新增内容。调课、删除及修改仍按原目标和版本核对。
+  bool _exists(LocalTerm snapshot, AiChange item) {
+    if (item.course case final draft?) {
+      return snapshot.courses.any(
+        (course) =>
+            course.name == draft.name &&
+            course.meetings.any(
+              (meeting) =>
+                  (meeting.teacher ?? course.teacher ?? '') ==
+                      (draft.teacher ?? '') &&
+                  (meeting.room ?? '') == (draft.location ?? '') &&
+                  (meeting.note ?? '') == (draft.note ?? '') &&
+                  meeting.weekday == draft.weekday &&
+                  meeting.startSection == draft.startSection &&
+                  meeting.endSection == draft.endSection &&
+                  meeting.weeks.length == draft.weeks.length &&
+                  meeting.weeks.containsAll(draft.weeks),
+            ),
+      );
+    }
+    final exam = item.exam;
+    if (exam == null || item.previous != null || item.deleting) return false;
+    String fields(LocalExam e) => jsonEncode(e.toJson()..remove('id'));
+    return snapshot.exams.any((old) => fields(old) == fields(exam));
+  }
+
   /// 只核对和确认，写入由 [confirmChanges] 完成。
   Future<String> submitChanges(
     Data args, {
@@ -239,18 +425,38 @@ class AgentActions {
       return toolError('${e.message}。没有修改，可查询后改正再交。');
     }
     if (!items.every(allowed)) return toolError('本轮不能做这类修改，没有提交');
+    final changes = items.where((item) => !_exists(old, item)).toList();
+    if (changes.isEmpty) {
+      return jsonEncode({'status': 'exists', 'message': '课表里已经有了，没有重复新增。'});
+    }
+    final blocked = changes
+        .where((item) => _targets(item).any(_refusals.containsKey))
+        .toSet();
+    final pending = changes.where((item) => !blocked.contains(item)).toList();
+    if (pending.isEmpty && blocked.isNotEmpty) {
+      return _refused(
+        _targets(blocked.first).map((key) => _refusals[key]).nonNulls.first,
+      );
+    }
     final before = conflicts(events(old)).toSet();
     try {
       final copy = LocalTerm.read(old.toJson());
-      for (final item in items) {
+      for (final item in pending) {
         item.applyTo(copy);
       }
       copy.validateSchedule();
     } catch (_) {
       return toolError('这些改动互相冲突，或与已有的调课重复，没有修改。请重新查询课表后再交。');
     }
-    final receipt = await confirmChanges(items);
-    if (receipt.reply != ActionReply.applied) return _refused(receipt.reply);
+    final receipt = await confirmChanges(pending);
+    if (receipt.reply != ActionReply.applied) {
+      _remember(pending.expand(_targets), receipt.reply);
+      return _refused(receipt.reply);
+    }
+    _remember(
+      pending.where((item) => !receipt.applied.contains(item)).expand(_targets),
+      ActionReply.declined,
+    );
     String line(AiChange item) {
       final (title, detail, tag) = describeChange(item, old);
       return '${tag ?? '新增'} $title $detail';
@@ -262,11 +468,13 @@ class AgentActions {
     return jsonEncode({
       'status': 'applied',
       'applied': [for (final item in receipt.applied) line(item)],
-      if (receipt.applied.length < items.length)
+      if (receipt.applied.length < changes.length)
         'not_applied': [
-          for (final item in items)
+          for (final item in changes)
             if (!receipt.applied.contains(item)) line(item),
         ],
+      if (changes.length < items.length) 'existing': '相同课程或考试已经有了，没有重复新增。',
+      if (blocked.isNotEmpty) 'message': '曾拒绝或未确认的操作未再提交，请直接说明。',
       'new_conflicts': fresh,
     });
   }
@@ -274,13 +482,19 @@ class AgentActions {
   Future<String> submitPlan(Data args) async {
     final confirm = confirmPlan;
     if (confirm == null) return toolError('当前不能保存复习计划');
-    final StudyPlan draft;
+    final StudyPlan? draft;
     try {
       draft = _draft(args);
     } on FormatException catch (e) {
       return toolError('${e.message}。没有保存。');
     }
+    if (draft == null) {
+      return jsonEncode({'status': 'exists', 'message': '相同的复习计划已经有了，没有重复保存。'});
+    }
+    final key = ('plan', args['plan_id']);
+    if (_refusals[key] case final reply?) return _refused(reply);
     final receipt = await confirm(draft);
+    _remember([key], receipt.reply);
     final saved = receipt.plan;
     if (receipt.reply != ActionReply.applied || saved == null) {
       return _refused(receipt.reply);
@@ -297,7 +511,43 @@ class AgentActions {
     });
   }
 
-  StudyPlan _draft(Data args) {
+  bool _sameTasks(List rows, List<StudyTask> tasks) {
+    if (rows.length != tasks.length) return false;
+    final left = [...tasks];
+    // 先匹配有固定时间的项，保留重复任务的数量。
+    for (final specificity in [2, 1, 0]) {
+      for (final row in rows) {
+        if (row is! Map ||
+            row['subject'] is! String ||
+            row['title'] is! String ||
+            row['minutes'] is! int) {
+          return false;
+        }
+        if ((row['start'] != null
+                ? 2
+                : row['date'] != null
+                ? 1
+                : 0) !=
+            specificity) {
+          continue;
+        }
+        final i = left.indexWhere(
+          (item) =>
+              item.subject == row['subject'].trim() &&
+              item.title == row['title'].trim() &&
+              item.plannedMinutes == row['minutes'] &&
+              (row['date'] == null || item.date == row['date']) &&
+              (row['start'] == null || item.start == row['start']),
+        );
+        if (i < 0) return false;
+        left.removeAt(i);
+      }
+    }
+    return left.isEmpty;
+  }
+
+  // 只有新建内容与已保存计划完全相同时才返回空，无需再排期或确认。
+  StudyPlan? _draft(Data args) {
     final title = args['title'], days = args['days'], rows = args['tasks'];
     if (title is! String || title.trim().isEmpty || title.length > 80) {
       throw const FormatException('计划缺少标题');
@@ -315,6 +565,13 @@ class AgentActions {
         : existing.where((p) => p.id == id).firstOrNull;
     if (id != null && old == null) {
       throw const FormatException('没有这份计划，请先查询已有计划');
+    }
+    // 在自动排期之前比较指定的任务，避免已有计划占用了原时段后被排到另一天。
+    if (id == null &&
+        existing.any(
+          (p) => p.title == title.trim() && _sameTasks(rows, p.tasks),
+        )) {
+      return null;
     }
     // 别的计划里没做完的任务也占着时间。
     final busy = [
@@ -477,11 +734,11 @@ class AgentActions {
   static String _refused(ActionReply reply) => switch (reply) {
     ActionReply.declined => jsonEncode({
       'status': 'declined',
-      'message': '用户没有同意，什么都没改。不要重复提交同样的内容，可以问用户想怎么调整。',
+      'message': '用户已拒绝，请直接说明没有写入，不要再提交。',
     }),
     ActionReply.unanswered => jsonEncode({
       'status': 'unanswered',
-      'message': '用户没有回应确认，什么都没改。说明还没有写入，等用户回来再处理。',
+      'message': '用户没有回应确认，请直接说明没有写入，不要再提交。',
     }),
     _ => toolError('没有写入，课表可能刚被改过。请重新查询后再交。'),
   };

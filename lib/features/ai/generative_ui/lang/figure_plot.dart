@@ -125,10 +125,35 @@ extension _PlotDrawing on GugaFigurePainter {
       }
     }
     final baseline = y(0).clamp(area.top, area.bottom);
-    final lines = <({List<Offset> points, Color color})>[];
+    final lines = <({List<Offset> points, Color color, GugaLineStyle style})>[];
+    var showLegend = false;
     for (final (i, curve) in (p['curves'] as List).indexed) {
       final explicit = _color(context, curve['color'], foreground: true);
       final color = explicit == null || explicit.a == 0 ? _series(i) : explicit;
+      if (curve['scatter'] case final List data when data.isNotEmpty) {
+        final centers = [for (final pair in data) point(pair)];
+        scatter.add((
+          centers: centers,
+          data: data,
+          color: color,
+          label: curve['label']?.toString() ?? '第 ${i + 1} 组',
+        ));
+        // 标注避让只检查覆盖的网格，避免每个候选位置扫描整组散点。
+        if (hasLabels) {
+          for (final p in centers) {
+            _occupied.add(((p.dx / 12).floor(), (p.dy / 12).floor()));
+          }
+        }
+      }
+      final style = GugaLineStyle(curve, GugaLineStyle.plotWidth);
+      if (curve['scatter'] == null && (curve['paths'] as List).isNotEmpty) {
+        if (curve['label'] != null || style.explicit) showLegend = true;
+        legend.add((
+          label: curve['label'] as String? ?? '第 ${i + 1} 条',
+          color: color,
+          style: style,
+        ));
+      }
       for (final path in curve['paths'] as List) {
         final coords = [for (final pair in path as List) point(pair)];
         if (curve['fill'] == true) {
@@ -143,15 +168,26 @@ extension _PlotDrawing on GugaFigurePainter {
             clipped: true,
           );
         }
-        lines.add((points: coords, color: color));
+        lines.add((points: coords, color: color, style: style));
       }
     }
+    if (!showLegend) legend.clear();
     for (final line in lines) {
-      _path(line.points, line.color, width: 2.2, clipped: true);
+      _path(
+        line.points,
+        line.color,
+        width: line.style.width,
+        dashed: line.style.dashed,
+        clipped: true,
+      );
     }
     for (final m in marks) {
       final tone = toneOf(m);
-      _dot(point(m), tone == null ? 4 : 4.5, tone == null ? _series(1) : _tone(tone));
+      _dot(
+        point(m),
+        tone == null ? 4 : 4.5,
+        tone == null ? _series(1) : _tone(tone),
+      );
     }
     if (!hasLabels) return;
     final firstMark = labels.length;
@@ -170,6 +206,7 @@ extension _PlotDrawing on GugaFigurePainter {
             width: s.width,
             fill: s.fill,
             clipped: s.clipped,
+            dashed: s.dashed,
           ));
         }
       }
@@ -290,6 +327,7 @@ extension _PlotDrawing on GugaFigurePainter {
           points: [at(start), at(v)],
           color: color,
           width: .8,
+          dashed: false,
           fill: false,
           clipped: true,
         ));

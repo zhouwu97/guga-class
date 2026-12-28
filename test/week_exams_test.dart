@@ -16,10 +16,15 @@ class _Store extends WorkspaceStore {
   }
 
   @override
-  Future<void> change(void Function(Workbook) update, {int? expected}) async {
+  Future<void> change(
+    void Function(Workbook) update, {
+    int? expected,
+    bool Function()? canCommit,
+  }) async {
     if (expected != null) expect(expected, revision);
     final next = Workbook.read(book.toJson());
     update(next);
+    if (canCommit?.call() == false) throw StateError('授权已变化');
     book = next;
     revision++;
     notifyListeners();

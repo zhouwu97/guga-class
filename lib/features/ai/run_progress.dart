@@ -28,12 +28,14 @@ class RunProgress extends StatefulWidget {
     this.onChanged,
     this.details,
     this.notice,
+    this.interrupted = false,
   });
   final bool? open;
   final ValueChanged<bool>? onChanged;
   final AgentRunView progress;
   final WidgetBuilder? details;
   final String? notice;
+  final bool interrupted;
 
   @override
   State<RunProgress> createState() => _RunProgressState();
@@ -51,10 +53,11 @@ class _RunProgressState extends State<RunProgress> {
     final still = MediaQuery.disableAnimationsOf(context);
     final live = widget.details == null;
     final steps = v.processSteps;
+    final expandable = steps.isNotEmpty || (!live && v.tasks.isNotEmpty);
     final waiting =
         v.awaitingApproval || steps.any((s) => s.status == StepStatus.waiting);
     final expanded =
-        steps.isNotEmpty && (_open ?? (waiting || (live && v.body.isEmpty)));
+        expandable && (_open ?? (waiting || (live && v.body.isEmpty)));
     final failures = steps.where((s) => s.status == StepStatus.failed).length;
     final verbs = {
       for (final s in steps)
@@ -62,35 +65,52 @@ class _RunProgressState extends State<RunProgress> {
     };
     final thought = steps.any((s) => s.thought);
     final tools = steps.where((s) => !s.thought).length;
-    final active = live && (steps.isEmpty || (v.body.isEmpty && expanded));
+    final asking =
+        live &&
+        steps.any(
+          (s) => s.name == 'ask_user' && s.status == StepStatus.running,
+        );
+    final active =
+        live &&
+        !asking &&
+        (v.figurePending || steps.isEmpty || (v.body.isEmpty && expanded));
     final countSteps =
-        !active && !waiting && (verbs.length > 3 || tools > verbs.length);
-    final label = waiting
+        !active &&
+        !waiting &&
+        !asking &&
+        (verbs.length > 3 || tools > verbs.length);
+    final label = asking
+        ? '等你回答'
+        : waiting
         ? '等待你确认 · ${v.seconds} 秒'
         : active
-        ? '${v.thinking ? "正在思考" : v.stage} · ${v.seconds} 秒'
+        ? '${v.thinking && !v.figurePending ? "正在思考" : v.stage} · ${v.seconds} 秒'
         : [
             ?widget.notice,
             if (thought) '思考 ${(v.thinkingMs / 1000).round()} 秒',
             if (verbs.isNotEmpty) verbs.take(3).join('、'),
+            if (steps.isEmpty && v.tasks.isNotEmpty) '任务清单',
           ].join(' · ');
     final total = countSteps ? ' 等 ${steps.length} 步' : '';
     // 用户没让做就直说，不标成红色的失败。
     final acted = steps.where((s) => !s.thought).lastOrNull;
-    final skipped = failures == 0 && acted?.status == StepStatus.skipped;
-    final suffix = waiting
+    final skipped =
+        failures == 0 &&
+        acted?.status == StepStatus.skipped &&
+        acted!.reason.isNotEmpty;
+    final suffix = waiting || asking
         ? ''
         : failures > 0
         ? ' · $failures 步失败'
         : skipped
-        ? ' · ${acted!.reason}'
+        ? ' · ${acted.reason}'
         : '';
     final color = waiting ? _warning : p.sub;
     final header = _button(
       key: ValueKey(live ? 'agent-progress' : 'saved-progress'),
       label: '$label$total$suffix',
       expanded: expanded,
-      tap: steps.isEmpty
+      tap: !expandable
           ? null
           : () {
               setState(() => _open = !expanded);
@@ -102,7 +122,7 @@ class _RunProgressState extends State<RunProgress> {
             SizedBox.square(
               dimension: 20,
               child: Icon(
-                waiting || widget.notice != null
+                waiting || widget.notice != null || widget.interrupted
                     ? Icons.error_outline
                     : Icons.check_circle_outline_rounded,
                 size: 16,
@@ -143,7 +163,7 @@ class _RunProgressState extends State<RunProgress> {
                 color: failures > 0 ? _failure : p.sub,
               ),
             ),
-          if (steps.isNotEmpty)
+          if (expandable)
             Icon(
               expanded
                   ? Icons.keyboard_arrow_up_rounded
@@ -158,7 +178,15 @@ class _RunProgressState extends State<RunProgress> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (live) header else Tooltip(message: '查看过程', child: header),
-        if (v.tasks.isNotEmpty && (live || expanded)) _TaskList(v.tasks),
+        if (v.tasks.isNotEmpty && (live || expanded))
+          _TaskList(
+            v.tasks,
+            unfinished: live
+                ? null
+                : widget.interrupted
+                ? '停止时未完成'
+                : '未标记完成',
+          ),
         if (expanded) ...[
           const SizedBox(height: 2),
           for (final (i, step) in steps.indexed) _row(i, step, v),
@@ -233,10 +261,18 @@ Widget _button({
   ),
 );
 
-/// 多步任务的清单：做完打勾，正在做的转圈，其余空心。
+/// 只在实时回复中显示进行中。回放沿用原清单，不替模型判定任务已完成。
 class _TaskList extends StatelessWidget {
-  const _TaskList(this.tasks);
+  const _TaskList(this.tasks, {required this.unfinished});
   final List<TaskStep> tasks;
+  final String? unfinished;
+
+  String _status(TaskStatus status) => switch (status) {
+    TaskStatus.todo => '未开始',
+    TaskStatus.doing => unfinished ?? '进行中',
+    TaskStatus.done => '已完成',
+    TaskStatus.skipped => '已跳过',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -254,8 +290,7 @@ class _TaskList extends StatelessWidget {
         children: [
           for (final task in tasks)
             Semantics(
-              label:
-                  '${task.title}，${const {TaskStatus.todo: '未开始', TaskStatus.doing: '进行中', TaskStatus.done: '已完成', TaskStatus.skipped: '已跳过'}[task.status]}',
+              label: '${task.title}，${_status(task.status)}',
               excludeSemantics: true,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
@@ -270,7 +305,7 @@ class _TaskList extends StatelessWidget {
                           size: 18,
                           color: p.accent,
                         ),
-                        TaskStatus.doing => Padding(
+                        TaskStatus.doing when unfinished == null => Padding(
                           padding: const EdgeInsets.all(3),
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
@@ -284,7 +319,7 @@ class _TaskList extends StatelessWidget {
                           size: 18,
                           color: p.sub,
                         ),
-                        TaskStatus.todo => Icon(
+                        TaskStatus.todo || TaskStatus.doing => Icon(
                           Icons.radio_button_unchecked_rounded,
                           size: 18,
                           color: p.sub,
@@ -294,7 +329,9 @@ class _TaskList extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        task.title,
+                        task.status == TaskStatus.doing && unfinished != null
+                            ? '${task.title} · $unfinished'
+                            : task.title,
                         style: TextStyle(
                           fontSize: 14,
                           height: 1.4,
@@ -355,6 +392,8 @@ class _StepRow extends StatelessWidget {
         const {StepStatus.failed, StepStatus.skipped}.contains(step.status)
         ? step.reason
         : step.count;
+    // 改课表没改成的原因是一整句，放不进行尾，另起一行。
+    final note = step.writes && step.status == StepStatus.failed ? count : '';
     final label = [
       verb,
       if (summary.isNotEmpty) summary,
@@ -407,7 +446,7 @@ class _StepRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (count.isNotEmpty) ...[
+              if (count.isNotEmpty && note.isEmpty) ...[
                 ConstrainedBox(
                   constraints: BoxConstraints(
                     maxWidth:
@@ -475,6 +514,16 @@ class _StepRow extends StatelessWidget {
             ],
           ),
         ),
+        if (note.isNotEmpty && !show)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(30, 0, 0, 6),
+            child: ExcludeSemantics(
+              child: Text(
+                note,
+                style: TextStyle(fontSize: 13, height: 1.45, color: p.sub),
+              ),
+            ),
+          ),
         if (show)
           if (liveThought)
             _ThoughtWindow(thought)
@@ -602,4 +651,166 @@ class _Star extends CustomPainter {
 
   @override
   bool shouldRepaint(_Star oldDelegate) => oldDelegate.color != color;
+}
+
+/// 当前回答可以继续。后面接上新一轮时只保留当时的清单。
+class LimitProgress extends StatelessWidget {
+  const LimitProgress({
+    super.key,
+    required this.tasks,
+    required this.onContinue,
+    this.running = false,
+    this.history = false,
+    this.changed = false,
+  });
+  final List<TaskStep> tasks;
+  final VoidCallback? onContinue;
+  final bool running, history, changed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (history && tasks.isEmpty) return const SizedBox.shrink();
+    final p = _Palette(context);
+    final done = tasks.where((s) => s.status == TaskStatus.done).length;
+    final color = p.ios.dark ? Colors.white : Colors.black;
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: p.ios.cell,
+        border: Border.all(color: p.ios.separator, width: .5),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!history)
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
+              child: Row(
+                children: [
+                  AiIcon(
+                    running ? AiIcons.taskList : AiIcons.pauseCircle,
+                    size: 16,
+                    color: p.ink,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      running ? '继续中' : '先做到这里',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (tasks.isNotEmpty)
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          '已完成 $done / ${tasks.length}',
+                          style: TextStyle(
+                            color: p.ios.secondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          for (final (i, task) in tasks.indexed)
+            Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding: const EdgeInsets.symmetric(vertical: 9),
+              decoration: BoxDecoration(
+                border: i == 0
+                    ? null
+                    : Border(
+                        top: BorderSide(color: p.ios.separator, width: .5),
+                      ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 21,
+                    height: 21,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: task.status == TaskStatus.done ? p.accent : null,
+                      border: Border.all(
+                        color: task.status == TaskStatus.done
+                            ? p.accent
+                            : p.ios.chevron,
+                        width: 1.6,
+                      ),
+                    ),
+                    child: task.status == TaskStatus.done
+                        ? const Center(
+                            child: AiIcon(
+                              AiIcons.tick,
+                              size: 12,
+                              width: 3,
+                              color: Colors.white,
+                            ),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      task.title,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.45,
+                        decoration: task.status == TaskStatus.skipped
+                            ? TextDecoration.lineThrough
+                            : null,
+                        color: p.ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (!history && !running) ...[
+            const SizedBox(height: 10),
+            AiPressable(
+              onTap: onContinue,
+              scale: .98,
+              child: Container(
+                alignment: Alignment.center,
+                constraints: const BoxConstraints(minHeight: 44),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '继续',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.ios.dark ? Colors.black : Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                [if (changed) '课表在这之后改过，继续时会重新核对。', '继续会再发送请求，按你的接口计费。'].join(),
+                style: TextStyle(
+                  color: p.ios.secondary,
+                  fontSize: 12.5,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

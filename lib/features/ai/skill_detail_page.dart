@@ -179,21 +179,29 @@ class SkillTag extends StatelessWidget {
   final Color background, foreground;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: 18,
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    alignment: Alignment.center,
+  // 至少 18 高，系统字号放大时跟着长高，不把字裁掉。
+  Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
       color: background,
       borderRadius: BorderRadius.circular(6),
     ),
-    child: Text(
-      label,
-      style: TextStyle(
-        fontSize: 11,
-        height: 1.1,
-        fontWeight: FontWeight.w600,
-        color: foreground,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 18),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Align(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.1,
+              fontWeight: FontWeight.w600,
+              color: foreground,
+            ),
+          ),
+        ),
       ),
     ),
   );
@@ -268,32 +276,11 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
 
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-        centerTitle: true,
-        // 顶部只留返回键；上滑过头图后再淡出技能名，对齐原生 iOS 详情页习惯。
-        title: AnimatedOpacity(
-          opacity: _pinned ? 1 : 0,
-          duration: const Duration(milliseconds: 180),
-          child: Text(
-            skill.title,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: scheme.onSurface,
-            ),
-          ),
-        ),
-        leading: IconButton(
-          tooltip: '返回',
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(
-            Icons.arrow_back_ios_new_rounded,
-            size: 19,
-            color: scheme.onSurface,
-          ),
-        ),
+      // 顶部只留返回键；上滑过头图后再淡入技能名，对齐原生 iOS 详情页习惯。
+      appBar: IosSettingsBar(
+        skill.title,
+        actions: const [],
+        showTitle: _pinned,
       ),
       body: ValueListenableBuilder<Set<AiSkill>>(
         valueListenable: widget.disabled,
@@ -400,7 +387,8 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
                 padding: const EdgeInsets.fromLTRB(36, 10, 36, 0),
                 child: Text(
                   skill.toggleable
-                      ? '这是咕嘎 AI 自带的技能。关掉后咕嘎不会再调用它，自由对话仍会兜底。'
+                      ? '这是咕嘎 AI 自带的技能。关掉后咕嘎不再自动挑选或点名使用它，相关提问交给自由对话。'
+                            '要禁止读取或改动，请到 AI 设置 → 能力权限。'
                       : '自由对话负责兜底，不能关闭。',
                   style: TextStyle(
                     fontSize: 12.5,
@@ -449,16 +437,23 @@ class _SkillDetailPageState extends State<SkillDetailPage> {
         ),
       ),
       const SizedBox(height: 8),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            '内置技能 · $toolCount 个工具',
-            style: TextStyle(fontSize: 14, color: ios.secondary),
-          ),
-          const SizedBox(width: 8),
-          SkillPermTag(skill.readOnly),
-        ],
+      // 窄屏或大字号放不下一行时，权限标签换到下一行。
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            Text(
+              '内置技能 · $toolCount 个工具',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 14, color: ios.secondary),
+            ),
+            SkillPermTag(skill.readOnly),
+          ],
+        ),
       ),
     ],
   );

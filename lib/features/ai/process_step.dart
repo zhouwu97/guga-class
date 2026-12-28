@@ -47,6 +47,9 @@ class ProcessStep {
   final List<int> refs;
   final int? start, end;
   bool get thought => start != null;
+
+  /// 改动用户数据的步骤。没做成时直接写出本机给的原因。
+  bool get writes => name == 'change_schedule' || name == 'save_study_plan';
   bool get waitingMemory =>
       status == StepStatus.waiting &&
       (name == 'update_memory' || name == 'forget_memory');
@@ -302,7 +305,7 @@ class ProcessStep {
 
   ProcessStep completed(Object? value, {String? label}) {
     final data = value is Map ? value : const {};
-    if (name == 'change_schedule' || name == 'save_study_plan') {
+    if (writes) {
       final applied = data['applied'], tasks = data['tasks'];
       return switch (data['status']) {
         'applied' => withResult(
@@ -358,6 +361,8 @@ class ProcessStep {
     final total = switch (name) {
       'get_schedule' when value is List => '${value.length} 节课',
       'get_exams' when value is List => '${value.length} 场',
+      'get_study_plans' when data['tasks'] is List =>
+        '${(data['tasks'] as List).length} 项',
       'get_study_plans' when data['plans'] is List =>
         '${(data['plans'] as List).length} 份',
       'find_free_time' =>
@@ -482,6 +487,7 @@ String _verb(String name, [Data args = const {}, String? lookup]) =>
       'update_memory' => '记住',
       'forget_memory' => '忘记',
       'read_file' || 'search_file' || 'file_stats' => '读文件',
+      'ask_user' => '向你提问',
       'request_context' => '申请资料',
       'change_schedule' => '改课表',
       'save_study_plan' => '排计划',

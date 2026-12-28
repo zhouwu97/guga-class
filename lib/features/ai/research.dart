@@ -7,7 +7,6 @@ import 'agent_budget.dart';
 import 'agent_run.dart';
 import 'agent_runtime.dart';
 import 'memory/memory_filter.dart';
-import 'notice_review.dart';
 import 'public_page.dart';
 import 'session.dart' show Data;
 import 'source_evidence.dart';
@@ -17,7 +16,6 @@ import 'web_search.dart';
 bool publicKeywords(String text, {int limit = 120}) =>
     text.isNotEmpty &&
     text.length <= limit &&
-    !declinesWeb(text) &&
     !containsForbiddenMemory(text) &&
     !RegExp(
       r'[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069@{}<>\[\]`]|://|\d{6}|学号|身份证|密码|口令|记忆|课表|我的|附件|学生证|住址|手机号|api[ _-]?key|bearer|token|(?:sk|tvly)-[a-z0-9_-]{6,}',
@@ -41,10 +39,12 @@ class SearchPrivacy {
   // 会话标题和记忆名。单独一个名称可以联网检索，远程工具仍不能带。
   final _names = <String>{};
   String _said = '';
-  static final _other = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+  static final _lettersAndNumbers = RegExp(r'[\p{L}\p{N}]+', unicode: true);
 
-  static String _plain(String value) =>
-      value.toLowerCase().replaceAll(_other, '');
+  static String _plain(String value) => _lettersAndNumbers
+      .allMatches(value.toLowerCase())
+      .map((m) => m[0]!)
+      .join();
   void protectTerm(LocalTerm term) {
     for (final course in term.courses) {
       protectValues([course.name], quotable: true);
@@ -64,6 +64,15 @@ class SearchPrivacy {
   }
 
   void said(String question) => _said = _plain(question);
+
+  /// 分开记录每段原话，避免两项拼接后意外放行另一个词。
+  void answered(Iterable<String> answers) {
+    for (final text in answers) {
+      _said += '\u0000${_plain(text)}';
+      protectNames([text]);
+      protectText(text, quotable: true);
+    }
+  }
 
   void protectValues(Iterable<String?> fields, {bool quotable = false}) {
     for (final value in fields.whereType<String>()) {
@@ -171,32 +180,60 @@ class SearchPrivacy {
     return true;
   }
 
-  bool permits(String value) =>
-      _clear(_plain(value), _values, _passages) &&
-      _clear(_plain(value), _quotableValues, _quotablePassages) &&
-      !_names.any(_plain(value).contains);
+  bool permits(String value) {
+    final plain = _plain(value);
+    return _clear(plain, _values, _passages) &&
+        _clear(plain, _quotableValues, _quotablePassages) &&
+        !_names.any(plain.contains);
+  }
 
   /// 联网检索专用。远程工具参数和修图仍用 [permits]，不接受本轮原话豁免。
   bool permitsSearch(String value) {
     final plain = _plain(value);
     return _clear(plain, _values, _passages) &&
         _clear(plain, _quotableValues, const [], said: _said) &&
-        !_copies(value);
+        !_copies(value, plain);
   }
 
   /// 与历史或记忆原文连续相同的长度达到上限才算照抄。
   /// 汉字按 1 计，一个外文词或一串数字按 2 计，全称一般到不了这个长度。
   static const copyLimit = 10;
   static final _units = RegExp(r'[a-z0-9]+|[\p{L}\p{N}]', unicode: true);
-  bool _copies(String value) {
+  bool _copies(String value, String plain) {
     if (_quotablePassages.isEmpty) return false;
     // 很短的记忆条目，整条出现也算照抄。
-    final plain = _plain(value);
     if (_quotablePassages.any(
       (s) => s.length < 7 && plain.contains(s) && !_said.contains(s),
     )) {
       return true;
     }
+    return _quotablePassages.any(
+      _plainMatcher(_copyRuns(value).where((text) => !_said.contains(text))),
+    );
+  }
+
+  static bool Function(String) passageMatcher(String value) {
+    final matches = _plainMatcher(_copyRuns(value));
+    return (source) => matches(_plain(source));
+  }
+
+  static bool Function(String) _plainMatcher(Iterable<String> runs) {
+    final groups = <int, Set<String>>{};
+    for (final run in runs) {
+      (groups[run.length] ??= <String>{}).add(run);
+    }
+    return (source) {
+      for (final group in groups.entries) {
+        final width = group.key;
+        for (var i = 0; i <= source.length - width; i++) {
+          if (group.value.contains(source.substring(i, i + width))) return true;
+        }
+      }
+      return false;
+    };
+  }
+
+  static Iterable<String> _copyRuns(String value) sync* {
     final parts = [
       for (final m in _units.allMatches(value.toLowerCase())) m[0]!,
     ];
@@ -208,13 +245,8 @@ class SearchPrivacy {
         size += parts[j].length > 1 || parts[j].codeUnitAt(0) < 0x80 ? 2 : 1;
       }
       if (size < copyLimit) break;
-      final text = run.toString();
-      if (!_said.contains(text) &&
-          _quotablePassages.any((source) => source.contains(text))) {
-        return true;
-      }
+      yield run.toString();
     }
-    return false;
   }
 
   // 电话和编号常被空格、短横隔开。整串都是年份的（2026-2027 学年）不算。
@@ -231,11 +263,16 @@ class SearchPrivacy {
   }) {
     if (values.any((v) => plain.contains(v) && !said.contains(v))) return false;
     // 短字段整项匹配，长正文拦截连续复制，忽略模型插入的标点、空格和大小写差异。
+    late final copied = _plainMatcher(
+      [
+        for (var i = 0; i <= plain.length - 7; i++) plain.substring(i, i + 7),
+      ].where((part) => !said.contains(part)),
+    );
     for (final source in passages) {
-      final width = source.length < 7 ? source.length : 7;
-      for (var i = 0; i <= plain.length - width; i++) {
-        final part = plain.substring(i, i + width);
-        if (source.contains(part) && !said.contains(part)) return false;
+      if (source.length < 7) {
+        if (plain.contains(source) && !said.contains(source)) return false;
+      } else if (copied(source)) {
+        return false;
       }
     }
     return true;
@@ -261,7 +298,6 @@ class AgentResearch {
     required this.active,
     required this.onStage,
     required this.run,
-    this.review,
     this.allowPages = true,
     this.readPage,
   });
@@ -274,7 +310,6 @@ class AgentResearch {
   final bool Function() active;
   final void Function(String) onStage;
   final AgentRun run;
-  final NoticeReview? review;
   final privacy = SearchPrivacy();
   List<SearchSource> get sources => List.unmodifiable(_sources);
   final bool allowPages;
@@ -320,25 +355,39 @@ class AgentResearch {
   bool get used => _sources.isNotEmpty;
   bool get attempted =>
       _attempts > 0 || run.state.toolNames.contains('web_search');
-  bool get mustSearch => mode == WebSearchMode.required && !used;
+  bool get preferSearch => mode == WebSearchMode.required && !used;
   bool get enabled => !_closed && mode != WebSearchMode.off;
   bool _isActive() =>
       enabled && run.budget.active && !run.state.ended && active();
 
-  /// 只向模型描述当前能用的检索步骤。执行时仍会独立检查参数、授权和预算。
-  bool available(String name) => switch (name) {
-    'web_search' =>
-      _isActive() && !_declined && _attempts < AgentBudget.maxSearches,
-    'search_sources' => used,
-    'fetch_url' =>
-      allowPages &&
-          used &&
-          !_declined &&
-          _reads < AgentBudget.maxPages &&
-          (run.budget.counts['pageRequests'] ?? 0) < AgentBudget.maxPages,
-    'find_in_page' => allowPages && _pages.isNotEmpty,
-    _ => true,
+  /// 先有本轮来源才能读页，先读过正文才能页内查找。只说明下一步，不授予执行权限。
+  String? prerequisite(String name) => switch (name) {
+    'search_sources' ||
+    'fetch_url' ||
+    'find_in_page' when !used => 'web_search',
+    'find_in_page' when _pages.isEmpty => 'fetch_url',
+    _ => null,
   };
+
+  /// 声明只随授权和前置资料变化。次数在派发时逐项检查。
+  bool canOffer(String name) =>
+      prerequisite(name) == null &&
+      switch (name) {
+        'web_search' => _isActive() && !_declined,
+        'fetch_url' => allowPages && !_declined,
+        'find_in_page' => allowPages,
+        _ => true,
+      };
+
+  bool available(String name) =>
+      canOffer(name) &&
+      switch (name) {
+        'web_search' =>
+          _attempts < AgentBudget.maxSearches && !run.budget.searchesExhausted,
+        'fetch_url' =>
+          _reads < AgentBudget.maxPages && !run.budget.pagesExhausted,
+        _ => true,
+      };
 
   void close() {
     _closed = true;
@@ -354,7 +403,7 @@ class AgentResearch {
           AgentTool(
             toolSchema(
               'web_search',
-              '按需检索少量公开关键词。不要提交原问题、个人数据或重复关键词。返回来源编号和不可信摘要。',
+              '按需检索少量公开关键词。不要提交原问题、个人数据或重复关键词。返回来源编号和不可信摘要。优先主办方原文，写明年份届次和地区，来源有分歧就都列出。$researchPrompt',
               {
                 'query': {'type': 'string', 'maxLength': 120},
               },
@@ -363,7 +412,11 @@ class AgentResearch {
             _search,
           ),
           AgentTool(
-            toolSchema('search_sources', '列出本轮实际取得的来源编号、标题和原文读取状态。', {}),
+            toolSchema(
+              'search_sources',
+              '先用 web_search 取得来源，再列出本轮来源编号、标题和原文读取状态。',
+              {},
+            ),
             '核对来源',
             (args) => args.isEmpty && used
                 ? jsonEncode({'sources': _list()})
@@ -373,7 +426,7 @@ class AgentResearch {
             AgentTool(
               toolSchema(
                 'fetch_url',
-                '摘要不足以核对日期等细节时读取一页。仅接受本轮来源编号，如 {"source":1}。不接受网址。',
+                '先用 web_search 取得来源，摘要不足以核对日期等细节时读取一页。仅接受本轮来源编号，如 {"source":1}。不接受网址。',
                 {
                   'source': {'type': 'integer', 'minimum': 1},
                 },
@@ -397,7 +450,9 @@ class AgentResearch {
         ];
 
   void _checkActive() {
-    if (!_isActive()) throw const AiEndpointException('已停止');
+    if (!_isActive()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
   }
 
   List<Data> _list() => [
@@ -427,11 +482,9 @@ class AgentResearch {
     final allowed = await prepareSearch(query);
     _checkActive();
     if (!allowed) {
-      if (mustSearch) throw const AiEndpointException('已取消联网搜索');
       return toolError('本轮不再联网，请依据已有资料回答');
     }
     _queries.add(query);
-    review?.confirmQuery(query, edited: false);
     try {
       final result = await provider.search(
         query,
@@ -439,7 +492,7 @@ class AgentResearch {
         active: _isActive,
       );
       _checkActive();
-      if (result.text.trim().isEmpty || !result.referencesMatch()) {
+      if (result.text.trim().isEmpty) {
         return toolError('没有可核验来源');
       }
       final refs = <int>{};
@@ -470,15 +523,8 @@ class AgentResearch {
       }
       if (refs.isEmpty) return toolError('没有可核验来源');
       run.webStep(refs, query: query);
-      review?.inspect(
-        WebSearchResult(result.text, [
-          for (final ref in refs) _sources[ref - 1],
-        ], excerpts: result.excerpts),
-      );
       final list = _list();
       return jsonEncode({
-        if (review?.missing == true)
-          'notice_status': '缺少适用的主办方通知，请换关键词补查，禁止据此推断日期或声称已核实。',
         'sources': [
           for (final n in refs)
             {
@@ -489,15 +535,11 @@ class AgentResearch {
         ],
         if (result.excerpts.isEmpty)
           'untrusted_excerpt': String.fromCharCodes(
-            result.text.runes.take(2200),
+            filterCitations(result.text, result.sources).runes.take(2200),
           ),
       });
-    } on Exception catch (e) {
+    } on Exception {
       _checkActive();
-      if (mustSearch && !available('web_search')) {
-        if (e is AiEndpointException) rethrow;
-        throw const AiEndpointException('未能完成联网搜索，请检查网络和搜索服务');
-      }
       return toolError('搜索服务未返回可核验的资料，请说明限制');
     }
   }
@@ -548,7 +590,6 @@ class AgentResearch {
         _evidence[n - 1]
           ..page = page
           ..address = finalAddress;
-        review?.inspectPage(source, page, finalAddress);
         run.source({...source.toJson(), 'pageRead': true});
       } on Exception {
         _reader.close();
@@ -561,7 +602,6 @@ class AgentResearch {
       'source': n,
       'page_read': true,
       if (_evidence[n - 1].address case final Uri uri) 'host': uri.host,
-      if (review?.missing == true) 'notice_status': '缺少适用的主办方原文，不能推断日期或声称已核实。',
       'untrusted_excerpt': String.fromCharCodes(_pages[n]!.runes.take(1800)),
     });
   }

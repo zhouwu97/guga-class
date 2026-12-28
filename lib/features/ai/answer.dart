@@ -81,6 +81,19 @@ String copyableReply(
   String text, {
   UiLanguage? uiLanguage = UiLanguage.v2,
   List sources = const [],
+  String? applicationNote,
+}) {
+  final body = _copyBody(text, uiLanguage: uiLanguage, sources: sources);
+  return [
+    if (body.isNotEmpty) body,
+    if (applicationNote != null) '应用说明：$applicationNote',
+  ].join('\n\n');
+}
+
+String _copyBody(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+  List sources = const [],
 }) {
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
@@ -124,7 +137,7 @@ String copyableReply(
         '[${i + 1}] ${source.title}\n${source.uri}',
   ];
   return [
-    out.toString().trim(),
+    out.toString(),
     if (refs.isNotEmpty) '来源\n${refs.join('\n')}',
   ].join('\n\n');
 }
@@ -312,13 +325,17 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
-Future<void> confirmAnswerLink(BuildContext context, String? url) async {
+Future<void> confirmAnswerLink(
+  BuildContext context,
+  String? url, {
+  bool unknown = false,
+}) async {
   if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
   final open = await showIosDialog<bool>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: const Text('使用浏览器打开？'),
-      content: Text(url),
+      content: Text(unknown ? '$url\n\n这个网址不在本次检索结果中，请核对后再打开' : url),
       actions: [
         CupertinoDialogAction(
           onPressed: () => Navigator.pop(ctx),
@@ -345,17 +362,22 @@ class Answer extends StatelessWidget {
     this.uiBuilder,
     this.uiLanguage = storedJsonLanguage,
     this.figureControls,
+    this.onDraftPrompt,
+    this.figureNumber,
     this.firstFigureKey,
     this.onRenderError,
     this.term,
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
+    this.question,
     this.toolSteps = const [],
     this.sources = const [],
   });
 
   final UiLanguage? uiLanguage;
   final Key? firstFigureKey;
+  final bool Function(String)? onDraftPrompt;
+  final int? Function(String)? figureNumber;
   final ({GugaUiStateRegistry registry, String scope})? figureControls;
   final void Function(String source, String message)? onRenderError;
   final LocalTerm? term;
@@ -363,6 +385,7 @@ class Answer extends StatelessWidget {
 
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
+  final Widget? question;
   final List toolSteps, sources;
   final bool streaming;
   final String text;
@@ -375,7 +398,7 @@ class Answer extends StatelessWidget {
   )?
   uiBuilder;
 
-  MarkdownStyleSheet sheet(BuildContext context) {
+  static MarkdownStyleSheet sheet(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
     final body = TextStyle(fontSize: 16, height: 1.55, color: scheme.onSurface);
@@ -416,31 +439,47 @@ class Answer extends StatelessWidget {
     );
   }
 
+  static Widget markdown(
+    BuildContext context,
+    String s, {
+    bool streaming = false,
+    Set<String>? verifiedLinks,
+  }) => _AnswerMarkdown(
+    data: s.trim(),
+    inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
+    builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
+    selectable: !streaming,
+    styleSheet: sheet(context),
+    sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
+    onTapLink: (label, url, title) => confirmAnswerLink(
+      context,
+      url,
+      unknown: verifiedLinks != null && !verifiedLinks.contains(url),
+    ),
+  );
   @override
   Widget build(BuildContext context) {
     final children = <Widget>[];
-    final style = sheet(context);
     void markdownBlock(String s) {
       s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
-        _AnswerMarkdown(
-          data: s.trim(),
-          inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
-          builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
-          selectable: !streaming,
-          styleSheet: style,
-          sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
-          onTapLink: (label, url, title) {
-            if (verifiedLinks == null || verifiedLinks!.contains(url)) {
-              confirmAnswerLink(context, url);
-            }
-          },
+        Answer.markdown(
+          context,
+          s,
+          streaming: streaming,
+          verifiedLinks: verifiedLinks,
         ),
       );
     }
 
     final steps = ReplyStep.read(toolSteps, sources);
+    // 只在原生提问工具的边界插卡。等待时还没有完成步骤，卡片留在当前正文末尾。
+    final questionAt = toolSteps
+        .whereType<Map>()
+        .where((s) => s['question'] == true)
+        .firstOrNull?['at'];
+    var card = question;
     final known = <int>{};
     var stepIndex = 0;
     void prose(String s) {
@@ -511,6 +550,10 @@ class Answer extends StatelessWidget {
         final cut = (at - start).clamp(cursor, s.length);
         prose(s.substring(cursor, cut));
         cursor = cut;
+        if (card != null && questionAt == step.at) {
+          children.add(card!);
+          card = null;
+        }
         known.addAll(step.refs);
         stepIndex++;
       }
@@ -605,6 +648,8 @@ class Answer extends StatelessWidget {
                     : controls == null
                     ? null
                     : ValueKey(scope),
+                onDraftPrompt: streaming ? null : onDraftPrompt,
+                figureNumber: figureNumber,
                 initialControls:
                     controls?.registry.controlState(scope, block.source) ??
                     const {},
@@ -648,6 +693,13 @@ class Answer extends StatelessWidget {
         );
       } else {
         markdown(tail, start);
+      }
+    }
+    if (card != null) {
+      if (questionAt == 0) {
+        children.insert(0, card!);
+      } else {
+        children.add(card!);
       }
     }
     return Column(

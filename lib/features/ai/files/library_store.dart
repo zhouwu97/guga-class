@@ -157,6 +157,12 @@ class LibraryStore extends ChangeNotifier {
 
   LibraryFile? byId(Object? id) => files.where((f) => f.id == id).firstOrNull;
 
+  // 等待撤销的文件仍在目录中。
+  bool versionGone(String id, int version) =>
+      _loaded &&
+      !_failed &&
+      !_files.any((f) => f.id == id && f.version == version);
+
   /// 对这个接口的选择。null 表示还没问过。
   bool? allows(String? origin) => origin == null ? null : _origins[origin];
 

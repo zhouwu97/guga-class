@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../ios.dart';
 import 'expression.dart';
+import 'line_style.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
@@ -473,7 +474,12 @@ class _Facts extends StatelessWidget {
 
 // ───────────────────────── function_plot ─────────────────────────
 
-typedef GugaPlotCurve = ({List<double?> ys, String color});
+typedef GugaPlotCurve = ({
+  List<double?> ys,
+  String color,
+  GugaLineStyle style,
+  String label,
+});
 typedef GugaPlotPoint = ({
   double x,
   double y,
@@ -531,6 +537,8 @@ GugaPlotModel buildGugaPlot(Map<String, dynamic> p, Map<String, Object> base) {
     curves.add((
       ys: [for (final x in xs) gugaSampleFn(m['y'], base, x)],
       color: color,
+      style: GugaLineStyle(m, GugaLineStyle.functionWidth),
+      label: m['label'] as String? ?? '第 ${i + 1} 条',
     ));
     if (m['label'] is String) {
       labels.add((text: m['label'] as String, color: color));
@@ -618,8 +626,17 @@ Widget buildGugaFunctionPlot(
   final model = buildGugaPlot(node.props, render.controller.snapshot);
   final dark = _dark(context);
   final ios = IosColors.of(context);
+  final legend = <GugaLineKey>[
+    if (model.curves.any((c) => c.style.explicit))
+      for (final c in model.curves)
+        (
+          label: c.label,
+          color: gugaSeriesColor(c.color, dark: dark),
+          style: c.style,
+        ),
+  ];
   final facts = [
-    if (model.labels.length > 1)
+    if (legend.isEmpty && model.labels.length > 1)
       for (final l in model.labels) (text: l.text, color: l.color, line: true),
     for (final p in model.points)
       if (p.label != null || p.coords)
@@ -629,6 +646,7 @@ Widget buildGugaFunctionPlot(
     excludeSemantics: true,
     label: [
       '函数图像，x 从 ${_num(model.x0)} 到 ${_num(model.x1)}',
+      for (final line in legend) line.style.describe(line.label),
       for (final fact in facts) fact.text,
     ].join('；'),
     child: Column(
@@ -645,6 +663,7 @@ Widget buildGugaFunctionPlot(
             card: gugaCellFill(dark),
           ),
         ),
+        if (legend.isNotEmpty) GugaLineLegend(legend),
         if (facts.isNotEmpty) ...[const SizedBox(height: 10), _Facts(facts)],
       ],
     ),
@@ -756,7 +775,7 @@ class _FunctionPainter extends CustomPainter {
       final paint = Paint()
         ..color = gugaSeriesColor(c.color, dark: dark)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
+        ..strokeWidth = c.style.width
         ..strokeJoin = StrokeJoin.round
         ..strokeCap = StrokeCap.round;
       final path = Path();
@@ -782,7 +801,7 @@ class _FunctionPainter extends CustomPainter {
         }
         prev = y;
       }
-      canvas.drawPath(path, paint);
+      canvas.drawPath(c.style.dashed ? gugaDashedPath(path) : path, paint);
     }
 
     for (final p in m.points) {

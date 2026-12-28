@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/ai_settings.dart';
@@ -18,7 +20,6 @@ import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
-import 'package:guga_schedule/features/ai/prompt_skills.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -30,17 +31,26 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'eval_csv.dart';
 import 'eval_mcp.dart';
+import 'eval_probe.dart';
 
 typedef EvalAnswer = ({String original, String body, GugaReplyAudit? audit});
-const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
+const evalSkillsVariant = 'A';
 
 // 评测进程只复用该接口的能力观测，不访问应用的系统安全存储。
 class EvalProfiles extends AiProfiles {
-  EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0})
+  EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0, int? window})
     : super([
         {
           'key': endpoint.key,
           'web_mode': mcpMode == null && !webStub ? 'off' : 'auto',
+          if (window != null) ...{
+            'model': endpoint.model,
+            'limit': window,
+            'customLimit': true,
+            'taskLimits': {
+              endpoint.model: {'window': window},
+            },
+          },
         },
       ]);
 
@@ -77,6 +87,16 @@ class EvalProfiles extends AiProfiles {
   final String? mcpMode;
   final int mcpPadKB;
   Map<String, Object> _observations = {};
+
+  // 每轮开始时取值。接口反馈只改变实际窗口，续跑仍按原配置核对。
+  Map<String, int> get windowRecord {
+    final configured = AiProfiles.windowFor(limit, taskLimits.window);
+    final effective = effectiveWindow;
+    return {
+      'effectiveWindow': effective,
+      if (effective < configured) 'configuredWindow': configured,
+    };
+  }
 
   @override
   ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) =>
@@ -125,11 +145,71 @@ class _Adapter extends ModelAdapter {
 
 class _Http extends HttpOverrides {}
 
+String evalSafeText(String text, AiEndpoint endpoint) {
+  for (final value in [endpoint.url.trim(), endpoint.key]) {
+    if (value.isNotEmpty) text = text.replaceAll(value, '***');
+  }
+  return text;
+}
+
+Object? _safeExport(Object? value, AiEndpoint endpoint) => switch (value) {
+  String() => evalSafeText(value, endpoint),
+  List() => [for (final item in value) _safeExport(item, endpoint)],
+  Map() => value.map((key, item) => MapEntry(key, _safeExport(item, endpoint))),
+  _ => value,
+};
+
+Future<TokenUsage?> sendEvalProbe(
+  AiEndpoint endpoint,
+  List<Map<String, String>> messages,
+) async {
+  final client = HttpOverrides.runWithHttpOverrides(HttpClient.new, _Http());
+  Future<(int, TokenUsage?)> post(Map<String, dynamic> options) async {
+    final request = await client.postUrl(chatCompletionsUri(endpoint.url));
+    request.followRedirects = false;
+    request.headers.contentType = ContentType.json;
+    request.headers.set(
+      HttpHeaders.authorizationHeader,
+      'Bearer ${endpoint.key}',
+    );
+    request.add(
+      utf8.encode(
+        jsonEncode({'model': endpoint.model, ...options, 'messages': messages}),
+      ),
+    );
+    final response = await request.close();
+    if (response.statusCode != 200) {
+      await response.drain<void>();
+      return (response.statusCode, null);
+    }
+    final data = jsonDecode(await response.transform(utf8.decoder).join());
+    return (
+      response.statusCode,
+      data is Map ? TokenUsage.parse(data['usage']) : null,
+    );
+  }
+
+  try {
+    final effort = endpoint.effort == 'none'
+        ? <String, dynamic>{}
+        : effortFields(endpoint);
+    return await probeWithRetry(
+      effort,
+      post,
+    ).timeout(const Duration(seconds: 30));
+  } on Exception {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
 // 在交付边界留存原始回复和同一次交付的诊断，不重复执行校验或记忆操作。
 class _Capture extends AgentReply {
   _Capture({required super.run, required super.active})
     : super(publish: (_) {});
   String original = '';
+  String? responseModel;
   GugaReplyAudit? audit;
   Object? repairFailure;
   int? finalizeStartMs;
@@ -144,6 +224,7 @@ class _Capture extends AgentReply {
     required Future<String> Function(String prompt) repair,
   }) async {
     original = answer.text;
+    responseModel = answer.responseModel;
     this.audit = audit;
     finalizeStartMs = run.budget.elapsed.inMilliseconds;
     delivery.start();
@@ -397,11 +478,13 @@ Future<EvalAnswer> askEvalCase(
   late GugaUiStateRegistry figures;
   late EvalAnswer answer;
   var number = 0;
+  int? usage;
   try {
     for (final (i, q) in task.questions.indexed) {
       if (i == 0 || task.starts.contains(i + 1)) {
         session = ChatSession(term.id);
         figures = GugaUiStateRegistry();
+        usage = null;
         number++;
       }
       final target = i == task.questions.length - 1
@@ -429,11 +512,36 @@ Future<EvalAnswer> askEvalCase(
         'session': number,
         'status': 'request_failed',
         'effort': endpoint.effort,
+        'configuredModel': endpoint.model,
+        ...profiles.windowRecord,
+        'startedAt': DateTime.now().toUtc().toIso8601String(),
       };
       turns.add(row);
+      // 只记录工具名、请求序号与结果类别。等待确认、拒绝和中止不视为成功。
+      final outcomes = <String, Data>{};
+      final events = turn.run.events.listen((event) {
+        switch (event) {
+          case ag.ToolCallStartEvent(:final toolCallId, :final toolCallName):
+            outcomes[toolCallId] = {
+              'name': toolCallName,
+              'request': turn.run.budget.counts['modelRequests'],
+              'result': 'unconfirmed',
+            };
+          case ag.CustomEvent(
+            name: 'guga.tool_error',
+            value: {'toolCallId': final String id},
+          ):
+            outcomes[id]?['result'] = 'failed';
+          case ag.ToolCallResultEvent(:final toolCallId):
+            outcomes[toolCallId]?['result'] = 'success';
+          default:
+            break;
+        }
+      });
       profiles.webSent.clear();
       act?.log.clear();
       var finished = false;
+      ChatDispatch? dispatch;
       try {
         final input = TurnInput.prepare(
           session: session,
@@ -445,7 +553,7 @@ Future<EvalAnswer> askEvalCase(
           userSkills: skills,
         );
         if (input == null) throw const FormatException('无法准备本轮问题');
-        final dispatch = ChatDispatch(
+        dispatch = ChatDispatch(
           turn: turn,
           input: input,
           settings: profiles,
@@ -466,7 +574,8 @@ Future<EvalAnswer> askEvalCase(
           allowTavily: false,
           actions: act?.actions,
           approveMcp: mcp == null ? null : (_) async => true,
-          autoCompact: false,
+          autoCompact: task.expectCompact,
+          previousUsage: usage,
           informRecipient: () async => EvalProfiles.webStub,
           // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
           approveContext: (_) async =>
@@ -475,15 +584,20 @@ Future<EvalAnswer> askEvalCase(
           notice: (_) {},
           currentPolicy: () => policy,
         );
+        usage = dispatch.answer?.usage;
         final message = dispatch.message!;
         final changes = dispatch.answer!.saved;
-        final body = message['content'] as String;
+        final body = evalSafeText(message['content'] as String, endpoint);
         final capture = turn.reply;
-        answer = (original: capture.original, body: body, audit: capture.audit);
+        answer = (
+          original: evalSafeText(capture.original, endpoint),
+          body: body,
+          audit: capture.audit,
+        );
         row.addAll({
           'answer': body,
           'face': turn.reply.face?.label,
-          if (body != capture.original) 'original': capture.original,
+          if (body != answer.original) 'original': answer.original,
           'memoryCount': (message['memories'] as List?)?.length ?? 0,
           'remembered': [for (final change in changes) change.item.text],
           if (library != null) 'libraryRefs': message['libraryRefs'],
@@ -505,14 +619,29 @@ Future<EvalAnswer> askEvalCase(
         row['status'] = 'completed';
       } finally {
         if (!finished) turn.finish(success: false);
+        await events.cancel();
         final m = turn.run.metrics;
         final budget = turn.run.budget;
         final capture = turn.reply;
         final diagnostics = turn.run.diagnostics;
+        final snapshot = diagnostics?.snapshot;
         final usage = budget.usageCounts;
-        final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
+          if (dispatch != null) 'compressed': dispatch.compressed,
           'inputTokens': budget.snapshot['input'],
+          'responseModel': capture.responseModel,
+          'toolOutcomes': outcomes.values.toList(),
+          'reasoningHistory': turn.run.adapter?.reasoningHistory.name,
+          for (final key in const [
+            'cachePolicy',
+            'prefixChange',
+            'sharedHistoryRows',
+            'replayedToolCalls',
+            'compactedRows',
+            'selectedHistory',
+            'replans',
+          ])
+            if (snapshot?[key] != null) key: snapshot![key],
           if (EvalProfiles.webStub) ...{
             'webSent': [...profiles.webSent],
             'toolNames': [...turn.run.state.toolNames],
@@ -554,8 +683,7 @@ Future<EvalAnswer> askEvalCase(
           if (budget.observeUsage) ...{
             ...usage,
             'requestUsage': budget.requestUsage,
-            if (denominator != null && denominator > 0)
-              'cacheHitRate': usage['cacheComparableReadTokens']! / denominator,
+            ...evalCacheRates(usage),
           } else
             'reportedInputTokens': m['inputTokens'],
           'firstTextMs': m['firstTextMs'],
@@ -586,6 +714,10 @@ Future<EvalAnswer> askEvalCase(
                 e.key: e.value,
           },
         });
+        if (row['status'] != 'completed' || i == task.questions.length - 1) {
+          row['taskPassed'] = task.passed(turns);
+        }
+        row.updateAll((_, value) => _safeExport(value, endpoint));
       }
     }
     return answer;

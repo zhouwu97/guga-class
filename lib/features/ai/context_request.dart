@@ -6,7 +6,7 @@ import 'decision_diagnostics.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 enum ContextSource {
   courses('课程安排', 'get_schedule'),
@@ -15,6 +15,19 @@ enum ContextSource {
 
   const ContextSource(this.label, this.tool);
   final String label, tool;
+  String version(LocalTerm t) => jsonEncode([
+    if (this != ContextSource.exams) ...[
+      t.start.toIso8601String(),
+      t.weeks,
+      t.starts,
+      t.ends,
+      for (final p in t.datedPeriods) p.data,
+      for (final c in t.courses) c.toJson(),
+      for (final o in t.overrides) o.toJson(),
+    ],
+    if (this != ContextSource.courses)
+      for (final e in t.exams) e.toJson(),
+  ]);
 }
 
 typedef ApproveContext = Future<bool> Function(ContextRequest request);
@@ -91,6 +104,7 @@ class ContextRequestTool {
   ContextRequestTool({
     required this.decision,
     required this.hostCapabilities,
+    this.directTools = const {},
     required this.policy,
     this.currentPolicy,
     this.term,
@@ -100,8 +114,9 @@ class ContextRequestTool {
     required this.query,
     required this.protect,
   });
-  final TurnDecision decision;
+  final TurnAccess decision;
   final AiCapabilityPolicy hostCapabilities;
+  final Set<String> directTools;
   final MemoryPolicy policy;
   final MemoryPolicy? Function()? currentPolicy;
   final LocalTerm? term;
@@ -116,13 +131,14 @@ class ContextRequestTool {
   static const name = 'request_context';
   Set<ContextSource> get _sources => _allowed(policy);
   Set<ContextSource> _allowed(MemoryPolicy policy) {
-    if (decision.story || !policy.builtinEnabled) {
+    if (!policy.builtinEnabled) {
       return const {};
     }
     return {
-      if (!decision.schedule && !decision.avoidSchedule)
+      if (!decision.contextualInput && !policy.incognito)
         for (final source in ContextSource.values)
-          if (decision.readTools.contains(source.tool) &&
+          if (!directTools.contains(source.tool) &&
+              decision.readTools.contains(source.tool) &&
               hostCapabilities.allowsTool(source.tool) &&
               policy.capabilities.allowsTool(source.tool))
             source,
@@ -180,21 +196,8 @@ class ContextRequestTool {
     }
     _read = true;
     if (term case final t?) {
-      String version() => jsonEncode([
-        if (request.source != ContextSource.exams) ...[
-          t.start.toIso8601String(),
-          t.weeks,
-          t.starts,
-          t.ends,
-          for (final p in t.datedPeriods) p.data,
-          for (final c in t.courses) c.toJson(),
-          for (final o in t.overrides) o.toJson(),
-        ],
-        if (request.source != ContextSource.courses)
-          for (final e in t.exams) e.toJson(),
-      ]);
-      final original = version();
-      _unchanged = () => version() == original;
+      final original = request.source.version(t);
+      _unchanged = () => request.source.version(t) == original;
     }
     final result = query(request.source.tool, request.range);
     if (!active()) return toolError('本轮已结束');

@@ -118,7 +118,7 @@ extension _PetFacing on _AssistantState {
   String _askedNow() {
     if (_turn?.sent != true) return '';
     for (final m in session.messages.reversed) {
-      if (m['role'] != 'user') continue;
+      if (m.containsKey('continues') || m['role'] != 'user') continue;
       final text = originalInput(m).trim();
       return text.isEmpty && m['hasImages'] == true ? '［图片］' : text;
     }
@@ -292,7 +292,7 @@ extension _PetFacing on _AssistantState {
             padding: const EdgeInsets.fromLTRB(18, 4, 8, 4),
             child: _noteRow(m['error'] as String? ?? '没答完', buttons),
           ),
-      if (!external && tokens > profiles.effectiveWindow * .75)
+      if (!external && tokens > _contextWindow * .75)
         Center(child: _contextHint()),
     ];
     return cards.isEmpty

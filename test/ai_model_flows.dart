@@ -1,5 +1,11 @@
 part of 'ai_lesson_test.dart';
 
+class _NearDeadline extends AgentBudget {
+  Duration left = const Duration(minutes: 3);
+  @override
+  Duration get remaining => left;
+}
+
 class _DelayedConnection extends _Client {
   _DelayedConnection() : super([_Response(200)]);
   @override
@@ -20,7 +26,9 @@ class _HeaderClient extends _Client {
   _HeaderClient(super.responses);
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
-    final request = _DelayedHeaders(responses.single);
+    final request = _DelayedHeaders(
+      responses[requests.length]..asResponses = _responses,
+    );
     requests.add(request);
     return request;
   }
@@ -44,18 +52,20 @@ Future<Completion> _sendModel(
   String question = '你好',
   int? maxTokens,
   String memory = '',
+  bool Function()? sourceCurrent,
+  bool Function()? memoryCurrent,
   void Function(Completion)? update,
 }) => runAgent(
   client,
-  AiProfiles([
-    {..._profile, 'model': 'new-unknown'},
-  ]).endpoint!,
+  _runEndpoint(run, 'new-unknown'),
   LocalTerm.create('私有工作区'),
   [
     {'role': 'user', 'content': question},
   ],
   budget: 32000,
   memorySection: memory,
+  sourceCurrent: sourceCurrent,
+  memoryCurrent: memoryCurrent,
   run: run,
   maxTokens: maxTokens,
   update: update ?? (_) {},
@@ -63,6 +73,194 @@ Future<Completion> _sendModel(
 );
 
 void _modelTests() {
+  test('CTX2a 通用请求错误提到思考也不撤销参数，具体字段拒绝仍有效', () async {
+    _seed(model: 'deepseek-v4-pro');
+    final profiles = await AiProfiles.load();
+    final e = profiles.endpoint!;
+    for (final code in ['invalid_request_error', 'invalid_request']) {
+      final body = jsonEncode({
+        'error': {'code': code, 'type': code, 'message': 'thinking is enabled'},
+        'request': {'reasoning_effort': 'unsupported'},
+      });
+      final adapter = profiles.adapterFor(e);
+      for (final probe in [true, false]) {
+        final client = _Client(_gatewayFailures(400, body, count: 1));
+        await expectLater(
+          probe
+              ? testAiConnection(client, e, adapter: adapter)
+              : askAiEndpoint(client, e, '整理书签', adapter: adapter),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(client.requests, hasLength(1));
+        expect(adapter.snapshot, isEmpty);
+      }
+      expect(rejectsEffort(400, '$code thinking is enabled'), isFalse);
+      final repair = _Client(_gatewayFailures(422, body, count: 1));
+      expect(
+        await repairUiCompletion(
+          repair,
+          e,
+          '修正纸船',
+          () => true,
+          privacy: RepairPrivacy(
+            endpoint: e,
+            adapter: adapter,
+            prompt: '修正纸船',
+            workspace: 'w',
+            session: 's',
+            current: () => MemoryPolicy(
+              providerUrl: e.url,
+              activeWorkspaceId: 'w',
+              activeSessionId: 's',
+            ),
+          ),
+        ),
+        isEmpty,
+      );
+      expect(repair.requests, hasLength(1));
+      expect(adapter.snapshot, isEmpty);
+    }
+    for (final code in [
+      'invalid_parameter',
+      'unsupported_parameter',
+      'unknown_parameter',
+    ]) {
+      final adapter = profiles.adapterFor(e);
+      expect(
+        adapter.rejectEffort(
+          422,
+          jsonEncode({
+            'error': {'code': code, 'message': 'reasoning_effort'},
+          }),
+        ),
+        isTrue,
+      );
+      expect(adapter.snapshot['reasoning_effort'], isFalse);
+      expect(adapter.effort, contains('thinking'));
+    }
+  });
+
+  test('CTX2a 首包照旧，改为补齐时恢复不可变行的原文并忽略空白', () async {
+    const history = [
+      {'role': 'user', 'content': '记录航向'},
+      {'role': 'assistant', 'content': '向北', 'reasoning_content': ' 方向核对 '},
+      {'role': 'user', 'content': '记录水深'},
+      {'role': 'assistant', 'content': '两米', 'reasoning_content': '\t '},
+      {'role': 'user', 'content': '再读一遍记录'},
+    ];
+    final client = _Client([
+      ..._gatewayFailures(
+        400,
+        '{"error":{"param":"reasoning_content","code":"invalid_request_error","message":"missing"}}',
+        count: 1,
+      ),
+      _ok(),
+    ]);
+    final e = AiProfiles([
+      {..._profile, 'model': 'ordinary'},
+    ]).endpoint!;
+    await runAgent(
+      client,
+      e,
+      LocalTerm.create('航行'),
+      history,
+      budget: 32000,
+      update: (_) {},
+      onTool: (_) {},
+      figurePrivacy: FigureHistoryPrivacy(history.take(4)),
+    );
+    expect(client.requests, hasLength(2));
+    final rows = client.requests.first.body['messages'] as List;
+    expect(rows[2], {'role': 'assistant', 'content': '向北'});
+    expect(rows[4], {'role': 'assistant', 'content': '两米'});
+    final retry = client.requests.last.body['messages'] as List;
+    expect(retry[2], history[1]);
+    expect(retry[4]['reasoning_content'], ' ');
+  });
+
+  test('CTX2a 旧思考拒绝仅重判一次，具体参数拒绝可持久保存', () async {
+    _seed(model: 'deepseek-v4-pro');
+    final p = await AiProfiles.load();
+    final e = p.endpoint!;
+    p.items.first['observations'] = {
+      p.adapterFor(e).id: {
+        'thinking': false,
+        'stream_options': false,
+        'toolAttempts': 7,
+      },
+    };
+    final adapter = p.adapterFor(e);
+    expect(adapter.effort, contains('thinking'));
+    expect(adapter.snapshot['stream_options'], isFalse);
+    expect(adapter.snapshot['toolAttempts'], 7);
+    final rejected = _gatewayFailures(
+      400,
+      '{"error":{"param":"thinking","code":"invalid_request_error"}}',
+      count: 1,
+    );
+    await expectLater(
+      testAiConnection(_Client(rejected), e, adapter: adapter),
+      throwsA(isA<AiEndpointException>()),
+    );
+    await p.remember(e, adapter);
+    final saved = (await AiProfiles.load()).adapterFor(e);
+    expect(saved.snapshot['thinking'], isFalse);
+    expect(saved.effort, isNot(contains('thinking')));
+    expect(saved.snapshot['stream_options'], isFalse);
+    expect(saved.snapshot['toolAttempts'], 7);
+  });
+
+  test('CTX2a 无思考参数的连接复核也能清掉唯一的拒绝记录', () async {
+    _seed(model: 'ordinary-chat');
+    final profiles = await AiProfiles.load();
+    final e = profiles.endpoint!;
+    profiles.active['observations'] = {
+      profiles.adapterFor(e).id: {'reasoning_content': false},
+    };
+    await profiles.persist();
+    final adapter = profiles.adapterFor(e);
+    expect(adapter.effort, isEmpty);
+    expect(adapter.snapshot['reasoning_content'], isFalse);
+    await testAiConnection(_Client([_ok()]), e, adapter: adapter);
+    await profiles.remember(e, adapter);
+    expect((await AiProfiles.load()).adapterFor(e).snapshot, isEmpty);
+  });
+
+  test('CTX2a 图解历史只可加入本行原值或单空格', () {
+    const row = {
+      'role': 'assistant',
+      'content': '纸船示意',
+      'reasoning_content': '原值',
+    };
+    final privacy = FigureHistoryPrivacy([row]);
+    bool permits(Data fields) => privacy.permits(
+      jsonEncode({
+        'messages': [
+          {'role': 'system', 'content': '说明'},
+          {...row, ...fields},
+        ],
+      }),
+      trailing: 0,
+    );
+    expect(permits({}), isTrue);
+    expect(permits({'reasoning_content': ' '}), isTrue);
+    expect(permits({'reasoning_content': '伪造'}), isFalse);
+    expect(permits({'content': '篡改'}), isFalse);
+    expect(permits({'extra': true}), isFalse);
+    privacy.withholdAnswer(0);
+    expect(permits({'content': unavailableAnswer}), isFalse);
+    expect(
+      permits({'content': unavailableAnswer, 'reasoning_content': ' '}),
+      isTrue,
+    );
+  });
+}
+
+void _emitModel(_Response response, Data delta) {
+  response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
+}
+
+void _transportTests() {
   Future<void> flushModel(WidgetTester t) async {
     for (var i = 0; i < 5; i++) {
       await t.pump();
@@ -70,7 +268,40 @@ void _modelTests() {
     }
   }
 
-  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒忽略', (tester) async {
+  testWidgets('补2 等待服务商倒计时，30 秒到点续发，停止立即取消', (t) async {
+    for (final stop in [true, false]) {
+      final failure = _gatewayFailures(503, 'busy', count: 1).single;
+      failure.headers.set(HttpHeaders.retryAfterHeader, '30');
+      final success = _Response(200)..delta('完成');
+      unawaited(success.finish());
+      final client = _Client([failure, success]);
+      final run = AgentRun('server-wait')..start();
+      addTearDown(run.finish);
+      final check = expectLater(
+        _sendModel(client, run),
+        stop
+            ? throwsA(isA<AiEndpointException>())
+            : completion(isA<Completion>().having((c) => c.text, '答复', '完成')),
+      );
+      await flushModel(t);
+      expect(run.state.stage, contains('30 秒'));
+      await t.pump(const Duration(seconds: 12));
+      expect(run.state.stage, contains('18 秒'));
+      if (stop) {
+        run.budget.cancel();
+        await flushModel(t);
+        await check;
+      }
+      await t.pump(const Duration(milliseconds: 17999));
+      expect(client.requests, hasLength(1));
+      await t.pump(const Duration(milliseconds: 1));
+      await flushModel(t);
+      if (!stop) await check;
+      expect(client.requests, hasLength(stop ? 1 : 2));
+    }
+  });
+
+  testWidgets('传输重试默认等一秒和三秒，服务端指定五秒和六秒时分别等足', (tester) async {
     const delay = HttpHeaders.retryAfterHeader;
     for (final custom in [false, true]) {
       final failures = _gatewayFailures(502, 'Bad Gateway', count: 2);
@@ -86,28 +317,303 @@ void _modelTests() {
       final client = _Client([...failures, success]);
       final run = AgentRun('backoff')..start();
       addTearDown(run.finish);
-      Completion? answer;
-      final result = _sendModel(
-        client,
-        run,
-        question: '简述潮汐',
-      ).then((v) => answer = v);
+      final result = expectLater(
+        _sendModel(client, run, question: '简述潮汐'),
+        completion(isA<Completion>().having((v) => v.text, '答复', '恢复正常')),
+      );
       await flushModel(tester);
-      for (final (i, seconds) in [custom ? 5 : 1, 3].indexed) {
+      for (final (i, seconds) in (custom ? [5, 6] : [1, 3]).indexed) {
         await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
         expect(client.requests, hasLength(i + 1));
         await tester.pump(const Duration(milliseconds: 1));
         expect(client.requests, hasLength(i + 2));
       }
       await flushModel(tester);
-      expect(answer?.text, '恢复正常');
       await result;
+      await tester.pump(const Duration(seconds: 6));
+      expect(client.requests, hasLength(3));
     }
   });
 
-  void emit(_Response response, Data delta) {
-    response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
+  testWidgets('首字前连接挂住仍等满 150 秒，迟到首字不得入稿', (t) async {
+    final run = AgentRun('silent')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    Object? error;
+    final result = _sendModel(client, run).then<void>(
+      (_) => fail('未收到正文'),
+      onError: (Object e) {
+        error = e;
+      },
+    );
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 149));
+    expect(error, isNull);
+    expect(run.budget.active, isTrue);
+    await t.pump(const Duration(seconds: 1));
+    await flushModel(t);
+    expect(error.toString(), contains('首字超时'));
+    expect(run.budget.active, isFalse);
+    response.delta('迟到首字');
+    unawaited(response.finish());
+    await flushModel(t);
+    await result;
+    expect(client.requests, hasLength(1));
+  });
+
+  testWidgets('正文挂住满 60 秒只补一次，回显和迟到字节都不重复显示', (t) async {
+    final run = AgentRun('idle')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final next = _Response(200)..delta('已有正文补完');
+    unawaited(next.finish());
+    final client = _Client([response, next]);
+    final visible = <String>[];
+    final result = _sendModel(
+      client,
+      run,
+      update: (value) {
+        if (value.text.isNotEmpty) visible.add(value.text);
+      },
+    );
+    await flushModel(t);
+    response.delta('已有正文');
+    await flushModel(t);
+    await t.pump(const Duration(milliseconds: 59999));
+    expect(client.requests, hasLength(1));
+    expect(visible.last, '已有正文');
+    await t.pump(const Duration(milliseconds: 1));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    expect(response.events.hasListener, isFalse);
+    final rows = client.requests.last.body['messages'] as List;
+    expect(rows[rows.length - 2]['role'], 'assistant');
+    expect(rows[rows.length - 2]['content'], '已有正文');
+    expect((await result).text, '已有正文补完');
+    response.delta('迟到的尾句');
+    unawaited(response.finish());
+    await flushModel(t);
+    expect(visible.last, '已有正文补完');
+    expect(visible, everyElement(isIn(['已有正文', '已有正文补完'])));
+    expect(client.requests, hasLength(2));
+  });
+
+  testWidgets('合流 整轮到期仍交付已有正文，未闭合的图只还原尾文', (t) async {
+    final run = AgentRun('deadline-figure')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    const text = '下图。\n```guga\n<metric label="值" value={2}/>\nx < 2，y = {a}。';
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta(text);
+    await flushModel(t);
+    run.budget.expire();
+    await flushModel(t);
+    final answer = await result;
+    expect(answer.text, text);
+    expect(answer.interrupted, isTrue);
+    expect(
+      interruptedReply(text).text,
+      '下图。\n${failedFigure()}\nx < 2，y = {a}。',
+    );
+    expect(run.budget.canDeliver, isTrue);
+    expect(client.requests, hasLength(1));
+    unawaited(response.finish());
+  });
+
+  testWidgets('长文末段更新剩余时间，接写用尽最后一个请求后保留两段', (t) async {
+    final budget = _NearDeadline();
+    final run = AgentRun('late-body', budget: budget)..start();
+    addTearDown(run.finish);
+    while (budget.remainingModels > 2) {
+      budget.model();
+    }
+    final response = _Response(200);
+    final next = _Response(200);
+    final client = _Client([response, next]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('上段');
+    await flushModel(t);
+    budget.left = const Duration(seconds: 8);
+    response.delta('中段');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 4));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    budget.left = const Duration(seconds: 4);
+    next.delta('下段');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 3));
+    await flushModel(t);
+    expect(next.events.hasListener, isFalse);
+    final answer = await result;
+    expect(answer.text, '上段中段下段');
+    expect(answer.interrupted, isTrue);
+    expect(client.requests, hasLength(2));
+    expect(run.budget.snapshot['truncatedContinuations'], 1);
+  });
+
+  testWidgets('续写在等响应头时到期只能交付首稿，取消仍生效', (t) async {
+    final run = AgentRun('late-headers')..start();
+    addTearDown(run.finish);
+    final response = _Response(200)..delta('首稿');
+    unawaited(response.events.close());
+    final client = _HeaderClient([response, _Response(200)]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 126));
+    await flushModel(t);
+    expect(client.requests, hasLength(2));
+    await t.pump(const Duration(seconds: 55));
+    await flushModel(t);
+    expect((await result).text, '首稿');
+    expect(run.budget.active, isFalse);
+    expect(run.budget.canDeliver, isTrue);
+    expect(() => run.budget.model(), throwsA(isA<AiEndpointException>()));
+    expect(
+      () => run.budget.tool('calculate', 1),
+      throwsA(isA<AiEndpointException>()),
+    );
+    run.budget.cancel();
+    expect(run.budget.canDeliver, isFalse);
+    await t.pump(const Duration(seconds: 130));
+    expect(client.responses.last.events.hasListener, isFalse);
+    expect(client.requests, hasLength(2));
+  });
+
+  for (final reason in ['取消', '撤权', '来源失效']) {
+    testWidgets('正文停滞前$reason，禁止续写或交付', (t) async {
+      final run = AgentRun('stale-partial')..start();
+      addTearDown(run.finish);
+      final response = _Response(200);
+      final client = _Client([response, _ok()]);
+      var valid = true;
+      final result = expectLater(
+        _sendModel(
+          client,
+          run,
+          memoryCurrent: () => valid || reason != '撤权',
+          sourceCurrent: () => valid || reason != '来源失效',
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      await flushModel(t);
+      response.delta('仅供本轮');
+      await flushModel(t);
+      valid = false;
+      if (reason == '取消') run.budget.cancel();
+      await t.pump(const Duration(seconds: 61));
+      await flushModel(t);
+      expect(client.requests, hasLength(1));
+      unawaited(response.finish());
+      await result;
+    });
   }
+
+  testWidgets('已收到正文结束标记但连接一直不关闭，不重放正文', (t) async {
+    final run = AgentRun('stop-without-done')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    final answer = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('完整段落');
+    response.chunk('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect((await answer).text, '完整段落');
+    expect(client.requests, hasLength(1));
+    expect(response.events.hasListener, isFalse);
+  });
+
+  testWidgets('正文暂停时半行心跳、注释和推理字节都能维持连接', (t) async {
+    final run = AgentRun('heartbeat')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('开头');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 40));
+    response.chunk(': ping');
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    response.chunk('\n\n: 仍在处理\n\n');
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    _emitModel(response, {'reasoning_content': '核对'});
+    await t.pump();
+    await t.pump(const Duration(seconds: 40));
+    expect(response.events.hasListener, isTrue);
+    response.delta('结尾');
+    unawaited(response.finish());
+    await flushModel(t);
+    expect((await result).text, '开头结尾');
+    expect(client.requests, hasLength(1));
+  });
+
+  testWidgets('正文后原生工具参数只收一半就挂住，不执行也不续写', (t) async {
+    final run = AgentRun('partial-tool')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    Object? error;
+    final result = _sendModel(client, run).then<void>(
+      (_) => fail('不能交付半截工具调用'),
+      onError: (Object e) {
+        error = e;
+      },
+    );
+    await flushModel(t);
+    response.delta('先算一下');
+    _emitModel(response, {
+      'tool_calls': [
+        {
+          'index': 0,
+          'id': 'unfinished',
+          'function': {'name': 'calculate', 'arguments': '{"expr":'},
+        },
+      ],
+    });
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect(error, isNotNull);
+    expect(client.requests, hasLength(1));
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(response.events.hasListener, isFalse);
+    unawaited(response.finish());
+    await flushModel(t);
+    await result;
+    expect(run.budget.hasToolAttempts, isFalse);
+  });
+
+  testWidgets('弹过确认后正文挂住，只接写正文', (t) async {
+    final run = AgentRun('approved-idle')..start();
+    addTearDown(run.finish);
+    run.requestApproval('memory');
+    run.resolveApproval('memory', false);
+    final response = _Response(200);
+    final client = _Client([response, _ok()]);
+    final result = _sendModel(client, run);
+    await flushModel(t);
+    response.delta('已有正文');
+    await flushModel(t);
+    await t.pump(const Duration(seconds: 61));
+    await flushModel(t);
+    expect(response.events.hasListener, isFalse);
+    final answer = await result;
+    expect(answer.text, '已有正文好的');
+    expect(client.requests, hasLength(2));
+    expect(client.requests.last.body['tool_choice'], 'none');
+    unawaited(response.finish());
+    await flushModel(t);
+  });
 
   for (final (name, field, start, seconds) in [
     ('连续推理 160 秒后交付正文', 'reasoning_content', '', 160),
@@ -132,11 +638,11 @@ void _modelTests() {
       await flushModel(t);
       if (start.isNotEmpty) response.delta(start);
       // 摘要一旦存在，publicReasoning 会优先展示摘要。后续推理仍是有效进度。
-      if (field == 'reasoning_content') {
-        emit(response, {'reasoning_summary': '摘要'});
+      if (!_responses && field == 'reasoning_content') {
+        _emitModel(response, {'reasoning_summary': '摘要'});
       }
       for (var elapsed = 0; elapsed < seconds; elapsed += 20) {
-        emit(response, {
+        _emitModel(response, {
           if (field == 'reasoning' && elapsed > 0) 'reasoning_content': '',
           field: '思',
         });
@@ -150,7 +656,9 @@ void _modelTests() {
       expect(error, isNull);
       expect(answer?.text, '$start结尾');
       expect(
-        field == 'reasoning_summary' ? answer?.summary : answer?.reasoning,
+        _responses || field == 'reasoning_summary'
+            ? answer?.summary
+            : answer?.reasoning,
         '思' * (seconds ~/ 20),
       );
       expect(run.budget.active, isTrue);
@@ -173,15 +681,15 @@ void _modelTests() {
     for (var i = 0; i < 7; i++) {
       await t.pump(const Duration(seconds: 20));
       response.chunk(': ping\n\ndata:\n\n');
-      emit(response, {});
-      emit(response, {'role': 'assistant'});
-      emit(response, {
+      _emitModel(response, {});
+      _emitModel(response, {'role': 'assistant'});
+      _emitModel(response, {
         'content': '',
         'reasoning_content': '',
         'reasoning': '',
         'reasoning_summary': '',
       });
-      emit(response, {
+      _emitModel(response, {
         'reasoning_summary': [
           {'type': 'summary_text', 'text': ''},
           {'type': 'summary_text', 'text': ''},
@@ -237,7 +745,7 @@ void _modelTests() {
     final cost = run.metrics['estimatedMicros'];
     expect(cost, inInclusiveRange(1, 20000));
     for (var i = 0; i < 9; i++) {
-      emit(response, {'reasoning_content': '思'});
+      _emitModel(response, {'reasoning_content': '思'});
       await t.pump();
       await t.pump(Duration(seconds: i == 8 ? 19 : 20));
     }
@@ -248,12 +756,12 @@ void _modelTests() {
     expect(error.toString(), contains('任务超时（180 秒）'));
     expect(runningAt179, isTrue);
     expect(run.budget.active, isFalse);
-    emit(response, {'reasoning': '迟到推理', 'content': '迟到回答'});
+    _emitModel(response, {'reasoning': '迟到推理', 'content': '迟到回答'});
     unawaited(response.finish());
     await flushModel(t);
     await done;
     expect(updates, count);
-    expect(retained?.reasoning, '思' * 9);
+    expect(_responses ? retained?.summary : retained?.reasoning, '思' * 9);
     expect(retained?.text, isEmpty);
     expect(run.metrics['estimatedMicros'], cost);
     expect(client.requests, hasLength(1));
@@ -327,7 +835,11 @@ void _modelTests() {
     );
     await flushModel(t);
     await t.pump(const Duration(seconds: 25));
-    refused.chunk('unsupported reasoning_effort');
+    refused.chunk(
+      _responses
+          ? '{"error":{"type":"invalid_request_error","param":"reasoning.summary"}}'
+          : 'unsupported reasoning_effort',
+    );
     await refused.events.close();
     for (
       var i = 0;
@@ -349,7 +861,13 @@ void _modelTests() {
       final run = AgentRun(
         'halt',
         budget: AgentBudget(
-          deadline: Duration(seconds: stage == '任务' ? 17 : 180),
+          deadline: Duration(
+            seconds: stage == '任务'
+                ? 17
+                : stage == '流式空闲'
+                ? 360
+                : 180,
+          ),
         ),
       )..start();
       addTearDown(run.finish);
@@ -374,13 +892,14 @@ void _modelTests() {
           );
       await flushModel(t);
       if (stage != '连接') expect(client.requests, hasLength(1));
-      if (stage == '流式空闲') response.delta('开头');
+      // 仅有推理时没有可续写的正文，仍按原空闲上限停止。
+      if (stage == '流式空闲') _emitModel(response, {'reasoning_content': '等待'});
       await t.pump();
       final seconds = switch (stage) {
         '连接' => 15,
         '首字' => 150,
         '任务' => 17,
-        _ => 45,
+        _ => 300,
       };
       await t.pump(Duration(seconds: seconds - 1));
       expect(error, isNull);
@@ -402,7 +921,9 @@ void _modelTests() {
       expect(client.requests, hasLength(stage == '连接' ? 0 : 1));
     });
   }
+}
 
+void _profileTests() {
   test('M2A S3 拒绝 effort、stream_options、max_tokens 和工具逐次记账', () async {
     final run = AgentRun('retry')..start();
     addTearDown(run.finish);
@@ -547,7 +1068,7 @@ void _modelTests() {
       inputPrice: 1,
       outputPrice: 1,
       cost: 1,
-      output: 3000,
+      output: 11000,
     );
     final run = AgentRun('cost', budget: AgentBudget(policy: policy))..start();
     addTearDown(run.finish);
@@ -557,15 +1078,271 @@ void _modelTests() {
       _ok(),
     ]);
     await expectLater(
-      _sendModel(client, run, maxTokens: 2000),
+      _sendModel(client, run),
       throwsA(isA<AiEndpointException>()),
     );
-    expect(client.requests.map((r) => r.body['max_tokens']), [2000, 1000]);
+    expect(client.requests.map((r) => r.body['max_tokens']), [8000, 3000]);
     expect(run.metrics['estimatedMicros'], greaterThan(3000));
     expect(run.metrics['effortFallbacks'], 1);
     expect(run.metrics['outputFallbacks'], isNull);
     expect(run.metrics['compatibilityRetries'], 1);
   });
+
+  group('窗口反馈', () {
+    Future<void> confirm(AiProfiles settings, int limit) async {
+      final e = settings.endpoint!;
+      final adapter = settings.adapterFor(e)
+        ..reportedWindow(limit)
+        ..confirmWindow(limit);
+      await settings.remember(e, adapter);
+    }
+
+    test('仅确认后的上限可重载，按协议路径和模型隔离', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final adapter = settings.adapterFor(e)..reportedWindow(8192);
+      expect(adapter.feedbackWindow, 0);
+      await settings.remember(e, adapter);
+      expect((await AiProfiles.load()).feedbackWindow, 0);
+      adapter.confirmWindow(8192);
+      expect(adapter.feedbackWindow, 8192);
+      await settings.remember(e, adapter);
+      expect(settings.feedbackWindow, 8192);
+      final loaded = await AiProfiles.load();
+      expect(loaded.limit, 258000);
+      expect(loaded.taskLimits.window, 0);
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+      expect(loaded.adapterFor(e).feedbackWindow, 8192);
+      final records = jsonEncode(loaded.active['observations']);
+      for (final private in [e.url, e.model, e.key]) {
+        expect(records, isNot(contains(private)));
+      }
+      for (final (url, model) in [
+        ('https://example.org/v2', e.model),
+        ('https://other.example/v1', e.model),
+        (e.url, 'other-model'),
+      ]) {
+        loaded.active.addAll({'url': url, 'model': model});
+        expect(loaded.adapterFor(loaded.endpoint!).feedbackWindow, 0);
+        expect(loaded.feedbackWindow, 0);
+        expect(loaded.effectiveWindow, 32000);
+      }
+      loaded.active.addAll({
+        'url': '${e.url}/chat/completions/',
+        'model': e.model,
+        'key': 'rotated',
+      });
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+    });
+
+    test('取配置、手动核对与接口反馈中较小的值，未核对时不超过 32K', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      await confirm(settings, 64000);
+      expect(settings.feedbackWindow, 64000);
+      expect(settings.effectiveWindow, 32000);
+      for (final (limit, verified, expected) in [
+        (258000, 128000, 64000),
+        (258000, 16000, 16000),
+        (8192, 16000, 8192),
+        (4096, 0, 4096),
+      ]) {
+        settings.active.addAll({
+          'limit': limit,
+          'taskLimits': {
+            e.model: {'window': verified},
+          },
+        });
+        await settings.persist();
+        await confirm(settings, 64000);
+        final loaded = await AiProfiles.load();
+        expect(loaded.limit, limit);
+        expect(loaded.taskLimits.window, verified);
+        expect(loaded.feedbackWindow, 64000);
+        expect(loaded.effectiveWindow, expected);
+      }
+    });
+
+    for (final (limit, expected) in [(258000, 200000), (128000, 128000)]) {
+      test('配置 $limit 时重核 200K 清除旧反馈，迟到对话无法写回，新反馈仍可生效', () async {
+        _seed();
+        final settings = await AiProfiles.load();
+        final e = settings.endpoint!;
+        settings.active['limit'] = limit;
+        await settings.persist();
+        await confirm(settings, 8000);
+        final old = settings.adapterFor(e)..toolResult(true);
+        final separate = await AiProfiles.load();
+        final other = separate.adapterFor(e)..toolResult(false);
+        expect(old.feedbackWindow, 8000);
+        expect(other.feedbackWindow, 8000);
+
+        Future<void> check(int feedback, int effective) async {
+          for (final profiles in [settings, await AiProfiles.load()]) {
+            expect(profiles.limit, limit);
+            expect(profiles.taskLimits.window, 200000);
+            expect(profiles.feedbackWindow, feedback);
+            expect(profiles.adapterFor(e).feedbackWindow, feedback);
+            expect(profiles.effectiveWindow, effective);
+          }
+        }
+
+        settings.active['taskLimits'] = {
+          e.model: {'window': 200000},
+        };
+        await settings.persist();
+        await check(0, expected);
+        await settings.remember(e, old);
+        await check(0, expected);
+        await separate.remember(e, other);
+        await check(0, expected);
+
+        await confirm(settings, 16000);
+        await check(16000, 16000);
+        await settings.remember(e, old);
+        await separate.remember(e, other);
+        await check(16000, 16000);
+        settings.active['taskLimits'] = {
+          e.model: {'window': 200000, 'output': 12000},
+        };
+        await settings.persist();
+        await check(16000, 16000);
+        expect((await AiProfiles.load()).taskLimits.output, 12000);
+
+        final prior = settings.adapterFor(e);
+        await settings.persist(recheckedWindow: true);
+        await check(0, expected);
+        await settings.remember(e, prior);
+        await check(0, expected);
+      });
+    }
+
+    test('旧版 reportedWindow 和无效反馈不改变生效窗口或其他观测', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final id = settings.adapterFor(e).id;
+      for (final bad in [null, -1, 0, 1023, 10000001, '8192', 8192.5, true]) {
+        FlutterSecureStorage.setMockInitialValues({
+          'ai.profiles': jsonEncode([
+            {
+              ..._profile,
+              'observations': {
+                id: {
+                  'reportedWindow': 4096,
+                  if (bad != null) 'feedbackWindow': bad,
+                  'stream_options': false,
+                },
+              },
+            },
+          ]),
+        });
+        final loaded = await AiProfiles.load();
+        final adapter = loaded.adapterFor(e);
+        expect(adapter.offers('stream_options'), isFalse);
+        expect(adapter.feedbackWindow, 0, reason: '反馈为 $bad');
+        expect(loaded.feedbackWindow, 0);
+        expect(loaded.effectiveWindow, 32000);
+      }
+    });
+
+    test('迟到的大窗口或无关观测不能放大已收紧的窗口', () async {
+      _seed();
+      final settings = await AiProfiles.load();
+      final stale = await AiProfiles.load();
+      final e = settings.endpoint!;
+      final larger = settings.adapterFor(e)
+        ..reportedWindow(16000)
+        ..confirmWindow(16000);
+      final other = stale.adapterFor(e)..toolResult(true);
+      await confirm(settings, 8192);
+      await settings.remember(e, larger);
+      expect(settings.feedbackWindow, 8192);
+      expect((await AiProfiles.load()).feedbackWindow, 8192);
+      await stale.remember(e, other);
+      final loaded = await AiProfiles.load();
+      expect(loaded.adapterFor(e).snapshot['toolSuccesses'], 1);
+      expect(loaded.feedbackWindow, 8192);
+      expect(loaded.effectiveWindow, 8192);
+      await confirm(loaded, 4096);
+      expect((await AiProfiles.load()).effectiveWindow, 4096);
+    });
+
+    for (final brightness in Brightness.values) {
+      testWidgets('窄屏大字 $brightness 显示生效窗口，保留手动询问和高级设置折叠', (t) async {
+        _size(t, const Size(320, 660));
+        _seed();
+        await confirm(await AiProfiles.load(), 8192);
+        final reply = _Response(200)
+          ..chunk(
+            jsonEncode(ModelLoopback.answer('{"context_window_tokens":64000}')),
+          );
+        unawaited(reply.events.close());
+        final client = _Client([reply]);
+        final previous = HttpOverrides.current;
+        addTearDown(() => HttpOverrides.global = previous);
+        HttpOverrides.global = _Overrides(client);
+        await t.pumpWidget(
+          _app(const AiSettingsPage(), brightness: brightness, scale: 1.6),
+        );
+        await t.pumpAndSettle();
+        final advanced = find.text('高级设置');
+        final summary = find.textContaining('当前实际生效窗口 8192');
+        final source = find.textContaining('接口反馈');
+        final ask = find.text('询问模型窗口大小');
+        expect(summary, findsNothing);
+        expect(source, findsNothing);
+        expect(ask, findsNothing);
+        await t.scrollUntilVisible(
+          advanced,
+          150,
+          scrollable: find
+              .descendant(
+                of: find.byType(ListView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await t.pumpAndSettle();
+        await t.tap(advanced);
+        await t.pumpAndSettle();
+        await t.ensureVisible(summary);
+        await t.pumpAndSettle();
+        expect(summary.hitTestable(), findsOneWidget);
+        expect(source.hitTestable(), findsOneWidget);
+        expect(find.textContaining('配置上限 258K'), findsOneWidget);
+        expect(find.text('额外请求一次，结果需核对'), findsOneWidget);
+        expect(client.requests, isEmpty);
+        await t.ensureVisible(ask);
+        await t.pumpAndSettle();
+        await t.tap(ask);
+        await t.pumpAndSettle();
+        expect(client.requests, hasLength(1));
+        expect(
+          client.requests.single.body['messages'].single['content'],
+          contains('context_window_tokens'),
+        );
+        expect(find.textContaining('配置上限 64K'), findsOneWidget);
+        expect(summary, findsOneWidget);
+        expect(source, findsOneWidget);
+        expect((await AiProfiles.load()).effectiveWindow, 8192);
+        await t.pump(const Duration(seconds: 5));
+        await t.ensureVisible(advanced);
+        await t.pumpAndSettle();
+        await t.tap(advanced);
+        await t.pumpAndSettle();
+        expect(summary, findsNothing);
+        expect(source, findsNothing);
+        expect(ask, findsNothing);
+        expect(t.takeException(), isNull);
+      });
+    }
+  });
+
   testWidgets('M2A S4 设置同时显示配置上限、生效窗口与核实来源', (t) async {
     _size(t, const Size(420, 1080));
     for (final verified in [0, 64000, 512000]) {
@@ -607,10 +1384,18 @@ void _modelTests() {
       final end = system.indexOf(gugaAnswerStrategy);
       expect(end, greaterThan(0));
       final bytes = utf8.encode(system.substring(0, end));
-      expect(bytes, utf8.encode('$gugaHandbook\n'));
+      expect(bytes, utf8.encode('$gugaHandbookWithoutExamples\n'));
       prefixes.add(bytes);
-      expect(system.contains('召回甲'), i == 0);
-      expect(body.containsKey('tools'), i == 0);
+      expect(system, isNot(contains('召回甲')));
+      expect(
+        system,
+        startsWith('$gugaHandbookWithoutExamples\n$gugaAnswerStrategy\n'),
+      );
+      expect(system, contains('guga-card'));
+      final layer = turnInstructions(body['messages']);
+      expect(layer, isNot(contains('```guga-card')));
+      expect(layer, contains('召回甲'));
+      expect(body['tools'], isNotEmpty);
       expect(run.metrics['modelRequests'], 1);
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
@@ -618,37 +1403,11 @@ void _modelTests() {
   });
 
   test('M2A S6 回答策略涵盖结构选择和首帧核对', () {
-    for (final point in [
-      '难点',
-      '纯文字',
-      '静态图',
-      '内容多可长答',
-      '总览、分项、建议和行动清单',
-      '默认每节一张',
-      '至少两个分析维度',
-      '结论',
-      '依据',
-      '目录',
-      '摘要',
-      '简短框架',
-      '明确修正',
-      '不重复',
-      '无新增价值',
-      '来源',
-      '交互',
-      '单个知识点',
-      '双轴',
-      '箭头',
-      '读数',
-      '曲线',
-      '可见元素',
-      'JavaScript',
-      '装饰卡片',
-    ]) {
+    for (final point in ['首帧', '极值', '单位', '读数', '可见控件', '原件', '不可重叠']) {
       expect(gugaAnswerStrategy, contains(point));
     }
   });
-  test('M2A 动态输出和步数仅依赖明确形式与工具，普通轮一次完成', () async {
+  test('固定预留和步数不随问题变化，普通轮不带上限', () async {
     final outputs = <int>[];
     final steps = <int>[];
     for (final question in [
@@ -677,14 +1436,8 @@ void _modelTests() {
       outputs.add(body['max_tokens']);
       steps.add(run.metrics['stepLimit']!);
     }
-    for (final n in outputs.skip(1).take(3)) {
-      expect(n, greaterThan(outputs.first));
-    }
-    expect(outputs[4], 8192);
-    expect(outputs[5], outputs.first);
-    expect(steps[3], greaterThan(steps.first));
-    expect(steps.last, 1);
-    expect(steps.every((n) => n <= 5), isTrue);
+    expect(outputs, everyElement(8000));
+    expect(steps, everyElement(AgentBudget.maxModels));
     final ordinary = AgentRun('ordinary')..start();
     addTearDown(ordinary.finish);
     final client = _Client([_ok()]);
@@ -693,15 +1446,16 @@ void _modelTests() {
     expect(ordinary.metrics['outputAllocation'], outputs.first);
     expect(ordinary.metrics['modelRequests'], 1);
   });
+}
 
-  if (!aiBuiltinEnabled) return;
-  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时', (t) async {
+void _timedPageTests() {
+  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面在空闲上限前先到整轮截止', (t) async {
     final response = _Response(200);
     final flow = _ChatFlow(t, [response], chat: _Chat());
     await flow.start();
     await flow.send('请说明过程');
     await flow.until(() => flow.client.requests.isNotEmpty);
-    emit(response, {
+    _emitModel(response, {
       'reasoning_summary': [
         {'type': 'summary_text', 'text': '正在核对'},
       ],
@@ -709,23 +1463,30 @@ void _modelTests() {
     await flow.flush();
     await t.pump(const Duration(seconds: 40));
     response.chunk(': ping\n\n');
-    emit(response, {'reasoning': '', 'role': 'assistant'});
+    _emitModel(response, {'reasoning': '', 'role': 'assistant'});
     await flow.flush();
     expect(find.text('重新发送'), findsNothing);
-    await t.pump(const Duration(seconds: 6));
+    await t.pump(const Duration(seconds: 90));
     await flow.flush();
-    expect(find.textContaining('流式空闲超时'), findsOneWidget);
-    expect(find.textContaining('输出中途停滞'), findsOneWidget);
+    expect(find.text('重新发送'), findsNothing);
+    await t.pump(const Duration(seconds: 51));
+    await flow.flush();
+    expect(find.textContaining('任务超时'), findsOneWidget);
+    expect(find.textContaining('已停止后续请求'), findsOneWidget);
     expect(find.textContaining('首字超时'), findsNothing);
     await flow.reply(0, '迟到正文');
     expect(find.textContaining('迟到正文', findRichText: true), findsNothing);
   });
   for (final idle in [false, true]) {
-    testWidgets('M2A S1 正式停止快照保留${idle ? "中途断流" : "首字前卡死"}原因，迟到回复不能进入下一轮', (
+    testWidgets('M2A S1 ${idle ? "正文断流自动续写" : "首字前卡死保留原因"}，迟到回复不能进入下一轮', (
       t,
     ) async {
       final chat = _Chat();
-      final flow = _ChatFlow(t, [_Response(200), _ok()], chat: chat);
+      final flow = _ChatFlow(t, [
+        _Response(200),
+        if (idle) _ok(),
+        _ok(),
+      ], chat: chat);
       await flow.start();
       await flow.send('第一轮问题');
       await flow.until(() => flow.client.requests.isNotEmpty);
@@ -733,21 +1494,45 @@ void _modelTests() {
         flow.client.responses.first.delta('收到前半句');
         await flow.flush();
       }
-      await t.pump(Duration(seconds: idle ? 46 : 151));
+      await t.pump(Duration(seconds: idle ? 61 : 151));
       await flow.flush();
-      expect(find.textContaining(idle ? '流式空闲超时' : '首字超时'), findsOneWidget);
-      expect(find.textContaining(idle ? '输出中途停滞' : '未收到任何输出'), findsOneWidget);
-      expect(find.text('重新发送'), findsOneWidget);
       if (idle) {
+        await flow.until(() => chat.saved?.messages.length == 2);
         expect(find.textContaining('收到前半句', findRichText: true), findsWidgets);
+        expect(chat.saved!.messages.last['content'], '收到前半句好的');
+        expect(find.text('重新发送'), findsNothing);
+        expect(flow.client.requests, hasLength(2));
+      } else {
+        expect(find.textContaining('首字超时'), findsOneWidget);
+        expect(find.textContaining('未收到任何输出'), findsOneWidget);
+        expect(find.text('重新发送'), findsOneWidget);
       }
       await flow.reply(0, '迟到回答');
       await flow.send('下一轮问题');
       await flow.until(
         () => chat.saved?.messages.lastOrNull?['content'] == '好的',
       );
-      expect(flow.client.requests, hasLength(2));
-      expect(chat.saved!.messages, hasLength(2));
+      expect(flow.client.requests, hasLength(idle ? 3 : 2));
+      final saved = chat.saved!.messages;
+      expect(saved, hasLength(4));
+      if (!idle) {
+        expect(saved.first['content'], '第一轮问题');
+        expect(saved[1]['content'], isEmpty);
+        expect(saved[1]['interrupted'], isTrue);
+        expect(saved[1]['error'], contains('首字超时'));
+        final history = conversationRows(
+          flow.client.requests.last.body['messages'],
+        );
+        expect(history.map((m) => m['role']), [
+          'system',
+          'user',
+          'assistant',
+          'user',
+        ]);
+        expect(clockBody(history[1]['content']), '第一轮问题');
+        expect(history[2]['content'], '〔应用说明：这一轮中断，内容未写完〕');
+        expect(clockBody(history.last['content']), '下一轮问题');
+      }
       expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到回答')));
       expect(
         jsonEncode(flow.client.requests.last.body),
@@ -755,6 +1540,130 @@ void _modelTests() {
       );
     });
   }
+  testWidgets('合流 图中断点补到公式尾文才到期，落盘和下一轮都只保留一份', (t) async {
+    const before = '见图 1，拖动滑块。';
+    const after = '若 x < 3，y = {a + b}。';
+    final chat = _Chat();
+    final first = _Response(200);
+    final next = _Response(200);
+    final flow = _ChatFlow(t, [first, next, _ok()], chat: chat);
+    await flow.start();
+    await flow.send('解释惯性');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    first.delta('$before\n```guga\n<metric label="值" value={');
+    await flow.flush();
+    await t.pump(const Duration(seconds: 61));
+    await flow.flush();
+    expect(flow.client.requests, hasLength(2));
+    next.delta('2}/>\n$after');
+    await flow.flush();
+    for (var i = 0; i < 11; i++) {
+      await t.pump(const Duration(seconds: 10));
+      next.chunk(': ping\n\n');
+      await t.pump();
+    }
+    expect(find.byTooltip('停止'), findsOneWidget);
+    await t.pump(const Duration(seconds: 10));
+    await flow.waitForFigure();
+    expect(flow.client.requests, hasLength(2));
+    final saved = chat.saved!.messages.last;
+    expect(saved['failed'], isNot(true));
+    expect(saved['content'], '$before\n${failedFigure()}\n$after');
+    await flow.reply(0, '迟到首稿');
+    await flow.reply(1, '迟到补写');
+    await flow.send('请接着写');
+    await flow.until(() => chat.saved?.messages.length == 4);
+    expect(flow.client.requests, hasLength(3));
+    final rows = flow.client.requests.last.body['messages'] as List;
+    final text =
+        rows.where((m) => m['role'] == 'assistant').single['content'] as String;
+    expect(before.allMatches(text), hasLength(1));
+    expect(after.allMatches(text), hasLength(1));
+    expect(text, isNot(contains('<metric')));
+    expect(text, isNot(contains('迟到')));
+  });
+
+  for (final resume in [false, true]) {
+    testWidgets('总时限到时保留正文并可接着写，${resume ? "续写未出首字" : "原连接持续有心跳"}', (t) async {
+      final chat = _Chat();
+      final response = _Response(200);
+      final flow = _ChatFlow(t, [
+        response,
+        if (resume) _Response(200),
+        _ok(),
+      ], chat: chat);
+      await flow.start();
+      await flow.send('解释惯性');
+      await flow.until(() => flow.client.requests.isNotEmpty);
+      response.delta('已经写好的部分');
+      await flow.flush();
+      if (resume) {
+        await t.pump(const Duration(seconds: 61));
+        await flow.flush();
+        expect(flow.client.requests, hasLength(2));
+        await t.pump(const Duration(seconds: 120));
+      } else {
+        for (var i = 0; i < 17; i++) {
+          await t.pump(const Duration(seconds: 10));
+          response.chunk(': ping\n\n');
+          await t.pump();
+        }
+        expect(find.byTooltip('停止'), findsOneWidget);
+        await t.pump(const Duration(seconds: 11));
+      }
+      await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      final count = resume ? 2 : 1;
+      expect(flow.client.requests, hasLength(count));
+      expect(chat.saved!.messages.last['content'], '已经写好的部分');
+      expect(chat.saved!.messages.any((m) => m['failed'] == true), isFalse);
+      expect(
+        chat.saved!.messages.last['activities'].join(),
+        contains('已保留收到的正文'),
+      );
+      expect(find.text('重新发送'), findsNothing);
+      for (var i = 0; i < count; i++) {
+        await flow.reply(i, '迟到正文');
+      }
+      await flow.send('请接着写');
+      await flow.until(() => chat.saved?.messages.length == 4);
+      expect(flow.client.requests, hasLength(count + 1));
+      final rows = flow.client.requests.last.body['messages'] as List;
+      expect(
+        rows.where((m) => m['role'] == 'assistant').single['content'],
+        '已经写好的部分\n〔应用说明：这一轮中断，内容未写完〕',
+      );
+      expect(jsonEncode(rows), isNot(contains('迟到正文')));
+      expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到正文')));
+    });
+  }
+
+  testWidgets('普通回答输出预算耗尽后正文入档，用户可在下一轮接着写', (t) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [_Response(200), _ok()], chat: chat);
+    await flow.start(outputCap: 1024);
+    await flow.send('解释什么是向量');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    final first = flow.client.responses.first..delta('一个向量既有');
+    first.chunk(
+      'data: {"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":3000,"completion_tokens":1024}}\n\n',
+    );
+    unawaited(first.events.close());
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    expect(flow.client.requests.single.body['max_tokens'], 1024);
+    expect(chat.saved!.messages.last['content'], '一个向量既有');
+    expect(chat.saved!.messages.any((m) => m['failed'] == true), isFalse);
+    expect(chat.saved!.messages.last['activities'].join(), contains('输出达到限制'));
+    await flow.send('请接着写');
+    await flow.until(() => chat.saved?.messages.length == 4);
+    expect(flow.client.requests, hasLength(2));
+    final rows = flow.client.requests.last.body['messages'] as List;
+    expect(
+      rows.where((m) => m['role'] == 'assistant').single['content'],
+      '一个向量既有\n〔应用说明：这一轮中断，内容未写完〕',
+    );
+    expect(flow.client.requests.last.body['max_tokens'], 1024);
+  });
+
   testWidgets('M2A S2 S7 工具失败与成功分别观测，下一轮仍获全量能力', (t) async {
     final chat = _Chat();
     final flow = _ChatFlow(t, [
@@ -778,7 +1687,10 @@ void _modelTests() {
     await flow.send('再说明一次');
     await flow.until(() => chat.saved?.messages.length == 4);
     final next = flow.client.requests.last.body;
-    expect(next['messages'].first['content'], startsWith(gugaHandbook));
+    expect(
+      next['messages'].first['content'],
+      startsWith(gugaHandbookWithoutExamples),
+    );
     expect(jsonEncode(next['tools']), contains('calculate'));
     final saved = await AiProfiles.load();
     final stats = saved.adapterFor(saved.endpoint!).snapshot;
@@ -786,12 +1698,16 @@ void _modelTests() {
     expect(stats['toolSuccesses'], 1);
     expect(stats['firstMs'], isA<int>());
     expect(stats['turnMs'], greaterThanOrEqualTo(stats['firstMs'] as int));
-    expect(flow.client.requests[0].body['max_tokens'], 4096);
-    expect(
-      flow.client.requests[2].body['max_tokens'],
-      greaterThan(flow.client.requests[0].body['max_tokens']),
-    );
+    expect(flow.client.requests.map((r) => r.body['max_tokens']), [
+      8000,
+      8000,
+      8000,
+      8000,
+    ]);
   });
+}
+
+void _profilePageTests() {
   testWidgets('M2A S2 S8 已拒绝的思考字段不进入一次性修图信封', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final chat = _Chat();
@@ -840,7 +1756,7 @@ void _modelTests() {
     ]);
     expect(
       requests.last.body['messages'].first['content'],
-      startsWith(gugaHandbook),
+      startsWith(gugaHandbookWithoutExamples),
     );
     expect(requests.last.body['tools'], isNotEmpty);
     expect(chat.saved!.messages.last['activities'].join(), contains('已观测'));

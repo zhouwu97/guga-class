@@ -44,7 +44,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'type': 'function',
         'function': {
           'name': 'list_memory_paths',
-          'description': '查看当前已保存记忆的目录路径及条目数量。',
+          'description': '总览不够时查已授权的记忆目录和条数，再按需读取具体路径。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -81,7 +81,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'function': {
           'name': 'update_memory',
           'description':
-              '提出批量记忆操作（add/replace/move/remove/merge）。严禁写入课表/考试及敏感凭据；所有写入由本地策略校验。',
+              '提出批量记忆操作（add/replace/move/remove/merge）。text 写独立短句，相对日期换为绝对日期，保留条件。新增、替换、合并须给 evidence，连续引用本轮用户原话。课表、考试及凭据不可写入。个人信息、偏好、作息、目标默认 global，主题和项目默认 workspace。仅限本学期或本对话时指定 workspace 或 session。带日期的目标归 goal，用 days 或最后有效日 expires（YYYY-MM-DD）。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -106,14 +106,8 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
                     'category': {
                       'type': 'string',
                       'enum': [
-                        'profile',
-                        'preference',
-                        'routine',
-                        'goal',
-                        'task',
-                        'topic',
-                        'event',
-                        'project',
+                        for (final category in MemoryCategory.values)
+                          if (category.writableByModel) category.name,
                       ],
                     },
                     'path': {'type': 'string'},
@@ -122,10 +116,12 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
                       'enum': ['global', 'workspace', 'session'],
                     },
                     'text': {'type': 'string'},
+                    'evidence': {'type': 'string'},
                     'subject': {'type': 'string'},
                     'key': {'type': 'string'},
                     'qualifier': {'type': 'string'},
                     'days': {'type': 'integer'},
+                    'expires': {'type': 'string'},
                     'reason': {'type': 'string'},
                   },
                   'required': ['op'],
@@ -157,7 +153,7 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
 /// 单次用户请求中的所有工具轮次共享同一份输出预算。
 class MemoryToolBudget {
   int _rows = 12, _tokens = 1600;
-  String encode(Object output, int rows) {
+  String encode(Object output, int rows, {void Function(String)? onEncoded}) {
     final encoded = jsonEncode(output);
     final cost = estimateTokens(encoded);
     if (rows > _rows || cost > _tokens) {
@@ -165,6 +161,7 @@ class MemoryToolBudget {
     }
     _tokens -= cost;
     _rows -= rows;
+    onEncoded?.call(encoded);
     return encoded;
   }
 }
@@ -174,27 +171,33 @@ Future<String> executeMemoryTool({
   required MemoryPolicy policy,
   required String name,
   required Object? rawArgs,
-  required bool isExplicitUserRequest,
-  bool requireConfirmation = false,
   String userText = '',
   DateTime? spokenAt,
+  int? messageIndex,
+  bool defer = false,
+  bool external = false,
   MemoryToolBudget? budget,
   bool Function()? stillActive,
   String? sessionId,
   void Function(String label)? onTool,
   void Function(PendingMemoryConfirmation pending)? onPendingConfirmation,
   void Function(int count)? onMemorySaved,
+  void Function(String, Iterable<MemoryItem>)? onRead,
   DateTime? now,
 }) async {
   final quota = budget ?? MemoryToolBudget();
-  String encode(Object output) {
+  String encode(Object output, [Iterable<MemoryItem>? items]) {
     if (!(stillActive?.call() ?? true)) return jsonEncode({'error': '请求已取消'});
     final count = output is List
         ? output.length
         : output is Map && output['paths'] is Map
         ? (output['paths'] as Map).length
         : 1;
-    return quota.encode(output, count);
+    return quota.encode(
+      output,
+      count,
+      onEncoded: items == null ? null : (value) => onRead?.call(value, items),
+    );
   }
 
   String err(String reason) => jsonEncode({'error': reason});
@@ -228,17 +231,20 @@ Future<String> executeMemoryTool({
         final item = await service.getById(policy: policy, id: id, now: now);
         onTool?.call(memoryToolNames[name]!);
         if (item == null) return encode({'found': false});
-        return encode({
-          'found': true,
-          'id': item.id,
-          'type': item.type.name,
-          'category': item.category.name,
-          'path': item.path,
-          'scope': item.scope.name,
-          'text': item.text,
-          'pinned': item.pinned,
-          'locked': item.locked,
-        });
+        return encode(
+          {
+            'found': true,
+            'id': item.id,
+            'type': item.type.name,
+            'category': item.category.name,
+            'path': item.path,
+            'scope': item.scope.name,
+            'text': item.text,
+            'pinned': item.pinned,
+            'locked': item.locked,
+          },
+          [item],
+        );
 
       case 'list_memory_paths':
         final scope = MemoryScope.byName(args['scope'] as String?);
@@ -263,15 +269,16 @@ Future<String> executeMemoryTool({
           now: now,
         );
         onTool?.call(memoryToolNames[name]!);
+        final shown = items.take(8);
         return encode([
-          for (final m in items.take(8))
+          for (final m in shown)
             {
               'id': m.id,
               'category': m.category.name,
               'path': m.path,
               'text': m.text,
             },
-        ]);
+        ], shown);
 
       case 'update_memory':
         final rawOps = args['operations'];
@@ -280,19 +287,29 @@ Future<String> executeMemoryTool({
           for (final e in rawOps)
             if (e is Map) Map<String, dynamic>.from(e),
         ];
+        if (ops.length != rawOps.length) return err('operations 格式不正确');
         final outcome = await service.applyToolOperations(
+          messageIndex: messageIndex,
+          external: external,
+          defer: defer,
           policy: policy,
           operations: ops,
           userText: userText,
           spokenAt: spokenAt,
-          requireConfirmation: requireConfirmation,
-          isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           sessionId: sessionId,
           now: now,
         );
-        if (outcome.pendingConfirmation != null) {
-          onPendingConfirmation?.call(outcome.pendingConfirmation!);
+        if (outcome.pendingConfirmation case final pending?) {
+          onPendingConfirmation?.call(pending);
+          if (pending.automatic) {
+            return encode({
+              'pending_delivery': true,
+              'message': '已核对原话，将在回答交付时处理，无需重复提交。',
+            });
+          }
+        } else if (!outcome.ok) {
+          return err(outcome.toolError ?? outcome.message);
         }
         if (outcome.ok && outcome.savedCount > 0) {
           onMemorySaved?.call(outcome.savedCount);
@@ -313,13 +330,13 @@ Future<String> executeMemoryTool({
           id: id,
           query: query,
           deleteAll: deleteAll,
-          requireConfirmation: requireConfirmation,
-          isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           now: now,
         );
         if (outcome.pendingConfirmation != null) {
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
+        } else if (outcome.toolError != null) {
+          return err(outcome.toolError!);
         }
         if (outcome.ok && outcome.savedCount > 0) {
           onMemorySaved?.call(outcome.savedCount);

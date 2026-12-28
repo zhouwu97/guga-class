@@ -76,7 +76,8 @@ void main() {
     });
 
     test('流式输出阶段隐藏已完成及未闭合的内部记忆协议块', () {
-      const partialStream = '好的，已了解你的偏好。\n```json\n{"memory_candidates":[{"category":"preference","text":"喜欢简短';
+      const partialStream =
+          '好的，已了解你的偏好。\n```json\n{"memory_candidates":[{"category":"preference","text":"喜欢简短';
       expect(stripStreamingMemoryProtocol(partialStream), '好的，已了解你的偏好。');
 
       // 正常课表变更块不被误隐藏
@@ -163,7 +164,10 @@ void main() {
       final snapAfterDelete = await store.snapshotFile();
       if (await snapAfterDelete.exists()) {
         // 用同一密钥验证恢复快照里绝不含已删记忆
-        final snapStore = MemoryStore(root: dir, keyProvider: () async => _testKey);
+        final snapStore = MemoryStore(
+          root: dir,
+          keyProvider: () async => _testKey,
+        );
         final snapRecovered = await snapStore.recoverFromSnapshot();
         expect(snapRecovered.items.any((m) => m.id == target.id), isFalse);
       }
@@ -228,6 +232,27 @@ void main() {
       expect(pIncog.evaluate(MemoryOperation.autoWrite).isDenied, isTrue);
       expect(pIncog.evaluate(MemoryOperation.periodicReview).isDenied, isTrue);
 
+      final personal = MemoryPolicy(
+        builtinEnabled: true,
+        incognito: true,
+        temporaryPersonalization: true,
+        autoMemory: true,
+        referenceChats: true,
+        providerUrl: urlA,
+        consents: consents,
+      );
+      expect(personal.canReferenceChats, isTrue);
+      expect(personal.canSearchLibrary, isFalse);
+      expect(personal.evaluate(MemoryOperation.autoRecall).isAllowed, isTrue);
+      for (final op in [
+        MemoryOperation.autoWrite,
+        MemoryOperation.explicitWrite,
+        MemoryOperation.periodicReview,
+        MemoryOperation.toolUpdate,
+        MemoryOperation.toolForget,
+      ]) {
+        expect(personal.evaluate(op).isDenied, isTrue);
+      }
       // 作用域严格隔离
       expect(
         pNeed.canAccessScope(scope: 'workspace', itemWorkspaceId: 'ws-1'),
@@ -358,9 +383,15 @@ void main() {
 
       final ephem = CardStateStore.ephemeral();
       await ephem.toggleScoped('checklist:same', '1', sessionId: 'incog');
-      expect(ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'), isTrue);
+      expect(
+        ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'),
+        isTrue,
+      );
       ephem.clearEphemeral();
-      expect(ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'), isFalse);
+      expect(
+        ephem.isCheckedScoped('checklist:same', '1', sessionId: 'incog'),
+        isFalse,
+      );
     });
   });
 
@@ -396,7 +427,8 @@ void main() {
       // 明确纠正工作日作息：只替换工作日，保留周末
       final r3 = consolidateMemory(
         r2.items,
-        const MemoryDraft(
+        MemoryDraft(
+          replaces: r1.saved!.id,
           category: MemoryCategory.routine,
           text: '我现在改成早上 8 点起床',
           source: MemorySource.manual,
@@ -415,7 +447,12 @@ void main() {
       ];
       final rLocked = consolidateMemory(
         lockedItems,
-        const MemoryDraft(
+        MemoryDraft(
+          replaces: r2.saved!.id,
+          evidence: MemoryEvidence(
+            quote: '周末早上 9 点起床',
+            timestamp: t1.millisecondsSinceEpoch,
+          ),
           category: MemoryCategory.routine,
           text: '周末早上 9 点起床',
           source: MemorySource.auto,
@@ -424,10 +461,7 @@ void main() {
       );
       expect(rLocked.rejected, isTrue);
       expect(rLocked.blockedByLock, isTrue);
-      expect(
-        rLocked.items.any((m) => m.text == '周末早上 10 点起床'),
-        isTrue,
-      );
+      expect(rLocked.items.any((m) => m.text == '周末早上 10 点起床'), isTrue);
     });
 
     test('自动记忆质量过滤：拒绝引用内容、第三方信息、假设场景与推测', () {
@@ -455,6 +489,7 @@ void main() {
           category: MemoryCategory.preference,
           text: '喜欢先刷历年真题再对照教材查漏补缺',
           source: MemorySource.auto,
+          evidence: MemoryEvidence(quote: '喜欢先刷历年真题再对照教材查漏补缺', timestamp: 1),
           confidence: 0.9,
         ),
       );
@@ -462,7 +497,7 @@ void main() {
       expect(ok.saved, isNotNull);
     });
 
-    test('两阶段分层检索：跨课表隔离、无关情景不召回、版本未变不重复注入', () {
+    test('按类别总览：跨课表隔离、换题保持、版本未变不重复注入', () {
       final now = DateTime(2026, 12, 13, 12);
       final items = [
         MemoryItem.create(
@@ -503,11 +538,14 @@ void main() {
         workspaceId: 'ws-a',
         now: now,
       );
-      expect(rA.userMemories.length, 1);
-      expect(rA.contextMemories.single.path, 'study/english/cet4');
+      expect(rA.userMemories.length, 2);
+      expect(
+        rA.userMemories.map((m) => m.path),
+        contains('study/english/cet4'),
+      );
       expect(rA.all.any((m) => m.workspaceId == 'ws-b'), isFalse);
 
-      // 无关查询不强行召回情景记忆
+      // 换题仍只有同工作区可见条目。
       final rUnrelated = recallMemoriesHierarchical(
         items,
         skill: AiSkill.study,
@@ -516,6 +554,7 @@ void main() {
         now: now,
       );
       expect(rUnrelated.contextMemories, isEmpty);
+      expect(rUnrelated.all, rA.all);
 
       // 已注入且 revision 未变化的记忆不重复注入
       final injected = {for (final m in rA.all) m.id: m.revision};
@@ -537,7 +576,10 @@ void main() {
       final store = MemoryStore(root: dir, keyProvider: () async => _testKey);
       final service = MemoryService(store: store);
       final consents = ProviderConsentStore()
-        ..record('https://api.example.com', ProviderConsentDecision.allowAlways);
+        ..record(
+          'https://api.example.com',
+          ProviderConsentDecision.allowAlways,
+        );
 
       // 1. 新增并显式删除，产生无明文 tombstone
       final added = await store.upsert(
@@ -548,6 +590,7 @@ void main() {
         ),
       );
       final id = added.saved!.id;
+      final spoken = DateTime.now().millisecondsSinceEpoch;
       await store.remove(id);
       expect(await store.load(), isEmpty);
 
@@ -558,6 +601,7 @@ void main() {
             {
               'role': 'user',
               'reviewOrigin': 'https://api.example.com',
+              'sentAt': spoken,
               'content': '第 $i 轮。我喜欢用番茄钟学习',
             },
             {'role': 'assistant', 'content': '好的'},
@@ -566,7 +610,7 @@ void main() {
       final reviewer = PeriodicMemoryReviewer(
         store: store,
         askModel: (_, _, _) async =>
-            '{"memory_candidates":[{"category":"preference","text":"喜欢用番茄钟学习","confidence":0.95}]}',
+            '[{"op":"add","evidence":[{"message":0,"quote":"喜欢用番茄钟学习"}],"category":"preference","scope":"workspace","text":"喜欢用番茄钟学习","important":false,"expires":null,"targets":[]}]',
       );
       final reviewPolicy = MemoryPolicy(
         builtinEnabled: true,
@@ -607,26 +651,23 @@ void main() {
           name: 'update_memory',
           rawArgs: jsonEncode({
             'operations': [
-              {
-                'op': 'add',
-                'category': 'preference',
-                'text': '悄悄写入的偏好',
-              },
+              {'op': 'add', 'category': 'preference', 'text': '悄悄写入的偏好'},
             ],
           }),
-          isExplicitUserRequest: false,
         ),
       );
-      expect(toolOut['ok'], isFalse);
-      expect(toolOut['requires_confirmation'], isTrue);
+      expect(toolOut['error'], contains('evidence'));
       expect(await store.load(), isEmpty);
 
       // 3. 明确用户请求允许通过工具写入、检索、路径查看与带 revision 校验的撤销
+      late PendingMemoryConfirmation pending;
       final toolAdd = jsonDecode(
         await executeMemoryTool(
           service: service,
           policy: policyAutoOff,
           name: 'update_memory',
+          userText: '年底冲刺六级 600 分',
+          onPendingConfirmation: (p) => pending = p,
           rawArgs: jsonEncode({
             'operations': [
               {
@@ -634,13 +675,19 @@ void main() {
                 'category': 'goal',
                 'path': 'study/english/cet6',
                 'text': '年底冲刺六级 600 分',
+                'evidence': '年底冲刺六级 600 分',
               },
             ],
           }),
-          isExplicitUserRequest: true,
         ),
       );
-      expect(toolAdd['ok'], isTrue);
+      expect(toolAdd['ok'], isFalse);
+      expect(toolAdd['requires_confirmation'], isTrue);
+      expect(await store.load(), isEmpty);
+      expect(
+        (await service.confirm(pending, policy: policyAutoOff)).ok,
+        isTrue,
+      );
 
       final paths = jsonDecode(
         await executeMemoryTool(
@@ -648,7 +695,6 @@ void main() {
           policy: policyAutoOff,
           name: 'list_memory_paths',
           rawArgs: '{}',
-          isExplicitUserRequest: false,
         ),
       );
       expect(paths['paths']['study/english/cet6'], 1);

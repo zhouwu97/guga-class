@@ -93,7 +93,7 @@ List<String> planSourceUrls(Map<String, dynamic> message) {
   return {
     if (message['webSources'] case final List raw)
       for (final source in raw.map(SearchSource.read).whereType<SearchSource>())
-        if (selected is! List || selected.contains(source.uri.toString()))
+        if (selected is List && selected.contains(source.uri.toString()))
           source.uri.toString(),
   }.toList(growable: false);
 }

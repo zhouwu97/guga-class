@@ -11,6 +11,7 @@ part 'parser.dart';
 part 'expressions.dart';
 part 'statements.dart';
 part 'runtime.dart';
+part 'omissions.dart';
 part 'builtins.dart';
 part 'values.dart';
 part 'components.dart';
@@ -51,7 +52,8 @@ class GugaTemplate {
   final _Source _source;
   final List<_Block> _body;
   final Set<String> stateNames;
-  GugaTemplate._(this._source, this._body, this.stateNames);
+  final Map<int, _Issue> _issues;
+  GugaTemplate._(this._source, this._body, this.stateNames, this._issues);
 
   /// 新建一次独立求值。快照中已有的 state 不再执行初始化表达式。
   GugaResult evaluate([Map<String, Object?> state = const {}]) =>
@@ -109,6 +111,26 @@ class GugaNode {
     this.structureDependencies,
   );
 
+  /// 散点先按整组拟合，再裁剪到视区。只计散点，不计曲线采样。
+  String? get scatterNotice {
+    if (type != 'plot') return null;
+    var outside = 0;
+    var trend = false;
+    for (final curve in props['curves'] as List) {
+      if (curve['scatter'] == null) continue;
+      outside += curve['outside'] as int;
+      trend |= (curve['paths'] as List).isNotEmpty;
+    }
+    if (outside == 0) return null;
+    final note = '另有 $outside 个点在坐标范围外';
+    return trend ? '$note，趋势线按全部数据计算' : note;
+  }
+
+  /// 追问没有事件闭包，按钮显示和点击回填共用同一份已校验的文字。
+  String? get draftQuestion => type == 'button' && props['ask'] == true
+      ? (props['label'] as String?) ?? text
+      : null;
+
   /// 节点自身（含控制流和绑定）的读取，不包含子组件和未执行的事件。
   late final Set<String> dependencies = Set.unmodifiable({
     ...structureDependencies,
@@ -129,6 +151,7 @@ class GugaResult {
   bool get hasVisibleNodes {
     bool visible(GugaNode node) {
       // 高层图是叶子。求值时已经验证非空数据和裁剪后的可见性。
+      if (node.type == '#omitted') return false;
       if (gugaFigureNames.contains(node.type)) return true;
       if (const {'defs', 'marker', 'spacer'}.contains(node.type) ||
           node.props['opacity'] == 0) {

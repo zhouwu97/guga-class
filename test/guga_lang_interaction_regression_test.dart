@@ -27,6 +27,51 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  for (final mode in Brightness.values) {
+    testWidgets('320 宽大字步进器两侧保留内边距，前后切换仍联动（${mode.name}）', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 720);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: mode),
+          home: const Scaffold(
+            body: MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(1.6)),
+              child: Padding(
+                padding: EdgeInsets.all(14),
+                child: GugaLangView(
+                  '{@state n=6}<card><stepper label="独立试验次数" min={1} max={10} bind:value={n}/>'
+                  '<text>试验 {n} 次</text></card>',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      for (final (key, label, value) in [
+        ('prev', '上一步', 5),
+        ('next', '下一步', 6),
+      ]) {
+        final button = find.byKey(ValueKey('guga-step-$key-n'));
+        final text = find.descendant(of: button, matching: find.text(label));
+        // 文字可能由 FittedBox 缩放，用屏幕坐标核对实际显示边界。
+        expect(
+          t.getTopLeft(text).dx - t.getTopLeft(button).dx,
+          greaterThanOrEqualTo(10),
+        );
+        expect(
+          t.getBottomRight(button).dx - t.getBottomRight(text).dx,
+          greaterThanOrEqualTo(10),
+        );
+        expect(t.getSize(button).height, greaterThanOrEqualTo(48));
+        await _tap(t, button);
+        expect(find.text('试验 $value 次'), findsOneWidget);
+      }
+    });
+  }
+
   for (final unfenced in [false, true]) {
     testWidgets('${unfenced ? '无围栏' : '围栏'}图解交互后布局失败不记录坏读数，可恢复到上一步继续操作', (
       tester,

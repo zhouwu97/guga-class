@@ -88,7 +88,9 @@ void main() {
       session: session,
       input: '解释这份资料',
       profiles: AiProfiles([]),
-      files: [(name: 'note.md', content: doc, image: null, mime: null, view: null)],
+      files: [
+        (name: 'note.md', content: doc, image: null, mime: null, view: null),
+      ],
       disabled: {},
       notice: fail,
     )!;
@@ -98,7 +100,7 @@ void main() {
     expect(jsonEncode(session.toJson()), isNot(contains('隐藏正文')));
     expect(input.canResearch, isFalse);
     expect(input.decision.memory, isFalse);
-    expect(input.decision.schedule, isFalse);
+    expect(input.decision.schedule, isTrue);
     var active = true;
     final tools = input.fileTools(() => active);
     final first = await call(tools, 'read_file', {'file': 1});

@@ -20,6 +20,8 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
           d.network(node.props);
       }
       d._verify();
+      final note = node.scatterNotice;
+      if (note != null) log.warnings.add(note);
       final width = math.min(
         constraints.maxWidth,
         math.min(520.0, d.viewBox.width),
@@ -28,12 +30,28 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
       if (width <= 0 || height > constraints.maxHeight + 0.01) {
         throw const FormatException('图形容器尺寸不足，布局溢出');
       }
+      final plot = d.scatter.isEmpty && note == null
+          ? CustomPaint(size: Size(width, height), painter: d)
+          : _ScatterView(
+              painter: d,
+              note: note,
+              size: Size(width, height),
+              key: ObjectKey(node),
+            );
       return Align(
         heightFactor: 1,
         child: Semantics(
           image: true,
-          label: d.labels.map((l) => l.text).join('，'),
-          child: CustomPaint(size: Size(width, height), painter: d),
+          label: [
+            ...d.labels.map((l) => l.text),
+            for (final line in d.legend) line.style.describe(line.label),
+          ].join('，'),
+          child: d.legend.isEmpty
+              ? plot
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [plot, GugaLineLegend(d.legend)],
+                ),
         ),
       );
     } on FormatException catch (e) {
@@ -49,6 +67,7 @@ typedef _Stroke = ({
   double width,
   bool fill,
   bool clipped,
+  bool dashed,
 });
 typedef _Dot = ({Offset center, double radius, Color color, bool fill});
 typedef _Panel = ({Rect rect, String? tone, bool muted, bool pointer});
@@ -62,6 +81,9 @@ class GugaFigurePainter extends CustomPainter {
   final labels = <({String text, Rect bounds})>[];
   final strokes = <_Stroke>[];
   final circles = <_Dot>[];
+  final legend = <GugaLineKey>[];
+  final scatter = <_ScatterGroup>[];
+  final _occupied = <(int, int)>{};
   final panels = <_Panel>[];
   // 按 labels 下标记录文字颜色，未记录的用正文色。颜色不改变字形度量。
   final labelTones = <int, String>{};
@@ -113,6 +135,7 @@ class GugaFigurePainter extends CustomPainter {
     double width = 1.6,
     bool fill = false,
     bool clipped = false,
+    bool dashed = false,
   }) {
     strokes.add((
       points: points,
@@ -120,6 +143,7 @@ class GugaFigurePainter extends CustomPainter {
       width: width,
       fill: fill,
       clipped: clipped,
+      dashed: dashed,
     ));
   }
 
@@ -154,6 +178,22 @@ class GugaFigurePainter extends CustomPainter {
     final r = box.inflate(2);
     if (!_inside(r) || labels.any((l) => l.bounds.inflate(1).overlaps(r))) {
       return false;
+    }
+    if (_occupied.isNotEmpty) {
+      final bounds = r.inflate(4);
+      for (
+        var i = (bounds.left / 12).floor();
+        i <= (bounds.right / 12).floor();
+        i++
+      ) {
+        for (
+          var j = (bounds.top / 12).floor();
+          j <= (bounds.bottom / 12).floor();
+          j++
+        ) {
+          if (_occupied.contains((i, j))) return false;
+        }
+      }
     }
     for (final c in circles) {
       final dx = (r.center.dx - c.center.dx).abs(),
@@ -219,6 +259,9 @@ class GugaFigurePainter extends CustomPainter {
         throw const FormatException('节点重叠');
       }
     }
+    for (final group in scatter) {
+      if (!group.centers.every(plotArea!.inflate(.001).contains)) throw error;
+    }
     for (final c in circles) {
       if (!_inside(Rect.fromCircle(center: c.center, radius: c.radius + 1))) {
         throw error;
@@ -248,14 +291,25 @@ class GugaFigurePainter extends CustomPainter {
         canvas.save();
         canvas.clipRect(plotArea!);
       }
+      final path = Path()..addPolygon(s.points, s.fill);
       canvas.drawPath(
-        Path()..addPolygon(s.points, s.fill),
+        s.dashed ? gugaDashedPath(path) : path,
         pen
           ..color = s.color
           ..style = s.fill ? PaintingStyle.fill : PaintingStyle.stroke
           ..strokeWidth = s.width,
       );
       if (s.clipped) canvas.restore();
+    }
+    for (final group in scatter) {
+      canvas.drawPoints(
+        PointMode.points,
+        group.centers,
+        pen
+          ..color = group.color.withValues(alpha: .82)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = group.centers.length > 400 ? 4 : 7,
+      );
     }
     for (final c in circles) {
       canvas.drawCircle(

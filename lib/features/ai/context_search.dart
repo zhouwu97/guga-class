@@ -3,6 +3,7 @@ import 'dart:math';
 
 import '../workspaces/workspace.dart' show calendarDate;
 import 'agent_runtime.dart';
+import 'answer_sources.dart';
 import 'context_redaction.dart';
 import 'files/library_store.dart';
 import 'files/library_text.dart';
@@ -11,6 +12,7 @@ import 'history_lookup.dart';
 import 'history_window.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_filter.dart';
+import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
@@ -20,10 +22,13 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 
 /// 只在一次回答内保存已展示候选的句柄。旧对话仍从原存档读，不另建索引。
 class ContextSearch {
+  // 旧档没有统一的输入版本，拒存信息可能仅存在于原文。只可用于排除。
+  static bool _legacyExcluded(Data question, String text) =>
+      question['inputVersion'] != 2 && declinesMemoryStorage(text);
   ContextSearch({
     required this.policy,
     required this.live,
@@ -35,12 +40,14 @@ class ContextSearch {
     required this.evidence,
     required this.onFigure,
     this.onAccess,
+    this.answerSources,
     this.scanTimeout = const Duration(milliseconds: 1500),
     this.fileTimeout = const Duration(seconds: 4),
     required this.decision,
   });
 
   final MemoryPolicy policy;
+  final AnswerSources? answerSources;
   final MemoryPolicy? Function() live;
   final MemoryService service;
   final ChatSession session;
@@ -51,7 +58,7 @@ class ContextSearch {
   final void Function(String) onFigure;
   final void Function()? onAccess;
   // 本轮原话里的拒绝在派发前确定，发布、执行和后续复核都以它为上限。
-  final TurnDecision decision;
+  final TurnAccess decision;
   static const search = 'search_context', read = 'read_context';
   static bool isLookup(Object? name) => name == search || name == read;
   static bool onlyLookups(Object? names) =>
@@ -73,12 +80,19 @@ class ContextSearch {
   bool Function()? _directoryCurrent;
   // 读取必须先取得本轮发出的编号。只展示目录、空搜索及猜测编号都没有带回资料。
   bool get used => _issued.isNotEmpty;
+  bool get usedLibrary => _issued.values.any((e) => e.spot != null);
   bool get usedArchive => _issued.values.any((e) => e.spot == null);
 
   // 首包列出过文件名的文件，以及读过原文的位置。
   var _listed = const <LibraryFile>[];
   bool get listsFiles => _listed.isNotEmpty;
   final _spots = <String, Data>{};
+
+  Map<String, String> get chatTitles => {
+    for (final entry in _issued.values)
+      if (entry.source == 'history' && entry.sessionId != null)
+        entry.sessionId!: entry.title,
+  };
 
   /// 本轮取得过内容的文件。带位置的显示在回答下方，点开能看到原文；
   /// 只看过候选片段的也要记下，文件删除后这条回答同样不再发送。
@@ -115,10 +129,11 @@ class ContextSearch {
   // 只承认自己的这次提交，不能用当前版本覆盖其他已经失效的快照。
   int? _beforeSave;
   void didSaveMemory(int generation) => _beforeSave = generation;
-  bool _memoryCurrent(int version) =>
+  bool _historyCurrent(int version, int reviewAfter) =>
       !service.store.readOnlyProtected &&
-      service.store.contentGeneration ==
-          (version == _beforeSave ? version + 1 : version);
+      (service.store.reviewAfter == reviewAfter ||
+          version == _beforeSave &&
+              service.store.contentGeneration == version + 1);
   bool get hasDirectory => _directoryCurrent != null;
   bool get authorized =>
       (!hasDirectory || _canReadOtherChats) &&
@@ -140,12 +155,10 @@ class ContextSearch {
       _issued.values.every((e) => e.current());
 
   List<String> _sources(MemoryPolicy p) => [
-    if (p.canSearchSession && decision.recallsSession) ...['history', 'figure'],
-    if (decision.recallsMemory &&
-        p.evaluate(MemoryOperation.activeSearch).isAllowed)
+    if (p.canSearchSession && decision.memory) ...['history', 'figure'],
+    if (decision.memory && p.evaluate(MemoryOperation.activeSearch).isAllowed)
       'memory',
-    if (decision.recallsFiles && p.canSearchSession && _files().isNotEmpty)
-      'file',
+    if (decision.memory && p.canSearchLibrary && _files().isNotEmpty) 'file',
   ];
   bool _allowed(String source) {
     final p = live();
@@ -161,7 +174,7 @@ class ContextSearch {
   late final sources = _sources(policy).where(_allowed).toList();
   // 只在发布时确定最大范围，执行、读回与后续请求仍要复核跨会话授权。
   late final bool otherChats =
-      decision.recallsChats &&
+      decision.memory &&
       policy.canReferenceChats &&
       live()?.canReferenceChats == true;
   bool get _canReadOtherChats =>
@@ -181,7 +194,7 @@ class ContextSearch {
         toolSchema(
           search,
           [
-            '查找历史资料，返回候选编号。省略 sources 查全部可用来源。',
+            '查找历史资料，返回候选编号。对话里已经看得到的内容不用查。省略 sources 查全部可用来源。',
             if (otherChats)
               'history 是以前各会话的问答原文，包括未保存成记忆的内容。figure 是以前回答里的图解。目录里的条目可以直接按标题检索。'
             else
@@ -218,7 +231,7 @@ class ContextSearch {
       AgentTool(
         toolSchema(
           read,
-          '用本轮候选编号读取原文或图解原件，长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
+          '用本轮候选编号读取原文或图解原件，对话里已经看得到的内容不用查。长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
           {
             'id': {'type': 'string'},
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 80},
@@ -275,7 +288,7 @@ class ContextSearch {
     final generation = service.store.contentGeneration;
     final snapshot = await service.store.loadDetailed();
     final scan = _scan();
-    bool valid() => _memoryCurrent(generation);
+    bool valid() => !service.store.readOnlyProtected;
     if (snapshot.readOnlyProtected || !valid() || !allowed()) return _invalid();
     final matches = <_Entry>[];
     if (selected.contains('memory')) {
@@ -306,7 +319,8 @@ class ContextSearch {
               'category': m.category.name,
               'scope': m.scope.name,
             },
-            () => valid() && !m.isExpired(DateTime.now()),
+            () => service.store.accessible(m.id, policy),
+            memory: m,
           ),
         );
       }
@@ -325,7 +339,7 @@ class ContextSearch {
         scan,
         snapshot,
         selected,
-        () => valid() && permitted(),
+        () => _historyCurrent(generation, snapshot.reviewAfter) && permitted(),
         match,
         likely: (raw) => terms.any((t) => historyContains(raw, t)),
       );
@@ -394,8 +408,22 @@ class ContextSearch {
         'note': '有的文件没有查完，没有列出不代表不存在。可换更具体的词再查一次',
       },
     });
+    _track(result, ordered);
     if (workspace.isNotEmpty) _previews[result] = workspace;
     return result;
+  }
+
+  void _track(String result, Iterable<_Entry> entries, {bool read = false}) {
+    answerSources?.result(
+      result,
+      [for (final entry in entries) ?entry.memory],
+      [
+        for (final entry in entries)
+          if (entry.sessionId case final id? when id != session.id)
+            (id, entry.stamp),
+      ],
+      read,
+    );
   }
 
   /// 在允许查找的文件里找命中段落，按稀有词优先排序。超过时限就先返回已找到的。
@@ -459,6 +487,7 @@ class ContextSearch {
     final files = _files();
     if (files.isEmpty) return '';
     _listed = files.take(20).toList();
+    answerSources?.listedFiles.addAll(_listed.map((f) => f.id));
     privacy.protectNames([for (final f in _listed) f.name]);
     return [
       '资料库文件目录（用户存在本机的文件，只列出名称，不代表已读）。问题可能涉及其中内容时，'
@@ -486,17 +515,21 @@ class ContextSearch {
     bool Function() active,
   ) async {
     final disk = archive;
-    if (disk == null || !_canReadOtherChats) return '';
+    if (disk == null ||
+        !_canReadOtherChats ||
+        !active() ||
+        service.store.readOnlyProtected) {
+      return '';
+    }
     _projection ??= ContextRedaction(policy.credentials, privacy);
     final generation = service.store.contentGeneration;
     final revision = disk.historyRevision;
+    final snapshot = await service.store.loadDetailed();
     bool valid() =>
         active() &&
         _canReadOtherChats &&
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision;
-    if (!valid()) return '';
-    final snapshot = await service.store.loadDetailed();
     if (snapshot.readOnlyProtected || !valid()) return '';
     final lines = <String>[];
     final titles = <String>[];
@@ -512,11 +545,12 @@ class ContextSearch {
       return lines.length < 8;
     }, directory: true);
     bool unchanged() =>
-        _memoryCurrent(generation) &&
+        _historyCurrent(generation, snapshot.reviewAfter) &&
         disk.historyRevision == revision &&
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
     _directoryCurrent = unchanged;
+    answerSources?.listedChats.addAll(versions.keys);
     privacy.protectNames(titles);
     onAccess?.call();
     return [
@@ -638,6 +672,7 @@ class ContextSearch {
       result['candidates'] = candidates;
       final revised = jsonEncode(result);
       row['content'] = revised;
+      _track(revised, [for (final c in candidates) ?_issued[c['id']]]);
       if (remaining.isNotEmpty) _previews[revised] = remaining;
       _previewWorkspace.addAll(remaining);
     }
@@ -677,7 +712,8 @@ class ContextSearch {
   // null 只用于拒绝输入或缺少原始配对。回答受限时仍保留已授权的用户原话。
   ({_Omission? omission, Set<String> workspace})? _pair(ChatSession s, int i) {
     final q = s.messages[i], a = s.messages[i + 1];
-    if (q['role'] != 'user' ||
+    if (q.containsKey('continues') ||
+        q['role'] != 'user' ||
         a['role'] != 'assistant' ||
         q['content'] is! String ||
         ChatSession.privateInput(q) ||
@@ -703,7 +739,8 @@ class ContextSearch {
     if (pending) return (omission: _Omission.pending, workspace: const {});
     if (a['contextRead'] == true ||
         a['chatReferences'] != null ||
-        a['libraryRefs'] != null) {
+        a['libraryRefs'] != null ||
+        a['inheritedLibraryRefs'] != null) {
       return (omission: _Omission.referenced, workspace: const {});
     }
     final tools = _answerTools(q, a);
@@ -764,7 +801,8 @@ class ContextSearch {
     for (final name in names) {
       if (name is! String) return null;
       switch (AgentTool.sourceFor(name)) {
-        case ToolSource.calculation ||
+        case ToolSource.question ||
+            ToolSource.calculation ||
             ToolSource.reference ||
             ToolSource.discovery ||
             ToolSource.progress:
@@ -825,13 +863,13 @@ class ContextSearch {
     }
     final version = archive?.versionOf(s.id);
     int lowerBound() {
-      final scene = ConversationScene.resolve(s, '', end: end, forRecall: true);
-      if (scene.story || s.storySummary) return end;
+      if (s.storySummary) return end;
+      final scene = s.legacySceneFrom(end: end, forRecall: true);
       return max(
         // 压缩只缩短默认窗口，不收回访问权。重置和无法核实的旧档案由
         // accessFrom 挡住。
         s.accessFrom,
-        max(scene.from ?? 0, local ? decision.scene.from ?? 0 : 0),
+        max(scene ?? 0, local ? decision.legacyStart ?? 0 : 0),
       );
     }
 
@@ -896,9 +934,8 @@ class ContextSearch {
                     .toLowerCase(),
               ) ||
           containsForbiddenMemory(user) ||
-          isLiveMemory(user) ||
           !safe(user) ||
-          declinesMemoryStorage(user)) {
+          _legacyExcluded(q, user)) {
         continue;
       }
       final question = withoutEvidence(redaction.clean(user));
@@ -911,8 +948,8 @@ class ContextSearch {
         final answer = a['content'] as String;
         final prose = redaction.prose(answer);
         if (!safe(answer) ||
-            declinesMemoryStorage(answer) ||
-            prose != answer && (!safe(prose) || declinesMemoryStorage(prose))) {
+            _legacyExcluded(q, answer) ||
+            prose != answer && (!safe(prose) || _legacyExcluded(q, prose))) {
           omission = _Omission.restricted;
         } else {
           response = withoutEvidence(redaction.clean(prose));
@@ -1073,6 +1110,8 @@ class ContextSearch {
     for (final k in const ['question', 'answer', 'text', 'source', 'excerpt']) {
       if (data[k] case final String text) _protect(privacy, entry, text);
     }
+    // 读取沿用候选编号，仍按本包实际返回的原文登记。
+    _track(result, [entry], read: true);
     return result;
   }
 
@@ -1170,6 +1209,7 @@ class _Entry {
     this.data,
     this.current, {
     this.sessionId,
+    this.memory,
     this.workspace = const {},
     this.omission,
     this.indexTitle = false,
@@ -1180,6 +1220,7 @@ class _Entry {
   }) : _search = search;
   final String source, title, text;
   final _Spot? spot;
+  final MemoryItem? memory;
   final String? _search;
   late final String searchable =
       _search ??

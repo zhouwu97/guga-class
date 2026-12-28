@@ -207,6 +207,7 @@ class MemoryPolicy {
   const MemoryPolicy({
     this.builtinEnabled = aiBuiltinEnabled,
     this.incognito = false,
+    this.temporaryPersonalization = false,
     this.memoryEnabled = true,
     this.autoMemory = false,
     this.referenceChats = false,
@@ -223,6 +224,8 @@ class MemoryPolicy {
 
   final bool builtinEnabled;
   final bool incognito;
+  final bool temporaryPersonalization;
+  bool get personalReads => !incognito || temporaryPersonalization;
   final bool memoryEnabled;
   final bool autoMemory;
   final bool referenceChats;
@@ -243,7 +246,10 @@ class MemoryPolicy {
 
   // 本会话只回查已发给同一服务商的消息。跨会话仍需额外的开关和发送授权。
   bool get canSearchSession =>
-      builtinEnabled && !incognito && providerOrigin != null;
+      builtinEnabled &&
+      providerOrigin != null &&
+      (!incognito || evaluate(MemoryOperation.activeSearch).isAllowed);
+  bool get canSearchLibrary => !incognito && canSearchSession;
 
   bool get canReferenceChats =>
       referenceChats &&
@@ -302,10 +308,12 @@ class MemoryPolicy {
       );
     }
 
-    if (incognito) {
-      return const MemoryPolicyDecision(
+    final read =
+        op == MemoryOperation.autoRecall || op == MemoryOperation.activeSearch;
+    if (incognito && (!read || !personalReads)) {
+      return MemoryPolicyDecision(
         MemoryPolicyOutcome.denied,
-        reason: '临时对话不读取也不写入长期记忆',
+        reason: read ? '临时对话已关闭个性化' : '临时对话不写入长期记忆',
       );
     }
     if (!memoryEnabled) {
@@ -392,12 +400,6 @@ class MemoryPolicy {
           return const MemoryPolicyDecision(
             MemoryPolicyOutcome.denied,
             reason: '本次授权不含周期整理',
-          );
-        }
-        if (periodicReviewTurns <= 0) {
-          return const MemoryPolicyDecision(
-            MemoryPolicyOutcome.denied,
-            reason: '周期性对话审查已关闭',
           );
         }
         if (!capabilities.allows(AiCapability.readMemory) ||

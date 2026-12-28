@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
+import 'limit_stop.dart';
+import 'session.dart' show Data;
+import '../workspaces/workspace.dart' show LocalTerm;
 import '../../ai_endpoint.dart';
+import '../../error_log.dart';
 import 'model_adapter.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
@@ -13,6 +18,10 @@ import 'process_step.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
+  static const editingFigure = '正在修改图解';
+  static const checkingFigure = '正在核对图解';
+  bool get figurePending => stage == editingFigure || stage == checkingFigure;
+
   const AgentRunView({
     this.body = '',
     this.stage = '正在准备',
@@ -56,7 +65,9 @@ class AgentRunState {
   final _toolNames = <String>[];
   final _process = <ProcessStep>[];
   List<TaskStep> _tasks = const [];
-  List<TaskStep> get tasks => _tasks;
+  // 旧清单在上段卡片里显示。新一段只直播新清单，未更新时沿用旧清单归档。
+  List<TaskStep> inheritedTasks = const [];
+  List<TaskStep> get tasks => _tasks.isEmpty ? inheritedTasks : _tasks;
   List<ProcessStep> get processSteps => List.unmodifiable(_process);
   final _thinkingTime = Stopwatch();
   int? _toolIndex, _thoughtIndex;
@@ -75,14 +86,16 @@ class AgentRunState {
           step.status == StepStatus.running ||
           step.status == StepStatus.waiting;
       rows.add(
-        interrupted && pending
+        interrupted && pending && step.name == 'ask_user'
+            ? step.withResult(status: StepStatus.skipped).toJson()
+            : interrupted && pending
             ? step.withResult(status: StepStatus.failed, reason: '已中断').toJson()
             : step.toJson(),
       );
     }
     return {
       if (rows.isNotEmpty) 'processSteps': rows,
-      if (_tasks.isNotEmpty) 'taskSteps': [for (final t in _tasks) t.toJson()],
+      if (tasks.isNotEmpty) 'taskSteps': [for (final t in tasks) t.toJson()],
       if (!interrupted && _thoughtIndex != null)
         'thinkingMs': _thinkingTime.elapsedMilliseconds,
     };
@@ -237,6 +250,44 @@ class AgentRun {
     : budget = budget ?? AgentBudget();
   final bool directMcp;
   final AgentBudget budget;
+  // 区分主任务截止、单次接口错误与交付后的辅助请求。
+  bool mainPending = false, blockedByLimit = false;
+  String? limitReason;
+  bool recheckedLocal = false;
+  Data? previousLimit;
+  LocalTerm Function()? currentTerm;
+
+  // 同一课表的编辑取最新版本。切到另一张课表后只读本轮开始时的对象。
+  static LocalTerm Function() termReader(
+    LocalTerm initial,
+    LocalTerm Function() active,
+  ) => () {
+    final current = active();
+    return current.id == initial.id ? current : initial;
+  };
+
+  final _queries = <String, Data>{};
+  void rememberQuery(String name, Data args, bool allExams) {
+    final normalized = Data.from(args)..removeWhere((_, v) => v == null);
+    if (name == LimitStop.plans && normalized['plan_id'] == null) {
+      normalized.remove('offset');
+    }
+    final query = LimitStop.query(name, normalized, allExams);
+    if (query == null || _queries.length >= AgentBudget.maxTools) return;
+    _queries[jsonEncode([name, query['args']])] = query;
+  }
+
+  bool get timeStop => mainPending && budget.deadlineHit;
+  Data? limitStop(LocalTerm term) {
+    final reason = timeStop ? 'time' : limitReason;
+    if (!aiBuiltinEnabled || reason == null) return null;
+    return {
+      'reason': reason,
+      'schedule': LimitStop.fingerprint(term),
+      'queries': _queries.values.toList(),
+    };
+  }
+
   bool usedUserSkill = false;
   bool usedImportedSkill = false;
   ModelAdapter? adapter;
@@ -338,7 +389,11 @@ class AgentRun {
     _emit(ag.CustomEvent(name: 'guga.tasks', value: tasks));
   }
 
+  bool _approvalRequested = false;
+  bool get approvalRequested => _approvalRequested;
+
   void requestApproval(String operation) {
+    _approvalRequested = true;
     _emit(ag.CustomEvent(name: 'guga.approval_required', value: operation));
   }
 
@@ -352,6 +407,21 @@ class AgentRun {
           if (_toolId != null) 'toolCallId': _toolId,
         },
       ),
+    );
+  }
+
+  /// 工具退回时的完整原因。只有改课表和存计划的会进错误日志，
+  /// 其他工具的原文可能带有对话或网页内容，只记归类后的原因。
+  String _rejection = '';
+
+  void _logStep(ProcessStep step, String detail) {
+    // 用户没有同意或自己停下的不是错误。
+    if (const {'未授权', '已取消'}.contains(step.reason)) return;
+    ErrorLog.instance.add(
+      ErrorKind.ai,
+      step.reason,
+      title: '${step.verb}没成功',
+      detail: [step.name, if (step.writes) detail].join('\n').trim(),
     );
   }
 
@@ -378,6 +448,10 @@ class AgentRun {
         value: {'toolCallId': _toolId, 'reason': reason},
       ),
     );
+    if (state._toolIndex case final i? when reason != 'cancelled') {
+      _logStep(state._process[i], _rejection);
+    }
+    _rejection = '';
   }
 
   void artifact(String type) {
@@ -502,13 +576,18 @@ class AgentRun {
   void toolResult(Object? data, {String? label}) {
     if (state.ended) return;
     state._updateTool((step) {
-      if (data is Map && data['requires_confirmation'] == true) {
+      if (data is Map &&
+          (data['requires_confirmation'] == true ||
+              data['pending_delivery'] == true)) {
         return step.withResult(status: StepStatus.waiting);
       }
       if (data is Map && (data.containsKey('error') || data['ok'] == false)) {
         final error = data['error'];
         if (error is! String || step.reason.isNotEmpty) return step;
+        _rejection = error;
         final reason = switch (error) {
+          // 后面几句是写给模型的，用户只看第一句。
+          _ when step.writes => error.split('。').first,
           _ when error.contains('资料不可用') || error.contains('失效') => '资料不可用',
           _ when error.contains('超时') => '网络超时',
           _ when error.contains('来源') => '无可用来源',
@@ -526,9 +605,26 @@ class AgentRun {
     });
   }
 
-  void blockedTool(String name) {
+  void blockedTool(String name, {String error = '', bool exhausted = false}) {
     if (!state.ended) {
-      state._process.add(ProcessStep.blocked(name));
+      var step = ProcessStep.blocked(name);
+      if (exhausted) {
+        step = step.withResult(status: StepStatus.skipped, reason: '次数已用完');
+      }
+      state._process.add(step);
+      _logStep(step, error);
+      if (exhausted) activity(step.reason);
+    }
+  }
+
+  void settleMemorySteps(bool saved) {
+    for (final (i, step) in state._process.indexed) {
+      if (step.waitingMemory) {
+        state._process[i] = step.withResult(
+          status: saved ? StepStatus.done : StepStatus.failed,
+          reason: saved ? '' : '更新失败',
+        );
+      }
     }
   }
 
@@ -583,7 +679,12 @@ class AgentRun {
     );
     state._toolIndex = null;
     if (label != null) {
-      state._toolSteps.add({'at': state.body.length, 'label': label, ...?web});
+      state._toolSteps.add({
+        'at': state.body.length,
+        'label': label,
+        if (state._toolNames.lastOrNull == 'ask_user') 'question': true,
+        ...?web,
+      });
       _emit(
         ag.ToolCallResultEvent(
           messageId: '$runId-r${_sequence++}',

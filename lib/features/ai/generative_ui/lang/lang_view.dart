@@ -1,17 +1,20 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart' as tex;
 
+import '../../../../glass_dock.dart' show showDockToast;
 import '../../../../ios.dart';
 import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
 import '../actions.dart';
 import '../expression.dart' show formatGugaNumber;
 import '../formula.dart';
+import '../line_style.dart';
 import '../parser.dart' show GugaUiStreamParser;
 import '../protocol.dart';
 import '../registry.dart';
@@ -21,12 +24,14 @@ import '../svg_diagram.dart';
 import '../svg_view.dart';
 import '../state.dart';
 import '../teaching.dart';
+import 'delivery_text.dart' show failedFigureHint;
 import 'guga_lang.dart';
 import 'render_boundary.dart';
 
 part 'lang_svg.dart';
 part 'figure_view.dart';
 part 'figure_plot.dart';
+part 'scatter_view.dart';
 part 'figure_plane.dart';
 part 'figure_structure.dart';
 part 'lang_motion.dart';
@@ -63,6 +68,8 @@ class GugaLangView extends StatefulWidget {
     this.diagnostics,
     this.onRenderError,
     this.initialControls = const {},
+    this.onDraftPrompt,
+    this.figureNumber,
     this.onControlsChanged,
     this.onControlFrame,
     this.incomplete = false,
@@ -74,6 +81,8 @@ class GugaLangView extends StatefulWidget {
   final AiCapabilityPolicy capabilities;
   final GugaLangDiagnostics? diagnostics;
   final Map<String, Object?> initialControls;
+  final bool Function(String)? onDraftPrompt;
+  final int? Function(String)? figureNumber;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
@@ -119,7 +128,9 @@ class _GugaLangViewState extends State<GugaLangView>
   void didUpdateWidget(GugaLangView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.diagnostics != widget.diagnostics) log.current = result;
-    if (oldWidget.term != widget.term ||
+    if ((oldWidget.onDraftPrompt == null) != (widget.onDraftPrompt == null) ||
+        oldWidget.streaming != widget.streaming ||
+        oldWidget.term != widget.term ||
         oldWidget.capabilities != widget.capabilities ||
         oldWidget.diagnostics != widget.diagnostics) {
       cache.clear();
@@ -259,6 +270,10 @@ class _GugaLangViewState extends State<GugaLangView>
       _tree = null;
       for (final node in result!.allNodes) {
         if (node.type == '#text') continue;
+        if (node.type == '#omitted') {
+          log.warnings.add('${node.text}（${node.props['reason']}）');
+          continue;
+        }
         final allowed = gugaComponentProperties[node.type]!;
         for (final name in {
           ...node.props.keys,
@@ -360,6 +375,64 @@ class _GugaLangViewState extends State<GugaLangView>
     super.dispose();
   }
 
+  bool get _canDraft =>
+      widget.onDraftPrompt != null &&
+      !widget.streaming &&
+      !widget.incomplete &&
+      error == null;
+
+  void _draft(GugaNode n, String question) {
+    if (!mounted || !_canDraft || !(result?.allNodes.contains(n) ?? false)) {
+      return;
+    }
+    final dispatcher = GugaActionDispatcher(
+      callbacks: GugaActionCallbacks(onDraftPrompt: widget.onDraftPrompt),
+    );
+    final status = dispatcher.draft(context, question, userTriggered: true);
+    if (!status.ok) showDockToast(context, status.message);
+  }
+
+  Widget _omitted(BuildContext context, GugaNode n) {
+    const hint = '这里有一处内容没能显示';
+    final canComplete =
+        _canDraft &&
+        (widget.figureNumber == null ||
+            widget.figureNumber!(widget.source) != null);
+    return Semantics(
+      button: canComplete,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: canComplete
+            ? () {
+                final number = widget.figureNumber?.call(widget.source);
+                if (widget.figureNumber != null && number == null) {
+                  showDockToast(context, '当前话题无法定位这张图');
+                  return;
+                }
+                final target = number == null ? '这张图' : '第$number张图';
+                final gaps = result!.allNodes
+                    .where((v) => v.type == '#omitted')
+                    .toList();
+                final which = gaps.length > 1
+                    ? '第${gaps.indexOf(n) + 1}处'
+                    : '那处';
+                _draft(n, '请修改$target，把没显示出来的$which补上，其他不变。');
+              }
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(
+            canComplete ? '$hint · 点此补全' : hint,
+            style: TextStyle(
+              fontSize: 12,
+              color: IosColors.of(context).secondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _node(GugaNode n) {
     final path = n.path;
     final locked = _open || error != null;
@@ -370,6 +443,7 @@ class _GugaLangViewState extends State<GugaLangView>
         n.children.isEmpty &&
             n.events.isEmpty &&
             !const {
+              '#omitted',
               'timeline',
               'week_grid',
               'button',
@@ -392,8 +466,17 @@ class _GugaLangViewState extends State<GugaLangView>
     Widget child = Builder(
       key: entry == null ? ValueKey(path) : null,
       builder: (context) {
+        if (n.type == '#omitted') return _omitted(context, n);
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
         if (gugaFigureNames.contains(n.type)) return _figure(n, log);
+        if (n.draftQuestion case final question?) {
+          return _button(
+            context,
+            n,
+            children,
+            _canDraft ? () => _draft(n, question) : null,
+          );
+        }
         final view =
             _layout(
               context,
@@ -440,7 +523,7 @@ class _GugaLangViewState extends State<GugaLangView>
 
   Widget _failure(String message) {
     final details = ExpansionTile(
-      subtitle: const Text('请参考正文中的文字说明，也可以请助手改用文字分步说明。'),
+      subtitle: const Text(failedFigureHint),
       title: const Text(
         '图解暂时无法显示',
         maxLines: 1,

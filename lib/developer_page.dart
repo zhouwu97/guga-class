@@ -14,15 +14,22 @@ class DeveloperDataPage extends StatelessWidget {
   final Json data;
 
   @override
+  Widget build(BuildContext context) =>
+      _TextPage('本机数据', const JsonEncoder.withIndent('  ').convert(data));
+}
+
+/// 一整页可选中、可复制的等宽文字。
+class _TextPage extends StatelessWidget {
+  const _TextPage(this.title, this.text);
+  final String title, text;
+
+  @override
   Widget build(BuildContext context) {
-    final text = const JsonEncoder.withIndent('  ').convert(data);
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('本机数据'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
+      appBar: IosSettingsBar(
+        title,
         actions: [
           IconButton(
             tooltip: '复制',
@@ -44,7 +51,7 @@ class DeveloperDataPage extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: ios.cell,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(iosCellRadius),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -89,11 +96,7 @@ class NotificationPreviewPage extends StatelessWidget {
     final ios = IosColors.of(context);
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('通知预览'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: const IosSettingsBar('通知预览', actions: []),
       body: ListView(
         padding: EdgeInsets.only(
           bottom: MediaQuery.paddingOf(context).bottom + 24,
@@ -117,7 +120,8 @@ class NotificationPreviewPage extends StatelessWidget {
                 title: '课前提醒的系统设置',
                 subtitle: '悬浮通知、声音、振动、锁屏显示',
                 chevron: true,
-                onTap: () => schedulePlatform.invokeMethod('notificationSettings'),
+                onTap: () =>
+                    schedulePlatform.invokeMethod('notificationSettings'),
               ),
             ],
           ),

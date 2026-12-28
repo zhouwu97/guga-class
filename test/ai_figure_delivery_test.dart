@@ -7,6 +7,7 @@ import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
@@ -45,7 +46,7 @@ void main() {
       final text = ReplyProtocol(
         '说明工作原理',
       ).present('前文。\n\n```svg\n$body\n```\n\n后文。', streaming: false);
-      expect(text, isNot(contains('<svg')));
+      expect(text, contains(body));
       expect(text, startsWith('前文。'));
       expect(text, endsWith('后文。'));
     }
@@ -121,6 +122,7 @@ void main() {
         '```guga-ui\n{"kind":"compose","sliders":{"a":{"label":"温度","initial":10,"min":0,"max":60,"step":1}},"metrics":{"变化量":{"op":"sub","args":[{"ref":"a"},10]}}}\n```';
     final text = (await replay('说明温度变化', '先看初温。\n\n$panel\n\n变化量取决于初温。')).text;
     expect(figureContext(text), contains('初始'));
+    final readings = <String>[];
     for (final record in [
       <String, num>{},
       {'stale': 20},
@@ -130,11 +132,76 @@ void main() {
         figureContext(text, current: (_) => record),
         isNot(contains('提问时的图解状态')),
       );
+      expect(
+        figureContext(text, current: (_) => record, onReading: readings.add),
+        figureContext(text, current: (_) => record),
+      );
     }
+    expect(readings, isEmpty);
     final live = figureContext(text, current: (_) => {'a': 31});
     expect(live, contains('提问时的图解状态'));
     expect(live, contains('"读数 变化量":21'));
     expect(live, isNot(contains('仅作参考')));
+    final stable = figureContext(
+      text,
+      current: (_) => {'a': 31},
+      onReading: readings.add,
+    );
+    expect(stable.replaceFirst('〔图解〕', readings.single), live);
+    expect(readings.single, contains('"读数 变化量":21'));
+    expect(
+      figureContext(
+        text,
+        current: (_) => {'a': 31},
+        permits: (_) => false,
+        onReading: readings.add,
+      ),
+      stable,
+    );
+    expect(readings, hasLength(1));
+  });
+
+  test('只分离授权的实时帧，原件与仿读数的正文保持原样', () {
+    const source = '''{@state A=1}
+<card title="幅度"><slider label="幅度" min={1} max={4} bind:value={A}/></card>''';
+    const prose = '正文举例：〔提问时的图解状态，仅供参考〕';
+    const text = '$prose\n```guga\n$source\n```';
+    final figures = HistoryFigure.inMessage({
+      'role': 'assistant',
+      'content': text,
+      'uiLanguage': 'v2',
+    });
+    final figure = figures.single;
+    final frame = GugaFigureSummary.from(
+      GugaParser().parse(source).evaluate({'A': 3}),
+    );
+    final state = figure.describe(frame);
+    expect(state, contains('"A":3'));
+    for (final original in [null, figure]) {
+      final readings = <String>[];
+      String project({
+        bool moved = true,
+        bool denied = false,
+        bool split = true,
+      }) => figureContext(
+        text,
+        figures: figures,
+        source: original,
+        live: moved ? (figure: figure, frame: frame) : null,
+        permits: (value) => !denied || value != state,
+        onReading: split ? readings.add : null,
+      );
+      final stable = original == null ? '$prose\n〔图解〕' : text;
+      expect(project(moved: false), project(moved: false, split: false));
+      expect(project(denied: true), stable);
+      expect(readings, isEmpty);
+      expect(
+        project(split: false),
+        original == null ? '$prose\n$state' : '$text\n$state',
+      );
+      expect(project(), stable);
+      expect(readings, [state]);
+    }
   });
 
   test('流式伪工具协议不展示、不执行、不计正常回答，代码中的协议示例保留', () async {
@@ -272,7 +339,7 @@ void main() {
     );
   });
 
-  test('数值面板的统计量必须在初值处复现题目给出的样本，允许重新排序', () async {
+  test('数值面板按图内数据重放，不从文字还原参数', () async {
     const task = '让我调节数据 [7, -1, 7, 3] 中的最后一项，观察统计结果。';
     const block =
         '```guga-ui\n{"kind":"compose","sliders":{"t":{"label":"观测值","initial":3,"min":-3,"max":7,"step":1}},"metrics":{"读数":{"op":"mean","args":[-1,7,7,{"ref":"t"}]}}}\n```';
@@ -285,7 +352,7 @@ void main() {
     ]) {
       expect(
         uiBody((await replay(task, '最后一个参数可变。\n\n$invalid\n\n参数会影响平均数。')).text),
-        isNull,
+        isNotNull,
       );
     }
   });
@@ -302,7 +369,6 @@ void main() {
     );
     expect(result.text, contains('单位换算'));
     for (final invalid in [
-      body.replaceFirst('单位换算', '本机已验证'),
       body.replaceFirst('"slider"', '"button"'),
       body.replaceFirst('"v"},1000', '"v"},0'),
       body.replaceFirst('"title"', '"action"'),
@@ -370,11 +436,11 @@ void main() {
       }
       expect(
         uiBody(await show({...steps, 'items': data.reversed.toList()})),
-        isNull,
+        isNotNull,
       );
     }
   });
-  test('用户指定的编号优先，拒绝相矛盾的下标和非白名单的区间属性', () async {
+  test('下标显式传入，拒绝非白名单的区间属性', () async {
     const task = '按下标从 1 开始，讲解信号序列 [4,0,7]';
     Future<String> output(Map extra, Map bounds) async {
       final raw = wrapReplay(
@@ -397,11 +463,11 @@ void main() {
     }
 
     const valid = {'from': 0, 'to': 1};
-    final first = figureContext(await output({}, valid));
+    final first = figureContext(await output({'indexFrom': 1}, valid));
     expect(first, contains('"当前区间":[1,2]'));
     expect(first, contains('"读数 数量":2'));
     expect(first, contains('"读数 读数":0'));
-    expect(uiBody(await output({'indexFrom': 0}, valid)), isNull);
+    expect(uiBody(await output({'indexFrom': 0}, valid)), isNotNull);
     for (final invalid in [
       {...valid, 'action': 'copy'},
       {...valid, 'from': -1},
@@ -412,7 +478,7 @@ void main() {
       expect(uiBody(await output({}, invalid)), isNull);
     }
   });
-  test('明确要源码时能复制完整代码，禁图时不渲染，普通网页代码不受影响', () async {
+  test('按围栏原样保留源码，普通网页代码不受影响', () async {
     final xml = diagram('边界');
     final raw = '```svg\n$xml\n```';
     for (final q in [
@@ -421,13 +487,12 @@ void main() {
       'return SVG source code only',
     ]) {
       final result = (text: ReplyProtocol(q).present(raw, streaming: false));
-      expect(result.text, isNot(contains('```svg')));
-      expect(copyableReply(result.text), contains(xml));
-      expect(result.text, startsWith('```xml'));
+      expect(result.text, raw);
+      expect(copyableReply(result.text), contains('[示意图]'));
     }
     expect(
       ReplyProtocol('不要图，只要文字').present('简述。\n\n$raw', streaming: false),
-      '简述。',
+      '简述。\n\n$raw',
     );
     final page = '```html\n<body>\n$xml\n</body>\n```';
     expect(ReplyProtocol('解释这段 HTML').present(page, streaming: false), page);

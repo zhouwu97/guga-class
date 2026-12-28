@@ -3,9 +3,228 @@ import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/history_window.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  group('成批裁剪的早期短问答', () {
+    for (final (capacity, remaining, quota) in [
+      (28000, 20000, 2000),
+      (7200, 4800, 600),
+    ]) {
+      test('预算 $remaining 首轮优先，其余保留最近的完整组，合计不超过 $quota', () async {
+        String number(int i) => i.toString().padLeft(3, '0');
+        final rows = <Data>[
+          for (var i = 0; i < 100; i++) ...[
+            {'role': 'user', 'content': '样本${number(i)}'},
+            {'role': 'assistant', 'content': '${number(i)}${'春' * 65}'},
+          ],
+          for (var i = 0; i < 14; i++) ...[
+            {'role': 'user', 'content': '长材料 $i'},
+            {'role': 'assistant', 'content': '月' * 1500},
+          ],
+        ];
+        final pairCost = rows
+            .take(2)
+            .fold<int>(
+              0,
+              (sum, r) => sum + estimateTokens(jsonEncode(r['content'])) + 10,
+            );
+        final count = quota ~/ pairCost;
+        expect(count, inInclusiveRange(2, 99));
+        final expected = [
+          ...rows.take(2),
+          ...rows.getRange(200 - (count - 1) * 2, 200),
+        ];
+        for (final query in ['样本027', '样本083', '继续']) {
+          final window = HistoryWindow(query, rows.length);
+          final kept = await window.select(
+            rows,
+            remaining: remaining,
+            capacity: capacity,
+          );
+          expect(window.retainedRows, expected.length);
+          expect(kept.take(window.retainedRows), expected);
+          expect(
+            estimateTokens(jsonEncode(expected)),
+            lessThanOrEqualTo(quota),
+          );
+          expect(
+            estimateTokens(jsonEncode(kept)),
+            lessThanOrEqualTo(remaining),
+          );
+          expect(kept[window.retainedRows]['content'], startsWith('长材料'));
+          expect(kept.toSet(), hasLength(kept.length));
+        }
+      });
+    }
+
+    test('长首轮、孤立发言、多模态消息和来源占位不进早期保留区', () async {
+      final rows = <Data>[
+        {'role': 'user', 'content': '开场'},
+        {'role': 'assistant', 'content': '山' * 230},
+        {'role': 'user', 'content': '未得到答复'},
+        {'role': 'user', 'content': '不能单独补发的问题'},
+        {'role': 'assistant', 'content': unavailableAnswer},
+        {
+          'role': 'user',
+          'content': [
+            {'type': 'image_url'},
+          ],
+        },
+        {'role': 'assistant', 'content': '看到了'},
+        {'role': 'user', 'content': '山雀'},
+        {'role': 'assistant', 'content': '已记录'},
+        for (var i = 0; i < 9; i++) ...[
+          {'role': 'user', 'content': '文档$i'},
+          {'role': 'assistant', 'content': '水' * 1000},
+        ],
+      ];
+      final window = HistoryWindow('下一步', rows.length);
+      final kept = await window.select(rows, remaining: 4800, capacity: 7200);
+      expect(window.retainedRows, 2);
+      expect(kept.take(2), rows.getRange(7, 9));
+      for (final row in rows.take(7)) {
+        expect(kept, isNot(contains(row)));
+      }
+    });
+  });
+
+  group('自动压缩', () {
+    ChatSession history(int turns, {int width = 0}) =>
+        ChatSession('w')
+          ..messages = [
+            for (var i = 0; i < turns; i++) ...[
+              {'role': 'user', 'content': '提问 $i'},
+              {'role': 'assistant', 'content': '回答 $i${'春' * width}'},
+            ],
+          ];
+
+    // 只在测试中用单字节字符精确填到指定边界，保留原始 JSON 行的分隔符和转义。
+    void fill(ChatSession s, int from, int target) {
+      final before = jsonEncode(s.context.sublist(from));
+      final extra = target * 4 - tokenWeight(before);
+      expect(extra, isNonNegative);
+      s.messages[from + 1]['content'] += 'a' * extra;
+      expect(estimateTokens(jsonEncode(s.context.sublist(from))), target);
+    }
+
+    for (final (window, threshold, trigger) in [
+      (128000, 75, 40000),
+      (32000, 75, 24000),
+      (64000, 50, 32000),
+      (16000, 70, 11200),
+    ]) {
+      test('窗口 $window 的 $threshold% 与 40K 取小，本地或接口达到 $trigger 即触发', () {
+        final s = history(4);
+        bool ready([int? usage]) =>
+            s.shouldCompact(window, threshold: threshold, usage: usage);
+        expect(ready(trigger - 1), isFalse);
+        expect(ready(trigger), isTrue);
+        fill(s, 0, trigger - 1);
+        expect(ready(), isFalse);
+        s.messages.first['content'] += 'a';
+        expect(s.tokens, trigger);
+        expect(ready(), isTrue);
+        expect(ready(1), isTrue);
+      });
+    }
+
+    test('8K 以下不自动压缩，大额输出预留或主请求接近上限时提前压缩', () {
+      final s = history(4);
+      for (final w in [1024, 4096, 8192]) {
+        expect(s.shouldCompact(w, input: w * 2, usage: 40000), isFalse);
+      }
+      expect(s.shouldCompact(32000, input: 19999, output: 8000), isFalse);
+      expect(s.shouldCompact(32000, input: 20000, output: 8000), isTrue);
+    });
+
+    test('旧问题被隐藏、回答失败或仅剩未答问题时不构成可压缩轮次', () {
+      final s = history(5);
+      s.messages[1]['contextRead'] = true;
+      s.messages[3]['externalTool'] = true;
+      s.messages[5]['failed'] = true;
+      s.record('user', '还没有回答');
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      expect(s.automaticSplit(128000), s.compactedTo);
+      s.messages[5].remove('failed');
+      expect(s.shouldCompact(128000, usage: 40000), isTrue);
+      expect(s.automaticSplit(128000), 6);
+    });
+
+    test('短历史由服务商用量触发时只留两轮，已压缩和已重置记录不参与下一轮', () {
+      final s = history(5);
+      expect(s.shouldCompact(128000, usage: 40000), isTrue);
+      final cut = s.automaticSplit(128000);
+      expect(cut, s.split);
+      expect(cut, 6);
+      s.compact(cut, '简短摘要');
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      s.record('user', '再问一次');
+      s.record('assistant', '答复');
+      expect(s.automaticSplit(128000), 8);
+      s.reset();
+      expect(s.shouldCompact(128000, usage: 40000), isFalse);
+      expect(s.automaticSplit(128000), s.accessFrom);
+    });
+
+    for (final (window, threshold, target) in [
+      (128000, 75, 20480),
+      (32000, 75, 5120),
+      (32000, 50, 5120),
+      (16000, 75, 2560),
+    ]) {
+      test('窗口 $window 阈值 $threshold% 连续保留最近约 $target token，向前多一轮就超出', () {
+        final s = history(160, width: 200);
+        final before = jsonEncode(s.toJson());
+        expect(s.shouldCompact(window, threshold: threshold), isTrue);
+        final cut = s.automaticSplit(window, threshold: threshold);
+        final rows = s.context;
+        expect(cut.isEven, isTrue);
+        expect(cut, inInclusiveRange(2, s.split - 2));
+        int cost(int from) => estimateTokens(jsonEncode(rows.sublist(from)));
+        expect(cost(cut), lessThanOrEqualTo(target));
+        expect(cost(cut - 2), greaterThan(target));
+        expect(jsonEncode(s.toJson()) == before, isTrue);
+      });
+    }
+
+    test('超短窗口或巨大最近问答不拆轮，跳过夹在其间的一次性资料', () {
+      final s = history(8);
+      s.messages[13]['tools'] = [contextRequestLabel];
+      expect(s.automaticSplit(1024), 10);
+      s.messages.last['content'] = '长' * 35000;
+      expect(s.shouldCompact(128000), isTrue);
+      expect(s.automaticSplit(128000), 10);
+      expect(s.contextFrom(10).map((row) => row['role']), [
+        'user',
+        'assistant',
+        'user',
+        'assistant',
+      ]);
+    });
+
+    test('完整后缀恰好装下时保留，按用户时间和投影增量计费，不读隐藏轨迹', () {
+      final s = history(8, width: 200);
+      fill(s, 8, 1280);
+      final plain = s.tokens;
+      final question = s.messages[8], answer = s.messages[9];
+      answer['replay'] = {'model': 'test', 'text': '思考' * 3000};
+      answer['reasoning'] = '隐藏推理' * 1000;
+      expect(s.automaticSplit(8000), 8);
+      question['sentAt'] = DateTime.utc(2026, 1, 1).millisecondsSinceEpoch;
+      expect(s.automaticSplit(8000), 10);
+      expect(s.tokens, plain);
+      question.remove('sentAt');
+      expect(s.automaticSplit(8000), 8);
+      answer['tools'] = ['查询考试'];
+      expect(s.automaticSplit(8000), 10);
+      answer.remove('tools');
+      question['hasImages'] = true;
+      expect(s.automaticSplit(8000), 10);
+      question.remove('hasImages');
+      expect(s.automaticSplit(8000), 8);
+    });
+  });
+
   const note = '[[GUGA_TOOLS 已成功执行：查询课程。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]';
   test('AG-2b R2 长历史计数和选窗随执行说明变化，原文及角色不变', () async {
     final s = ChatSession('w')
@@ -424,63 +643,6 @@ void main() {
     expect(selected, containsAllInOrder([rows[132], rows[5160], rows.last]));
   });
 
-  test('演绎中的角色调整与询问保留已有经历，显式开新场景才移动边界', () {
-    for (final directive in [
-      '请你现在扮演旁白。',
-      '从现在开始，你负责扮演访客。',
-      "Let's start a new role-playing session.",
-    ]) {
-      final entered = ConversationScene.resolve(ChatSession('w'), directive);
-      expect(entered.story, isTrue, reason: directive);
-      expect(entered.from, 0);
-    }
-    final s = ChatSession('w')
-      ..messages = [
-        {'role': 'user', 'content': '之前的正常请求'},
-        {'role': 'assistant', 'content': '可以。'},
-        {'role': 'user', 'content': '开始角色扮演。', 'scene': 'enter'},
-        {'role': 'assistant', 'content': '第一幕'},
-      ];
-    for (final prompt in [
-      '你扮演的角色还记得前一天的安排吗？',
-      '扮演另一位出场人物。',
-      'You play the next visitor.',
-      '继续角色扮演。',
-    ]) {
-      final state = ConversationScene.resolve(s, prompt);
-      expect(state.story, isTrue);
-      expect(state.from, 2, reason: prompt);
-      s.messages.addAll([
-        {
-          'role': 'user',
-          'content': prompt,
-          'scene': state.marker(s.messages.length),
-        },
-        {'role': 'assistant', 'content': '下一幕'},
-      ]);
-    }
-    for (final prompt in [
-      '重新开始角色扮演',
-      '现在开始一场新的角色扮演',
-      'Start a new role-play.',
-    ]) {
-      final state = ConversationScene.resolve(s, prompt);
-      expect(state.story, isTrue);
-      expect(state.from, s.messages.length, reason: prompt);
-    }
-    for (final prompt in [
-      '角色扮演游戏的历史是什么？',
-      '你扮演的角色是谁？',
-      'Roleplaying games are a genre.',
-    ]) {
-      expect(
-        ConversationScene.resolve(ChatSession('w'), prompt).story,
-        isFalse,
-        reason: prompt,
-      );
-    }
-  });
-
   test('附件和卡片原文无权切换场景，宿主从用户单独输入记录的边界可在重载后恢复', () {
     final s = ChatSession('w')
       ..messages = [
@@ -495,9 +657,7 @@ void main() {
         {'role': 'assistant', 'content': '已结束'},
       ];
     final reloaded = ChatSession.read(s.toJson());
-    final state = ConversationScene.resolve(reloaded, '下一步');
-    expect(state.story, isFalse);
-    expect(state.from, 2);
+    expect(reloaded.legacySceneFrom(), 2);
     reloaded.messages.addAll([
       {
         'role': 'user',
@@ -509,9 +669,7 @@ void main() {
       {'role': 'assistant', 'content': '你好'},
       {'role': 'user', 'content': '退出角色扮演', 'fromCard': true},
     ]);
-    final next = ConversationScene.resolve(reloaded, '下一步');
-    expect(next.story, isTrue);
-    expect(next.from, 4);
+    expect(reloaded.legacySceneFrom(), 4);
   });
 
   test('旧会话首次演绎后的连续标记不恢复更早历史，主动退出并检索后仍留在现实环境', () {
@@ -524,9 +682,7 @@ void main() {
         {'role': 'user', 'content': '我们向前走。', 'scene': 'story'},
         {'role': 'assistant', 'content': '前方是营地。'},
       ];
-    final state = ConversationScene.resolve(s, '还有多远？');
-    expect(state.story, isTrue);
-    expect(state.from, 2);
+    expect(s.legacySceneFrom(), 4);
     s.messages.addAll([
       {
         'role': 'user',
@@ -536,9 +692,7 @@ void main() {
       },
       {'role': 'assistant', 'content': '未获取外部结论', 'webQuery': true},
     ]);
-    final fresh = ConversationScene.resolve(s, '然后呢');
-    expect(fresh.story, isFalse);
-    expect(s.contextFrom(fresh.from), isEmpty);
+    expect(s.contextFrom(s.legacySceneFrom()), isEmpty);
   });
 
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {
@@ -551,17 +705,15 @@ void main() {
         {'role': 'user', 'content': '我们来角色扮演', 'hasAttachments': true},
         {'role': 'assistant', 'content': '附件内容概要'},
       ];
-    expect(ConversationScene.resolve(s, '下一步').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
     final branch = s.forkBefore(2);
     s.messages.addAll([
       {'role': 'user', 'content': '我们来角色扮演'},
       {'role': 'assistant', 'content': '可以。'},
     ]);
-    expect(ConversationScene.resolve(s, '继续').story, isTrue);
-    expect(ConversationScene.resolve(branch, '继续').story, isFalse);
-    expect(ConversationScene.resolve(ChatSession('w'), '继续').story, isFalse);
-    expect(ConversationScene.resolve(s, '结束角色扮演').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
+    expect(branch.legacySceneFrom(), isNull);
     s.reset();
-    expect(ConversationScene.resolve(s, '继续').story, isFalse);
+    expect(s.legacySceneFrom(), isNull);
   });
 }

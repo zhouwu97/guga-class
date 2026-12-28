@@ -9,11 +9,10 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show UiLanguage;
 
-import '../test/ai_lesson_test.dart' show simulateGradeReport;
 import 'lang_capture.dart';
 
-// 两次模拟流经正式聊天入口合并、检查并保存。只截实际交付的内容。
-const _first = '''# 这学期的成绩，下一步怎么提？
+// 用完整正文直接渲染七处图解，和聊天页共用 Answer。
+const _report = '''# 这学期的成绩，下一步怎么提？
 
 **四科全部进步，C++ 涨幅最大。** 下学期可以先把一部分自习时间留给大学物理，它是目前唯一低于 80 分的科目。
 
@@ -61,9 +60,9 @@ C++ 从四科最低的 65 分升至最高的 90 分。高数也跨过了 80 分�
 | 大学物理 | 70 | 78 | +8 |
 | **均分** | **71.75** | **85.25** | **+13.5** |
 
-四科一共多拿了 54 分，其中 41 分来自 C++ 和高数。值得回看这两科的作业，找出哪些练习过一周还能独立完成。''';
+四科一共多拿了 54 分，其中 41 分来自 C++ 和高数。值得回看这两科的作业，找出哪些练习过一周还能独立完成。
 
-const _more = '''## 三、四门课分别怎么练？
+## 三、四门课分别怎么练？
 
 先看一遍错题，分清哪些题没思路，哪些题有思路却丢了分。
 
@@ -130,10 +129,8 @@ const _more = '''## 三、四门课分别怎么练？
 **今晚先挑出十道物理错题。** 在每道题旁标出第一次出错的步骤，出现最多的那一类，就是下次自习的练习主题。''';
 
 void main() {
-  testWidgets('393 宽报告首稿与补充自然衔接', (t) async {
+  testWidgets('393 宽成绩报告按正文顺序显示七处图解', (t) async {
     await t.runAsync(loadFonts);
-    final text = await simulateGradeReport(t, _first, _more);
-    await t.pumpWidget(const SizedBox.shrink());
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(393, 5200);
     addTearDown(t.view.reset);
@@ -145,11 +142,11 @@ void main() {
           body: SingleChildScrollView(
             child: RepaintBoundary(
               key: key,
-              child: Material(
+              child: const Material(
                 color: Colors.white,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 22, 18, 26),
-                  child: Answer(text, uiLanguage: UiLanguage.v2),
+                  padding: EdgeInsets.fromLTRB(18, 22, 18, 26),
+                  child: Answer(_report, uiLanguage: UiLanguage.v2),
                 ),
               ),
             ),

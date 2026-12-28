@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'edition.dart';
+import 'error_log.dart';
 import 'updates/adapters.dart';
 import 'updates/app_install.dart';
 import 'updates/app_release.dart';
@@ -125,11 +126,7 @@ class _AboutPageState extends State<AboutPage> {
           final ios = IosColors.of(context);
           return Scaffold(
             backgroundColor: ios.page,
-            appBar: AppBar(
-              title: const Text('导入脚本来源'),
-              backgroundColor: ios.page,
-              scrolledUnderElevation: 0,
-            ),
+            appBar: const IosSettingsBar('导入脚本来源', actions: []),
             body: ListView(
               padding: EdgeInsets.fromLTRB(
                 16,
@@ -199,11 +196,7 @@ class _AboutPageState extends State<AboutPage> {
     final onSurface = theme.colorScheme.onSurface;
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('关于咕嘎'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: const IosSettingsBar('关于咕嘎', actions: []),
       body: ListView(
         padding: EdgeInsets.only(
           bottom: MediaQuery.paddingOf(context).bottom + 24,
@@ -423,48 +416,54 @@ class _AboutPageState extends State<AboutPage> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (canUpdate) ...[
-                    FilledButton.icon(
-                      key: const ValueKey('guga-about-update'),
-                      style: FilledButton.styleFrom(
-                        fixedSize: const Size(148, 40),
-                        shape: pill,
-                        textStyle: label,
-                      ),
-                      onPressed: check,
-                      icon: checking
-                          ? const SizedBox.square(
-                              dimension: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.update_rounded, size: 21),
-                      label: Text(
-                        checking
-                            ? '正在检查…'
-                            : updateChecker.appRelease == null
-                            ? '检查更新'
-                            : '新版本 ${updateChecker.appRelease!.version}',
+                    Flexible(
+                      child: FilledButton.icon(
+                        key: const ValueKey('guga-about-update'),
+                        style: FilledButton.styleFrom(
+                          fixedSize: const Size(148, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          shape: pill,
+                          textStyle: label,
+                        ),
+                        onPressed: check,
+                        icon: checking
+                            ? const SizedBox.square(
+                                dimension: 16,
+                                child: CupertinoActivityIndicator(
+                                  radius: 8,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.update_rounded, size: 21),
+                        label: Text(
+                          checking
+                              ? '正在检查…'
+                              : updateChecker.appRelease == null
+                              ? '检查更新'
+                              : '新版本 ${updateChecker.appRelease!.version}',
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),
                   ],
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      fixedSize: const Size(148, 40),
-                      shape: pill,
-                      textStyle: label,
-                      backgroundColor: ios.fill,
-                      foregroundColor: onSurface,
+                  Flexible(
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        fixedSize: const Size(148, 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        shape: pill,
+                        textStyle: label,
+                        backgroundColor: ios.fill,
+                        foregroundColor: onSurface,
+                      ),
+                      onPressed: () => open(repoUrl),
+                      icon: Image.asset(
+                        'assets/branding/github-mark.png',
+                        width: 18,
+                        color: onSurface,
+                      ),
+                      label: const Text('GitHub'),
                     ),
-                    onPressed: () => open(repoUrl),
-                    icon: Image.asset(
-                      'assets/branding/github-mark.png',
-                      width: 18,
-                      color: onSurface,
-                    ),
-                    label: const Text('GitHub'),
                   ),
                 ],
               ),
@@ -709,8 +708,14 @@ class _UpdateSheetState extends State<_UpdateSheet> {
       );
     } on UpdateCancelled {
       if (mounted) setState(() => stage = _InstallStage.idle);
-    } catch (e) {
+    } catch (e, stack) {
       cancel = null;
+      ErrorLog.instance.report(
+        ErrorKind.update,
+        e,
+        stack,
+        title: '安装新版本没成功',
+      );
       if (!mounted) return;
       setState(() {
         stage = _InstallStage.idle;

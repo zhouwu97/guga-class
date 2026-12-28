@@ -45,7 +45,8 @@ object WatchSync {
         mapOf("supported" to supported,
             "name" to if (contains("secret")) getString("name", "手表") else null,
             "synced" to getLong("synced", 0),
-            "error" to getString("error", null))
+            "error" to getString("error", null),
+            "errorAt" to getLong("errorAt", 0))
     }
 
     /** 在后台线程做 [work]，结果或失败原因回到主线程。 */
@@ -160,7 +161,7 @@ object WatchSync {
         val c = context.applicationContext
         if (!prefs(c).contains("secret")) { done?.invoke("还没有连接手表"); return }
         run<Unit>({ _, _, error ->
-            prefs(c).edit().apply { if (error == null) remove("error") else putString("error", error) }.apply()
+            prefs(c).edit().apply { if (error == null) remove("error") else putString("error", error).putLong("errorAt", System.currentTimeMillis()) }.apply()
             done?.invoke(error)
         }) {
             check(c)

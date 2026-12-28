@@ -146,6 +146,19 @@ Future<List<int>> deriveArchiveKeyInIsolate({
   });
 }
 
+Map<String, dynamic> _exportItem(MemoryItem item) {
+  final json = item.toJson()..remove('sessionId');
+  if (json['evidence'] case final Map ev) {
+    ev
+      ..remove('sessionId')
+      ..remove('messageId')
+      ..remove('quote')
+      ..remove('additional');
+    if (ev.isEmpty) json.remove('evidence');
+  }
+  return json;
+}
+
 /// 导出为加密 `.gugamem` 迁移包（仅含用户选中的长期记忆与分类元数据，绝不含密钥、凭据、授权或聊天记录）。
 Future<String> exportMemoryArchive({
   required List<MemoryItem> items,
@@ -171,19 +184,7 @@ Future<String> exportMemoryArchive({
     if (!item.isActive || item.isExpired(clock)) continue;
     if (containsForbiddenMemory(item.text)) continue;
     // 剥离来源会话正文或敏感字段，仅保留迁移所需长期记忆元数据
-    final json = item.toJson()..remove('sessionId');
-    if (json['evidence'] is Map) {
-      final ev = Map<String, dynamic>.from(json['evidence'] as Map)
-        ..remove('sessionId')
-        ..remove('messageId')
-        ..remove('quote');
-      if (ev.isEmpty) {
-        json.remove('evidence');
-      } else {
-        json['evidence'] = ev;
-      }
-    }
-    cleanItems.add(json);
+    cleanItems.add(_exportItem(item));
     if (cleanItems.length > maxGugaMemItems) {
       throw const MemoryArchiveException(
         MemoryArchiveErrorCode.tooManyItems,
@@ -332,7 +333,10 @@ Future<DecryptedMemoryArchive> decryptMemoryArchive({
       '迁移文件密文或认证标签字段损坏',
     );
   }
-  if (salt.length < 8 || salt.length > 64 || nonce.length != 12 || tag.length != 16) {
+  if (salt.length < 8 ||
+      salt.length > 64 ||
+      nonce.length != 12 ||
+      tag.length != 16) {
     throw const MemoryArchiveException(
       MemoryArchiveErrorCode.invalidPayload,
       '迁移文件加密参数长度异常',
@@ -430,11 +434,7 @@ enum MemoryImportDisposition {
   unmappedWorkspace,
 }
 
-enum MemoryConflictChoice {
-  keepLocal,
-  useImported,
-  keepBoth,
-}
+enum MemoryConflictChoice { keepLocal, useImported, keepBoth }
 
 class MemoryImportPreviewEntry {
   const MemoryImportPreviewEntry({
@@ -561,40 +561,32 @@ MemoryImportPreview previewMemoryImport({
       continue;
     }
 
-    // 2. 同作用域 + 同语义键/高度相似
+    // 同范围同文或显式字段冲突交给用户确认。
     MemoryItem? semanticMatch;
-    final inSlots = extractMemorySlots(
-      item.text,
-      explicitSubject: item.subject,
-      explicitKey: item.semanticKey,
-      explicitQualifier: item.qualifier,
-    );
     for (final loc in existing) {
       if (loc.scope != item.scope) continue;
       if (loc.scope == MemoryScope.workspace &&
           loc.workspaceId != item.workspaceId) {
         continue;
       }
+      if (loc.scope == MemoryScope.session && loc.sessionId != item.sessionId) {
+        continue;
+      }
+      if (loc.subject != item.subject) continue;
       if (normalizeMemoryText(loc.text) == normalizeMemoryText(item.text)) {
         semanticMatch = loc;
         break;
       }
-      final locSlots = extractMemorySlots(
-        loc.text,
-        explicitSubject: loc.subject,
-        explicitKey: loc.semanticKey,
-        explicitQualifier: loc.qualifier,
-      );
       if (loc.category == item.category &&
-          locSlots.semanticKey != null &&
-          locSlots.semanticKey == inSlots.semanticKey &&
-          locSlots.qualifier == inSlots.qualifier) {
+          loc.semanticKey != null &&
+          loc.semanticKey == item.semanticKey &&
+          loc.qualifier == item.qualifier) {
         semanticMatch = loc;
         break;
       }
       if (loc.category == item.category &&
           memorySimilarity(loc.text, item.text) >= 0.78 &&
-          locSlots.qualifier == inSlots.qualifier) {
+          loc.qualifier == item.qualifier) {
         semanticMatch = loc;
         break;
       }
@@ -714,26 +706,30 @@ List<MemoryItem> applyMemoryImportMerge({
               now: clock,
               expires: inc.expires,
               pinned: inc.pinned,
+              important: inc.important,
             ),
           );
         } else if (choice == MemoryConflictChoice.useImported &&
             entry.existing != null) {
           final idx = merged.indexWhere((m) => m.id == entry.existing!.id);
           if (idx >= 0 && !merged[idx].locked) {
-            merged[idx] = merged[idx].withNextRevision(
-              text: inc.text,
-              category: inc.category,
-              type: inc.type,
-              path: inc.path,
-              source: MemorySource.imported,
-              updatedAt: ts,
-              subject: inc.subject,
-              semanticKey: inc.semanticKey,
-              semanticValue: inc.semanticValue,
-              qualifier: inc.qualifier,
-              expires: inc.expires,
-              reason: '从加密迁移包导入覆盖',
-            );
+            merged[idx] = merged[idx]
+                .withNextRevision(
+                  text: inc.text,
+                  category: inc.category,
+                  type: inc.type,
+                  path: inc.path,
+                  source: MemorySource.imported,
+                  updatedAt: ts,
+                  subject: inc.subject,
+                  semanticKey: inc.semanticKey,
+                  semanticValue: inc.semanticValue,
+                  qualifier: inc.qualifier,
+                  expires: inc.expires,
+                  reason: '从加密迁移包导入覆盖',
+                  evidence: MemoryEvidence(timestamp: ts),
+                )
+                .copyWith(important: inc.important);
           }
         }
     }
@@ -749,9 +745,13 @@ String exportMemoriesAsMarkdown(List<MemoryItem> items) {
     ..writeln('> 注意：本文件为未加密明文，请妥善保管，切勿随课表分享或上传至公共位置。')
     ..writeln();
   final byType = {
-    MemoryType.user: [for (final m in items) if (m.type == MemoryType.user) m],
+    MemoryType.user: [
+      for (final m in items)
+        if (m.type == MemoryType.user) m,
+    ],
     MemoryType.context: [
-      for (final m in items) if (m.type == MemoryType.context) m,
+      for (final m in items)
+        if (m.type == MemoryType.context) m,
     ],
   };
   for (final entry in byType.entries) {
@@ -780,6 +780,6 @@ String exportMemoriesAsPlainJson(List<MemoryItem> items) =>
       'warning': 'Plaintext export for personal archival only.',
       'items': [
         for (final m in items)
-          if (!containsForbiddenMemory(m.text)) m.toJson()..remove('sessionId'),
+          if (!containsForbiddenMemory(m.text)) _exportItem(m),
       ],
     });

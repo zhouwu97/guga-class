@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ai_endpoint.dart';
+import 'error_log.dart';
 import 'features/ai/completion.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_picker.dart';
@@ -53,6 +55,12 @@ class AiProfiles {
   final List<Map<String, dynamic>> items;
   AiProfiles(this.items);
   static Future<AiProfiles> load() async {
+    final profiles = await _read();
+    ErrorLog.instance.hide(profiles.reservedTokens);
+    return profiles;
+  }
+
+  static Future<AiProfiles> _read() async {
     final values = await _vault.readAll();
     if (values['ai.profiles'] case final raw?) {
       return AiProfiles(List<Map<String, dynamic>>.from(jsonDecode(raw)));
@@ -75,16 +83,29 @@ class AiProfiles {
     return TaskLimits.read(limits is Map ? limits[active['model']] : null);
   }
 
-  static int windowFor(int limit, int verified) =>
-      (verified >= 1024 ? verified : 32000).clamp(1024, limit);
-  int get effectiveWindow => windowFor(limit, taskLimits.window);
+  static int windowFor(int limit, int verified, {int feedback = 0}) {
+    final configured = (verified >= 1024 ? verified : 32000).clamp(1024, limit);
+    return feedback >= 1024 && feedback < configured ? feedback : configured;
+  }
 
-  static String windowSummary(int limit, int verified) {
-    final actual = _windowLabel(windowFor(limit, verified));
+  int get feedbackWindow {
+    final e = endpoint;
+    return e == null ? 0 : adapterFor(e).feedbackWindow;
+  }
+
+  int get effectiveWindow =>
+      windowFor(limit, taskLimits.window, feedback: feedbackWindow);
+
+  static String windowSummary(int limit, int verified, {int feedback = 0}) {
+    final size = windowFor(limit, verified, feedback: feedback);
+    final actual = _windowLabel(size);
     final source = verified >= 1024
         ? '任务预算中已核对接口上限 ${_windowLabel(verified)}'
         : '接口容量未核实，为避免超限，最多按 32K 使用';
-    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$source';
+    final accepted = size < windowFor(limit, verified)
+        ? '接口反馈 $actual，缩窗重试成功后沿用该上限。在任务预算中重新填写并保存已核对容量可清除反馈'
+        : source;
+    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$accepted';
   }
 
   ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) {
@@ -98,7 +119,7 @@ class AiProfiles {
     return ModelAdapter(e, activity: activity);
   }
 
-  bool _cache(AiEndpoint e, ModelAdapter adapter) {
+  bool _cache(AiEndpoint e, ModelAdapter adapter, {bool rechecked = false}) {
     if (adapter.id != ModelAdapter.identity(e)) return false;
     final record = adapter.snapshot;
     var changed = false;
@@ -111,8 +132,17 @@ class AiProfiles {
       final records = <String, dynamic>{
         if (old is Map<String, dynamic>) ...old,
       };
-      records.remove(adapter.id);
-      records[adapter.id] = record;
+      // 手动核对划定新的起点。核对前发出的请求不能把已经清除的反馈写回来。
+      final saved = records.remove(adapter.id);
+      final revision = saved is Map ? saved['windowRevision'] ?? 0 : 0;
+      if (!rechecked && revision != adapter.windowRevision) continue;
+      // 同一版本内，迟到的大窗口或无关观测也不能放大已确认的容量。
+      final previous = rechecked ? 0 : ModelAdapter.savedFeedback(saved);
+      records[adapter.id] =
+          previous > 0 &&
+              (adapter.feedbackWindow == 0 || previous < adapter.feedbackWindow)
+          ? {...record, 'feedbackWindow': previous}
+          : record;
       while (records.length > 32) {
         records.remove(records.keys.first);
       }
@@ -124,7 +154,7 @@ class AiProfiles {
 
   /// 只合并画像，不把迟到的设置快照写回已删除或更换的接口。
   Future<void> remember(AiEndpoint e, ModelAdapter adapter) {
-    if (adapter.snapshot.isEmpty || !_cache(e, adapter)) return Future.value();
+    if (!adapter.shouldRemember || !_cache(e, adapter)) return Future.value();
     return _enqueue(() async {
       final current = await AiProfiles.load();
       if (current._cache(e, adapter)) {
@@ -226,11 +256,18 @@ class AiProfiles {
     return write;
   }
 
-  Future<void> persist() {
+  Future<void> persist({bool recheckedWindow = false}) {
     final e = endpoint;
     if (e != null &&
         (taskLimits.window > 0 || active['observations'] != null)) {
-      _cache(e, adapterFor(e)..verifyWindow(taskLimits.window));
+      final adapter = adapterFor(e);
+      final verified = taskLimits.window;
+      final rechecked =
+          verified >= 1024 &&
+          verified <= 10000000 &&
+          (recheckedWindow || verified != adapter.verifiedWindow);
+      adapter.verifyWindow(verified, rechecked: rechecked);
+      _cache(e, adapter, rechecked: rechecked);
     }
     final snapshot = jsonEncode(items);
 
@@ -332,35 +369,28 @@ class _ModelSheetState extends State<_ModelSheet> {
                       itemBuilder: (_, i) {
                         final m = shown[i];
                         final on = m == widget.selected;
-                        return Material(
-                          color: ios.cell,
+                        return ClipRRect(
                           borderRadius: BorderRadius.vertical(
-                            top: Radius.circular(i == 0 ? 14 : 0),
+                            top: Radius.circular(i == 0 ? iosCellRadius : 0),
                             bottom: Radius.circular(
-                              i == shown.length - 1 ? 14 : 0,
+                              i == shown.length - 1 ? iosCellRadius : 0,
                             ),
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: ListTile(
-                            dense: true,
-                            title: Text(
-                              m,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: on
-                                    ? FontWeight.w700
-                                    : FontWeight.w400,
-                              ),
+                          child: ColoredBox(
+                            color: ios.cell,
+                            child: IosRow(
+                              title: m,
+                              chevron: false,
+                              trailing: on
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    )
+                                  : null,
+                              onTap: () => Navigator.pop(context, m),
                             ),
-                            trailing: on
-                                ? Icon(
-                                    Icons.check_rounded,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  )
-                                : null,
-                            onTap: () => Navigator.pop(context, m),
                           ),
                         );
                       },
@@ -484,7 +514,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final verified = limits is Map && item?['url'] == current.url
         ? TaskLimits.read(limits[current.model]).window
         : 0;
-    return AiProfiles.windowSummary(limit, verified);
+    final feedback = problem == null
+        ? profiles!.adapterFor(current).feedbackWindow
+        : 0;
+    return AiProfiles.windowSummary(limit, verified, feedback: feedback);
   }
 
   /// 地址要是 https，免得 API Key 明文过网。
@@ -679,6 +712,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
+        sheetAnimationStyle: iosSheetAnimation,
+        backgroundColor: IosColors.of(context).page,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
         builder: (_) => _ModelSheet(
           models: models.where(isChatModel).toList(),
           selected: model.text.trim(),
@@ -816,10 +854,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       message: '默认按需搜索并读取公开网页，网站可见网络地址。本轮可说“不要联网”。停止后不再发出新请求，已经发送的请求可能计费。',
       actions: [for (final mode in WebSearchMode.values) mode.label],
       selected: webMode.label,
-      subtitles: const {
-        '自动联网': '按需检索公开关键词，不发送课表、记忆或附件',
-        '强制联网': '普通问题先查证公开资料，无有效来源则停止',
-        '禁止联网': '关闭本接口的网页搜索与读取，仍可正常对话',
+      subtitles: {
+        for (final mode in WebSearchMode.values)
+          mode.label: switch (mode) {
+            WebSearchMode.auto => '按需检索公开关键词，不发送课表、记忆或附件',
+            WebSearchMode.required => '每次先查证公开资料再回答，说不要联网时照你说的做',
+            WebSearchMode.off => '关闭本接口的网页搜索与读取，仍可正常对话',
+          },
       },
     );
     if (mounted && choice != null) {
@@ -862,25 +903,24 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final colors = Theme.of(context).colorScheme;
     final accent = colors.primary;
     final all = profiles?.items ?? const [];
-    const spinner = SizedBox.square(
-      dimension: 17,
-      child: CircularProgressIndicator(strokeWidth: 2),
-    );
+    const spinner = CupertinoActivityIndicator();
     return Scaffold(
       backgroundColor: ios.page,
       appBar: IosSettingsBar(
         'AI 接口',
         busy: saving,
         actions: [
-          TextButton(
-            onPressed: working || profiles == null ? null : save,
-            child: saving
-                ? spinner
-                : const Text(
-                    '保存',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-          ),
+          if (saving)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 22),
+              child: spinner,
+            )
+          else
+            IosTextButton(
+              '保存',
+              bold: true,
+              onPressed: working || profiles == null ? null : save,
+            ),
         ],
       ),
       body: SafeArea(
@@ -892,7 +932,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         onPressed: load,
                         child: const Text('无法读取系统钥匙串，点此重试'),
                       )
-                    : const CircularProgressIndicator(),
+                    : const CupertinoActivityIndicator(),
               )
             : ListView(
                 keyboardDismissBehavior:

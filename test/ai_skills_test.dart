@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/accent.dart';
@@ -10,7 +11,9 @@ import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/skill_detail_page.dart';
 import 'package:guga_schedule/features/ai/skill_manager.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
@@ -65,44 +68,16 @@ void main() {
     expect(profiles.endpoint, isNull);
   });
 
-  test('8 个内置技能元数据完整且路由规则覆盖典型输入', () {
+  test('内置技能按斜线命令显选，示例只是草稿', () {
     expect(AiSkill.values.length, 8);
-    final cases = <String, AiSkill>{
-      '你好，介绍一下你自己': AiSkill.free,
-      '帮我识别这张课表截图': AiSkill.scan,
-      '明天的高数停课了': AiSkill.adjust,
-      '周三的英语换教室到三教201': AiSkill.adjust,
-      '今天有什么课': AiSkill.agenda,
-      '明天上午安排是什么': AiSkill.agenda,
-      '下周哪天有空': AiSkill.freeTime,
-      '近期考试时间': AiSkill.exams,
-      '把高数考试改到下周五': AiSkill.exams,
-      '帮我安排期末复习计划': AiSkill.study,
-      '统计一下这学期各门课的课时': AiSkill.stats,
-      '帮我看看总课时统计': AiSkill.stats,
-    };
-    for (final MapEntry(key: input, value: expected) in cases.entries) {
-      expect(AiSkill.route(input), expected, reason: input);
-    }
-    expect(AiSkill.fromMessage('今天有什么课\n[通知.txt]调课'), AiSkill.agenda);
-    expect(AiSkill.route('/自由对话 调课'), AiSkill.free);
-    expect(AiSkill.route('帮我导入考试', image: true), AiSkill.scan);
-    expect(AiSkill.route('识别期末考试安排', image: true), AiSkill.scan);
-    expect(
-      AiSkill.fromMessage([
-        {'type': 'image_url'},
-      ]),
-      AiSkill.scan,
-    );
     for (final skill in AiSkill.values) {
       expect(skill.title, isNotEmpty);
       expect(skill.summary, isNotEmpty);
-      expect(skill.maxSteps, skill == AiSkill.study ? 6 : 5);
       expect(skill.readOnly, !skill.needsConfirm);
       expect(AiSkill.byName(skill.name), skill);
-      expect(AiSkill.route('/${skill.title} 明天'), skill);
+      expect(AiSkill.command('/${skill.title} 明天'), skill);
       if (skill.example.isNotEmpty) {
-        expect(AiSkill.route(skill.example), skill);
+        expect(AiSkill.command(skill.example), isNull);
       }
       expect(
         toolsFor(skill).map((t) => t['function']['name']),
@@ -115,24 +90,9 @@ void main() {
     }
   });
 
-  test('禁用的技能自动回退到自由对话，兜底技能不可禁用', () {
+  test('只接受可禁用的技能标识', () {
     final parsed = AiSkill.parseDisabled(['free', 'stats', 'unknown', 123]);
     expect(parsed, {AiSkill.stats});
-    expect(AiSkill.route('统计这学期课时', disabled: parsed), AiSkill.free);
-    expect(
-      AiSkill.fromMessage('明天有空吗', disabled: {AiSkill.freeTime}),
-      AiSkill.free,
-    );
-    expect(
-      AiSkill.fromMessage(
-        [
-          {'type': 'image_url'},
-        ],
-        disabled: {AiSkill.scan},
-      ),
-      AiSkill.free,
-    );
-    expect(AiSkill.route('明天停课', disabled: {AiSkill.stats}), AiSkill.adjust);
   });
 
   test('权限校验：只读技能与跨类技能拒绝越权提案', () {
@@ -309,9 +269,8 @@ void main() {
     expect(skills.last, AiSkill.agenda);
     expect(requests[1]['messages'].last['content'], contains('error'));
     final last = requests[2]['messages'] as List;
-    expect(last.last['role'], 'user');
-    expect(last.last['content'], startsWith('现在只交付最终回答'));
-    expect(last[last.length - 2], {
+    expect(requests[2]['tools'], isNotEmpty);
+    expect(last.last, {
       'role': 'tool',
       'tool_call_id': 'call2',
       'content': '[]',
@@ -329,7 +288,7 @@ void main() {
     expect(text, contains('"courses"'));
     expect(term.blocks, isEmpty, reason: '允许的提案仍须用户确认');
 
-    // 工具参数持续异常：重试一次仍失败就撤下工具要一次最终回答，
+    // 工具参数持续异常：重试一次仍失败就禁用工具要一次最终回答，
     // 收尾轮还要调用工具才中止并提示用户，不再多发请求。
     requests.clear();
     mode = 'persistent_error';
@@ -339,13 +298,17 @@ void main() {
         isA<AiEndpointException>().having(
           (e) => '$e',
           'message',
-          contains('连续失败'),
+          contains('未收到可交付的正文'),
         ),
       ),
     );
     expect(requests.length, 3);
+    final forced = requests.last['messages'].last;
+    expect(forced['role'], 'user');
+    expect(forced['content'], startsWith('$hostMarker\n请停止调用工具'));
     expect(requests[1]['tools'], isNotEmpty);
-    expect(requests.last.containsKey('tools'), isFalse);
+    expect(requests.last['tools'], requests[1]['tools']);
+    expect(requests.last['tool_choice'], 'none');
   });
 
   Future<void> pumpSkills(
@@ -383,7 +346,7 @@ void main() {
       onTry: (text) => tried = text,
     );
 
-    expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     for (final g in ['默认', '课表', '时间', '考试与统计']) {
       expect(find.text(g), findsOneWidget);
     }
@@ -399,7 +362,7 @@ void main() {
     await tester.tap(statsSwitch);
     await tester.pumpAndSettle();
     expect(disabled, {AiSkill.stats});
-    expect(find.text('7 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('7 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     expect(chipText('off', '1'), findsOneWidget);
 
     // 进详情页：开关是关的；打开后返回，列表同步
@@ -407,6 +370,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('内置技能 · 1 个工具'), findsOneWidget);
     expect(find.text('get_statistics'), findsOneWidget);
+    expect(find.textContaining('关掉后咕嘎不再自动挑选或点名使用它'), findsOneWidget);
+    // 说明指向真正管读写的能力权限
+    expect(find.textContaining('AI 设置 → 能力权限'), findsOneWidget);
     final detailSwitch = find.byKey(
       const ValueKey('skill-detail-switch-stats'),
     );
@@ -424,7 +390,7 @@ void main() {
 
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
-    expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+    expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
     expect(
       tester
           .widget<IosSwitch>(find.byKey(const ValueKey('skill-switch-stats')))
@@ -567,6 +533,67 @@ void main() {
     }
   });
 
+  testWidgets('技能列表与详情在 320 宽、放大字号和深浅色下不溢出、不截断技能名', (tester) async {
+    tester.view.physicalSize = const Size(320, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    for (final brightness in Brightness.values) {
+      for (final scale in [1.3, 2.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('${brightness.name}-$scale'),
+            theme: GugaAccent.blue.theme(brightness),
+            builder: (c, child) => MediaQuery(
+              data: MediaQuery.of(
+                c,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: SkillManagerPage(
+              disabled: const {AiSkill.stats},
+              onChanged: (_) {},
+              onTry: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 技能名完整显示；权限标签随字号长高，字不被裁掉
+        for (final s in AiSkill.values) {
+          final title = tester.renderObject<RenderParagraph>(
+            find.text(s.title).first,
+          );
+          expect(title.didExceedMaxLines, isFalse, reason: s.title);
+        }
+        final tags = find.byType(SkillTag);
+        expect(tags, findsWidgets);
+        for (final e in tags.evaluate()) {
+          final text = find.descendant(
+            of: find.byWidget(e.widget),
+            matching: find.byType(RichText),
+          );
+          final p = tester.renderObject<RenderParagraph>(text);
+          final need = p.getMaxIntrinsicHeight(double.infinity);
+          expect(p.size.height, greaterThanOrEqualTo(need - .5));
+          expect(
+            (e.renderObject! as RenderBox).size.height,
+            greaterThanOrEqualTo(need),
+          );
+        }
+
+        for (final s in AiSkill.values) {
+          await tester.tap(find.text(s.title).first);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: s.title);
+          await tester.tap(find.byTooltip('返回'));
+          await tester.pumpAndSettle();
+        }
+      }
+    }
+  });
+
   if (aiBuiltinEnabled) {
     testWidgets('完整版右上角菜单进入技能管理，试用填字不自动发送，回复展开后显示所用技能', (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
@@ -584,7 +611,7 @@ void main() {
 
       await tester.tap(find.text('技能'));
       await tester.pumpAndSettle();
-      expect(find.text('8 个已开启 · 咕嘎会按你的问题自动挑选'), findsOneWidget);
+      expect(find.text('8 个已开启 · 在菜单里选择或输入 /技能名'), findsOneWidget);
 
       final statsSwitch = find.byKey(const ValueKey('skill-switch-stats'));
       await tester.scrollUntilVisible(

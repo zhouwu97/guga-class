@@ -82,6 +82,7 @@ class _Runtime {
   int _calls = 0;
   int _level = 0;
   Set<String> _reads = {};
+  final _omissions = <(_Element, _Issue)>[];
   final _plain = Map<Object, bool>.identity();
 
   // 抽样只在独立解释器内启用。正常求值保留 JS 的除零语义。
@@ -146,12 +147,14 @@ class _Runtime {
     output.flush(this, 0);
     previous = null;
     _plain.clear();
-    return _result = GugaResult._(
+    final result = GugaResult._(
       template,
       _cache,
       Map.unmodifiable(_state),
       List.unmodifiable(output.nodes),
     );
+    if (_omissions.isNotEmpty) _checkRemaining(result);
+    return _result = result;
   }
 
   _Binding _trace(_Expr expr, _Scope scope) {
@@ -252,9 +255,13 @@ class _Runtime {
         case _Element():
           out.flush(this, at);
           node(at);
-          out.nodes.add(
-            _element(block, scope, structure, '$path/${ordinal++}'),
+          final part = _renderPart(
+            block,
+            scope,
+            structure,
+            '$path/${ordinal++}',
           );
+          if (part != null) out.nodes.add(part);
       }
     }
   }
@@ -334,13 +341,29 @@ class _Runtime {
     final children = _Scope(scope);
     final inSvg = _inSvg;
     _inSvg = inSvg || tag.type == 'svg';
+    final before = _omissions.length;
     _expand(tag.body, children, structure, out, path);
     _inSvg = inSvg;
+    // 只有布局容器能保证在子节点原位显示提示，数据组件可能忽略子树。
+    if (_omissions.length > before && !_containers.contains(tag.type)) {
+      final issue = _omissions[before].$2;
+      fail(issue.at, issue.reason);
+    }
     for (final entry in children.values.entries) {
       tick(tag.at);
       scope.values.putIfAbsent(entry.key, () => entry.value);
     }
     if (out.nodes.isNotEmpty) out.flush(this, tag.at);
+    if (tag.type == 'button' && props.containsKey('ask')) {
+      final hasLabel = props.containsKey('label');
+      if (props['ask'] != true ||
+          events.isNotEmpty ||
+          out.nodes.isNotEmpty ||
+          hasLabel && out.text.isNotEmpty ||
+          !isDraftQuestion(hasLabel ? props['label'] : out.text.toString())) {
+        fail(tag.at, '追问按钮只用 1 至 80 字的单行纯文字，不能同时绑定其他动作');
+      }
+    }
     return GugaNode._(
       tag.type,
       tag.at,

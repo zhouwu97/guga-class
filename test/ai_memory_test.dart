@@ -18,7 +18,19 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'fixtures/ai_layers.dart';
+
 class _LocalHttp extends HttpOverrides {}
+
+class _BeforeConsent extends HttpOverrides {
+  int clients = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    clients++;
+    throw StateError('说明和授权完成前不应打开网络连接');
+  }
+}
 
 class _RecordingChat extends ChatStorage {
   final List<ChatSession> saved = [];
@@ -155,7 +167,8 @@ void main() {
       ),
       now: t1,
     );
-    expect(rDup.updatedExisting, isTrue);
+    expect(rDup.rejected, isTrue);
+    expect(rDup.items.single.revision, r1.saved!.revision);
     expect(rDup.items.length, 1);
 
     // 2. 矛盾更新（起床时间主题冲突）
@@ -170,7 +183,8 @@ void main() {
     );
     final rWake2 = consolidateMemory(
       rWake1.items,
-      const MemoryDraft(
+      MemoryDraft(
+        replaces: rWake1.saved!.id,
         category: MemoryCategory.routine,
         text: '现在改成早上 8 点半起床',
         source: MemorySource.manual,
@@ -319,6 +333,85 @@ void main() {
     expect(visible, contains('"courses"'));
   });
 
+  for (final (dark, reads) in [(false, 0), (true, 3)]) {
+    testWidgets('整理详情 窄屏大字显示独立正文、每段依据和管理入口 深色=$dark', (t) async {
+      t.view.physicalSize = const Size(320, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      const summary = '我做化学实验前习惯先列要点';
+      const q1 = '涉及酸碱滴定时，请先列要点。';
+      final q2 = '化学实验的准备细节，${'先检查用品。' * 21}';
+      final item = MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: summary,
+        important: true,
+        source: MemorySource.periodic,
+        evidence: MemoryEvidence(
+          messageId: 'm6',
+          quote: q1,
+          timestamp: 1798200100000,
+          additional: [
+            MemoryEvidence(
+              messageId: 'm2',
+              quote: q2,
+              timestamp: 1798200000000,
+            ),
+          ],
+        ),
+      ).copyWith(useCount: reads);
+      final store = _InMemoryMemories()..items.add(item);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: MemoryPage(
+            store: store,
+            autoMemory: true,
+            onAutoMemoryChanged: (_) {},
+            referenceChats: true,
+            onReferenceChatsChanged: (_) {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(ValueKey('memory-row-${item.id}')));
+      await t.pumpAndSettle();
+      expect(find.text(summary), findsWidgets);
+      expect(find.text('原话依据'), findsOneWidget);
+      expect(find.text(q1), findsOneWidget);
+      expect(find.text(q2), findsOneWidget);
+      await t.ensureVisible(find.text(q2));
+      await t.pumpAndSettle();
+      final more = find.text('更多选项');
+      await t.ensureVisible(more);
+      await t.pumpAndSettle();
+      await t.tap(more);
+      await t.pumpAndSettle();
+      final metadata = '来源：${item.source.label} · 修订 v${item.revision}';
+      final usage = find.text(
+        reads == 0 ? metadata : '$metadata · AI 查阅过 $reads 次',
+      );
+      expect(usage, findsOneWidget);
+      expect(find.textContaining('工具读取'), findsNothing);
+      await t.ensureVisible(usage);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('memory-options')));
+      await t.pumpAndSettle();
+      expect(find.text('周期对话整理'), findsNothing);
+      expect(find.text('自动记忆'), findsOneWidget);
+      expect(find.text('参考聊天记录'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
   testWidgets('记忆新增只需正文，展开后收起仍可保存，关闭编辑不留悬挂焦点', (tester) async {
     final store = _InMemoryMemories();
     await tester.pumpWidget(
@@ -486,6 +579,48 @@ void main() {
   }
 
   if (aiBuiltinEnabled) {
+    for (final host in ['example.org', 'eu.api.openai.com']) {
+      testWidgets('首次说明和接口授权完成前零请求 $host', (t) async {
+        final network = _BeforeConsent();
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = network;
+        addTearDown(() => HttpOverrides.global = previous);
+        FlutterSecureStorage.setMockInitialValues({
+          'ai.profiles': jsonEncode([
+            {'url': 'https://$host/v1', 'key': 'local', 'model': 'test'},
+          ]),
+        });
+        final chat = _RecordingChat();
+        chat.storedPrefs.addAll({
+          'pet': 'off',
+          'memory_guide_seen': true,
+          'auto_memory': true,
+          'reference_chats': true,
+          'periodic_review_turns': 1,
+        });
+        await t.pumpWidget(
+          MaterialApp(
+            home: AssistantPage(
+              _MemoryStore(),
+              storage: chat,
+              memoryStore: _InMemoryMemories(),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField).first, '讲讲树木的年轮');
+        await t.pump();
+        await t.tap(find.byTooltip('发送'));
+        await t.pumpAndSettle();
+        expect(find.text('记忆与隐私'), findsOneWidget);
+        expect(network.clients, 0);
+        expect(find.text('始终允许'), findsOneWidget);
+        expect(find.text('仅本次'), findsOneWidget);
+        expect(network.clients, 0);
+        await t.pumpWidget(const SizedBox());
+      });
+    }
+
     test('runAgent 按需注入召回记忆段与协议，临时对话传空串则不注入', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final client = HttpOverrides.runWithHttpOverrides(
@@ -536,10 +671,11 @@ void main() {
         onTool: (_) {},
         budget: 32000,
       );
-      final sys1 = requests.first['messages'][0]['content'] as String;
-      expect(sys1, contains('用户的长期偏好'));
-      expect(sys1, contains('每天晚上 10 点后不安排新任务'));
-      expect(sys1, isNot(contains('memory_candidates')));
+      final first = requests.first['messages'] as List;
+      expect(turnInstructions(first), contains('用户的长期偏好'));
+      expect(turnInstructions(first), contains('每天晚上 10 点后不安排新任务'));
+      expect(first.first['content'], isNot(contains('每天晚上 10 点后不安排新任务')));
+      expect(jsonEncode(first), isNot(contains('memory_candidates')));
 
       // 临时对话：memorySection 与 memoryProtocol 均为空
       await runAgent(
@@ -558,9 +694,11 @@ void main() {
         onTool: (_) {},
         budget: 32000,
       );
-      final sys2 = requests.last['messages'][0]['content'] as String;
-      expect(sys2, isNot(contains('用户的长期偏好')));
-      expect(sys2, isNot(contains('记忆规则')));
+      final last = requests.last['messages'] as List;
+      expect(last.first, first.first);
+      expect(jsonEncode(last), isNot(contains('用户的长期偏好')));
+      expect(jsonEncode(last), isNot(contains('每天晚上 10 点后不安排新任务')));
+      expect(jsonEncode(last), isNot(contains('记忆规则')));
     });
 
     testWidgets('完整版：侧栏记忆入口、引用记忆展开与临时对话不落盘', (tester) async {
@@ -627,7 +765,8 @@ void main() {
       expect(find.text('临时对话'), findsOneWidget);
       await tester.tap(find.text('临时对话'));
       await tester.pumpAndSettle();
-      expect(find.text('临时对话'), findsOneWidget);
+      expect(find.text('临时对话'), findsNWidgets(2));
+      expect(find.text('个性化：开'), findsOneWidget);
       expect(chat.saved, isEmpty);
     });
   }

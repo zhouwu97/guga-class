@@ -15,21 +15,21 @@ const companionPrompt =
     '用户问你是不是 AI，照实说是 AI 扮演的角色。不写色情内容，不发展恋爱关系。'
     '用户流露自伤或正处于危险时，放下角色口吻认真关心，建议马上联系身边信任的人或当地紧急求助渠道。';
 
-final _mark = RegExp(r'[ \t]*\[表情[:：]\s*([^\]\n]{1,8})\s*\][ \t]*');
-final _partMark = RegExp(r'\[(?:表(?:情(?:[:：][^\]\n]{0,10})?)?)?$');
+final _mark = RegExp(r'[ \t]*\[表情[:：][ \t]*([^\]\r\n]{1,8})[ \t]*\][ \t]*');
+final _partMark = RegExp(r'[ \t]*\[(?:表(?:情(?:[:：][^\]\r\n]{0,10})?)?)?$');
 
-/// 去掉表情标记。[streaming] 时末尾没写完的标记也先不显示。
+/// 每轮只在开头消费一次。之后的例子和代码属于正文。
 String withoutFaces(String text, {bool streaming = false}) {
-  final clean = text.replaceAll(_mark, '');
-  return streaming ? clean.replaceFirst(_partMark, '') : clean;
+  final mark = _mark.matchAsPrefix(text);
+  if (mark != null) return text.substring(mark.end);
+  if (streaming && _partMark.matchAsPrefix(text) != null) return '';
+  return text;
 }
 
-/// 正文里最后一个认识的表情。
-PetFace? faceIn(String text) => _mark
-    .allMatches(text)
-    .map((m) => PetFace.named(m[1]!.trim()))
-    .nonNulls
-    .lastOrNull;
+PetFace? faceIn(String text) {
+  final mark = _mark.matchAsPrefix(text);
+  return mark == null ? null : PetFace.named(mark[1]!.trim());
+}
 
 /// 一段回答拆成她说出口的话和放进卡片的正文，只看段落结构。
 /// 没按约定写的回答（换形象之前的旧对话、整段长文）说开头几句，全文留在卡片里。

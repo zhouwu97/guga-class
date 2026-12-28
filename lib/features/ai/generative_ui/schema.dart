@@ -6,6 +6,34 @@ final gugaLocalClaim = RegExp(
   caseSensitive: false,
 );
 
+/// 只接受有界的有限数和布尔值，旧卡片与表达式求值后的属性共用。
+class GugaLineStyle {
+  static const plotWidth = 2.2, functionWidth = 2.6, chartWidth = 2.4;
+
+  GugaLineStyle(Map spec, double fallback)
+    : width = (spec['width'] as num?)?.toDouble() ?? fallback,
+      dashed = spec['dashed'] == true,
+      explicit = spec.containsKey('width') || spec.containsKey('dashed');
+
+  final double width;
+  final bool dashed, explicit;
+
+  String describe(String label) =>
+      '$label，${dashed ? "虚线" : "实线"}，线宽 ${width == width.round() ? width.round() : width}';
+
+  static String? error(Map spec) {
+    final w = spec['width'];
+    if (spec.containsKey('width') &&
+        (w is! num || !w.isFinite || w < 1 || w > 4)) {
+      return 'width 须为 1 到 4 的有限数';
+    }
+    if (spec.containsKey('dashed') && spec['dashed'] is! bool) {
+      return 'dashed 须为布尔值';
+    }
+    return null;
+  }
+}
+
 const Set<String> gugaUiAllowedColors = {
   'blue',
   'teal',
@@ -156,7 +184,12 @@ const gugaSchemas = <String, GugaSchema>{
     'scale': '?relative|fixed',
     'max': '?expr',
   }),
-  'line_chart': GugaSchema({..._chart, 'points': '[{label,value:expr}]'}),
+  'line_chart': GugaSchema({
+    ..._chart,
+    'points': '[{label,value:expr}]',
+    'width': '?num',
+    'dashed': '?bool',
+  }),
   'button': GugaSchema({'label': 'str', 'action': 'action'}),
   // 讲解组件：数组格子、步骤播放器、公式、代码、台阶图。
   'cells': GugaSchema({
@@ -198,7 +231,7 @@ const gugaSchemas = <String, GugaSchema>{
   'function_plot': GugaSchema({
     'x': '[num,num]',
     'y': '?[num,num]',
-    'fns': '[{y:expr(x),label?:str,color?:color}]',
+    'fns': '[{y:expr(x),label?:str,color?:color,width?:num,dashed?:bool}]',
     'points':
         '?[{x:expr,y?:expr,label?:str,color?:color,hollow?:bool,coords?:bool,pin?:bool}]',
     'guides': '?[{x?:expr,y?:expr,color?:color}]',

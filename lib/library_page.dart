@@ -344,11 +344,7 @@ class _LibraryPageState extends State<LibraryPage>
 
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: AppBar(
-        title: const Text('课表与存档'),
-        backgroundColor: ios.page,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: const IosSettingsBar('课表与存档', actions: []),
       body: Stack(
         children: [
           NotificationListener<ScrollStartNotification>(
@@ -362,14 +358,17 @@ class _LibraryPageState extends State<LibraryPage>
             left: 16,
             right: 16,
             bottom: bottom + 16,
-            child: AnimatedSlide(
-              offset: pending == null ? const Offset(0, 2) : Offset.zero,
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
-              child: _UndoBar(
-                label: undoLabel,
-                countdown: countdown,
-                onUndo: pending == null ? null : undo,
+            child: IgnorePointer(
+              ignoring: pending == null,
+              child: AnimatedSlide(
+                offset: pending == null ? const Offset(0, 2) : Offset.zero,
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                child: IosUndoBar(
+                  text: undoLabel,
+                  countdown: countdown,
+                  onUndo: undo,
+                ),
               ),
             ),
           ),
@@ -377,85 +376,6 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
   }
-}
-
-/// 删除后的撤销条：深色圆角条，底部细线倒数 5 秒。
-class _UndoBar extends StatelessWidget {
-  const _UndoBar({
-    required this.label,
-    required this.countdown,
-    required this.onUndo,
-  });
-  final String label;
-  final Animation<double> countdown;
-  final VoidCallback? onUndo;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: const Color(0xF0242426),
-    elevation: 6,
-    shadowColor: Colors.black38,
-    borderRadius: BorderRadius.circular(14),
-    clipBehavior: Clip.antiAlias,
-    child: SizedBox(
-      height: 50,
-      child: Stack(
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 16, right: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 15),
-                  ),
-                ),
-                TextButton(
-                  key: const ValueKey('guga-undo'),
-                  onPressed: onUndo,
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFF6EA8FF),
-                    textStyle: const TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  child: const Text('撤销'),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 5,
-            height: 2,
-            child: AnimatedBuilder(
-              animation: countdown,
-              builder: (context, _) => ClipRRect(
-                borderRadius: BorderRadius.circular(1),
-                child: Stack(
-                  children: [
-                    const Positioned.fill(
-                      child: ColoredBox(color: Color(0x2EFFFFFF)),
-                    ),
-                    FractionallySizedBox(
-                      widthFactor: 1 - countdown.value,
-                      heightFactor: 1,
-                      child: const ColoredBox(color: Color(0x8CFFFFFF)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 class _TableIcon extends StatelessWidget {

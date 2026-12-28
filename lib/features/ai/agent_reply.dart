@@ -6,11 +6,11 @@ import 'companion.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
-import 'turn_decision.dart';
+import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lang/repair.dart';
+import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/memory_protocol.dart';
 import 'security/repair_privacy.dart';
 
@@ -22,17 +22,27 @@ class AgentReply {
   final AgentRun run;
   final bool Function() active;
   final void Function(AgentRunView view) publish;
-  bool Function(String)? withhold;
+  String Function(String)? project;
+  // 仅已完成的消息影响回查资格，不采信流式半截编号。
+  bool removedCitation = false;
+  String _projectCompleted(String text) {
+    final visible = project?.call(text) ?? text;
+    removedCitation |= visible != text;
+    return visible;
+  }
+
+  String? disclosure;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
   FigureEditTarget? edit;
+  FigureEditTarget? Function()? pendingEdit;
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
     if (active()) _renderErrors[source] = message;
   }
 
-  /// 立绘小咕嘎在说话：正文里的表情标记交给她，不显示也不入库。
+  /// 立绘小咕嘎在说话：每轮开头的表情标记交给她，不显示也不入库。
   bool companion = false;
   PetFace? _face;
   PetFace? get face => _face;
@@ -44,23 +54,27 @@ class AgentReply {
     return withoutFaces(text, streaming: streaming);
   }
 
+  // 在拼接前消费本轮表情，紧接其后的协议仍须通过同一套隔离。
+  String _live(String text) => stripStreamingMemoryProtocol(
+    stripGugaUiDecisionMarker(_prose(text), streaming: true),
+  );
+
+  String get _tail {
+    final raw = _partial?.text ?? '';
+    return _live(_joined ? raw : _shown(raw, streaming: true));
+  }
+
   /// 最近一段话。用过工具时前面几段已经说过，她只说最新的这段。
   String get saying {
     if (historyCurrent?.call() == false) return '';
-    final tail = stripStreamingMemoryProtocol(
-      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
-    );
-    final text = _shown(tail, streaming: true).trim().isEmpty || _joined
-        ? _round
-        : withhold?.call(tail) == true
-        ? ''
-        : tail;
+    final tail = _tail;
+    final text = _joined || tail.trim().isEmpty ? _round : tail;
     // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
     if (head == _saidOf) return _said;
     _saidOf = head;
     final body = _protocol?.present(head, streaming: true) ?? head;
-    return _said = _shown(body, streaming: true).trim();
+    return _said = body.trim();
   }
 
   String? _saidOf;
@@ -71,19 +85,21 @@ class AgentReply {
   Timer? _ticker, _clock;
   Completion? _partial;
   String _prefix = '';
-  String _join(String text) => _prefix.isEmpty
-      ? text
-      : text.trim().isEmpty
-      ? _prefix
-      : '$_prefix\n\n${text.trimLeft()}';
+  String _join(String text) {
+    if (_prefix.isEmpty || text.isEmpty) return _prefix + text;
+    final left = RegExp(r'(?:\r?\n){1,2}$').firstMatch(_prefix)?[0] ?? '';
+    final right = RegExp(r'^(?:\r?\n){1,2}').firstMatch(text)?[0] ?? '';
+    final breaks = '\n'.allMatches(left + right).length;
+    return _prefix + '\n' * (2 - breaks).clamp(0, 2) + text;
+  }
+
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;
-  LookupAnchor? _computed;
+  String? _computed;
   bool _ambiguous = false;
   bool get hasFigureAnchor => run.state.figures > 0;
   Set<RepairSource> get repairSources => {
-    if (_protocol?.decision?.story == true) RepairSource.story,
     if (_ambiguous || run.usedUserSkill) RepairSource.localTool,
     if (_memoryProtocol) RepairSource.memoryProtocol,
     for (final name in run.state.toolNames)
@@ -109,7 +125,7 @@ class AgentReply {
 
   void configure({
     required String question,
-    TurnDecision? decision,
+    TurnAccess? decision,
     AvailabilityBinding? availability,
   }) {
     _saidOf = null;
@@ -120,9 +136,9 @@ class AgentReply {
     );
   }
 
-  void verifiedLookup(LookupAnchor anchor) {
-    if (_computed != null && !_computed!.same(anchor)) _ambiguous = true;
-    _computed = anchor;
+  void verifiedLookup(String input) {
+    if (_computed != null && _computed != input) _ambiguous = true;
+    _computed = input;
   }
 
   String _prose(String raw) {
@@ -132,24 +148,57 @@ class AgentReply {
         : text;
   }
 
+  // 停止、失败和后台快照保留获准的原图，进度中的视图只显示正文。
   String get visible {
+    var patch = false;
+    final body = _presentation(() => patch = true);
+    if (!patch) return body;
+    final target = edit ?? pendingEdit?.call();
+    if (target == null ||
+        !target.sent ||
+        !target.current() ||
+        target.originals.length > 1) {
+      return '';
+    }
+    return originalFigureBlock(
+      target.source,
+      language: target.isHtml ? 'html' : 'guga',
+      forceFence: true,
+    );
+  }
+
+  String _presentation(void Function() onPatch) {
     if (historyCurrent?.call() == false) return '';
-    final tail = stripStreamingMemoryProtocol(
-      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
-    );
-    final text = _join(withhold?.call(tail) == true ? '' : tail);
-    return _shown(
-      _protocol?.present(text, streaming: true) ?? text,
-      streaming: true,
-    );
+    final tail = _tail;
+    var text = _join(project?.call(tail) ?? tail);
+    if ((edit ?? pendingEdit?.call())?.sent == true) {
+      // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
+      final start = text.lastIndexOf('\n') + 1;
+      final line = text
+          .substring(start)
+          .trimLeft()
+          .toLowerCase()
+          .replaceAll('_', '-');
+      if (line.isNotEmpty &&
+          ('```guga-patch'.startsWith(line) ||
+              '~~~guga-patch'.startsWith(line)) &&
+          !replyBlocks(text).any((b) => b.start < start && b.end > start)) {
+        onPatch();
+        text = text.substring(0, start);
+      }
+    }
+    return _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text;
   }
 
   void refresh() {
     if (!active() || run.state.ended) return;
-    final body = visible;
+    var patch = false;
+    final body = _presentation(() => patch = true);
     _thinking = run.state.thinking;
     run.stage(
-      body.isNotEmpty && _partial?.text.isNotEmpty == true
+      patch
+          ? AgentRunView.editingFigure
+          : body.isNotEmpty && _partial?.text.isNotEmpty == true
           ? '正在回复'
           : run.state.thinking && !run.pendingWeb
           ? '正在思考'
@@ -170,13 +219,14 @@ class AgentReply {
     // 纯文本工具回退整段都是协议（字段的次序不固定）。
     final raw = answer.calls.isEmpty
         ? ''
-        : stripGugaUiDecisionMarker(_prose(answer.text));
-    final part = withoutMemoryPayload(raw).trim();
-    _memoryProtocol |= part != raw.trim();
-    if (withhold?.call(part) != true) {
-      _prefix = _join(part).trim();
-      if (part.isNotEmpty) _round = part;
-    }
+        : stripGugaUiDecisionMarker(
+            _prose(_shown(answer.text, streaming: false)),
+          );
+    final prose = withoutMemoryPayload(raw);
+    _memoryProtocol |= prose != raw;
+    final part = _projectCompleted(prose);
+    _prefix = _join(part);
+    if (part.isNotEmpty) _round = part;
     _partial = null;
     refresh();
   }
@@ -184,9 +234,10 @@ class AgentReply {
   /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
   String assemble(Completion answer) {
     final previous = _prefix;
-    if (answer.text.trim().isNotEmpty) _round = answer.text.trim();
+    final part = _shown(answer.text, streaming: false);
+    if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
-    answer.text = _join(answer.text);
+    answer.text = _join(_projectCompleted(part));
     _prefix = '';
     return previous;
   }
@@ -203,10 +254,15 @@ class AgentReply {
   }
 
   void _checkCurrent() {
-    if (!active()) throw const AiEndpointException('已停止');
+    if (!active()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
     if (historyCurrent?.call() == false) {
       run.present('');
-      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+      throw const AiEndpointException(
+        '本次授权或历史资料已变化，请重新发送',
+        kind: AiErrorKind.unauthorized,
+      );
     }
   }
 
@@ -221,36 +277,42 @@ class AgentReply {
     _clock?.cancel();
     _partial = answer;
     refresh();
-    final modelText = stripGugaUiDecisionMarker(answer.text);
+    final modelText = stripGugaUiDecisionMarker(
+      _joined ? answer.text : _shown(answer.text, streaming: false),
+    );
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
-    final clean = edit != null && !protocol.plain
+    final clean = edit != null && replyBlocks(stripped).any((b) => b.isPatch)
         ? stripEditBusiness(stripped)
         : stripped;
     final body = protocol.present(
-      _shown(clean, streaming: false),
-      streaming: false,
+      clean,
+      // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
+      streaming: answer.interrupted,
     );
     _checkCurrent();
-    run.present(body);
+    // 合并前不向视图、停止快照和事件流暴露补丁。
+    if (replyBlocks(body).any((b) => b.isPatch)) {
+      run.stage(AgentRunView.checkingFigure);
+      publish(run.view);
+    } else {
+      run.present(body);
+    }
     final checked = await checkGugaReply(
       body,
       run: run,
       active: active,
       contextLimit: budget,
       audit: audit,
-      editSource: edit?.source,
+      editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
+      originals: edit?.originals ?? const {},
+      htmlOriginals: edit?.htmlKeys ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
-      plain: protocol.plain,
+      plain: false,
       question: question,
-      review: (prompt) {
-        run.stage('正在核对图解');
-        publish(run.view);
-        return repair(prompt);
-      },
       request: (prompt) {
         run.stage('正在修复图解');
         publish(run.view);
@@ -258,9 +320,10 @@ class AgentReply {
       },
     );
     _checkCurrent();
-    run.alignSteps(body, checked);
-    run.present(checked);
-    return checked;
+    final delivered = checked;
+    run.alignSteps(body, delivered);
+    run.present(delivered);
+    return delivered;
   }
 
   void close() {

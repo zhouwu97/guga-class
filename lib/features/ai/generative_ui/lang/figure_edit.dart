@@ -77,7 +77,7 @@ class _EditShape {
 
   late final List<Object> tree;
   // 控件总数，以及能被控件改动的状态。换一种控件或给状态改名都不会减少。
-  int controls = 0;
+  int controls = 0, questions = 0;
   final operable = <String>{};
   final connections = <_Connection, int>{};
   final fields = <String, List<Object?>>{};
@@ -119,10 +119,11 @@ class _EditShape {
   ];
 
   List<Object?> _elementShape(_Element e) {
-    final allowed = gugaComponentProperties[e.type]!;
+    final allowed = gugaComponentProperties[e.type] ?? const <String>{};
     if (_controls.contains(e.type)) {
       final binding = allowed.contains('bind:value') ? e.binding : null;
       controls++;
+      if (e.type == 'button' && e.props.containsKey('ask')) questions++;
       _count((e.type, null, null, null));
       if (binding != null) {
         operable.add(binding);
@@ -158,6 +159,7 @@ class _EditShape {
 /// 修改稿。另画新图不拿来与旧图比较控件。只看结构，不看用户或模型的措辞。
 List<String> _lostControls(_EditShape before, _EditShape after) {
   if (after.controls >= before.controls &&
+      after.questions >= before.questions &&
       after.operable.length >= before.operable.length) {
     return const [];
   }
@@ -181,6 +183,9 @@ List<String> _lostControls(_EditShape before, _EditShape after) {
     final less = count - (after.connections[(type, null, null, null)] ?? 0);
     if (less > 0) counts[_controlName(type)] = less;
   }
+  if (after.questions < before.questions && !counts.containsKey('按钮')) {
+    counts['追问按钮'] = before.questions - after.questions;
+  }
   return counts.isEmpty
       ? const ['可操作的参数']
       : [for (final e in counts.entries) '${e.value} 个${e.key}'];
@@ -197,14 +202,15 @@ String _controlName(String type) => switch (type) {
   _ => '控件',
 };
 
-String? _checkEdit(
+/// 返回是否存在有效改动，结构等价时不登记改动。
+bool _recordEditChanges(
   GugaTemplate original,
   GugaTemplate candidate,
   List<String> changes,
   List<String> losses,
 ) {
   final before = _EditShape(original), after = _EditShape(candidate);
-  if (_sameShape(before.tree, after.tree)) return '图解内容未发生变化';
+  if (_sameShape(before.tree, after.tree)) return false;
 
   losses.addAll(_lostControls(before, after));
   // 结构减少记入过程。用固定类别和数量，避免把原图中的私有文本写进记录。
@@ -230,5 +236,5 @@ String? _checkEdit(
     if (!_sameShape(before.fields[key], after.fields[key])) changes.add(key);
   }
   if (changes.isEmpty) changes.add('节点或交互结构');
-  return null;
+  return true;
 }

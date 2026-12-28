@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import '../../workspaces/workspace.dart';
-import '../glass.dart';
 import 'study_plan_model.dart';
 import 'study_plan_store.dart';
 
@@ -79,11 +78,11 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final top = MediaQuery.paddingOf(context).top;
     final bottom = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
       backgroundColor: ios.page,
+      appBar: const IosSettingsBar('复习计划', actions: []),
       body: ListenableBuilder(
         listenable: widget.store,
         builder: (context, _) {
@@ -91,136 +90,73 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
             widget.term.id,
             includeArchived: _showArchived,
           );
-          return Stack(
+          return ListView(
+            padding: EdgeInsets.only(bottom: bottom + 32),
             children: [
-              ListView(
-                padding: EdgeInsets.only(top: top + 64, bottom: bottom + 32),
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                    child: CupertinoSlidingSegmentedControl<bool>(
-                      groupValue: _showArchived,
-                      children: const {
-                        false: Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 14),
-                          child: Text('进行中'),
-                        ),
-                        true: Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 14),
-                          child: Text('包含已归档'),
-                        ),
-                      },
-                      onValueChanged: (v) {
-                        if (v != null) setState(() => _showArchived = v);
-                      },
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: CupertinoSlidingSegmentedControl<bool>(
+                  groupValue: _showArchived,
+                  children: const {
+                    false: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 14),
+                      child: Text('进行中'),
                     ),
-                  ),
-                  if (plans.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 28,
-                        vertical: 56,
-                      ),
-                      child: Column(
-                        children: [
-                          Text(
-                            widget.store.loadFailed
-                                ? '暂时无法读取复习计划'
-                                : '还没有保存的复习计划',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w500,
-                              color: ios.secondary,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            widget.store.loadFailed
-                                ? '原文件已保留，请检查设备存储后再试。'
-                                : '让咕嘎 AI 生成复习计划或交互规划器后，点「保存计划」即可在这里管理进度与冲突',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: ios.secondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    for (final plan in plans)
-                      _PlanCard(
-                        plan: plan,
-                        conflicts: detectStudyPlanConflicts(plan, widget.term),
-                        onToggleTask: (taskId) =>
-                            widget.store.toggleTask(plan.id, taskId),
-                        onRename: () => _renamePlan(plan),
-                        onArchive: () =>
-                            widget.store.setArchived(plan.id, !plan.archived),
-                        onDelete: () => _deletePlan(plan),
-                        onReplan: widget.onAskReplan == null
-                            ? null
-                            : () {
-                                Navigator.pop(context);
-                                widget.onAskReplan!(plan);
-                              },
-                      ),
-                ],
-              ),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: top + 60,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [ios.page, ios.page.withValues(alpha: 0)],
-                        stops: const [.6, 1],
-                      ),
+                    true: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 14),
+                      child: Text('包含已归档'),
                     ),
-                  ),
+                  },
+                  onValueChanged: (v) {
+                    if (v != null) setState(() => _showArchived = v);
+                  },
                 ),
               ),
-              Positioned(
-                top: top + 6,
-                left: 14,
-                right: 14,
-                child: Row(
-                  children: [
-                    AiPressable(
-                      tooltip: '返回',
-                      onTap: () => Navigator.maybePop(context),
-                      child: const SizedBox.square(
-                        dimension: 44,
-                        child: AiGlass(
-                          radius: 22,
-                          child: Center(
-                            child: Icon(
-                              Icons.arrow_back_ios_new_rounded,
-                              size: 19,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Expanded(
-                      child: Text(
-                        '复习计划',
-                        textAlign: TextAlign.center,
+              if (plans.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 28,
+                    vertical: 56,
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        widget.store.loadFailed ? '暂时无法读取复习计划' : '还没有保存的复习计划',
                         style: TextStyle(
                           fontSize: 16,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
+                          color: ios.secondary,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 44),
-                  ],
-                ),
-              ),
+                      const SizedBox(height: 6),
+                      Text(
+                        widget.store.loadFailed
+                            ? '原文件已保留，请检查设备存储后再试。'
+                            : '让咕嘎 AI 生成复习计划或交互规划器后，点「保存计划」即可在这里管理进度与冲突',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: ios.secondary),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                for (final plan in plans)
+                  _PlanCard(
+                    plan: plan,
+                    conflicts: detectStudyPlanConflicts(plan, widget.term),
+                    onToggleTask: (taskId) =>
+                        widget.store.toggleTask(plan.id, taskId),
+                    onRename: () => _renamePlan(plan),
+                    onArchive: () =>
+                        widget.store.setArchived(plan.id, !plan.archived),
+                    onDelete: () => _deletePlan(plan),
+                    onReplan: widget.onAskReplan == null
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            widget.onAskReplan!(plan);
+                          },
+                  ),
             ],
           );
         },
@@ -346,8 +282,7 @@ class _PlanCard extends StatelessWidget {
           const SizedBox(height: 8),
           for (final (i, task) in plan.tasks.indexed) ...[
             if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
+            IosPressable(
               onTap: () => onToggleTask(task.id),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 9),

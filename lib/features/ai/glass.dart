@@ -261,6 +261,10 @@ enum AiIcons {
     'M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
     'M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z',
   ]),
+  temporary([
+    'M3.5 11h17M6.5 11l1.2-5.2a1.6 1.6 0 0 1 2.2-1.1l1.3.5a2.4 2.4 0 0 0 1.6 0l1.3-.5a1.6 1.6 0 0 1 2.2 1.1L17.5 11',
+    'M4.3 16.5a3 3 0 1 0 6 0a3 3 0 1 0-6 0M13.7 16.5a3 3 0 1 0 6 0a3 3 0 1 0-6 0M10.3 16.2a2.6 2.6 0 0 1 3.4 0',
+  ]),
   more([], dots: true),
   retry(['M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8', 'M21 3v5h-5']),
   image([
@@ -268,6 +272,9 @@ enum AiIcons {
     'M11 9a2 2 0 1 1-4 0a2 2 0 1 1 4 0z',
     'm21 15-5-5L5 21',
   ]),
+  pauseCircle(['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M10 9v6M14 9v6']),
+  taskList(['M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1']),
+  tick(['M4 12l5 5L20 6']),
   clock(['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M12 7v5l3 2']),
   swap(['M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7']),
   book([
@@ -512,13 +519,15 @@ class AiMenuEntry<T> {
     this.label,
     this.icon, {
     this.trailing,
+    this.subtitle,
+    this.checked = false,
     this.red = false,
   });
   final T value;
   final String label;
   final IconData icon;
-  final String? trailing;
-  final bool red;
+  final String? trailing, subtitle;
+  final bool red, checked;
 }
 
 /// 对话菜单和附件菜单共用的玻璃面板。空项在两组操作间画分隔线。
@@ -544,6 +553,81 @@ class AiMenuPanel<T> extends StatelessWidget {
     final ink = Theme.of(context).colorScheme.onSurface;
     final sub = dark ? const Color(0xff8e8e93) : const Color(0xff8a8a8e);
     final sep = dark ? const Color(0x80545458) : const Color(0x213c3c43);
+    if (entries.any((e) => e?.subtitle != null)) {
+      return AiGlass(
+        radius: 24,
+        menu: true,
+        reveal: reveal,
+        child: Material(
+          type: MaterialType.transparency,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final e in entries)
+                  if (e == null)
+                    Container(height: .5, color: sep)
+                  else
+                    Semantics(
+                      selected: e.checked,
+                      child: AiPressable(
+                        scale: 1,
+                        radius: 0,
+                        onTap: () => onSelected(e.value),
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 60),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      e.label,
+                                      style: TextStyle(
+                                        color: ink,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (e.subtitle case final hint?)
+                                      Text(
+                                        hint,
+                                        style: TextStyle(
+                                          color: sub,
+                                          fontSize: 12.5,
+                                          height: 1.45,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              SizedBox(
+                                width: 18,
+                                child: e.checked
+                                    ? Icon(
+                                        e.icon,
+                                        size: 18,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.primary,
+                                      )
+                                    : null,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return AiGlass(
       radius: 28,
       menu: true,
@@ -639,6 +723,7 @@ Future<T?> showAiMenu<T>(
   String? title,
   required double top,
   double right = 12,
+  bool centered = false,
 }) => showIosOverlay<T>(
   context: context,
   barrierDismissible: true,
@@ -660,16 +745,37 @@ Future<T?> showAiMenu<T>(
         ),
         Positioned(
           top: top,
-          right: right,
-          width: 270,
+          right: centered ? null : right,
+          left: centered ? 16 : null,
+          width: centered ? MediaQuery.sizeOf(ctx).width - 32 : 270,
           child: ScaleTransition(
             scale: Tween(begin: .9, end: 1.0).animate(t),
-            alignment: Alignment.topRight,
-            child: AiMenuPanel<T>(
-              title: title,
-              reveal: CurvedAnimation(parent: a, curve: Curves.easeOutCubic),
-              entries: entries,
-              onSelected: (value) => Navigator.pop(ctx, value),
+            alignment: centered ? Alignment.topCenter : Alignment.topRight,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: centered ? 288 : 270,
+                  maxHeight: centered
+                      ? (MediaQuery.sizeOf(ctx).height -
+                                top -
+                                MediaQuery.paddingOf(ctx).bottom)
+                            .clamp(0, double.infinity)
+                      : double.infinity,
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: AiMenuPanel<T>(
+                    title: title,
+                    reveal: CurvedAnimation(
+                      parent: a,
+                      curve: Curves.easeOutCubic,
+                    ),
+                    entries: entries,
+                    onSelected: (value) => Navigator.pop(ctx, value),
+                  ),
+                ),
+              ),
             ),
           ),
         ),

@@ -179,7 +179,7 @@ void main() {
     expect(copyableReply(message), '前文\n[互动图解]\n尾段');
     expect(copyableReply(message, uiLanguage: UiLanguage.legacy), message);
 
-    const broken = '$source\n<unknown/>';
+    const broken = '$source\n<unknown>';
     await show(t, broken);
     await t.tap(find.text('图解暂时无法显示'));
     await t.pumpAndSettle();

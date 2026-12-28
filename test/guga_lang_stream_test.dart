@@ -32,6 +32,33 @@ Future<void> _feed(
 );
 
 void main() {
+  testWidgets('同一处错误从流式到结束和重开保持原位，滑块继续联动', (t) async {
+    const src =
+        '{@state x=1}<card><slider min={0} max={4} bind:value={x}/>'
+        '<odd/><text>读数 {x*2}</text>';
+    for (final phase in [0, 1, 2]) {
+      if (phase == 2) await t.pumpWidget(const SizedBox());
+      final open = phase == 0;
+      await _feed(t, open ? '$src<cap' : '$src</card>', open: open, live: open);
+      await t.pumpAndSettle();
+      final hint = find.text('这里有一处内容没能显示');
+      expect(hint, findsOneWidget);
+      expect(find.textContaining('odd'), findsNothing);
+      final slider = find.byType(Slider);
+      expect(t.getCenter(hint).dy, greaterThan(t.getCenter(slider).dy));
+      expect(t.getCenter(hint).dy, lessThan(t.getCenter(find.text('读数 2')).dy));
+      final change = t.widget<Slider>(slider).onChanged;
+      if (open) {
+        expect(change, isNull);
+      } else {
+        change!(3);
+        await t.pumpAndSettle();
+        expect(find.text('读数 6'), findsOneWidget);
+        expect(hint, findsOneWidget);
+      }
+    }
+  });
+
   final parser = GugaParser();
   const start = '<card><title>A</title>';
   for (final tail in [
@@ -128,11 +155,15 @@ void main() {
   });
 
   testWidgets('新内容淡入并上移，之前的标题复用，容器平滑增高', (t) async {
-    await _feed(t, start);
+    final log = GugaLangDiagnostics()
+      ..throttle = const Duration(milliseconds: 250);
+    await _feed(t, start, log: log);
     await t.pumpAndSettle();
+    // 慢解析会把限流延长至 250 ms。先过限流，再从新节点的首帧测动画。
+    await t.pump(log.throttle);
     final old = t.widget(find.text('A'));
     final height = t.getSize(find.byType(AnimatedSize)).height;
-    await _feed(t, '$start<text>B</text>');
+    await _feed(t, '$start<text>B</text>', log: log);
     final entry = find.byKey(const ValueKey('guga-entry-/0/1'));
     double opacity() => t.widget<Opacity>(entry).opacity;
     expect(opacity(), 0);
@@ -146,17 +177,21 @@ void main() {
     expect(mid, lessThan(t.getSize(find.byType(AnimatedSize)).height));
     expect(y - t.getTopLeft(find.text('B')).dy, closeTo(4, .05));
     expect(t.widget(find.text('A')), same(old));
-    await _feed(t, '$start<text>B</text>');
+    await _feed(t, '$start<text>B</text>', log: log);
     expect(opacity(), 1);
   });
 
   testWidgets('循环新增兄弟时保持原行内文字元素和渲染对象', (t) async {
     const src = '<row>{#each ["甲","乙"] as item}<text>{item}</text>';
-    await _feed(t, src);
+    final log = GugaLangDiagnostics()
+      ..throttle = const Duration(milliseconds: 250);
+    await _feed(t, src, log: log);
     await t.pumpAndSettle();
+    await t.pump(log.throttle);
     final item = t.element(find.text('乙'));
     final box = t.renderObject(find.text('乙'));
-    await _feed(t, '$src<icon name="check"/>');
+    await _feed(t, '$src<icon name="check"/>', log: log);
+    expect(log.prefixEvaluations, 2);
     expect(t.element(find.text('乙')), same(item));
     expect(t.renderObject(find.text('乙')), same(box));
     await t.pumpAndSettle();

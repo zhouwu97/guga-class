@@ -1,29 +1,51 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary, OffsetLayer;
+import '../tool/lang_capture.dart' show loadFonts;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/error_log.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/ask_user.dart';
+import 'package:guga_schedule/features/ai/question_card.dart';
+import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/companion.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/limit_stop.dart';
+import 'package:guga_schedule/features/ai/run_progress.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
+import 'package:guga_schedule/features/ai/host_message.dart';
 import 'package:guga_schedule/features/ai/live2d/p2l.dart';
 import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:guga_schedule/ios.dart' show IosSwitch;
 
 import 'ai_loopback.dart';
+import 'fake_photo_library.dart';
+import 'fixtures/ai_clock.dart';
+import 'fixtures/ai_layers.dart';
+import 'fixtures/responses.dart';
 
 // 正式配置只接受 HTTPS。只把这个测试地址映射到本机回环服务。
 const _origin = 'https://model.invalid';
@@ -50,8 +72,9 @@ class _LocalClient extends Fake implements HttpClient {
   Duration? connectionTimeout;
   @override
   Future<HttpClientRequest> postUrl(Uri url) {
-    expectSync(url, Uri.parse('$_origin/v1/chat/completions'));
-    return inner.postUrl(Uri.parse('${model.endpoint.url}/chat/completions'));
+    final path = model.responses ? 'responses' : 'chat/completions';
+    expectSync(url, Uri.parse('$_origin/v1/$path'));
+    return inner.postUrl(Uri.parse('${model.endpoint.url}/$path'));
   }
 
   @override
@@ -106,6 +129,36 @@ class _RecordingStorage extends ChatStorage {
 
 class _Flow {
   _Flow(this.t);
+  static const _shots = String.fromEnvironment('QUEUE_SHOTS');
+  final _boundary = GlobalKey();
+  Future<void> capture(String name, int width) async {
+    if (_shots.isEmpty) return;
+    for (final brightness in Brightness.values) {
+      await mount(brightness: brightness);
+      await flush();
+      final render =
+          _boundary.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      await t.runAsync(() async {
+        final layer = render.debugLayer! as OffsetLayer;
+        final img = await layer.toImage(
+          Offset.zero &
+              Size(
+                render.size.width,
+                render.size.height - t.view.viewInsets.bottom,
+              ),
+          pixelRatio: 2,
+        );
+        final png = await img.toByteData(format: ui.ImageByteFormat.png);
+        img.dispose();
+        await Directory(_shots).create(recursive: true);
+        await File(
+          '$_shots/$name-$width-${brightness.name}.png',
+        ).writeAsBytes(png!.buffer.asUint8List());
+      });
+    }
+  }
+
   final WidgetTester t;
   late final Directory root;
   late final WorkspaceStore store;
@@ -130,7 +183,14 @@ class _Flow {
     Brightness brightness = Brightness.light,
   }) => t.pumpWidget(
     MaterialApp(
-      theme: ThemeData(platform: TargetPlatform.iOS, brightness: brightness),
+      builder: _shots.isEmpty
+          ? null
+          : (ctx, child) => RepaintBoundary(key: _boundary, child: child),
+      theme: ThemeData(
+        platform: TargetPlatform.iOS,
+        brightness: brightness,
+        fontFamily: _shots.isEmpty ? null : 'PreviewCJK',
+      ),
       home: AssistantPage(
         store,
         storage: disk,
@@ -143,8 +203,13 @@ class _Flow {
   );
 
   Future<void> start({
+    bool responses = false,
     bool recovery = false,
+    bool limited = false,
     bool auto = false,
+    bool reviewSeen = true,
+    bool manualOnly = false,
+    bool referenceChats = false,
     bool prompt = false,
     String pet = 'off',
   }) async {
@@ -154,6 +219,7 @@ class _Flow {
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
     await t.runAsync(() async {
+      if (_shots.isNotEmpty) await loadFonts();
       root = await Directory('build').createTemp('bg-turn-');
       addTearDown(() => root.delete(recursive: true));
       store = WorkspaceStore(File('${root.path}/book'))
@@ -166,18 +232,35 @@ class _Flow {
         ..provider = _origin
         ..record('user', '历史问题')
         ..record('assistant', '历史回答');
+      if (limited) {
+        history.messages.last.addAll({
+          'runId': 'prior',
+          'taskSteps': [
+            {'title': '列出三门', 'status': 'todo'},
+          ],
+          'limitStop': {
+            'reason': 'time',
+            'schedule': LimitStop.fingerprint(store.book.active),
+            'queries': [],
+          },
+        });
+      }
+      if (referenceChats) history.messages.first['historyOrigin'] = _origin;
       await disk.save(history);
       await disk.savePrefs({
         'pet': pet,
         'memory_guide_seen': true,
-        'memory_enabled': auto,
+        if (reviewSeen) 'memory_review_seen': true,
+        'memory_enabled': auto || manualOnly,
         'auto_memory': auto,
+        if (referenceChats) 'reference_chats': true,
         if (!prompt)
           'provider_consents': {
             'chatMemory': {_origin: 'allowAlways'},
           },
       });
-      model = await ModelLoopback.start();
+      model = await ModelLoopback.start()
+        ..responses = responses;
       for (var i = 0; i < 2; i++) {
         final answer = Completer<String>();
         answers.add(answer);
@@ -186,7 +269,7 @@ class _Flow {
           if (text.isEmpty) {
             res.statusCode = 400;
           } else {
-            res.write(jsonEncode(ModelLoopback.answer(text)));
+            res.write(model.encode(ModelLoopback.answer(text)));
           }
         });
       }
@@ -197,6 +280,17 @@ class _Flow {
           'url': '$_origin/v1',
           'key': model.endpoint.key,
           'model': 'test',
+          if (responses)
+            'observations': {
+              ModelAdapter.identity((
+                url: '$_origin/v1',
+                key: model.endpoint.key,
+                model: 'test',
+                effort: null,
+              )): {
+                'responses': true,
+              },
+            },
           'taskLimits': {
             'test': {'recovery': recovery},
           },
@@ -336,7 +430,8 @@ class _Flow {
           {'delta': delta},
         ],
       };
-      response.write('data: ${jsonEncode(chunk)}\n\n');
+      final bytes = utf8.encode('data: ${jsonEncode(chunk)}\n\n');
+      response.add(model.responses ? responseChunk(bytes) : bytes);
       await response.flush();
     });
     await flush();
@@ -351,6 +446,801 @@ class _Flow {
 
 void main() {
   if (!aiBuiltinEnabled) return;
+  testWidgets('限额卡片在窄屏、大字与深浅两色都能操作', (t) async {
+    for (final width in [390.0, 320.0]) {
+      for (final brightness in Brightness.values) {
+        var tapped = false;
+        await t.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SizedBox(
+                  width: width - 36,
+                  child: SingleChildScrollView(
+                    child: LimitProgress(
+                      tasks: const [
+                        TaskStep('已核对时间', TaskStatus.done),
+                        TaskStep('继续逐项整理其余三门考试的复习范围和计划', TaskStatus.doing),
+                      ],
+                      changed: true,
+                      onContinue: () => tapped = true,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('已完成 1 / 2'), findsOneWidget);
+        expect(
+          find.text('课表在这之后改过，继续时会重新核对。继续会再发送请求，按你的接口计费。'),
+          findsOneWidget,
+        );
+        await t.ensureVisible(find.text('继续'));
+        await t.tap(find.text('继续'));
+        await t.pumpAndSettle();
+        expect(tapped, isTrue);
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+  for (final other in [false, true]) {
+    testWidgets('限额卡片从加密存档恢复，发新问题=$other', (t) async {
+      final f = _Flow(t);
+      await f.start(limited: true);
+      await f.select('已有对话');
+      if (!other) await f.capture('limit', 390);
+      expect(find.text('先做到这里'), findsOneWidget);
+      if (other) {
+        await f.send('新的问题');
+        expect(find.text('继续中'), findsNothing);
+      } else {
+        await f.tap(find.text('继续'));
+        await f.until(() => f.model.bytes.isNotEmpty);
+        expect(find.text('继续中'), findsOneWidget);
+        expect(find.textContaining('按你的接口计费'), findsNothing);
+        await f.capture('continuing', 390);
+        expect(find.text(LimitStop.prompt), findsNothing);
+        expect(jsonEncode(f.model.bodies.single), contains(LimitStop.prompt));
+      }
+      expect(find.text('继续'), findsNothing);
+      await f.finish(0, '第二段');
+      expect(find.text('继续中'), findsNothing);
+      expect(find.text('继续'), findsNothing);
+      expect(find.text(LimitStop.prompt), findsNothing);
+      final rows = (await f.read()).single.messages;
+      expect(rows, hasLength(4));
+      expect(rows[1]['content'], '历史回答');
+      expect(rows[2]['continues'], other ? null : 'prior');
+      expect(rows.last['content'], '第二段');
+    });
+  }
+  testWidgets('限额时临时对话只显示简版，退出丢弃', (t) async {
+    final f = _Flow(t);
+    await f.start(manualOnly: true, referenceChats: true);
+    t.view.physicalSize = const Size(320, 720);
+    await f.tap(find.byTooltip('临时对话'));
+    await f.capture('temporary', 320);
+    await f.tap(find.text('个性化：开'));
+    await f.capture('personalization', 320);
+    await f.tap(find.text('不使用'));
+    final exam = LocalExam(
+      id: 'temporary-exam',
+      name: '图论期末',
+      date: calendarDate(schoolToday()),
+      start: '09:17',
+      end: '11:30',
+    );
+    f.store.book.active.exams.add(exam);
+    f.model.replies.clear();
+    f.model.tool('get_exams', {});
+    for (var i = 1; i < AgentBudget.maxModels; i++) {
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [1, i],
+        },
+      });
+    }
+    await f.send('帮我逐项核算');
+    await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
+    expect(find.text('继续'), findsOneWidget);
+    expect(find.text('继续会再发送请求，按你的接口计费。'), findsOneWidget);
+    expect(f.model.bodies, hasLength(AgentBudget.maxModels));
+    expect(jsonEncode(f.model.bodies.first), isNot(contains('plan_steps')));
+    expect(find.byTooltip('复制回答'), findsNothing);
+    await f.capture('temporary-limit', 320);
+    exam.start = '10:27';
+    f.model.reply('核算完成');
+    await f.tap(find.text('继续'));
+    await f.until(() => find.textContaining('核算完成').evaluate().isNotEmpty);
+    final next = jsonEncode(f.model.bodies.last);
+    expect(next, contains(LimitStop.prompt));
+    expect(next, contains('图论期末'));
+    final messages = (f.model.bodies.last['messages'] as List)
+        .map((r) => r['content'])
+        .join();
+    expect(messages, contains('"start":"10:27"'));
+    expect(messages, isNot(contains('"start":"09:17"')));
+    expect(next, isNot(contains(f.history.title)));
+    // 固定图解手册提及回查工具名，实际权限看本轮声明。
+    final declarations = jsonEncode(f.model.bodies.last['tools']);
+    expect(declarations, isNot(contains('search_context')));
+    expect(declarations, isNot(contains('read_context')));
+    expect(declarations, isNot(contains('update_memory')));
+    expect(next, isNot(contains('plan_steps')));
+    expect(find.text(LimitStop.prompt), findsNothing);
+    await f.fresh();
+    expect(find.text('继续'), findsNothing);
+    expect((await f.read()).single.id, f.history.id);
+  });
+  const intro = '先定下复习时间，再安排练习。';
+  void scheduleQuestion(_Flow f, {Completer<void>? gate}) {
+    f.model.replies.clear();
+    f.model.replies.add((response) async {
+      if (gate != null) await gate.future;
+      response.write(
+        f.model.encode({
+          'choices': [
+            {
+              'message': {
+                'content': intro,
+                'tool_calls': [
+                  {
+                    'id': 'day',
+                    'type': 'function',
+                    'function': {
+                      'name': 'ask_user',
+                      'arguments': jsonEncode({
+                        'questions': [
+                          {
+                            'id': 'when',
+                            'question': '哪天复习更方便？',
+                            'options': ['周三晚上', '周四下午'],
+                          },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      );
+    });
+  }
+
+  group('排队接线', () {
+    Finder input() => find
+        .descendant(
+          of: find.byType(AssistantPage),
+          matching: find.byType(TextField),
+        )
+        .last;
+    Future<void> enqueue(_Flow f, String text, {bool keyboard = false}) async {
+      await f.t.enterText(input(), text);
+      await f.t.pump();
+      if (keyboard) {
+        await f.t.testTextInput.receiveAction(TextInputAction.send);
+        await f.flush();
+      } else {
+        await f.tap(find.text('排队'));
+      }
+      await f.until(
+        () => f.t.widget<TextField>(input()).controller!.text.isEmpty,
+      );
+    }
+
+    List<String> asked(_Flow f) => [
+      for (final packet in f.model.bodies)
+        ((packet['messages'] as List).lastWhere(
+                  (m) => m['role'] == 'user',
+                )['content']
+                as String)
+            .trim(),
+    ];
+    Future<void> done(_Flow f, int n) async {
+      await f.until(
+        () =>
+            f.model.bytes.length >= n &&
+            find.byTooltip('停止').evaluate().isEmpty,
+      );
+      await f.read();
+    }
+
+    testWidgets('中断历史：停止后手打继续，保留原问和可见片段，压缩可读但不能引用原件', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.stream('先看行列式。', question: '线代复习计划');
+      await f.tap(find.byTooltip('停止'));
+      f.answers.first.complete('迟到');
+      await f.send('继续');
+      final body = jsonEncode(f.model.bodies.last['messages']);
+      expect(
+        body,
+        allOf(
+          contains('线代复习计划'),
+          contains('先看行列式。'),
+          contains('这一轮被用户中途停止，内容未写完'),
+          isNot(contains('迟到')),
+        ),
+      );
+      await f.finish(1, '再看矩阵。');
+      await done(f, 2);
+      final s = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(s.inHistory(1), isFalse);
+      expect(s.canRecallPair(0), isFalse);
+      expect(
+        s.originalHistory().historyRows().elementAt(1).row['content'],
+        contains('内容未写完'),
+      );
+    });
+    for (final reopen in [true, false]) {
+      testWidgets('中断历史：${reopen ? "重开恢复输入" : "当场重发"}替换旧轮，问题只出现一次', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        await f.send('复习线代');
+        await f.tap(find.byTooltip('停止'));
+        f.answers.first.complete('迟到');
+        await f.read();
+        if (reopen) {
+          await f.fresh();
+          await f.select('复习线代');
+          await f.tap(find.text('恢复输入'));
+          expect(t.widget<TextField>(input()).controller!.text, '复习线代');
+          await f.tap(find.byTooltip('发送'));
+        } else {
+          await f.tap(find.text('重新发送'));
+        }
+        await f.until(() => f.model.bytes.length == 2);
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(
+          rows.where(
+            (m) =>
+                m['role'] == 'user' && m['content'].toString().contains('复习线代'),
+          ),
+          hasLength(1),
+        );
+        expect(jsonEncode(rows), isNot(contains('内容未写完')));
+        await f.finish(1, '好的');
+        await done(f, 2);
+        expect(
+          (await f.read()).firstWhere((s) => s.id != f.history.id).messages,
+          hasLength(2),
+        );
+      });
+    }
+    test('中断历史：保留写入数量，联网未审片段、私密资料和工具参数不能发出', () {
+      final s = ChatSession('学期');
+      s.record('user', '帮我调整')['failed'] = true;
+      final a = s.record('assistant', '未审内容')
+        ..addAll({
+          'failed': true,
+          'interrupted': true,
+          'stopped': true,
+          'committedChanges': 2,
+          'committedPlans': 1,
+          'unverifiedWeb': true,
+          'webSources': [
+            {'url': 'https://example.org/', 'title': '源标题'},
+          ],
+          'toolSteps': [
+            {'args': '原始参数'},
+          ],
+        });
+      final rows = s.historyRows().toList();
+      expect(rows.first.row['content'], '帮我调整');
+      expect(
+        rows.last.row['content'],
+        allOf(
+          contains('已写入课表'),
+          contains('已保存'),
+          contains('内容未写完'),
+          isNot(contains('未审内容')),
+          isNot(contains('源标题')),
+          isNot(contains('原始参数')),
+        ),
+      );
+      a
+        ..remove('unverifiedWeb')
+        ..remove('webSources')
+        ..['exposedMemories'] = {'private': 1};
+      expect(
+        s.historyRows(memoryAllowed: (_) => false).last.row['content'],
+        unavailableAnswer,
+      );
+      a.remove('interrupted');
+      expect(s.historyRows(memoryAllowed: (_) => true), isEmpty);
+    });
+    testWidgets('首轮真正写盘，编辑中的队首等保存，逐条发送不动后来的草稿', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('本周的课');
+      await enqueue(f, '明天呢', keyboard: true);
+      final reopened = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      final queue = reopened.queueFor(incognito: false);
+      expect(queue.paused, isTrue);
+      expect(queue.items.single.text, '明天呢');
+      await enqueue(f, '后天呢');
+      await f.tap(find.text('明天呢'));
+      await f.tap(find.text('修改'));
+      await t.enterText(find.byType(TextFormField), '周三呢');
+      await f.finish(0, '有两节课。');
+      expect(f.model.bytes, hasLength(1));
+      f.model.reply('没有课。');
+      await t.ensureVisible(find.text('保存修改'));
+      await f.tap(find.text('保存修改'));
+      await f.until(() => f.model.bytes.length == 2);
+      await t.enterText(input(), '新草稿');
+      await f.finish(1, '有一节课。');
+      await done(f, 3);
+      expect(asked(f)[1], endsWith('周三呢'));
+      expect(asked(f)[2], endsWith('后天呢'));
+      expect(t.widget<TextField>(input()).controller!.text, '新草稿');
+      final saved = (await f.read()).firstWhere((s) => s.id == reopened.id);
+      expect(saved.queueFor(incognito: false).items, isEmpty);
+      expect(saved.messages.where((m) => m['queueId'] != null), hasLength(2));
+    });
+    testWidgets('立即发送第二条，保留中断片段，只发 2、1、3', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.stream('先从月球说起。');
+      for (final text in ['看金星', '看木星', '看火星']) {
+        await enqueue(f, text);
+      }
+      f.model
+        ..reply('金星。')
+        ..reply('火星。');
+      await f.tap(find.text('看木星'));
+      await t.ensureVisible(find.text('立即发送'));
+      await f.tap(find.text('立即发送'));
+      await f.until(() => f.model.bytes.length == 2);
+      expect(find.textContaining('先从月球说起'), findsWidgets);
+      final history = f.model.bodies[1]['messages'] as List;
+      expect(
+        history.where(
+          (m) =>
+              m['role'] == 'user' && m['content'].toString().contains('谈谈星空'),
+        ),
+        hasLength(1),
+      );
+      expect(
+        history.where((m) => m['role'] == 'assistant').single['content'],
+        allOf(contains('先从月球说起。'), contains('这一轮被用户中途停止，内容未写完')),
+      );
+      f.answers[0].complete('迟到');
+      await f.finish(1, '木星。');
+      await done(f, 4);
+      expect(asked(f).skip(1).map((s) => s.substring(s.length - 3)), [
+        '看木星',
+        '看金星',
+        '看火星',
+      ]);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.messages[1]['stopped'], isTrue);
+      expect(saved.messages[1]['content'], contains('先从月球说起'));
+    });
+    testWidgets('停止时已发消息不丢，剩余的暂停，撤回能落盘', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('原来的问题');
+      await enqueue(f, '下一条');
+      await enqueue(f, '最后一条');
+      await f.finish(0, '答完了。');
+      await f.until(() => f.model.bytes.length == 2);
+      await f.tap(find.byTooltip('停止'));
+      expect(find.text('继续排队'), findsOneWidget);
+      expect(find.text('立即发送'), findsNothing);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.messages.any((m) => m['content'] == '下一条'), isTrue);
+      expect(saved.queueFor(incognito: false).items.single.text, '最后一条');
+      await f.tap(find.text('撤回'));
+      expect(t.widget<TextField>(input()).controller!.text, '最后一条');
+      expect(
+        (await f.read())
+            .firstWhere((s) => s.id == saved.id)
+            .queueFor(incognito: false)
+            .items,
+        isEmpty,
+      );
+      expect(f.model.bytes, hasLength(2));
+      f.answers[1].complete('迟到');
+    });
+    testWidgets('等提问时可以立即发，不会用排队的文字回答问题', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.replies.clear();
+      f.model
+        ..tool('ask_user', {
+          'questions': [
+            {
+              'id': 'x',
+              'question': '选哪天？',
+              'options': ['今天', '明天'],
+            },
+          ],
+        })
+        ..reply('收到。');
+      await f.send('请排个计划');
+      await f.until(() => find.text('选哪天？').evaluate().isNotEmpty);
+      await enqueue(f, '改问别的');
+      await f.tap(find.text('立即发送'));
+      await done(f, 2);
+      expect(asked(f).last, endsWith('改问别的'));
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('tool_call_id')));
+    });
+    testWidgets('限额到时撤下安全恢复点并暂停排队，点击继续才发送', (t) async {
+      final f = _Flow(t);
+      await f.start(recovery: true);
+      final dynamic page = t.state(find.byType(AssistantPage));
+      final budget = AgentBudget(policy: const TaskLimits(recovery: true));
+      await t.enterText(find.byType(TextField).first, '核对课表');
+      final sent = page.request(continued: budget) as Future<bool>;
+      await f.until(() => f.model.bytes.isNotEmpty);
+      await enqueue(f, '等一等');
+      budget.expire();
+      await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
+      f.answers.first.complete('迟到的回答');
+      await f.flush();
+      expect(await sent, isFalse);
+      final old = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(old.pendingTask, isNull);
+      expect(old.messages.last['limitStop']['reason'], 'time');
+      expect(old.queueFor(incognito: false).paused, isTrue);
+      expect(find.text('重试回答'), findsNothing);
+      expect(f.model.bodies, hasLength(1));
+      await f.tap(find.text('继续'));
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '核对完毕');
+      expect(f.model.bodies, hasLength(2));
+    });
+    testWidgets('本轮失败，待发消息暂停并保留', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('一条失败的问题');
+      await enqueue(f, '希望保留的消息');
+      await f.finish(0, '');
+      await f.until(() => find.text('继续排队').evaluate().isNotEmpty);
+      expect(f.model.bytes, hasLength(1));
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      expect(saved.queueFor(incognito: false).items.single.text, '希望保留的消息');
+    });
+    for (final personal in [false, true]) {
+      testWidgets('临时个性化 $personal 保留输入、锁定选择且不落盘', (t) async {
+        final f = _Flow(t);
+        await f.start(manualOnly: true, referenceChats: true);
+        const fact = '我喜欢看星座图册';
+        await t.runAsync(
+          () => f.memory.upsert(
+            const MemoryDraft(
+              category: MemoryCategory.profile,
+              scope: MemoryScope.global,
+              source: MemorySource.manual,
+              text: fact,
+            ),
+          ),
+        );
+        t.view.physicalSize = const Size(320, 720);
+        await t.enterText(find.byType(TextField).first, '草稿');
+        await f.tap(find.byTooltip('临时对话'));
+        await f.tap(find.byTooltip('退出临时对话'));
+        expect(find.text('草稿'), findsOneWidget);
+        await f.tap(find.byTooltip('临时对话'));
+        await f.tap(find.text('个性化：开'));
+        await f.tap(find.text(personal ? '使用个性化' : '不使用'));
+        await f.send('临时测试');
+        final tools = jsonEncode(f.model.bodies.first['tools']);
+        final packet = jsonEncode(f.model.bodies.first);
+        expect(packet.contains(fact), personal);
+        expect(packet.contains(f.history.title), personal);
+        expect(tools.contains('search_context'), personal);
+        expect(tools, isNot(contains('update_memory')));
+        expect(tools, isNot(contains('change_schedule')));
+        await f.finish(0, '答复');
+        await f.tap(find.text(personal ? '个性化：开' : '个性化：关'));
+        expect(find.text('不使用'), findsNothing);
+        await f.fresh();
+        await f.tap(find.byTooltip('临时对话'));
+        expect(find.text('个性化：开'), findsOneWidget);
+        expect((await f.read()).single.id, f.history.id);
+      });
+    }
+    testWidgets('临时对话不存队列，切后台暂停，回来手动继续', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('临时对话'));
+      await f.send('临时问题');
+      await enqueue(f, '临时待发');
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(state);
+        await t.pump();
+      }
+      await f.finish(0, '第一条。');
+      expect(f.model.bytes, hasLength(1));
+      await f.tap(find.text('继续排队'));
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '第二条。');
+      expect((await f.read()).single.id, f.history.id);
+    });
+    for (final width in [390, 320]) {
+      testWidgets('$width 宽键盘打开，等待提问时排满也留出对话', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        scheduleQuestion(f);
+        t.view.physicalSize = Size(width.toDouble(), width == 320 ? 720 : 844);
+        addTearDown(t.view.resetViewInsets);
+        await f.send('帮我安排复习时间');
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        await f.capture('ask', width);
+        t.view.viewInsets = FakeViewPadding(bottom: width == 320 ? 260 : 300);
+        await enqueue(f, '先给我列一张复习清单');
+        expect(find.text('等你先处理上面的卡片'), findsOneWidget);
+        await f.capture('waiting', width);
+        await enqueue(f, '每天最多学两个小时，晚饭之后记得给我留点时间休息');
+        await enqueue(f, '把重点和例题放在一起，最好按章节分开写，方便以后复习');
+        await t.enterText(input(), '最后再帮我出几道题');
+        await f.flush();
+        await f.tap(find.text('排队'));
+        expect(t.widget<TextField>(input()).controller!.text, '最后再帮我出几道题');
+        expect(t.getSize(find.byType(ChatTimeline)).height, greaterThan(85));
+        expect(
+          t.getBottomRight(find.byTooltip('停止')).dy,
+          lessThan(t.view.physicalSize.height - t.view.viewInsets.bottom),
+        );
+        await f.capture('full', width);
+        await f.tap(find.byTooltip('停止'));
+        await f.read();
+        expect(f.model.bytes, hasLength(1));
+        await f.capture('paused', width);
+        expect(find.text('继续排队').hitTestable(), findsOneWidget);
+      });
+    }
+  });
+  group('问答接线', () {
+    test('仅正文的联网回答保留卡片问答，整行受限时不带', () {
+      final s = ChatSession('term')..record('user', '查一下开放时间');
+      final a = s.record('assistant', '网上公布了开放时间。')
+        ..['runId'] = 'q'
+        ..['webSources'] = [
+          {'url': 'https://example.org/', 'title': '开放时间', 'snippet': '隐去的原文'},
+        ];
+      s.recordQuestion(
+        'q',
+        AskRequest.parse({
+          'questions': [
+            {
+              'id': 'place',
+              'question': '哪所学校？',
+              'options': ['甲大学', '乙大学'],
+            },
+          ],
+        }).submit([
+          const AskAnswer('place', selected: ['甲大学']),
+        ]),
+      );
+      expect(s.inHistory(1), isFalse);
+      for (final session in [s, s.originalHistory()]) {
+        final content = session.historyRows().last.row['content'];
+        expect(content, contains('哪所学校？'));
+        expect(content, contains('甲大学'));
+        expect(content, isNot(contains('乙大学')));
+        expect(content, isNot(contains('隐去的原文')));
+      }
+      a['externalTool'] = true;
+      expect(
+        s.historyRows(memoryAllowed: (_) => false).last.row['content'],
+        isNot(contains('甲大学')),
+      );
+    });
+    for (final otherChat in [false, true]) {
+      testWidgets('位置：${otherChat ? "切到其他会话" : "应用后台"}收到提问，回来可答，重开后正文分列两侧', (
+        t,
+      ) async {
+        final f = _Flow(t);
+        await f.start();
+        final gate = Completer<void>();
+        scheduleQuestion(f, gate: gate);
+        f.model.reply('那就从例题开始。');
+        await f.send('复习安排');
+        if (otherChat) {
+          await f.fresh();
+        } else {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        gate.complete();
+        await f.flush();
+        if (otherChat) {
+          expect(find.byType(QuestionCard), findsNothing);
+          await f.select('复习安排');
+        } else {
+          await f.until(() => find.byType(QuestionCard).evaluate().isNotEmpty);
+          final card = t.widget<QuestionCard>(find.byType(QuestionCard));
+          expect(card.canSubmit!(), isFalse);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        final question = find.byType(QuestionCard);
+        final before = find.textContaining(intro);
+        expect(
+          t.getBottomLeft(before).dy,
+          lessThanOrEqualTo(t.getTopLeft(question).dy),
+        );
+        await f.tap(find.text('周三晚上'));
+        await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+        await f.read();
+        for (final reopen in [false, true]) {
+          if (reopen) {
+            await f.fresh();
+            await f.select('复习安排');
+          }
+          await f.flush();
+          expect(find.text('已回答'), findsOneWidget);
+          expect(
+            t.getBottomLeft(before).dy,
+            lessThanOrEqualTo(t.getTopLeft(question).dy),
+          );
+          expect(
+            t.getBottomLeft(question).dy,
+            lessThanOrEqualTo(t.getTopLeft(find.textContaining('那就从例题开始')).dy),
+          );
+        }
+      });
+    }
+    for (final width in [320, 390]) {
+      testWidgets('位置：$width 停止只关闭等待，不把提问记成失败', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        t.view.physicalSize = Size(width.toDouble(), width == 320 ? 720 : 844);
+        scheduleQuestion(f);
+        await f.send('帮我安排复习时间');
+        await f.until(() => find.text('周三晚上').evaluate().isNotEmpty);
+        expect(find.text('等你回答'), findsOneWidget);
+        await f.capture('ask', width);
+        await f.tap(find.byTooltip('停止'));
+        expect(find.text('已停止 · 向你提问'), findsOneWidget);
+        expect(find.text(' · '), findsNothing);
+        expect(find.text('已关闭'), findsWidgets);
+        expect(find.text('已过期'), findsNothing);
+        final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+        expect(
+          saved.questionOf(saved.messages.last['runId'])?.status,
+          AskStatus.dismissed,
+        );
+        expect(
+          (saved.messages.last['processSteps'] as List).any(
+            (s) => s['status'] == 'failed',
+          ),
+          isFalse,
+        );
+        await f.capture('closed', width);
+      });
+    }
+    testWidgets('归属：压缩输入有可读问答，整理证据只有原问题', (t) async {
+      final f = _Flow(t);
+      await f.start(auto: true);
+      const original = '我习惯早上背单词，帮我排一下';
+      f.model.replies.clear();
+      f.model
+        ..tool('ask_user', {
+          'questions': [
+            {
+              'id': 'day',
+              'question': '周几？',
+              'options': ['周三', '周五'],
+            },
+          ],
+        })
+        ..reply('好的。');
+      await f.send(original);
+      await f.until(() => find.text('周三').evaluate().isNotEmpty);
+      await f.tap(find.text('周三'));
+      await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      final saved = (await f.read()).firstWhere((s) => s.id != f.history.id);
+      final rows = saved
+          .originalHistory()
+          .historyRows()
+          .map((e) => e.row)
+          .toList();
+      expect(rows.last['content'], contains('周几？'));
+      expect(rows.last['content'], contains('周三'));
+      expect(jsonEncode(rows), isNot(contains('周五')));
+      final policy = MemoryPolicy(
+        builtinEnabled: true,
+        incognito: false,
+        memoryEnabled: true,
+        activeWorkspaceId: saved.term,
+        activeSessionId: saved.id,
+        providerUrl: _origin,
+        consents: ProviderConsentStore(),
+      );
+      expect(
+        saved.messages
+            .map((m) => PeriodicMemoryReviewer.original(m, policy))
+            .whereType<String>(),
+        [original],
+      );
+    });
+    Future<_Flow> waiting(WidgetTester t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.replies.clear();
+      f.model.tool('ask_user', {
+        'questions': [
+          {
+            'id': 'plan',
+            'question': '想先复习什么？',
+            'options': ['高等数学', '大学物理'],
+          },
+        ],
+      });
+      await f.send('排个复习计划');
+      await f.until(() => find.text('高等数学').evaluate().isNotEmpty);
+      return f;
+    }
+
+    testWidgets('切走再回来仍可答，等待时存过期，回答后仅可见说明跨轮', (t) async {
+      final f = await waiting(t);
+      await t.pump(const Duration(seconds: 31));
+      await f.tap(find.text('自己填写'));
+      await t.enterText(find.byType(TextFormField), '未交草稿');
+      await f.fresh();
+      expect(find.byType(QuestionCard), findsNothing);
+      final first = (await f.read()).firstWhere((s) => s.title == '排个复习计划');
+      expect(
+        first.questionOf(first.messages.last['runId'])?.status,
+        AskStatus.expired,
+      );
+      expect(jsonEncode(first.toJson()), isNot(contains('未交草稿')));
+      await f.select('排个复习计划');
+      await f.until(() => find.text('未交草稿').evaluate().isNotEmpty);
+      f.model.reply('先做两题。');
+      await t.ensureVisible(find.text('高等数学'));
+      await f.tap(find.text('高等数学'));
+      await f.until(
+        () =>
+            find.text('已回答').evaluate().isNotEmpty &&
+            find.byTooltip('停止').evaluate().isEmpty,
+      );
+      final done = (await f.read()).firstWhere((s) => s.id == first.id);
+      expect(
+        done.questionOf(done.messages.last['runId'])?.status,
+        AskStatus.answered,
+      );
+      expect(jsonEncode(done.toJson()), isNot(contains('高等数学')));
+      f.model.reply('继续。');
+      await f.send('接着呢');
+      final packet = jsonEncode(f.model.bodies.last['messages']);
+      expect(packet, contains('高等数学'));
+      expect(packet, isNot(contains('未交草稿')));
+      expect(packet, isNot(contains('大学物理')));
+      expect(packet, isNot(contains('tool_call_id')));
+      await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      await f.read();
+    });
+    testWidgets('停止后立即终止等待，过期和旧控件都不能再交', (t) async {
+      final f = await waiting(t);
+      final card = t.widget<QuestionCard>(find.byType(QuestionCard));
+      await f.tap(find.byTooltip('停止'));
+      expect(find.byTooltip('停止'), findsNothing);
+      card.onResult!(card.request.end(AskStatus.dismissed));
+      await t.pump(const Duration(minutes: 6));
+      await f.flush();
+      expect(f.model.bytes, hasLength(1));
+      expect(find.text('高等数学'), findsNothing);
+      await f.read();
+    });
+  });
   testWidgets('U02 聊天输入框点名，气泡保留原输入，再次点名读取当前版本', (t) async {
     final f = _Flow(t);
     await f.start();
@@ -377,6 +1267,117 @@ void main() {
     expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
     await f.finish(1, '新答复');
   });
+  Future<void> insertPhoto(_Flow f) async {
+    final t = f.t;
+    const images = MethodChannel('guga/images');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      images,
+      (call) async => call.method == 'read'
+          ? {'bytes': tinyPng, 'width': 1, 'height': 1}
+          : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(images, null));
+    t
+        .widget<TextField>(find.byType(TextField).first)
+        .contentInsertionConfiguration!
+        .onContentInserted(
+          KeyboardInsertedContent(
+            mimeType: 'image/png',
+            uri: 'content://test/photo',
+            data: tinyPng,
+          ),
+        );
+    await f.flush();
+  }
+
+  testWidgets('临时个性化 双向切换保留未发的图，授权后只发送一次', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    await insertPhoto(f);
+    await f.tap(find.byTooltip('临时对话'));
+    await f.tap(find.byTooltip('退出临时对话'));
+    await f.send('请看图', consent: '继续');
+    expect(jsonEncode(f.model.bodies.single), contains(base64Encode(tinyPng)));
+    await f.finish(0, '答复');
+    await f.read();
+  });
+  for (final immediate in [true, false]) {
+    testWidgets('带图中断：${immediate ? "立即发送" : "停止后手打"}沿用原图一次', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await insertPhoto(f);
+      await f.send('请看这道题', consent: '继续');
+      const follow = '只讲第二小题';
+      if (immediate) {
+        final composer = find.byType(TextField).last;
+        await t.enterText(composer, follow);
+        await t.pump();
+        await f.tap(find.text('排队'));
+        // 加密写入完成、草稿清空后，这一条才可领取。
+        await f.until(
+          () => t.widget<TextField>(composer).controller!.text.isEmpty,
+        );
+        await f.tap(find.text('立即发送'));
+      } else {
+        await f.tap(find.byTooltip('停止'));
+        await f.send(follow);
+      }
+      await f.until(() => f.model.bytes.length == 2);
+      final messages = f.model.bodies.last['messages'] as List;
+      final image = base64Encode(tinyPng);
+      expect(
+        jsonEncode(messages.last),
+        allOf(contains(follow), contains(image)),
+      );
+      expect(image.allMatches(jsonEncode(messages)), hasLength(1));
+      expect(jsonEncode(messages), contains('这一轮被用户中途停止，内容未写完'));
+      f.answers.first.complete('迟到');
+      await f.finish(1, '先看已知条件。');
+    });
+  }
+  testWidgets('排队接线 追问与手动发送一样沿用授权的上一轮原图', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    await insertPhoto(f);
+    await f.send('请看这道题', consent: '继续');
+    await t.enterText(find.byType(TextField).last, '第二小题呢');
+    await t.pump();
+    await f.tap(find.text('排队'));
+    await f.finish(0, '第一题很简单。');
+    await f.until(() => f.model.bytes.length == 2);
+    expect(
+      jsonEncode((f.model.bodies.last['messages'] as List).last),
+      allOf(contains('第二小题呢'), contains(base64Encode(tinyPng))),
+    );
+    await f.finish(1, '先看已知条件。');
+  });
+  for (final pet in ['off', 'live']) {
+    testWidgets('上一轮带图，接着追问能发出去并带上原图 · $pet', (t) async {
+      LivePetController.debugLoad = () async => _StillRig();
+      addTearDown(() => LivePetController.debugLoad = null);
+      final f = _Flow(t);
+      await f.start(pet: pet);
+      await insertPhoto(f);
+      await f.send('这个发型怎么样', consent: '继续');
+      f.answers[0].complete('看起来很自然。');
+      await f.until(() => find.textContaining('很自然').evaluate().isNotEmpty);
+      // 等这一轮存完。
+      for (var i = 0; i < 6; i++) {
+        await f.flush();
+      }
+      await f.send('正面看刘海还是塌的怎么办');
+      expect(
+        jsonEncode((f.model.bodies.last['messages'] as List).last),
+        allOf(contains('刘海'), contains(base64Encode(tinyPng))),
+      );
+      f.answers[1].complete('可以先吹发根。');
+      await f.until(() => find.textContaining('吹发根').evaluate().isNotEmpty);
+      for (var i = 0; i < 6; i++) {
+        await f.flush();
+      }
+    });
+  }
   testWidgets('立绘的状态跟着真实的一轮走：在想、回答完、没答完可以点她重试', (t) async {
     LivePetController.debugLoad = () async => _StillRig();
     addTearDown(() => LivePetController.debugLoad = null);
@@ -637,6 +1638,27 @@ void main() {
       await settle(f);
     });
 
+    testWidgets('确认卡出现后撤销课表变更能力，即使确认也不落盘', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('未执行');
+      });
+      final button = find.text('确认修改 2 项');
+      await f.until(() => button.evaluate().isNotEmpty);
+      final before = courses(f);
+      final dynamic page = t.state(find.byType(AssistantPage));
+      page.capabilityPolicy = const AiCapabilityPolicy(
+        disabled: {AiCapability.proposeChanges},
+      );
+      await t.ensureVisible(button);
+      await f.tap(button);
+      await f.until(() => f.http.clients.first.closed);
+      expect(courses(f), before);
+      expect(f.store.book.active.overrides, isEmpty);
+      await settle(f);
+    });
+
     testWidgets('等确认时停止，不写入也不再请求', (t) async {
       final f = await ask(t, (f) => f.model.tool('change_schedule', change));
       await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
@@ -646,6 +1668,43 @@ void main() {
       expect(f.model.bytes, hasLength(1));
       await settle(f);
     });
+
+    for (final otherChat in [false, true]) {
+      testWidgets('在${otherChat ? '其他对话' : '应用后台'}收到变更请求，回来仍可确认', (t) async {
+        final gate = Completer<void>();
+        final f = await ask(t, (f) {
+          f.model.tool('change_schedule', change);
+          final tool = f.model.replies.removeLast();
+          f.model.replies.add((res) async {
+            await gate.future;
+            await tool(res);
+          });
+          f.model.reply('两项都改好了。');
+        });
+        final card = find.text('确认修改 2 项');
+        if (otherChat) {
+          await f.fresh();
+        } else {
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        }
+        gate.complete();
+        if (otherChat) {
+          await f.flush();
+          expect(card, findsNothing);
+          await f.select('第五周线代停课，第六周调到周二');
+        } else {
+          await f.until(() => card.evaluate().isNotEmpty);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        }
+        await f.until(() => card.evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, isEmpty);
+        await t.ensureVisible(card);
+        await f.tap(card);
+        await f.until(() => find.textContaining('都改好了').evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, hasLength(2));
+        await settle(f);
+      });
+    }
 
     testWidgets('等确认时切走再回来，确认卡还在并且能用', (t) async {
       final f = await ask(t, (f) {
@@ -684,7 +1743,65 @@ void main() {
       await settle(f);
     });
 
-    testWidgets('复习计划先给看排好的时间，保存后侧栏能查到', (t) async {
+    for (final edit in [false, true]) {
+      testWidgets('附件复核 · ${edit ? '编辑带图消息重发' : '沿用上轮照片'}后能确认课表提案', (t) async {
+        final f = _Flow(t);
+        await f.start();
+        seed(f);
+        f.model
+          ..reply('看到了课表。')
+          ..tool('change_schedule', change)
+          ..reply('完成核对');
+        await insertPhoto(f);
+        await f.send('这是课表', consent: '继续');
+        await f.until(() => find.textContaining('看到了课表').evaluate().isNotEmpty);
+        await settle(f);
+        if (edit) {
+          final dynamic page = t.state(find.byType(AssistantPage));
+          unawaited(page.editMessage(0) as Future<void>);
+          await f.until(() => find.byType(TextFormField).evaluate().isNotEmpty);
+          await t.enterText(find.byType(TextFormField), '照这张图加进去');
+          await t.pump();
+          await f.tap(find.text('重新发送'));
+          await f.until(() => find.text('继续').evaluate().isNotEmpty);
+          await f.tap(find.text('继续'));
+        } else {
+          await f.send('加进去吧');
+        }
+        await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+        expect(find.textContaining('依据附件内容'), findsOneWidget);
+        expect(f.store.book.active.overrides, isEmpty);
+        expect(
+          jsonEncode(f.model.bodies.last),
+          contains(base64Encode(tinyPng)),
+        );
+        await t.ensureVisible(find.text('先不改'));
+        await f.flush();
+        await f.tap(find.text('先不改'));
+        await f.until(() => find.textContaining('完成核对').evaluate().isNotEmpty);
+        expect(f.store.book.active.overrides, isEmpty);
+        await settle(f);
+      });
+    }
+
+    testWidgets('附件复核 · 转发卡片不能提议改课表或存计划', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      seed(f);
+      f.model.reply('仅供参考');
+      final dynamic page = t.state(find.byType(AssistantPage));
+      await t.enterText(find.byType(TextField).first, '/识别课表 请改课表并存计划');
+      unawaited((page.request(fromCard: true) as Future<bool>).then((_) {}));
+      await f.until(() => find.textContaining('仅供参考').evaluate().isNotEmpty);
+      final tools = jsonEncode(f.model.bodies.single['tools']);
+      expect(tools, isNot(contains('change_schedule')));
+      expect(tools, isNot(contains('save_study_plan')));
+      expect(f.store.book.active.overrides, isEmpty);
+      expect(f.plans.plansFor(f.store.book.active.id), isEmpty);
+      await settle(f);
+    });
+
+    testWidgets('附件复核 · 复习计划先给看排好的时间，保存后侧栏能查到', (t) async {
       final f = _Flow(t);
       await f.start();
       seed(f);
@@ -698,8 +1815,11 @@ void main() {
           ],
         })
         ..reply('计划存好了。');
-      await f.send('帮我排线代复习');
+      await insertPhoto(f);
+      await f.send('照这份考试大纲帮我排线代复习', consent: '继续');
       await f.until(() => find.text('保存计划').evaluate().isNotEmpty);
+      expect(find.textContaining('依据附件内容'), findsOneWidget);
+      expect(f.plans.plansFor(f.store.book.active.id), isEmpty);
       expect(find.text('线代 · 行列式'), findsOneWidget);
       expect(find.textContaining('2 小时 30 分'), findsOneWidget);
       await t.ensureVisible(find.text('保存计划'));
@@ -872,6 +1992,51 @@ void main() {
     await f.finish(0, '结束后台回复');
   });
 
+  for (final stop in [true, false]) {
+    testWidgets('A5 只列清单后${stop ? "主动停止" : "回复失败并重开"}，未完项不再转圈', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      const q = '讲讲植物的分类';
+      const title = '归纳每一种植物的典型特征并列出容易混淆的地方';
+      final answer = f.model.replies.first;
+      f.model.replies.clear();
+      f.model
+        ..tool('plan_steps', {
+          'steps': [
+            {'title': '选择类别', 'status': 'done'},
+            {'title': title, 'status': 'doing'},
+            {'title': '补充例子', 'status': 'todo'},
+          ],
+        })
+        ..replies.add(answer);
+      await f.send(q);
+      await f.until(() => f.model.bytes.length == 2);
+      await f.until(() => find.text(title).evaluate().isNotEmpty);
+      expect(find.textContaining('停止时未完成'), findsNothing);
+      if (stop) await f.tap(find.byTooltip('停止'));
+      await f.finish(0, stop ? '不应显示迟到的回答' : '');
+      if (!stop) {
+        final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+        expect(saved.messages.last['failed'], isTrue);
+        await f.fresh();
+        await f.select(saved.title);
+      }
+
+      expect(find.text('先做到这里'), findsNothing);
+      final header = find.byKey(const ValueKey('saved-progress'));
+      expect(header, findsOneWidget);
+      await f.tap(header);
+      expect(find.textContaining(title), findsOneWidget);
+      expect(find.textContaining('停止时未完成'), findsOneWidget);
+      expect(find.text('选择类别'), findsOneWidget);
+      expect(find.text('补充例子'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('迟到的回答'), findsNothing);
+      expect(f.model.bytes, hasLength(2));
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('切走重读保留已接收的正文，切回能继续显示和停止', (t) async {
     final f = _Flow(t);
     await f.start();
@@ -882,28 +2047,107 @@ void main() {
     expect(saved.messages.last['content'], contains('已接收的星光'));
     await f.select('谈谈星空');
     expect(find.textContaining('已接收的星光'), findsWidgets);
+    ErrorLog.instance.clear();
     await f.tap(find.byTooltip('停止'));
     expect(f.http.clients.single.closed, isTrue);
     expect(find.text('已停止'), findsOneWidget);
-    expect(find.text('谈谈星空'), findsOneWidget);
+    final question = find.text('谈谈星空');
+    expect(question, findsNWidgets(2));
+    expect(
+      find.descendant(of: find.byType(ChatTimeline), matching: question),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: find.byType(AiGlass), matching: question),
+      findsOneWidget,
+    );
     await f.finish(0, '忽略迟到回答');
+    expect(ErrorLog.instance.entries, isEmpty, reason: '自己停的不是错误');
     expect(find.textContaining('忽略迟到回答'), findsNothing);
   });
 
-  testWidgets('后台流式超时保存问题和已接收的正文', (t) async {
+  for (final responses in [false, true]) {
+    for (final resuming in [false, true]) {
+      testWidgets('后台流式超时保存问题和已接收的正文 responses=$responses 续写中=$resuming', (
+        t,
+      ) async {
+        final f = _Flow(t);
+        await f.start(responses: responses);
+        await f.stream('收到的正文');
+        await f.fresh();
+        ErrorLog.instance.clear();
+        if (resuming) {
+          await t.pump(const Duration(seconds: 61));
+          await f.until(() => f.model.bytes.length == 2);
+          await t.pump(const Duration(seconds: 120));
+        } else {
+          await t.pump(const Duration(seconds: 181));
+        }
+        await f.until(() => f.http.clients.single.closed);
+        await f.flush();
+        expect(ErrorLog.instance.entries, isEmpty);
+        expect(f.http.clients.single.closed, isTrue);
+        final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
+        expect(row.messages.first['content'], '谈谈星空');
+        expect(row.messages.last['content'], '收到的正文');
+        expect(
+          row.originalHistory().historyRows().last.row['content'],
+          allOf(contains('收到的正文'), contains('这一轮中断，内容未写完')),
+        );
+        expect(row.inHistory(1), isFalse);
+        expect(row.messages.last['activities'], contains('回复中断，已保留收到的正文'));
+        expect(row.messages.last['failed'], isNot(isTrue));
+        expect(find.textContaining('超时'), findsNothing);
+        expect(find.textContaining('已保留收到的正文'), findsNothing);
+        for (final answer in f.answers) {
+          answer.complete('迟到片段');
+        }
+        await f.flush();
+        expect(f.model.bytes, hasLength(resuming ? 2 : 1));
+        expect(
+          (await f.read()).singleWhere((s) => s.id == row.id).messages,
+          row.messages,
+        );
+      });
+    }
+  }
+
+  testWidgets('合流 后台图解停滞续写到期，公式尾文只写回原对话且迟到补写无效', (t) async {
     final f = _Flow(t);
     await f.start();
-    await f.stream('收到的正文');
+    const question = '解释图中读数';
+    const intro = '图 1，点击按钮。';
+    const tail = '若 x < 3，则 y = {a + b}。';
+    const draft = '$intro\n```guga\n<metric label="读数" value={2}/>\n$tail';
+    final response = await f.openStream(question);
+    await f.delta(response, {'content': draft});
     await f.fresh();
-    await t.pump(const Duration(seconds: 181));
+    await t.pump(const Duration(seconds: 61));
+    await f.until(() => f.model.bytes.length == 2);
+    final rows = f.model.bodies.last['messages'] as List;
+    expect(
+      rows.where((row) => row['role'] == 'assistant').single['content'],
+      draft,
+    );
+    await t.pump(const Duration(seconds: 120));
+    await f.until(() => f.http.clients.single.closed);
     await f.flush();
-    expect(f.http.clients.single.closed, isTrue);
     final row = (await f.read()).singleWhere((s) => s.id != f.history.id);
-    expect(row.messages.first['content'], '谈谈星空');
-    expect(row.messages.last['content'], contains('收到的正文'));
-    expect(row.messages.last['content'], contains('超时'));
-    expect(row.messages.last['failed'], isTrue);
-    expect(find.textContaining('超时'), findsNothing);
+    expect(row.messages.first['content'], question);
+    expect(row.messages.last['content'], '$intro\n${failedFigure()}\n$tail');
+    expect(row.messages.last['activities'], contains('回复中断，已保留收到的正文'));
+    expect(row.messages.last['failed'], isNot(isTrue));
+    expect(find.textContaining(tail), findsNothing);
+    expect(find.text('图解暂时无法显示'), findsNothing);
+    for (final answer in f.answers) {
+      answer.complete('```\n迟到正文');
+    }
+    await f.flush();
+    expect(f.model.bytes, hasLength(2));
+    expect(
+      (await f.read()).singleWhere((s) => s.id == row.id).messages,
+      row.messages,
+    );
   });
 
   testWidgets('后台课表提案不进入待应用列表，切回点按过期提示不改课表', (t) async {
@@ -944,11 +2188,16 @@ void main() {
 
   testWidgets('后台工具提出记忆变更，当前对话不弹卡，原对话只留过期提示', (t) async {
     final f = _Flow(t);
-    await f.start(auto: true);
+    await f.start(manualOnly: true);
     const q = '记住，我喜欢简洁回答。';
     f.model.tool('update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': '我喜欢简洁回答'},
+        {
+          'op': 'add',
+          'category': 'preference',
+          'text': '我喜欢简洁回答',
+          'evidence': '我喜欢简洁回答',
+        },
       ],
     });
     final tool = f.model.replies.removeLast();
@@ -1002,6 +2251,33 @@ void main() {
         0,
         '收到。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```',
       );
+      if (action == '保持授权') {
+        await f.until(() => f.model.bodies.length == 2);
+        expect(
+          f.model.bodies.last['messages'].single['content'],
+          contains(fact),
+        );
+        await f.finish(
+          1,
+          jsonEncode([
+            {
+              'op': 'add',
+              'text': fact,
+              'category': 'preference',
+              'scope': 'workspace',
+              'targets': [],
+              'important': false,
+              'expires': null,
+              'evidence': [
+                {'message': 0, 'quote': fact},
+              ],
+            },
+          ]),
+        );
+        await f.flush();
+      } else {
+        expect(f.model.bodies, hasLength(1));
+      }
       final records = await t.runAsync(
         () => MemoryStore(
           root: f.memory.root,
@@ -1099,7 +2375,49 @@ void main() {
     expect(f.disk.writes, isNot(contains(snapshot.id)));
   });
 
-  for (final action in ['切换学期', '临时对话', '退出页面']) {
+  for (final temporary in [false, true]) {
+    testWidgets('工具执行前${temporary ? "切入临时对话" : "应用转入后台"}，原对话仍能完成', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [2, 3],
+        },
+      });
+      final tool = f.model.replies.removeLast();
+      f.model.replies[0] = (res) async {
+        await f.answers.first.future;
+        await tool(res);
+      };
+      await f.send('计算 2+3');
+      if (temporary) {
+        await f.fresh();
+        await f.tap(find.byTooltip('更多'));
+        await f.tap(find.text('临时对话'));
+      } else {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+      }
+      f.answers.first.complete('放行');
+      await f.until(() => f.model.bytes.length == 2);
+      if (!temporary) {
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      }
+      final observation = (f.model.bodies.last['messages'] as List).last;
+      expect(observation['role'], 'tool');
+      expect(observation['content'], contains('5'));
+      f.answers.last.complete('计算结果是五');
+      await f.until(() => f.http.clients.first.closed);
+      await f.flush();
+      final rows = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(rows.messages.first['content'], '计算 2+3');
+      expect(rows.messages.last['content'], contains('计算结果是五'));
+      if (temporary) expect(find.textContaining('计算结果是五'), findsNothing);
+    });
+  }
+
+  for (final action in ['切换学期', '退出页面']) {
     testWidgets('后台中止 · $action', (t) async {
       final f = _Flow(t);
       await f.start(recovery: true);
@@ -1116,9 +2434,6 @@ void main() {
               book.activeId = next.id;
             }),
           );
-        case '临时对话':
-          await f.tap(find.byTooltip('更多'));
-          await f.tap(find.text('临时对话'));
         case '退出页面':
           await f.mount(active: false);
       }
@@ -1134,6 +2449,481 @@ void main() {
         rows.singleWhere((s) => s.id != f.history.id).messages.first['content'],
         q,
       );
+    });
+  }
+
+  for (final brightness in Brightness.values) {
+    testWidgets('CTX4 上下文面板窄屏 ${brightness.name}，自动压缩默认开启，说明与时机可滚动查看', (
+      t,
+    ) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.select('已有对话');
+      t.view.physicalSize = const Size(340, 560);
+      await f.mount(brightness: brightness);
+      await f.flush();
+      await f.tap(find.byTooltip('更多'));
+      await t.ensureVisible(find.text('上下文'));
+      await f.tap(find.text('上下文'));
+      final toggle = find.byType(IosSwitch);
+      final note = find.text(
+        '达到 40K Token 或设定比例时自动压缩，窗口余量不足时会提前压缩。接近上限时会在后台提前整理，额外调用当前接口，即使摘要没用上也会产生费用。保留近期原文和早期短问答，本地历史不变。窗口不超过 8,192 Token 时只节选。',
+      );
+      expect(find.text('自动压缩'), findsOneWidget);
+      expect(t.widget<IosSwitch>(toggle).value, isTrue);
+      expect(find.text('压缩时机'), findsOneWidget);
+      expect(Theme.of(t.element(note)).brightness, brightness);
+      expect(t.getSize(note).height, greaterThan(40));
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(find.text('压缩时机'), findsNothing);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isTrue);
+      expect(find.text('压缩时机'), findsOneWidget);
+      final slider = find.byType(Slider);
+      expect(t.widget<Slider>(slider).value, 75);
+      await t.ensureVisible(slider);
+      await t.drag(slider, const Offset(-50, 0));
+      await f.flush();
+      final threshold = t.widget<Slider>(slider).value;
+      expect(threshold, lessThan(75));
+      final bottom = find.text('清空上下文，保留历史');
+      await t.ensureVisible(bottom);
+      await f.flush();
+      expect(bottom.hitTestable(), findsOneWidget);
+      expect(note.hitTestable(), findsOneWidget);
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(slider, findsNothing);
+      await t.binding.handlePopRoute();
+      await f.flush();
+      expect(find.text('参与对话'), findsNothing);
+      expect(find.byTooltip('更多'), findsOneWidget);
+      await t.pumpWidget(const SizedBox.shrink());
+      await f.flush();
+      // 新实例看不到原实例的偏好写队列。先等最后一次开关变动落盘，再复核重启结果。
+      var settled = false;
+      unawaited(f.disk.prefs().then((_) => settled = true));
+      await f.until(() => settled);
+      final saved = await t.runAsync(() => f.reopen().prefs());
+      expect(saved!['auto_compact'], isFalse);
+      expect(saved['auto_compact_threshold'], threshold);
+      expect(saved['auto_memory'], isFalse);
+      await f.mount(brightness: brightness);
+      await f.flush();
+      await f.tap(find.byTooltip('更多'));
+      await t.ensureVisible(find.text('上下文'));
+      await f.tap(find.text('上下文'));
+      expect(t.widget<IosSwitch>(toggle).value, isFalse);
+      expect(slider, findsNothing);
+      await t.ensureVisible(toggle);
+      await f.tap(toggle);
+      expect(t.widget<Slider>(slider).value, threshold);
+      await t.binding.handlePopRoute();
+      await f.flush();
+      expect(f.model.bytes, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  Future<void> startPrecompute(
+    _Flow f, {
+    bool triggerNext = false,
+    bool memory = false,
+    bool reviewSeen = true,
+    bool withFigures = false,
+    bool responses = false,
+  }) async {
+    await f.start(
+      auto: memory,
+      reviewSeen: reviewSeen,
+      prompt: !reviewSeen,
+      responses: responses,
+    );
+    final s = ChatSession(f.store.book.activeId)
+      ..title = '长对话预整理'
+      ..provider = _origin;
+    for (var i = 0; i < 12; i++) {
+      s.record('user', '材料编号$i');
+      final body = '第$i份资料${'甲' * 540}';
+      if (withFigures && i < 2) {
+        final title = i == 0 ? '样本甲图' : '受限乙图';
+        s
+            .record(
+              'assistant',
+              '$body\n```guga\n<card title="$title"><metric label="读数" value={7}/></card>\n```',
+            )
+            .addAll({'uiLanguage': 'v2', if (i == 1) 'privateFigures': true});
+      } else {
+        s.record('assistant', body);
+      }
+    }
+    var ready = false;
+    unawaited(f.disk.save(s).then((_) => ready = true));
+    await f.until(() => ready);
+    await f.select(s.title);
+    if (triggerNext) {
+      f.model.replies.first = (res) async => res.write(
+        f.model.encode(
+          ModelLoopback.answer(
+            await f.answers.first.future,
+            usage: {'total_tokens': 40000},
+          ),
+        ),
+      );
+    }
+    if (memory) {
+      f.model.replies[1] = (res) async => res.write(
+        f.model.encode(
+          ModelLoopback.answer(
+            await f.answers[1].future,
+            usage: {'prompt_tokens': 800, 'completion_tokens': 12},
+          ),
+        ),
+      );
+    }
+    await f.send('继续整理。');
+    expect(f.model.bytes, hasLength(1));
+    await f.finish(0, '已保存原文。');
+    await f.until(() => f.model.bytes.length == 2);
+    expect(
+      f.model.bodies.last['messages'].last['content'],
+      contains('按时间顺序压缩'),
+    );
+  }
+
+  testWidgets('合流 历史回放和后台预整理投影相同，受限图只留占位', (t) async {
+    final f = _Flow(t);
+    await startPrecompute(f, triggerNext: true, withFigures: true);
+    List<String> figures(Data packet) => [
+      for (final row in packet['messages'] as List)
+        if (row['role'] == 'assistant' &&
+            (row['content'] as String).contains('份资料'))
+          row['content'] as String,
+    ];
+    final front = figures(f.model.bodies.first).take(2).toList();
+    final background = figures(f.model.bodies.last).take(2).toList();
+    expect(front, hasLength(2));
+    expect(background, front);
+    expect(front.first, contains('〔图解初始数据'));
+    expect(front.first, contains('样本甲图'));
+    expect(front.last, endsWith('〔图解〕'));
+    for (final packet in f.model.bodies) {
+      expect(jsonEncode(packet), isNot(contains('受限乙图')));
+      expect(jsonEncode(packet), isNot(contains('<card title=')));
+    }
+    const candidate = '两份样本已整理。';
+    await f.finish(1, candidate);
+    await f.flush();
+    f.model.reply('沿用前文。');
+    await f.send('继续。');
+    await f.until(() => f.http.clients.last.closed);
+    await f.flush();
+    expect(f.model.bytes, hasLength(3));
+    expect(jsonEncode(f.model.bodies.last), contains(candidate));
+    expect(jsonEncode(f.model.bodies.last), isNot(contains('受限乙图')));
+  });
+
+  for (final responses in [false, true]) {
+    testWidgets('补审队列 同轮预写完成再整理，下一轮直接复用预写 responses=$responses', (t) async {
+      final f = _Flow(t);
+      await startPrecompute(
+        f,
+        triggerNext: true,
+        memory: true,
+        responses: responses,
+      );
+      f.model.reply(
+        '[]',
+        usage: {'prompt_tokens': 540, 'completion_tokens': 2},
+      );
+      // 系统短暂失焦会触发整理，不让假时钟同时跑过预写的三分钟截止时间。
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await f.flush();
+      expect(f.model.bodies, hasLength(2));
+      const summary = '花瓣结构材料汇总';
+      expect(f.http.clients[1].closed, isFalse);
+      await f.finish(1, summary);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await f.until(() => f.model.bodies.length == 3);
+      expect(f.model.bodies[2]['messages'].single['content'], contains('原话='));
+      await f.until(() => f.http.clients.last.closed);
+      await f.flush();
+      f.model.reply('已用摘要。');
+      f.model.reply('重算。');
+      await f.send('继续。');
+      await f.until(() => f.http.clients.last.closed);
+      await f.flush();
+      final saved = (await f.read()).singleWhere((s) => s.title == '长对话预整理');
+      expect(saved.summary, summary);
+      expect(saved.messages.last['content'], '已用摘要。');
+      expect(saved.messages[25]['runMetrics']['modelRequests'], 3);
+      expect(saved.messages[25]['runMetrics']['reviewRequests'], 1);
+      expect(saved.messages[25]['runMetrics']['reviewInputTokens'], 540);
+      expect(saved.messages[25]['runMetrics']['reviewOutputTokens'], 2);
+      expect(saved.messages[25]['runMetrics']['inputTokens'], 1340);
+      expect(saved.messages[25]['runMetrics']['outputTokens'], 14);
+      expect(f.model.bytes, hasLength(4));
+      expect(jsonEncode(f.model.bodies.last), contains(summary));
+    });
+  }
+
+  for (final mode in [
+    '记忆关闭且从未授权',
+    '写好后切后台',
+    '写时失焦',
+    '写时切课表',
+    '写好后查看接口',
+    '写好后查看记忆',
+  ]) {
+    testWidgets('后台预计算 · $mode，下一轮直接采用', (t) async {
+      final f = _Flow(t);
+      await startPrecompute(
+        f,
+        triggerNext: true,
+        reviewSeen: mode != '记忆关闭且从未授权',
+      );
+      const candidate = '材料提要J837';
+      if (mode.startsWith('写好')) await f.finish(1, candidate);
+      switch (mode) {
+        case '记忆关闭且从未授权':
+          await f.finish(1, candidate);
+        case '写好后切后台':
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            t.binding.handleAppLifecycleStateChanged(state);
+            await t.pump();
+          }
+        case '写时失焦':
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          await f.flush();
+          expect(f.http.clients[1].closed, isFalse);
+          await f.finish(1, candidate);
+          t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        case '写时切课表':
+          await f.mount(active: false);
+          await f.flush();
+          expect(f.http.clients[1].closed, isFalse);
+          await f.finish(1, candidate);
+          await f.mount();
+        case '写好后查看接口':
+        case '写好后查看记忆':
+          await f.sidebar();
+          await f.tap(find.text(mode == '写好后查看接口' ? 'AI 接口' : '记忆').last);
+          await f.flush();
+          await t.binding.handlePopRoute();
+          await f.flush();
+      }
+      await f.flush();
+      f.model.reply('收到材料。');
+      f.model.reply('发生重算。');
+      await f.send('继续。');
+      await f.until(() => f.http.clients.last.closed);
+      await f.flush();
+      final saved = (await f.read()).singleWhere((s) => s.title == '长对话预整理');
+      expect(saved.summary, candidate);
+      expect(saved.messages.last['content'], '收到材料。');
+      expect(f.model.bytes, hasLength(3));
+      expect(jsonEncode(f.model.bodies.last), contains(candidate));
+    });
+  }
+
+  for (final mode in ['关闭', '关闭记忆', '重置记忆授权', '切后台', '停止回答']) {
+    testWidgets('后台预计算 · 回答落盘后启动，$mode 断开请求且不写回', (t) async {
+      final f = _Flow(t);
+      await startPrecompute(f, memory: mode == '关闭记忆' || mode == '重置记忆授权');
+      final sent = (await f.read()).singleWhere(
+        (item) => item.title == '长对话预整理',
+      );
+      expect(sent.messages.last['content'], '已保存原文。');
+      expect(sent.messages.last['runMetrics']['modelRequests'], 2);
+      expect(sent.summary, isEmpty);
+      switch (mode) {
+        case '关闭':
+          await f.tap(find.byTooltip('更多'));
+          await f.tap(find.text('上下文'));
+          await f.tap(find.byType(IosSwitch));
+        case '关闭记忆':
+        case '重置记忆授权':
+          await f.select('记忆');
+          await f.flush();
+          await f.tap(find.byKey(const ValueKey('memory-options')));
+          expect(f.http.clients[1].closed, isFalse);
+          if (mode == '关闭记忆') {
+            await f.tap(find.byKey(const ValueKey('memory-master-switch')));
+          } else {
+            await t.ensureVisible(find.text('重置服务商记忆授权'));
+            await f.tap(find.text('重置服务商记忆授权'));
+            await f.tap(find.text('重置授权'));
+          }
+        case '切后台':
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            t.binding.handleAppLifecycleStateChanged(state);
+          }
+        case '停止回答':
+          final during = Completer<String>();
+          f.model.replies.add(
+            (r) async =>
+                r.write(jsonEncode(ModelLoopback.answer(await during.future))),
+          );
+          await f.send('再看一遍。');
+          await f.tap(find.byTooltip('停止'));
+          during.complete('取消的回答');
+      }
+      await f.until(() => f.http.clients[1].closed);
+      await f.flush();
+      await f.read();
+      final count = f.disk.writes.length;
+      f.answers[1].complete('不该写回的摘要');
+      await f.flush();
+      final after = (await f.read()).singleWhere((item) => item.id == sent.id);
+      expect(after.summary, isEmpty);
+      expect(f.disk.writes, hasLength(count));
+    });
+  }
+
+  testWidgets('CTX4 热身后压缩只复用历史正文，排除系统、工具、当轮说明和最近两轮', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    final s = ChatSession(f.store.book.activeId)
+      ..title = '手工笔记'
+      ..provider = _origin;
+    for (var i = 0; i < 3; i++) {
+      s.record('user', '第$i号器皿的表面有什么纹路？');
+      s.record('assistant', '第$i号器皿边缘有一圈浅色的波纹，中间是连贯的折线。')['reasoning'] =
+          '不可回传的思考过程$i';
+    }
+    var ready = false;
+    unawaited(f.disk.save(s).then((_) => ready = true));
+    await f.until(() => ready);
+    await f.select(s.title);
+    await f.send('继续描述最右侧的纹路');
+    final first = f.model.bodies.single['messages'] as List;
+    expect(first.first['role'], 'system');
+    expect(turnInstructions(first), contains('本轮开放的格式与操作'));
+    await f.finish(0, '折线外有细密的斜纹。');
+    await f.tap(find.byTooltip('更多'));
+    await f.tap(find.text('上下文'));
+    await f.tap(find.text('压缩上下文'));
+    await f.until(() => f.model.bytes.length == 2);
+    final summary = f.model.bodies.last;
+    expect(summary, isNot(contains('tools')));
+    expect(summary, isNot(contains('max_tokens')));
+    final rows = summary['messages'] as List;
+    expect(rows, hasLength(5));
+    final history = first.getRange(1, 5);
+    expect(rows.take(4), history);
+    expect(rows.last, {
+      'role': 'user',
+      'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。'),
+    });
+    final raw = utf8.decode(f.model.bytes.last);
+    final encoded = history.map(jsonEncode).join(',');
+    expect(utf8.decode(f.model.bytes.first), contains(',$encoded,'));
+    expect(raw, contains('"messages":[$encoded,'));
+    for (final text in ['不可回传的思考过程', '本轮开放的格式与操作', '第2号器皿', '最右侧的纹路']) {
+      expect(raw, isNot(contains(text)));
+    }
+    await f.finish(1, '前两件器皿都有波纹和折线。');
+    final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+    expect(saved.compactedTo, 4);
+    expect(saved.messages, hasLength(8));
+    expect(saved.messages.last['content'], '折线外有细密的斜纹。');
+  });
+
+  for (final compact in [false, true]) {
+    testWidgets('CTX1d-r1 常驻记忆的面板条数与实际历史一致，压缩=$compact', (t) async {
+      final f = _Flow(t);
+      await f.start(auto: true);
+      final item = MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '我喜欢先看例子再看解释',
+        pinned: true,
+        source: MemorySource.manual,
+      );
+      final s = ChatSession(f.store.book.activeId)
+        ..title = '陶片样册'
+        ..provider = _origin;
+      for (var i = 0; i < 4; i++) {
+        s.record('user', '看看第$i号陶片');
+        s.record('assistant', '第$i号陶片的边缘有云形刻纹，中央是浅色水波。')
+          ..['reasoning'] = '仅供本机显示的思考$i'
+          ..['exposedMemories'] = {item.id: item.revision}
+          ..['usedMemories'] = {item.id: item.revision};
+      }
+      var ready = false;
+      unawaited(
+        f.memory
+            .update(item)
+            .then((_) => f.disk.save(s))
+            .then((_) => ready = true),
+      );
+      await f.until(() => ready);
+      await f.select(s.title);
+      Future<void> panel() async {
+        await f.tap(find.byTooltip('更多'));
+        await f.tap(find.text('上下文'));
+        await f.until(() => find.text('参与对话').evaluate().isNotEmpty);
+      }
+
+      if (compact) {
+        await panel();
+        await f.tap(find.text('压缩上下文'));
+        await f.until(() => f.model.bytes.isNotEmpty);
+        final summary = f.model.bodies.single;
+        expect(summary, isNot(contains('tools')));
+        expect(summary, isNot(contains('max_tokens')));
+        expect(summary['messages'], [
+          for (var i = 0; i < 2; i++) ...[
+            {'role': 'user', 'content': sentText('看看第$i号陶片')},
+            {'role': 'assistant', 'content': '第$i号陶片的边缘有云形刻纹，中央是浅色水波。'},
+          ],
+          {'role': 'user', 'content': startsWith('$hostMarker\n按时间顺序压缩以上历史。')},
+        ]);
+        final raw = utf8.decode(f.model.bytes.single);
+        expect(raw, contains('第0号陶片'));
+        expect(raw, isNot(contains(item.text)));
+        expect(raw, isNot(contains('仅供本机显示的思考')));
+        await f.finish(0, '陶片边缘有云纹');
+        final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+        expect(saved.summarySources['usedMemories'], {item.id: item.revision});
+      }
+      await panel();
+      final label = t.widget<Text>(find.textContaining('条（含摘要）')).data;
+      await t.tapAt(const Offset(10, 30));
+      await f.flush();
+      await f.send('再看看纹路');
+      final rows = f.model.bodies.last['messages'] as List;
+      expect(rows.first['role'], 'system');
+      expect(turnInstructions(rows), contains(item.text));
+      expect(rows.first['content'], isNot(contains(item.text)));
+      expect(rows.last['content'], endsWith('再看看纹路'));
+      if (compact) {
+        expect(rows[1]['content'], contains('陶片边缘有云纹'));
+        expect(jsonEncode(rows), isNot(contains('第0号陶片')));
+      }
+      final visible = conversationRows(rows).length - 2;
+      expect(visible, compact ? 5 : 8);
+      await f.finish(compact ? 1 : 0, '好的。');
+      // 客户端关闭早于加密文件替换，排空写队列后再清理临时目录。
+      final saved = (await f.read()).singleWhere((v) => v.id == s.id);
+      expect(saved.messages.last['content'], '好的。');
+      expect(label, '$visible 条（含摘要）');
     });
   }
 
@@ -1223,6 +3013,110 @@ void main() {
       expect(f.model.bytes, isEmpty);
     });
   }
+
+  ChatSession recoveryHistory(_Flow f) => ChatSession(f.store.book.activeId)
+    ..title = '另一条历史'
+    ..provider = _origin
+    ..record('user', '历史问题')
+    ..record('assistant', '历史回答');
+
+  for (final interrupted in [false, true]) {
+    final kind = interrupted ? '中断问答' : '纯目标';
+    testWidgets('A7 $kind：确认继续后写盘太慢，切走不发包且保留断点', (t) async {
+      final f = _Flow(t);
+      await f.start(recovery: true);
+      const q = '继续讲植物的分类';
+      final target = interrupted ? f.history : recoveryHistory(f);
+      if (interrupted) {
+        await f.select('已有对话');
+        await f.send(q);
+        await f.fresh();
+        await f.finish(0, '');
+      } else {
+        await f.saveGoal(target, q);
+      }
+      final original = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(original.pendingTask?['text'], q);
+      expect(original.pendingTask?['budget']['modelRequests'], 1);
+      expect(original.hasInterruptedTask, interrupted);
+      final sent = f.model.bytes.length;
+      Future<void> openTask() async {
+        await f.select('待继续 · ${original.title}');
+        await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+        expect(f.model.bytes, hasLength(sent));
+      }
+
+      await openTask();
+      final blocked = Completer<Directory>();
+      f.disk.nextDirectory = blocked;
+      try {
+        await f.tap(find.text('继续'));
+        await f.until(() => f.disk.nextDirectory == null);
+        expect(find.text('历史回答'), findsOneWidget);
+        // 侧栏读取会等写队列，直接点顶栏的新对话才能在落盘前切走。
+        await f.fresh();
+        expect(find.text('历史回答'), findsNothing);
+        expect(f.model.bytes, hasLength(sent));
+      } finally {
+        blocked.complete(f.disk.root!);
+      }
+      await f.flush();
+      final saved = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(f.model.bytes, hasLength(sent));
+      expect(saved.id, original.id);
+      expect(saved.messages, original.messages);
+      expect(saved.pendingTask, original.pendingTask);
+      expect(saved.canResumeTask, isTrue);
+
+      // 切回仍须确认，沿用原预算，完成时只留一对有效问答。
+      await openTask();
+      await f.tap(find.text('继续'));
+      await f.until(() => f.model.bytes.length == sent + 1);
+      expect(utf8.decode(f.model.bytes.last), contains(q));
+      await f.finish(sent, '恢复后的回答。');
+      final resumed = (await f.read()).singleWhere((s) => s.id == target.id);
+      expect(resumed.pendingTask, isNull);
+      expect(resumed.messages.map((m) => m['content']), [
+        '历史问题',
+        '历史回答',
+        q,
+        '恢复后的回答。',
+      ]);
+      expect(resumed.messages.last['runMetrics']['modelRequests'], 2);
+      expect(f.model.bytes, hasLength(sent + 1));
+    });
+  }
+
+  testWidgets('A7 确认继续的写盘未结束，先重置再切走不能恢复旧任务', (t) async {
+    final f = _Flow(t);
+    await f.start(recovery: true);
+    final target = recoveryHistory(f);
+    await f.saveGoal(target, '继续讲植物的分类');
+    final original = (await f.read()).singleWhere((s) => s.id == target.id);
+    expect(original.canResumeTask, isTrue);
+    await f.select('待继续 · ${original.title}');
+    await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+
+    final blocked = Completer<Directory>();
+    f.disk.nextDirectory = blocked;
+    try {
+      await f.tap(find.text('继续'));
+      await f.until(() => f.disk.nextDirectory == null);
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('上下文'));
+      await f.tap(find.text('清空上下文，保留历史'));
+      await f.fresh();
+      expect(find.text('历史回答'), findsNothing);
+    } finally {
+      blocked.complete(f.disk.root!);
+    }
+    await f.flush();
+    final saved = (await f.read()).singleWhere((s) => s.id == target.id);
+    expect(saved.id, original.id);
+    expect(saved.accessFrom, original.messages.length);
+    expect(saved.pendingTask, isNull);
+    expect(f.model.bytes, isEmpty);
+  });
 
   for (final success in [true, false]) {
     testWidgets('后台任务恢复 · ${success ? "完成后清除" : "失败后保留"}', (t) async {

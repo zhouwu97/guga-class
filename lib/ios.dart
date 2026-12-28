@@ -272,12 +272,16 @@ class IosSettingsBar extends StatelessWidget implements PreferredSizeWidget {
     required this.actions,
     this.onBack,
     this.showBack = true,
+    this.showTitle = true,
     this.busy = false,
   });
   final String title;
   final List<Widget> actions;
   final VoidCallback? onBack;
   final bool showBack;
+
+  /// 正文自带大标题的页面先藏起来，滑过大标题后再淡入。
+  final bool showTitle;
   final bool busy;
 
   @override
@@ -300,11 +304,15 @@ class IosSettingsBar extends StatelessWidget implements PreferredSizeWidget {
                 : onBack ?? () => Navigator.maybePop(context),
             icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
           ),
-    title: Text(
-      title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+    title: AnimatedOpacity(
+      opacity: showTitle ? 1 : 0,
+      duration: const Duration(milliseconds: 180),
+      child: Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      ),
     ),
     actions: [...actions, const SizedBox(width: 8)],
   );
@@ -930,23 +938,50 @@ Future<String?> showIosInput(
   required String title,
   String value = '',
   String placeholder = '名称',
+  String action = '保存',
+  TextInputType? keyboardType,
+
+  /// 返回不能提交的原因；为 null 时可以提交。
+  String? Function(String)? validator,
 }) {
   final controller = TextEditingController(text: value);
+  String? problem() => validator?.call(controller.text.trim());
+  bool ready() => controller.text.trim().isNotEmpty && problem() == null;
   return showIosDialog<String>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: Text(title),
       content: Padding(
         padding: const EdgeInsets.only(top: 12),
-        child: CupertinoTextField(
-          controller: controller,
-          autofocus: true,
-          maxLength: 60,
-          placeholder: placeholder,
-          style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
-          onSubmitted: (v) {
-            if (v.trim().isNotEmpty) Navigator.pop(ctx, v.trim());
-          },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CupertinoTextField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 60,
+              placeholder: placeholder,
+              keyboardType: keyboardType,
+              style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
+              onSubmitted: (_) {
+                if (ready()) Navigator.pop(ctx, controller.text.trim());
+              },
+            ),
+            if (validator != null)
+              ListenableBuilder(
+                listenable: controller,
+                builder: (_, _) => switch (problem()) {
+                  final text? => Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      text,
+                      style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                    ),
+                  ),
+                  null => const SizedBox.shrink(),
+                },
+              ),
+          ],
         ),
       ),
       actions: [
@@ -958,10 +993,10 @@ Future<String?> showIosInput(
           listenable: controller,
           builder: (_, _) => CupertinoDialogAction(
             isDefaultAction: true,
-            onPressed: controller.text.trim().isEmpty
-                ? null
-                : () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('保存'),
+            onPressed: ready()
+                ? () => Navigator.pop(ctx, controller.text.trim())
+                : null,
+            child: Text(action),
           ),
         ),
       ],

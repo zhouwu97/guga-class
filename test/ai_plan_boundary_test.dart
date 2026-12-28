@@ -24,6 +24,38 @@ int _minute(String s) =>
     int.parse(s.split(':').first) * 60 + int.parse(s.split(':').last);
 
 void main() {
+  test('确认期间另一处更新同一计划，旧预览不能覆盖新版', () async {
+    final dir = await Directory.systemTemp.createTemp('m0-queue-');
+    addTearDown(() => dir.delete(recursive: true));
+    final workspace = WorkspaceStore(File('${dir.path}/book.json'));
+    await workspace.load();
+    addTearDown(workspace.dispose);
+    final store = StudyPlanStore(root: dir);
+    addTearDown(store.dispose);
+    final draft = scheduleStudyDraft(
+      const StudyPlanDraft('计划', 2, [
+        (subject: '专题', title: '练习', minutes: 40),
+      ]),
+      workspace.book.active,
+      origin: 'queue',
+    );
+    final other = StudyPlanStore(root: dir);
+    addTearDown(other.dispose);
+    await store.savePlan(draft);
+    final newer = draft.copyWith(revisionSummary: '另一处更新');
+    await other.savePlan(newer);
+    await expectLater(
+      store.replaceConfirmed(
+        draft,
+        draft.copyWith(revisionSummary: '旧预览'),
+        canCommit: () => true,
+      ),
+      throwsStateError,
+    );
+    await store.load(force: true);
+    expect(store.byId(draft.id)!.toJson(), newer.toJson());
+  });
+
   for (final change in ['会话', '课表修订', '工作区']) {
     test('S2 计划在排队保存期间改变$change，不能落盘或重放批准', () async {
       final dir = await Directory.systemTemp.createTemp('m0-queue-');
