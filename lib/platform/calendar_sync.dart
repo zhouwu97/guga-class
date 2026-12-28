@@ -37,6 +37,28 @@ Map<String, CalendarEvent> calendarEvents(LocalTerm term) {
       hasAlarm: false,
     );
   }
+  for (final exam in term.exams) {
+    final day = exam.parsedDate;
+    if (day == null || exam.endMinute <= exam.startMinute) continue;
+    final midnight = day.subtract(const Duration(hours: 8));
+    final key = 'exam|${term.id}|${exam.id}';
+    var id = key;
+    for (var n = 2; events.containsKey(id); n++) {
+      id = '$key|$n';
+    }
+    events[id] = (
+      title: '考试 · ${exam.name}',
+      location: exam.location,
+      teacher: '',
+      start: midnight
+          .add(Duration(minutes: exam.startMinute))
+          .millisecondsSinceEpoch,
+      end: midnight
+          .add(Duration(minutes: exam.endMinute))
+          .millisecondsSinceEpoch,
+      hasAlarm: false,
+    );
+  }
   return events;
 }
 

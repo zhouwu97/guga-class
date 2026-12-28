@@ -485,6 +485,7 @@ String backupSchedule(LocalTerm t) => jsonEncode({
   'schema': 1,
   'table': t.toJson()
     ..remove('school')
+    ..remove('wristMode')
     ..['reminders'] = false,
 });
 

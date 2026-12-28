@@ -33,6 +33,7 @@ class SettingsActions {
     required this.startDate,
     required this.removed,
     required this.toggleReminder,
+    required this.wearables,
     this.toggleCalendar,
     required this.testReminder,
     required this.reminderSetup,
@@ -49,6 +50,7 @@ class SettingsActions {
   final Future<void> Function() openAi;
   final Future<void> Function() periods, appearance, disconnect, licenses;
   final Future<void> Function() testReminder, reminderSetup;
+  final Future<void> Function() wearables;
   final Future<void> Function(bool) toggleReminder;
   final Future<void> Function(bool)? toggleCalendar;
   final Future<void> Function(bool)? toggleKeepAlive;
@@ -271,6 +273,7 @@ class SettingsTab extends StatelessWidget {
                 icon: Icons.calendar_month_rounded,
                 tint: const Color(0xFFFF453A),
                 title: '同步到系统日历',
+                subtitle: '课程与考试，不设闹钟',
                 trailing: IosSwitch(
                   key: const ValueKey('guga-calendar-switch'),
                   value: store.book.calendarEnabled,
@@ -309,6 +312,7 @@ class SettingsTab extends StatelessWidget {
                 icon: Icons.notifications_rounded,
                 tint: const Color(0xFFFF9F0A),
                 title: '课程提醒',
+                subtitle: term.wristMode ? '手环短通知，包含考试' : null,
                 trailing: IosSwitch(
                   key: const ValueKey('guga-reminder-switch'),
                   value: term.reminders,
@@ -322,6 +326,14 @@ class SettingsTab extends StatelessWidget {
                 value: '提前 ${term.advance} 分钟',
                 chevron: true,
                 onTap: () => pickAdvance(context),
+              ),
+              IosRow(
+                key: const ValueKey('guga-wearables'),
+                icon: Icons.watch_rounded,
+                tint: const Color(0xFF7966DF),
+                title: '手环与课表',
+                subtitle: store.book.favoriteBand ?? '选择手环，设置提醒或导出课表',
+                onTap: () => guard(actions.wearables),
               ),
               // 同一个开关：Android 是通知栏常驻卡片，iOS 是锁屏实时活动和灵动岛。
               IosRow(

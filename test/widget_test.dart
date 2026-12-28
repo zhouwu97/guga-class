@@ -2597,8 +2597,16 @@ void main() {
     expect(find.text('分享「$name」'), findsOneWidget);
     expect(find.text('WakeUp 课程表 CSV'), findsOneWidget);
     expect(find.text('本周课表图片'), findsOneWidget);
+    expect(find.text('分享至手环'), findsOneWidget);
     expect(find.text('课程明细 JSON'), findsNothing);
-    await tester.tap(find.text('取消'));
+    await tester.tap(find.text('分享至手环'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('小米 / REDMI'));
+    await tester.pumpAndSettle();
+    expect(find.text('小米手环 7'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('返回').last);
     await tester.pumpAndSettle();
 
     // 点文件直接进导入预览。

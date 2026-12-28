@@ -720,6 +720,18 @@ const _paw = <_Px>[
 
 const _heart = <(int, int)>[(0, 0), (2, 0), (0, 1), (1, 1), (2, 1), (1, 2)];
 
+/// 手环和手机预览共用静态帧。完成对勾在小尺寸下会连到右耳，只保留笑脸和星星。
+void paintPetFrame(Canvas canvas, Size size, PetMood mood) {
+  _PetPainter(
+    mood,
+    0,
+    0,
+    1,
+    bottomAnchored: true,
+    showCheckmark: false,
+  ).paint(canvas, size);
+}
+
 class _PetPainter extends CustomPainter {
   const _PetPainter(
     this.mood,
@@ -729,6 +741,7 @@ class _PetPainter extends CustomPainter {
     this.react = _PetReact.none,
     this.dragging = false,
     this.bottomAnchored = false,
+    this.showCheckmark = true,
   });
 
   final PetMood mood;
@@ -737,6 +750,7 @@ class _PetPainter extends CustomPainter {
   final _PetReact react;
   final bool dragging;
   final bool bottomAnchored;
+  final bool showCheckmark;
 
   /// 设备像素比：每个像素块按整数个物理像素画，边缘才锐利不发糊。
   final double dpr;
@@ -866,15 +880,17 @@ class _PetPainter extends CustomPainter {
           px(22 + i * 2, 3, 'k');
         }
       case PetMood.done:
-        for (final (x, y) in [
-          (22, 6),
-          (23, 7),
-          (24, 6),
-          (25, 5),
-          (26, 4),
-          (27, 3),
-        ]) {
-          px(x, y - up, 'C');
+        if (showCheckmark) {
+          for (final (x, y) in [
+            (22, 6),
+            (23, 7),
+            (24, 6),
+            (25, 5),
+            (26, 4),
+            (27, 3),
+          ]) {
+            px(x, y - up, 'C');
+          }
         }
         if (phase.isEven) {
           for (final (x, y) in [(1, 2), (0, 3), (1, 3), (2, 3), (1, 4)]) {
@@ -911,5 +927,6 @@ class _PetPainter extends CustomPainter {
       old.up != up ||
       old.react != react ||
       old.dragging != dragging ||
-      old.bottomAnchored != bottomAnchored;
+      old.bottomAnchored != bottomAnchored ||
+      old.showCheckmark != showCheckmark;
 }

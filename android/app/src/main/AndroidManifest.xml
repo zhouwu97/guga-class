@@ -25,7 +25,7 @@
     <application
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/school_network_security"
-        android:label="咕嘎课程表"
+        android:label="${gugaLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher_main">
         <activity

@@ -6,6 +6,7 @@ import 'package:timetable/timetable.dart';
 import '../accent.dart';
 import '../features/workspaces/workspace.dart';
 import 'watch_sync.dart';
+import 'wear_text.dart';
 
 const schedulePlatform = MethodChannel('guga/platform');
 
@@ -49,7 +50,8 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
       });
     }
   }
-  final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+  final instant = DateTime.now().toUtc();
+  final now = instant.add(const Duration(hours: 8));
   // 共享计算器接受学校墙上时钟。生成绝对时间戳后才能交给系统闹钟。
   final wall = DateTime(
     now.year,
@@ -90,8 +92,9 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
     }
     planned.sort((a, b) => a.time.compareTo(b.time));
   }
-  final reminders = [
-    for (final entry in planned.take(Platform.isIOS ? 64 : 400))
+  final limit = Platform.isIOS ? 64 : 400;
+  final reminders = <Map<String, Object>>[
+    for (final entry in planned.take(limit))
       {
         'time': DateTime.utc(
           entry.time.year,
@@ -116,6 +119,21 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
         ),
       },
   ];
+  if (term.reminders && term.wristMode) {
+    for (var i = 0; i < reminders.length; i++) {
+      final entry = planned[i];
+      final text = wristAlertText(
+        entry.classStart,
+        entry.course.name,
+        entry.course.location,
+      );
+      reminders[i]['title'] = text.title;
+      reminders[i]['body'] = text.body;
+    }
+    reminders.addAll(wristExamReminders(term, instant));
+    reminders.sort((a, b) => (a['time'] as int).compareTo(b['time'] as int));
+    if (reminders.length > limit) reminders.length = limit;
+  }
   final exams = [
     for (final e in term.exams)
       {
@@ -144,6 +162,32 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
   WatchSync.instance.project(snapshot);
   await schedulePlatform.invokeMethod('project', jsonEncode(snapshot));
   return reminders.length;
+}
+
+/// 复用已有系统闹钟队列，考前提醒与课程共用提前量，调课或删考后随快照替换。
+Iterable<Map<String, Object>> wristExamReminders(
+  LocalTerm term,
+  DateTime instant,
+) sync* {
+  for (final exam in term.exams) {
+    final day = exam.parsedDate;
+    if (day == null || exam.endMinute <= exam.startMinute) continue;
+    final local = day.add(Duration(minutes: exam.startMinute));
+    final start = local.subtract(const Duration(hours: 8));
+    final fire = start.subtract(Duration(minutes: term.advance));
+    if (!fire.isAfter(instant)) continue;
+    final text = wristAlertText(local, exam.name, exam.location, exam: true);
+    yield {
+      'time': fire.millisecondsSinceEpoch,
+      'start': start.millisecondsSinceEpoch,
+      'title': text.title,
+      'body': text.body,
+      'color': _hex(
+        gugaCoursePalette[(term.colors[exam.name] ?? 0) %
+            gugaCoursePalette.length],
+      ),
+    };
+  }
 }
 
 String _hex(Color c) =>

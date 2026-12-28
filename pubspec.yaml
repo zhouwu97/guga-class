@@ -45,6 +45,9 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - LICENSE
+    - assets/mi_band_7/
+    - assets/vela/
     - assets/adapter-policy.json
     - assets/schools.json
     - assets/badges/

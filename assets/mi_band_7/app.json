@@ -1,0 +1,31 @@
+{
+  "configVersion": "v2",
+  "app": {
+    "appId": 38717,
+    "appIdType": 0,
+    "appType": "app",
+    "appName": "咕嘎课表",
+    "version": { "code": 10, "name": "2.0.1" },
+    "icon": "icon.png",
+    "vender": "xianzai588",
+    "description": "课程倒计时、考试和七日课表"
+  },
+  "runtime": {
+    "apiVersion": { "compatible": "1.0.0", "target": "1.0.1", "minVersion": "1.0.0" }
+  },
+  "module": { "page": { "pages": ["page/index"] } },
+  "platforms": [
+    { "name": "smart-band-7", "deviceSource": 260 },
+    { "name": "smart-band-7", "deviceSource": 261 },
+    { "name": "smart-band-7", "deviceSource": 262 },
+    { "name": "smart-band-7", "deviceSource": 263 },
+    { "name": "smart-band-7", "deviceSource": 264 },
+    { "name": "smart-band-7", "deviceSource": 265 },
+    { "name": "smart-band-7", "deviceSource": 266 }
+  ],
+  "designWidth": 192,
+  "permissions": [],
+  "debug": false,
+  "i18n": { "zh-CN": { "appName": "咕嘎课表" }, "en-US": { "appName": "Guga" } },
+  "defaultLanguage": "zh-CN"
+}

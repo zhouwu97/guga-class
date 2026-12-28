@@ -30,14 +30,17 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "app.guga.schedule"
+        // 手环测试包独立安装，避免调试签名与原版冲突。
+        val bandPreview = project.findProperty("gugaBandPreview") == "true"
+        applicationId = if (bandPreview) "app.guga.schedule.band7" else "app.guga.schedule"
+        manifestPlaceholders["gugaLabel"] = if (bandPreview) "咕嘎手环版" else "咕嘎课程表"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionCode = if (bandPreview) flutter.versionCode + 3 else flutter.versionCode
+        versionName = if (bandPreview) "2.3.1" else flutter.versionName
     }
 
     // 正式签名读取 android/key.properties（已被 git 忽略，密钥库放在仓库之外）。

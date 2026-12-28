@@ -246,6 +246,7 @@ class LocalTerm {
   String? school;
   String? sourceTerm;
   bool reminders = false;
+  bool wristMode = false;
   int advance = 10;
 
   String get title => '$name · $term';
@@ -460,6 +461,7 @@ class LocalTerm {
     'school': school,
     'sourceTerm': sourceTerm,
     'reminders': reminders,
+    if (wristMode) 'wristMode': true,
     'advance': advance,
   };
 
@@ -504,6 +506,7 @@ class LocalTerm {
           ..school = json['school'] as String?
           ..sourceTerm = json['sourceTerm'] as String?
           ..reminders = json['reminders'] as bool
+          ..wristMode = json['wristMode'] == true
           ..advance = json['advance'] as int;
     bool validSetting(String key, double min, double max) {
       final value = term.appearance[key];
@@ -725,6 +728,7 @@ class Workbook {
   UiLanguage uiLanguage = UiLanguage.v2;
   final List<Json> customSchools = [];
   bool calendarEnabled = false;
+  String? favoriteBand;
   String? calendarId;
 
   /// Android「常驻通知栏」：前台服务挂一张课程卡片，让提醒在后台被清理后照常送达。
@@ -750,6 +754,7 @@ class Workbook {
     'uiLanguage': uiLanguage.name,
     if (customSchools.isNotEmpty) 'customSchools': customSchools,
     if (calendarEnabled) 'calendarEnabled': true,
+    'favoriteBand': ?favoriteBand,
     if (calendarId != null) 'calendarId': calendarId,
     if (keepAlive) 'keepAlive': true,
     'tables': tables.map((v) => v.toJson()).toList(),
@@ -787,6 +792,7 @@ class Workbook {
               : UiLanguage.v2
           ..startupAnimation = data['startupAnimation'] != false
           ..calendarEnabled = data['calendarEnabled'] == true
+          ..favoriteBand = data['favoriteBand'] as String?
           ..calendarId = data['calendarId'] as String?
           ..keepAlive = data['keepAlive'] == true;
     book.customSchools.addAll(

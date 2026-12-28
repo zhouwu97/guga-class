@@ -90,8 +90,9 @@ class SkyCard extends StatelessWidget {
                               : const Duration(milliseconds: 420),
                           tween: Tween(begin: 0, end: 1),
                           curve: Curves.easeOutBack,
-                          builder: (_, value, _) =>
-                              CustomPaint(painter: _Flight(value, accent)),
+                          builder: (_, value, _) => CustomPaint(
+                            painter: SkyFlightPainter(value, accent),
+                          ),
                         ),
                       ),
                     ),
@@ -173,8 +174,9 @@ class SkyCard extends StatelessWidget {
   }
 }
 
-class _Flight extends CustomPainter {
-  const _Flight(this.progress, this.accent);
+/// 今天页和手环导出共用同一张纸飞机插画。
+class SkyFlightPainter extends CustomPainter {
+  const SkyFlightPainter(this.progress, this.accent);
   final double progress;
   final Color accent;
 
@@ -269,6 +271,6 @@ class _Flight extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Flight old) =>
+  bool shouldRepaint(SkyFlightPainter old) =>
       old.progress != progress || old.accent != accent;
 }

@@ -46,6 +46,15 @@ import WidgetKit
                     center.getNotificationSettings { finish([.authorized, .provisional].contains($0.authorizationStatus)) }
                 case "requestPermission":
                     center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in finish(allowed) }
+                case "sendToWrist", "testReminder":
+                    let args = call.arguments as? [String: Any]
+                    let content = UNMutableNotificationContent()
+                    content.title = args?["title"] as? String ?? "咕嘎课前提醒"
+                    content.body = args?["body"] as? String ?? "收到这条消息，说明手机通知正常。"
+                    content.sound = .default
+                    let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)
+                    let request = UNNotificationRequest(identifier: "wrist.\(call.method)", content: content, trigger: trigger)
+                    center.add(request) { error in finish(error == nil) }
                 case "notificationSettings":
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     result(nil)

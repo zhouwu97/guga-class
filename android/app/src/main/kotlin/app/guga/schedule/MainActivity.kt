@@ -120,10 +120,17 @@ class MainActivity : FlutterActivity() {
                             else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                         result.success(null)
                     }
-                    "testReminder" -> {
-                        ScheduleSystem.test(this)
-                        result.success(null)
+                    "testReminder" -> result.success(ScheduleSystem.test(this))
+                    "velaKey" -> kotlin.concurrent.thread(name = "GugaVela") {
+                        try {
+                            result.success(VelaKey.request(call.arguments as? ByteArray))
+                        } catch (_: Exception) {
+                            result.error("vela", "系统密钥不可用", null)
+                        }
                     }
+                    "sendToWrist" -> result.success(ScheduleSystem.sendToWrist(this,
+                        call.argument<String>("title").orEmpty(), call.argument<String>("body").orEmpty(),
+                        call.argument<Long>("end") ?: 0L))
                     "previewNotification" -> {
                         NotifyPreview.show(this, call.arguments as String)
                         result.success(null)
