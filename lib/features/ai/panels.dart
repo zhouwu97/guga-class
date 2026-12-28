@@ -486,14 +486,14 @@ extension _Panels on _AssistantState {
   bool _draftFromReplay(Data message, int index, String question) {
     if (!_messageCanAct(message, index) ||
         busy ||
-        _preparing ||
+        _requestBlocked ||
         external ||
         session.hasQueuedMessages ||
         message['agentSearch'] == true ||
         message['webQuery'] == true) {
       return false;
     }
-    // request 在第一次 await 前占用本轮预算，重复点击不会再次发送。
+    // request 同步领取保存后的操作或占用本轮预算，重复点击不会再次发送。
     unawaited(request(followUp: question));
     return true;
   }
