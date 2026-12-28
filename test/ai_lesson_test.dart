@@ -102,9 +102,30 @@ class _Chat extends ChatStorage {
   Future<List<ChatSession>> list(String? term) async => [
     if (initial != null) initial!,
   ];
+  // 普通保存与后台提交共用入口。和磁盘存储一样，先登记版本并取快照，
+  // 等调用方拿到本次版本后再核对授权，取消时保留上次提交的记录。
+  final _versions = <String, int>{};
   @override
-  Future<void> save(ChatSession s, {bool delete = false}) async {
-    saved = ChatSession.read(jsonDecode(jsonEncode(s.toJson())));
+  int lastWrite = 0;
+  @override
+  int versionOf(String id) => _versions[id] ?? 0;
+  @override
+  Future<void> saveWithSanitizer(
+    ChatSession s, {
+    bool delete = false,
+    String Function(String)? stripInternalProtocol,
+    bool Function()? cancelBeforeCommit,
+  }) async {
+    _versions[s.id] = ++lastWrite;
+    if (!delete) s.sanitize(stripInternalProtocol: stripInternalProtocol);
+    final snapshot = delete
+        ? null
+        : ChatSession.read(jsonDecode(jsonEncode(s.toJson())));
+    if (cancelBeforeCommit != null) {
+      await Future<void>.value();
+      if (cancelBeforeCommit()) return;
+    }
+    saved = snapshot;
   }
 
   @override

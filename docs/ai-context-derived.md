@@ -5,9 +5,11 @@
 下面 C2b、C2-0、C0 各节是当时阶段的核查记录，其中“压缩前原文须经 request_context 批准才能回查”已不再适用。
 
 - **访问与窗口分开**　`accessFrom` 决定还能不能读，`compactedTo` 只决定默认带多少。压缩后的 `[A,C)` 不再自动发送，但 [search_context / read_context](../lib/features/ai/context_search.dart) 可以查到，本会话和其他会话相同。重置、来源不明的旧档案、场景起点仍会挡住更早的原文。
-- **每轮拒绝**　[TurnDecision](../lib/features/ai/turn_decision.dart) 在派发前得出 `recallsMemory`、`recallsSession`、`recallsChats`、`recallsFiles`，自动召回、会话目录、工具发布和执行都以它为上限。拒绝长期记忆时，其他会话也不读；拒绝以前的对话时，记忆仍可查。“不要存”只限制写入和自动召回，不关闭主动查找。
+- **本轮入口**　[TurnInput.prepare](../lib/features/ai/turn_input.dart) 把显式选择、附件或卡片来源交给 [TurnAccess.resolve](../lib/features/ai/turn_access.dart)。点选技能或输入 `/技能名` 才会指定内置技能，普通问题走自由对话。停用的技能不能借显式命令打开工具。带上下文的输入关闭记忆与历史回查，用户主动附带的文件或图片仍可按权限使用课表能力。旧场景起点只用于回读旧存档。
+- **能力与记忆授权**　[AiCapabilityPolicy](../lib/features/ai/security/capabilities.dart) 限制课表、考试、空闲时间、提案和记忆读写。[MemoryPolicy](../lib/features/ai/security/memory_policy.dart) 分别判断自动召回、主动检索、写入和整理。读取长期记忆须开启总开关，具有读取能力，并获当前服务商授权。普通会话回查同一服务商的本会话历史单独判断。跨会话还须允许参考聊天记录、具有读取能力且获服务商授权。关闭长期记忆不自动关闭单独获准的会话或资料库来源。
 - **资料库文件**　来源 `file` 需要该接口的资料库授权，只查当前课表与「所有课表」里开着查找的文件，规则见[资料库](ai-file-tools.md#资料库)。只读过文件的回答记录 `libraryRefs`（文件编号、版本和位置），不记 `contextRead`，因此可以继续追问。每次发送前逐份核对文件仍在、版本未变、仍允许查找，任一不符就省略整个问答。压缩、跨会话回查和周期整理都不使用这类回答。读过的正文与历史原文一样，联网前核对整句照抄。
-- **执行时复核**　模型请求了本轮没有发布的来源时返回错误，不会静默改查其他来源。
+- **执行与派发**　[ContextSearch](../lib/features/ai/context_search.dart) 根据本轮和实时权限生成 `sources`，执行搜索、读取候选时复核来源。未发布的来源返回错误，不能改查其他来源。[ChatDispatch._loadSources](../lib/features/ai/chat_dispatch.dart) 为历史与摘要核对来源版本、授权和会话边界。[TurnAnswer](../lib/features/ai/turn_answer.dart) 传递本轮取材检查，[runAgent](../lib/features/ai/agent.dart) 在等待检查点后、写出请求字节前再次调用 `authorize`。工具的注册、实际允许执行的调用和模型看到的结果需分别核对。
+- **会话归属**　[页面生命周期](../lib/features/ai/session_lifecycle.dart) 允许一轮已发出的普通对话切到后台，冻结本轮授权并清除一次性许可。正常结束时仅更新原会话。停用或撤权时未交付的响应不能写回。已确认的本机操作仍留回执。查看旧消息时按当前读取权限显示记忆引用，关闭读取后清除页面缓存。删除会话会清除对应图片显示缓存。编辑分支可共用加密原图，只有完整扫描未见引用且文件满一小时后，[pruneImages](../lib/features/ai/session.dart) 才能清理。
 - **扫描与缓存**　一次查找最多扫描最近 200 份会话、1.5 秒。解开的会话按文件时间、大小和写入次数缓存在内存里，合计不超过 8 MB，写入、删除、重置后失效，不落盘。没有扫完时返回 `partial` 和说明，已解开的部分留给下一次查找。
 - **查过资料再联网**　用 `search_context` 查过历史和记忆后仍可 `web_search`，联网后不能再查资料。检索词在本机核对：课程教师、教室、课程号、考试地点、凭据和技能正文一律不发；历史、记忆、标题和课程名里的内容，按下面的规则核对，用户本轮原话里已有的除外。检索词会显示在过程记录里。
   - 与历史或记忆原文连续相同达到 10 个单位时不发，汉字按 1 计，一个外文词或一串数字按 2 计。校名、产品名一般不到这个长度，可以检索。

@@ -207,20 +207,35 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> saveMemoryEnabled(bool value) async {
-    _invalidateMemory();
-    setState(() => memoryEnabled = value);
+    _invalidateSessionAccess();
+    setState(() {
+      memoryEnabled = value;
+      _syncMemoryAccess();
+    });
     await savePrefs();
   }
 
+  void _syncMemoryAccess() {
+    if (_canDisplayMemory) {
+      unawaited(_refreshMemoryCache());
+    } else {
+      _memoryById.clear();
+      savedMemories.clear();
+    }
+  }
+
   Future<void> saveAutoMemory(bool value) async {
-    _invalidateMemory();
+    _invalidateSessionAccess();
     setState(() => autoMemory = value);
     await savePrefs();
   }
 
   Future<void> saveCapabilityPolicy(AiCapabilityPolicy next) async {
-    _invalidateMemory();
-    setState(() => capabilityPolicy = next);
+    _invalidateSessionAccess();
+    setState(() {
+      capabilityPolicy = next;
+      _syncMemoryAccess();
+    });
     await savePrefs();
   }
 
@@ -266,7 +281,7 @@ extension _Panels on _AssistantState {
           onAutoMemoryChanged: saveAutoMemory,
           referenceChats: referenceChats,
           onReferenceChatsChanged: (value) {
-            _invalidateMemory();
+            _invalidateSessionAccess();
             setState(() => referenceChats = value);
             savePrefs();
           },
@@ -274,7 +289,7 @@ extension _Panels on _AssistantState {
           workspaceNames: workspaceNames,
           consents: providerConsents,
           onConsentsChanged: () {
-            _invalidateMemory();
+            setState(() => _invalidateSessionAccess());
             savePrefs();
           },
         ),
@@ -1107,6 +1122,9 @@ extension _Panels on _AssistantState {
     try {
       _chatTitles.remove(s.id);
       await storage.save(s, delete: true);
+      for (final ref in s.messages.expand(messageImages)) {
+        _imageCache.remove(ref.id);
+      }
       unawaited(storage.pruneImages().catchError((Object _) => 0));
       if (deleteDerivedMemories) {
         await memory!.removeBySession(s.id);

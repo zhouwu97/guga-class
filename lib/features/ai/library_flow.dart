@@ -50,13 +50,11 @@ extension _LibraryFlow on _AssistantState {
   }
 
   Future<void> _attachStored(List<LibraryFile> files) async {
-    final before = session;
+    final current = _attachmentTarget();
     for (final file in files) {
       try {
         final text = await library!.open(file);
-        if (!mounted || !identical(session, before) || !_canAddAttachment()) {
-          return;
-        }
+        if (!current() || !_canAddAttachment()) return;
         setState(
           () => _items.add(
             ComposerItem.ready(
@@ -73,7 +71,7 @@ extension _LibraryFlow on _AssistantState {
           ),
         );
       } on LibraryException catch (e) {
-        if (mounted) notice(e.message);
+        if (current()) notice(e.message);
       }
     }
   }
@@ -82,8 +80,9 @@ extension _LibraryFlow on _AssistantState {
   Future<void> pickFromLibrary() async {
     final store = library;
     if (store == null) return;
+    final current = _attachmentTarget();
     await store.load();
-    if (!mounted) return;
+    if (!current()) return;
     final files = [
       for (final f in store.files)
         if (f.workspaceId == null || f.workspaceId == termId) f,
@@ -149,7 +148,7 @@ extension _LibraryFlow on _AssistantState {
         ),
       ];
     });
-    if (done == true && mounted) await _attachStored(chosen);
+    if (done == true && current()) await _attachStored(chosen);
   }
 
   /// 附件条下面的「存入资料库」。

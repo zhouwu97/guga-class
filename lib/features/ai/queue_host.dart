@@ -12,10 +12,7 @@ extension _QueueHost on _AssistantState {
       termId == session.term &&
       !external;
   bool get _waitingForCard =>
-      _asking ||
-      pending.isNotEmpty ||
-      _confirmations.values.any((v) => v.isNotEmpty) ||
-      _resolvingMemory > 0;
+      _asking || pending.isNotEmpty || _confirmations.blocksQueue;
 
   String? _invalidQueuedText(String text) {
     if (text.trim().isEmpty) return '请输入内容';
