@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
+
+import 'trace_samples_v1.dart';
 
 Future<void> _show(
   WidgetTester t,
@@ -44,6 +47,47 @@ void _expectReading(String series, String value) {
 }
 
 void main() {
+  testWidgets('旧记录增加一列隐藏标记不改变可见图表、读屏或导出像素', (t) async {
+    Future<List<int>> render(Map<String, Object> row) async {
+      final source = '<chart data={[${jsonEncode(row)}]} $chartFields/>';
+      final edge = GlobalKey();
+      final area = RepaintBoundary(
+        key: edge,
+        child: Semantics(
+          container: true,
+          child: SizedBox(width: 288, child: GugaLangView(source)),
+        ),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(body: SingleChildScrollView(child: area)),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('图解暂时无法显示'), findsNothing);
+      final boundary =
+          edge.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      expect(boundary.size.height, greaterThan(100));
+      final spoken = t.getSemantics(find.byKey(edge)).toStringDeep();
+      expect(spoken, isNot(contains(hiddenColumn)));
+      expect(spoken, isNot(contains(hiddenValue)));
+      return (await t.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          return bytes!.buffer.asUint8List();
+        } finally {
+          image.dispose();
+        }
+      }))!;
+    }
+
+    final plain = await render(visibleRow);
+    expect(await render(syntheticRow), orderedEquals(plain));
+  });
+
   test('工具表保留同名行、空白缺值与小数，按指定顺序取列', () {
     final chart = GugaChartData.read({
       'data': [

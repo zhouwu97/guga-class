@@ -39,7 +39,7 @@ extension _VisualProperties on _Runtime {
     switch (type) {
       case 'chart':
         try {
-          final chart = GugaChartData.read(p);
+          final chart = GugaChartData._project(p);
           tick(at, 200 + chart.labels.length * chart.series.length * 4);
         } on FormatException catch (e) {
           fail(at, '<chart> ${e.message}');

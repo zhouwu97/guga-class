@@ -11,6 +11,7 @@
 | 外部扩展：自定义 HTTPS 远程 MCP 工具授权与安全边界 | [远程 MCP 工具](ai-mcp.md) |
 | 现行实现：单轨运行时、Guga Lang 协议、模型适配、权限与分层记忆 | [正式架构](ai-architecture.md) |
 | 验收与评测：公开安全红线、任务预算与多模型评测口径 | [公开验收规范](ai-acceptance.md)、[评测工具](ai-evaluation.md) |
+| 互动推演与图表 | [推演契约、离线回放和回退](trace-contract-v1.md) |
 
 现行助手使用同一条聊天链路，图解可在本机交互，旧消息按保存版本只读回放；公开回归样本位于 [test/fixtures](../test/fixtures/)。
 

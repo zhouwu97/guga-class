@@ -126,8 +126,15 @@ class TraceGraph extends StatelessWidget {
             ? 0.0
             : (diameter + 52) * scale / math.sin(math.pi / n);
         final w = math.max(span + 2 * radius + 8, math.min(available, 520.0));
-        final h = (n < 3 ? 0.0 : span) + 2 * radius + 8;
-        final center = Offset(w / 2, h / 2);
+        // 同一点的自环从内向外依次绘制，三次贝塞尔弧占控制点高度的 3/4。
+        final loops = List.filled(n, 0);
+        for (final e in edges) {
+          if (e.from == e.to) loops[e.from]++;
+        }
+        final count = loops.reduce(math.max);
+        final pad = count == 0 ? 0.0 : _loopHeight(count - 1) * .75;
+        final h = (n < 3 ? pad : span + 2 * pad) + 2 * radius + 8;
+        final center = Offset(w / 2, n < 3 ? radius + 4 + pad : h / 2);
         final points = [
           for (final slot in order)
             if (n == 1)
@@ -139,7 +146,7 @@ class TraceGraph extends StatelessWidget {
                     -span / 2 * math.sin(2 * math.pi * slot / n),
                   ),
         ];
-        final paths = _segments(edges, points, radius);
+        final paths = _segments(edges, points, radius, center.dy);
         final occupied = [
           for (final p in points)
             Rect.fromCircle(center: p, radius: radius + 2),
@@ -147,7 +154,10 @@ class TraceGraph extends StatelessWidget {
         final labels = <Widget>[];
         final missing = <int>[];
         for (final (i, e) in edges.indexed) {
-          if (e.label.isEmpty) continue;
+          if (e.label.isEmpty || e.from == e.to) {
+            missing.add(i);
+            continue;
+          }
           final width = math.max(20.0, measure(e.label) + 8) * scale;
           final rect = width > 68 * scale
               ? null
@@ -168,7 +178,8 @@ class TraceGraph extends StatelessWidget {
             Positioned.fromRect(
               rect: rect,
               child: Semantics(
-                label: edgeText(i),
+                key: ValueKey('trace-edge-$i'),
+                label: '边 ${edgeText(i)}',
                 excludeSemantics: true,
                 selected: selected,
                 child: DecoratedBox(
@@ -191,14 +202,26 @@ class TraceGraph extends StatelessWidget {
 
         // 简图上能直接读出的边权无需在图下重复列出。
         final needsList =
-            w > available ||
-            missing.isNotEmpty ||
-            edges.length > 6 ||
-            edges.any((edge) => edge.label.isEmpty);
+            w > available || missing.isNotEmpty || edges.length > 6;
         final summary = <int>{
           if (needsList) ...links,
           if (missing.length <= 3) ...missing,
         };
+        Widget legend(int i, {bool expanded = false}) {
+          final selected = links.contains(i);
+          final text = line(edgeText(i), selected);
+          if (!missing.contains(i) || expanded && summary.contains(i)) {
+            return ExcludeSemantics(child: text);
+          }
+          return Semantics(
+            key: ValueKey('trace-edge-$i'),
+            label: '边 ${edgeText(i)}',
+            selected: selected,
+            excludeSemantics: true,
+            child: text,
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -258,10 +281,7 @@ class TraceGraph extends StatelessWidget {
                 child: Wrap(
                   spacing: 16,
                   runSpacing: 4,
-                  children: [
-                    for (final i in summary)
-                      line(edgeText(i), links.contains(i)),
-                  ],
+                  children: [for (final i in summary) legend(i)],
                 ),
               ),
             if (edges.isNotEmpty && needsList)
@@ -272,7 +292,7 @@ class TraceGraph extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     for (var i = 0; i < edges.length; i++)
-                      line(edgeText(i), links.contains(i)),
+                      legend(i, expanded: true),
                   ],
                 ),
               ),
@@ -318,10 +338,17 @@ List<int> _ringOrder(int n, List<TraceEdge> edges) {
   return slots;
 }
 
-typedef _Segment = ({Offset from, Offset to});
+double _loopHeight(int lane) => 44.0 + lane * 12;
+
+typedef _Segment = ({Offset from, Offset to, double loop});
 
 // 正反向和重边共用一组平行线，在圆周处截断，箭头不会被顶点盖住。
-List<_Segment> _segments(List<TraceEdge> edges, List<Offset> points, double r) {
+List<_Segment> _segments(
+  List<TraceEdge> edges,
+  List<Offset> points,
+  double r,
+  double middle,
+) {
   final groups = <(int, int), List<int>>{};
   for (final (i, e) in edges.indexed) {
     final pair = (math.min(e.from, e.to), math.max(e.from, e.to));
@@ -330,6 +357,16 @@ List<_Segment> _segments(List<TraceEdge> edges, List<Offset> points, double r) {
   return List.generate(edges.length, (i) {
     final e = edges[i];
     final group = groups[(math.min(e.from, e.to), math.max(e.from, e.to))]!;
+    if (e.from == e.to) {
+      final node = points[e.from];
+      final sign = node.dy <= middle ? -1.0 : 1.0;
+      final anchor = node + Offset(0, sign * (r - 1));
+      return (
+        from: anchor - const Offset(11, 0),
+        to: anchor + const Offset(11, 0),
+        loop: sign * _loopHeight(group.indexOf(i)),
+      );
+    }
     final lane = group.length == 1
         ? 0.0
         : group.indexOf(i) / (group.length - 1) - .5;
@@ -338,7 +375,7 @@ List<_Segment> _segments(List<TraceEdge> edges, List<Offset> points, double r) {
     final d = (b - a) / (b - a).distance;
     final offset = Offset(-d.dy, d.dx) * shift;
     final trim = d * (math.sqrt(r * r - shift * shift) + 1);
-    return (from: a + offset + trim, to: b + offset - trim);
+    return (from: a + offset + trim, to: b + offset - trim, loop: 0.0);
   });
 }
 
@@ -392,21 +429,43 @@ class _Connections extends CustomPainter {
     for (final selected in [false, true]) {
       for (final (i, p) in paths.indexed) {
         if (links.contains(i) != selected) continue;
-        if (selected) {
-          canvas.drawLine(
-            p.from,
-            p.to,
+        if (p.loop != 0) {
+          final arc = Path()
+            ..moveTo(p.from.dx, p.from.dy)
+            ..cubicTo(
+              p.from.dx - 18,
+              p.from.dy + p.loop,
+              p.to.dx + 18,
+              p.to.dy + p.loop,
+              p.to.dx,
+              p.to.dy,
+            );
+          canvas.drawPath(
+            arc,
             brush
-              ..color = paper
-              ..strokeWidth = 6,
+              ..style = PaintingStyle.stroke
+              ..color = selected ? blue : line
+              ..strokeWidth = selected ? 2.8 : 1.3,
           );
+          brush.style = PaintingStyle.fill;
+        } else {
+          if (selected) {
+            canvas.drawLine(
+              p.from,
+              p.to,
+              brush
+                ..color = paper
+                ..strokeWidth = 6,
+            );
+          }
+          brush
+            ..color = selected ? blue : line
+            ..strokeWidth = selected ? 2.8 : 1.3;
+          canvas.drawLine(p.from, p.to, brush);
         }
-        brush
-          ..color = selected ? blue : line
-          ..strokeWidth = selected ? 2.8 : 1.3;
-        canvas.drawLine(p.from, p.to, brush);
         if (!directed) continue;
-        final d = (p.to - p.from) / (p.to - p.from).distance;
+        final tangent = p.loop == 0 ? p.to - p.from : Offset(-18, -p.loop);
+        final d = tangent / tangent.distance;
         final base = p.to - d * 9, wing = Offset(-d.dy, d.dx) * 4.5;
         canvas.drawPath(
           Path()

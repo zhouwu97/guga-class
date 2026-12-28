@@ -7,6 +7,8 @@ import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/study/trace_view.dart';
 import 'package:guga_schedule/ui.dart' show IosDisclosure;
 
+import 'trace_samples_v1.dart';
+
 Future<void> _open(
   WidgetTester t,
   Map<String, Object> spec, {
@@ -54,6 +56,56 @@ Future<void> _tap(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  for (final graph in [traceSolo, traceNetwork]) {
+    testWidgets('${graph['title']} 的曲线、端点和高亮保持原始边序', (t) async {
+      await _open(t, graph, narrow: true);
+      final edges = graph['edges'] as List;
+      Semantics edge(int i) =>
+          t.widget<Semantics>(find.byKey(ValueKey('trace-edge-$i')));
+      for (var i = 0; i < edges.length; i++) {
+        expect(edge(i).properties.selected, isFalse);
+      }
+      final paints = find.descendant(
+        of: find.byType(TraceGraph),
+        matching: find.byType(CustomPaint),
+      );
+      final canvas = TestRecordingCanvas();
+      for (final element in paints.evaluate()) {
+        final widget = element.widget as CustomPaint;
+        widget.painter?.paint(canvas, t.getSize(find.byWidget(widget)));
+      }
+      final heights = <double>{};
+      final lines = <(Offset, Offset)>{};
+      for (final call in canvas.invocations) {
+        final args = call.invocation.positionalArguments;
+        if (call.invocation.memberName == #drawPath) {
+          final box = (args.first as Path).getBounds();
+          expect(box.isFinite, isTrue);
+          if (box.height > 20) heights.add(box.height.roundToDouble());
+        }
+        if (call.invocation.memberName == #drawLine) {
+          final a = args[0] as Offset, b = args[1] as Offset;
+          expect(a.isFinite && b.isFinite, isTrue);
+          lines.add((a, b));
+        }
+      }
+      expect(heights, hasLength(graph == traceSolo ? 1 : 2));
+      expect(lines, hasLength(graph == traceSolo ? 0 : 3));
+      await _tap(t, _key('next'));
+      final selected = graph == traceSolo ? [0] : [2, 3, 4];
+      for (var i = 0; i < edges.length; i++) {
+        expect(edge(i).properties.selected, selected.contains(i));
+      }
+      if (graph == traceNetwork) {
+        expect(edge(0).properties.label, contains('甲 → 甲'));
+        expect(edge(2).properties.label, contains('休息'));
+        expect(edge(3).properties.label, contains('乙 → 甲'));
+        expect(edge(4).properties.label, contains('骑行'));
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('宽序列随步骤滚到高亮项，回退可见初始位置', (t) async {
     final row = List.generate(20, (i) => '格$i');
     await _open(t, {

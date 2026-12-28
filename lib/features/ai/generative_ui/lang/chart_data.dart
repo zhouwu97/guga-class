@@ -62,7 +62,9 @@ class GugaChartData {
 
   static bool _empty(Object? v) => v == null || v is String && v.trim().isEmpty;
 
-  factory GugaChartData.read(Map<String, Object?> p) {
+  factory GugaChartData.read(Map<String, Object?> p) => GugaChartData._read(p);
+
+  factory GugaChartData._read(Map<String, Object?> p, {List<String>? fields}) {
     final type = p['type'] ?? 'bar';
     if (type is! String || !gugaChartTypes.contains(type)) {
       _bad(
@@ -91,7 +93,8 @@ class GugaChartData {
     if (raw != null && raw is! List) _bad('series 应为数组');
     if (raw is List && raw.length > maxSeries) _bad('series 最多 $maxSeries 组');
     if (data != null) {
-      axisLabel = _table(data, axis, raw as List?, labels, series) ?? axisLabel;
+      axisLabel =
+          _table(data, axis, raw as List?, labels, series, fields) ?? axisLabel;
     } else {
       final names = p['labels'];
       if (names is! List || names.isEmpty) _bad('需要 data，或 labels 与 series');
@@ -161,6 +164,46 @@ class GugaChartData {
     );
   }
 
+  // 选列和自动推断只做一次。保留旧版行数组接口，去掉未选列和多余元数据。
+  // 原件由宿主单独管理，图节点、读屏和分享都不需要拿到整张表。
+  static GugaChartData _project(Map<String, Object?> p) {
+    final fields = <String>[];
+    final chart = GugaChartData._read(p, fields: fields);
+    final raw = p['data'];
+    p.remove('labels');
+    p['x'] = chart.axisLabel;
+    if (chart.round || raw == null) {
+      // 合并到“其他”的扇区和零值行不应以原始行的形式留在节点里。
+      p.remove('data');
+      p['labels'] = chart.labels;
+      p['series'] = List.unmodifiable([
+        for (final s in chart.series)
+          Map.unmodifiable({
+            'label': s.label,
+            'values': List.unmodifiable(s.values),
+          }),
+      ]);
+    } else if (raw is List) {
+      p['data'] = List.unmodifiable([
+        for (final row in raw.cast<Map>())
+          Map<String, Object?>.unmodifiable({
+            for (final k in fields)
+              if (row.containsKey(k)) k: row[k],
+          }),
+      ]);
+      p['series'] = List.unmodifiable([
+        for (final (i, s) in chart.series.indexed)
+          if (fields[i + 1] == s.label)
+            s.label
+          else
+            Map.unmodifiable({'key': fields[i + 1], 'label': s.label}),
+      ]);
+    } else {
+      p['series'] = List.unmodifiable([chart.series.single.label]);
+    }
+    return chart;
+  }
+
   static (double, double)? _range(Object? v) {
     if (v == null) return null;
     if (v is! List || v.length != 2) _bad('y 应为 [最小,最大]');
@@ -175,6 +218,7 @@ class GugaChartData {
     List? raw,
     List<String> labels,
     List<GugaChartSeries> series,
+    List<String>? fields,
   ) {
     // {语文:12,数学:20} 直接当作一组，常见于统计结果。
     if (data is Map) {
@@ -210,9 +254,8 @@ class GugaChartData {
       }
     }
     if (keys.isEmpty) _bad('data 里没有列');
-    final known = keys.take(8).join('、');
     if (x != null && (x is! String || !keys.contains(x))) {
-      _bad('x 应为 data 里的列名，可用 $known');
+      _bad('x 应为 data 里的列名，请核对选区和表头');
     }
     final axis =
         x as String? ??
@@ -237,7 +280,7 @@ class GugaChartData {
       for (final (i, s) in raw.indexed) {
         final key = s is Map ? s['key'] ?? s['label'] : s;
         if (key is! String || !keys.contains(key)) {
-          _bad('series[$i] 应为 data 里的列名，可用 $known');
+          _bad('series[$i] 应为 data 里的列名，请核对选区和表头');
         }
         picked.add((
           key: key,
@@ -258,6 +301,9 @@ class GugaChartData {
         ],
       ));
     }
+    fields
+      ?..add(axis)
+      ..addAll(picked.map((s) => s.key));
     return axis;
   }
 
