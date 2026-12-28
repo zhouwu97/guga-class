@@ -228,7 +228,7 @@ void main() {
           'initial': initial,
           'edges': [
             [0, 1, '3'],
-            [1, 0, '返程'],
+            [1, 0, '乙→甲'],
             [0, 1, '风浪较大时启用的备用线路'],
             for (var i = 1; i < 9; i++) [i, i + 1],
           ],
@@ -273,7 +273,8 @@ void main() {
       find.descendant(of: graph, matching: find.byType(IosDisclosure)),
     );
     expect(_text('甲 → 乙'), findsWidgets);
-    expect(_text('乙 → 甲'), findsWidgets);
+    expect(find.text('乙 → 甲'), findsWidgets);
+    expect(_text('甲 → 乙   3'), findsWidgets);
     expect(_text('风浪较大时启用的备用线路'), findsWidgets);
     await _tap(t, _key('restart'));
     expect(frame().values, initial);

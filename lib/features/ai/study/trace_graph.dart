@@ -54,8 +54,14 @@ class TraceGraph extends StatelessWidget {
     final direction = data.directed ? '→' : '—';
     String edgeText(int i) {
       final e = edges[i];
-      final pair = '${data.labels[e.from]} $direction ${data.labels[e.to]}';
-      return e.label.isEmpty ? pair : '$pair   ${e.label}';
+      final from = data.labels[e.from], to = data.labels[e.to];
+      final pair = '$from $direction $to';
+      if (e.label.isEmpty ||
+          e.label == pair ||
+          e.label == '$from$direction$to') {
+        return pair;
+      }
+      return '$pair   ${e.label}';
     }
 
     Widget line(String s, bool selected) => Text(
