@@ -17,7 +17,7 @@ Guga Class is a source-available, local-first university timetable and student l
 ![Flutter](https://img.shields.io/badge/Flutter-3.41-02569B?logo=flutter)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
-[下载与版本](#下载) · [核心功能](#功能) · [AI 学习助手](#咕嘎-ai学习与课表助手) · [支持的学校](#支持的学校) · [隐私](#隐私) · [常见问题](#常见问题) · [开发](#开发与构建)
+[下载与版本](#下载) · [核心功能](#功能) · [AI 学习助手](#咕嘎-ai学习与课表助手) · [支持的学校](#支持的学校) · [隐私](#隐私) · [常见问题](#常见问题) · [开发](#开发与构建) · [贡献者](#贡献者)
 
 </div>
 
@@ -161,7 +161,7 @@ Guga Class is a source-available, local-first university timetable and student l
 
 ## 支持的学校
 
-内置 **334 个教务入口**（按学校名称去重为 299 个）、320 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。334 个入口均通过 Android 离线启动检查，16 个入口另有合成课表用例。东莞理工学院[适配贡献者](https://github.com/zhouwu97/guga-class/pull/12)报告已用本人账号在 Android 17 真机核对原版脚本的导入结果。实际登录和导入仍取决于学校系统。
+内置 **334 个教务入口**（按学校名称去重为 299 个）、320 个不同的适配脚本，来自 [拾光课程表](https://github.com/ShiGuangSchedule/shiguang_warehouse)、[南哪课表](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter) 的开源适配和本项目自有适配。334 个入口均通过 Android 离线启动检查，16 个入口另有合成课表用例。[@zqs74](https://github.com/zqs74) 在 [#12](https://github.com/zhouwu97/guga-class/pull/12) 中报告，已用本人账号在 Android 17 真机核对东莞理工学院原版适配脚本的导入结果。实际登录和导入仍取决于学校系统。
 
 - [逐项学校矩阵](docs/school-matrix.md)：每个入口的来源、教务类型和验证状态
 - [校外可达性](docs/school-reachability.md)：部分学校只允许校内或国内网络访问
@@ -322,6 +322,13 @@ adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga
 ## 相关项目
 
 - [沈理校园 SYLUlive](https://github.com/zhouwu97/SYLUlive)：作者参与开发的沈阳理工大学校园综合服务 App，提供课表、成绩、学业、食堂和校园社区。[官网](https://sylulive.online/)
+
+## 贡献者
+
+| 贡献者 | 贡献内容 | PR |
+| :---: | --- | :---: |
+| [<img src="https://avatars.githubusercontent.com/u/74396962?v=4" width="40" height="40" alt=""><br>@zqs74](https://github.com/zqs74) | 适配东莞理工学院本科教务系统，支持导入课表和读取教学周历，并补充离线测试 | [#12](https://github.com/zhouwu97/guga-class/pull/12) |
+| [<img src="https://avatars.githubusercontent.com/u/322570055?v=4" width="40" height="40" alt=""><br>@xianzai588](https://github.com/xianzai588) | 增加手环课程与考试提醒，支持在小米手环 7 和 Amazfit Band 7 上离线查看课表 | [#13](https://github.com/zhouwu97/guga-class/pull/13) |
 
 ## 致谢与许可
 
