@@ -35,6 +35,8 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
+      - name: Test wearable templates
+        run: node --test tool/mi_band_7.test.cjs tool/vela.test.cjs
       - name: Adapter release tools
         run: |
           python -m pip install cryptography==48.0.1

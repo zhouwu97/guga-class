@@ -50,7 +50,8 @@ for path in [app / "pubspec.lock", app / ".flutter-plugins-dependencies",
 with ZipFile(apk) as z:
     names = z.namelist()
     marker = "assets/flutter_assets/"
-    actual = {n.removeprefix(marker) for n in names if n.startswith(marker + "assets/")}
+    actual = {n.removeprefix(marker) for n in names
+              if n.startswith(marker + "assets/") or n == marker + "LICENSE"}
     schools = json.loads((app / "assets/schools.json").read_text(encoding="utf-8"))
     source_counts = {
         source: (len(rows), len({s["script"] for s in rows}))
@@ -65,6 +66,9 @@ with ZipFile(apk) as z:
         if s.get("status") not in {"synthetic", "script", "unsupported"} or (s["status"] == "unsupported" and not s.get("reason")):
             raise SystemExit(f"Missing support state or reason: {s['id']}")
     expected = {
+        "LICENSE",
+        *(f"assets/mi_band_7/{name}" for name in ("agenda.js", "app.js", "app.json", "index.js")),
+        *(f"assets/vela/{name}" for name in ("app.js", "app.ux", "index.js", "index.ux", "manifest.json")),
         "assets/schools.json", "assets/adapters/bridge.js", "assets/adapter-policy.json",
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",

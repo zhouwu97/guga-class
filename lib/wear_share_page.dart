@@ -346,6 +346,13 @@ class _DeviceState extends State<_DevicePage> {
             IosGroup(
               header: '离线课表与考试',
               children: [
+                if (app == WristApp.mi7)
+                  const IosInfoRow(
+                    Icons.info_outline_rounded,
+                    Color(0xFFFF9500),
+                    '小米手环 7 离线应用仍在测试',
+                    '旧版 1.3.0 有手环重启反馈，请停用。新版尚未在反馈设备上复测。只需振动提醒时，可为当前课表开启自动提醒。',
+                  ),
                 IosRow(
                   icon: Icons.watch_rounded,
                   tint: tint,

@@ -288,6 +288,7 @@ void main() {
     }
 
     expect(find.text('导出手环应用 BIN'), findsOneWidget);
+    expect(find.textContaining('1.3.0'), findsOneWidget);
     expect(find.text('包含考试座位号'), findsOneWidget);
     await tap('安装与手势');
     expect(find.text('下滑看未来七天'), findsOneWidget);
@@ -403,6 +404,11 @@ void main() {
     await tap('小米 / REDMI');
     await tap('小米手环 7');
     expect(find.text('课表里还没有课程或考试'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('测试手环通知'),
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tap('测试手环通知');
     expect(attempts, 1);
     await tap('手环没收到提醒？');
