@@ -93,7 +93,9 @@ test('解析当前页经典正方课表：单双周、多门课同格与相邻�
   assert.equal(saved.completed, true);
   assert.equal(saved.config.termName, '2025-2026 学年 第二学期');
   assert.equal(saved.courses.length, 3);
-  assert.deepEqual(saved.courses[0], {
+  // 同一时段的两门课按系统语言排序，中文和英文环境的顺序可能相反。
+  const monday = saved.courses.slice(0, 2);
+  assert.deepEqual(monday.find(course => course.name === '大学英语'), {
     name: '大学英语',
     teacher: '李老师',
     position: '外语楼202',
@@ -102,7 +104,7 @@ test('解析当前页经典正方课表：单双周、多门课同格与相邻�
     endSection: 2,
     weeks: [1, 3, 5, 7, 9, 11, 13, 15],
   });
-  assert.deepEqual(saved.courses[1], {
+  assert.deepEqual(monday.find(course => course.name === '化工原理'), {
     name: '化工原理',
     teacher: '张老师',
     position: '校本部A101',
