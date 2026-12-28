@@ -2586,6 +2586,7 @@ void main() {
     expect(store.book.tables, hasLength(1));
     expect(find.text('$name 存档'), findsOneWidget);
     expect(find.textContaining('1 门课'), findsWidgets);
+    expect(find.text('蓝牙接收'), findsOneWidget);
     // 课表左滑露出「分享」：WakeUp 能导入的 CSV 排第一，当前课表能分享图片。
     final tableRow = find.byKey(
       ValueKey('guga-library-table-${store.book.activeId}'),
@@ -2595,6 +2596,7 @@ void main() {
     await tester.tap(find.text('分享'));
     await tester.pumpAndSettle();
     expect(find.text('分享「$name」'), findsOneWidget);
+    expect(find.text('蓝牙发送'), findsOneWidget);
     expect(find.text('WakeUp 课程表 CSV'), findsOneWidget);
     expect(find.text('本周课表图片'), findsOneWidget);
     expect(find.text('分享至手环'), findsOneWidget);
@@ -2608,6 +2610,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('返回').last);
     await tester.pumpAndSettle();
+
+    // 本机的咕嘎存档沿用左滑菜单，进入发送页再返回不会导入或删除文件。
+    final fileRow = find.byKey(
+      ValueKey('guga-library-file-content://downloads/$name 存档.guga.json'),
+    );
+    await tester.drag(fileRow, const Offset(-120, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('蓝牙发送'));
+    await tester.pumpAndSettle();
+    expect(find.text('接收码'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回').last);
+    await tester.pumpAndSettle();
+    expect(store.book.tables, hasLength(1));
+    expect(files, hasLength(1));
 
     // 点文件直接进导入预览。
     await tester.tap(find.text('$name 存档'));
@@ -2637,9 +2655,6 @@ void main() {
     expect(find.byKey(const ValueKey('guga-archive-grant')), findsNothing);
 
     // 文件左滑到底直接删除，不确认；底部撤销条 5 秒内能恢复。
-    final fileRow = find.byKey(
-      ValueKey('guga-library-file-content://downloads/$name 存档.guga.json'),
-    );
     // 撤销条倒数 5 秒，pumpAndSettle 会一直等到倒数结束，这里只推进删除动画。
     Future<void> animate() async {
       for (var i = 0; i < 10; i++) {

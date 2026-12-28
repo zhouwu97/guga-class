@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
                         ScheduleSystem.update(this, call.arguments as String)
                         result.success(null)
                     }
+                    "nearbySupported" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                     "watchState" -> result.success(WatchSync.state(this))
                     "watchPermission" -> when {
                         WatchSync.allowed(this) -> result.success(true)

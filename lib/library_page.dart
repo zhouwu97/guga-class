@@ -6,6 +6,7 @@ import 'features/workspaces/archives.dart';
 import 'features/workspaces/transfer.dart';
 import 'features/workspaces/workspace.dart';
 import 'ios.dart';
+import 'nearby_page.dart';
 
 /// 「课表与存档」二级页：上半是 App 里的课表（切换、新建），
 /// 下半是手机里的课表文件（存档、导入）。合并了原来的「课表存档」
@@ -128,6 +129,15 @@ class _LibraryPageState extends State<LibraryPage>
 
   Future<void> open(ScheduleArchive a) async {
     if (await widget.openFile(a) && mounted) Navigator.pop(context);
+  }
+
+  Future<void> receive() async {
+    swipe.close();
+    final file = await Navigator.push<ScheduleArchive>(
+      context,
+      MaterialPageRoute(builder: (_) => const NearbyPage()),
+    );
+    if (mounted && file != null) await open(file);
   }
 
   Future<void> pick() async {
@@ -344,7 +354,16 @@ class _LibraryPageState extends State<LibraryPage>
 
     return Scaffold(
       backgroundColor: ios.page,
-      appBar: const IosSettingsBar('课表与存档', actions: []),
+      appBar: IosSettingsBar(
+        '课表与存档',
+        actions: [
+          IosTextButton(
+            '蓝牙接收',
+            key: const ValueKey('guga-nearby-receive'),
+            onPressed: receive,
+          ),
+        ],
+      ),
       body: Stack(
         children: [
           NotificationListener<ScrollStartNotification>(

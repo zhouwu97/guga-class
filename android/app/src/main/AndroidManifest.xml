@@ -18,9 +18,11 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 课表存档写到「下载/咕嘎课程表」：Android 10+ 走 MediaStore 不要权限，9 及以下才需要。 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <!-- 设置页「手表」：搜旁边手表上的咕嘎，不用来推断位置；Android 11 及以下不提供这个功能。 -->
+    <!-- 手表同步和手机互传仅在 Android 12+ 启用。只在主动接收时广播，不推断位置。 -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <application
         android:allowBackup="false"

@@ -31,6 +31,7 @@ import 'glass_dock.dart';
 import 'getting_started.dart';
 import 'ios.dart';
 import 'library_page.dart';
+import 'nearby_page.dart';
 import 'periods_page.dart';
 import 'platform/calendar_sync.dart';
 import 'platform/wear_schedule.dart';
@@ -879,6 +880,7 @@ class _SchedulePageState extends State<SchedulePage>
     final kinds = {
       'WakeUp 课程表 CSV': 'WakeUp 可直接导入，Excel、WPS 能打开',
       '日历 ICS': '手机日历、Google、Outlook、飞书、钉钉',
+      '蓝牙发送': '直接发给附近打开咕嘎「蓝牙接收」的同学',
       '分享至手环': '小米、华为、荣耀、三星、Amazfit 等',
       if (current) '本周课表图片': '发给同学或存到相册',
       '咕嘎存档': '作息、调课、颜色全保留，用咕嘎打开',
@@ -890,6 +892,13 @@ class _SchedulePageState extends State<SchedulePage>
       subtitles: kinds,
     );
     if (!mounted || kind == null) return;
+    if (kind == '蓝牙发送') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(builder: (_) => NearbyPage(term: t)),
+      );
+      return;
+    }
     final name = archiveFileName(t.name);
     if (kind == '分享至手环') return openWearables(t, current: current);
     if (kind == '本周课表图片') {
