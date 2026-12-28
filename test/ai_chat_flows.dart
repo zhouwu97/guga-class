@@ -1684,15 +1684,21 @@ void _conversationTests() {
     );
     final earlier = (jsonDecode(excerpt.last) as List).cast<Data>();
     final conversation = conversationRows(sent);
-    // 首轮和短问答原位保留，裁掉的相关更正才进入节选。两处不能漏发或重复。
-    expect(conversation.sublist(1, 5), [
-      for (final i in indexes.take(2)) ...[rows[2 * i], rows[2 * i + 1]],
+    // 首轮原位保留。预算决定原始记录是否也放进节选，更正必须在节选中。
+    expect(conversation.sublist(1, 3), rows.take(2).toList());
+    final split = conversation[3]['content'] == rows[2 * indexes[1]]['content']
+        ? 5
+        : 3;
+    expect(earlier, [
+      for (final i in indexes.sublist(split == 5 ? 2 : 1, 3)) ...[
+        rows[2 * i],
+        rows[2 * i + 1],
+      ],
     ]);
-    expect(earlier, rows.sublist(2 * indexes[2], 2 * indexes[2] + 2));
     final history = [
-      ...conversation.sublist(1, 5),
+      ...conversation.sublist(1, split),
       ...earlier,
-      ...conversation.sublist(5, conversation.length - 1),
+      ...conversation.sublist(split, conversation.length - 1),
     ];
     expect(
       history,
@@ -1701,7 +1707,7 @@ void _conversationTests() {
       ]),
     );
     expect(
-      jsonEncode(conversation.skip(5).take(conversation.length - 6).toList()),
+      jsonEncode(conversation.sublist(split, conversation.length - 1)),
       isNot(contains(code)),
     );
     for (int i = 0, previous = -1; i < history.length; i += 2) {
