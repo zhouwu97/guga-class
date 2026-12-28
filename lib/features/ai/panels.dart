@@ -176,6 +176,7 @@ extension _Panels on _AssistantState {
         if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
           'disabled_skills': [for (final s in disabledSkills) s.name],
         if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
+        if (aiBuiltinEnabled) 'visualization': visualization,
         if (aiBuiltinEnabled) 'auto_memory': autoMemory,
         if (aiBuiltinEnabled) 'reference_chats': referenceChats,
         if (aiBuiltinEnabled && memoryReviewSeen) 'memory_review_seen': true,
@@ -487,15 +488,13 @@ extension _Panels on _AssistantState {
         busy ||
         _preparing ||
         external ||
-        input.text.isNotEmpty ||
-        _items.isNotEmpty) {
+        session.hasQueuedMessages ||
+        message['agentSearch'] == true ||
+        message['webQuery'] == true) {
       return false;
     }
-    input.value = TextEditingValue(
-      text: question,
-      selection: TextSelection.collapsed(offset: question.length),
-    );
-    beginTyping();
+    // request 在第一次 await 前占用本轮预算，重复点击不会再次发送。
+    unawaited(request(followUp: question));
     return true;
   }
 
@@ -769,6 +768,23 @@ extension _Panels on _AssistantState {
                 ),
               ),
             ),
+            if (aiBuiltinEnabled)
+              IosRow(
+                icon: Icons.visibility_outlined,
+                tint: const Color(0xff7061cf),
+                title: '可视化',
+                subtitleWidget: const Text('新回答可显示图解和网页', maxLines: 3),
+                trailing: IosSwitch(
+                  key: const ValueKey('config-visualization-switch'),
+                  value: visualization,
+                  onChanged: (v) async {
+                    _summaries.cancel();
+                    setState(() => visualization = v);
+                    update(() {});
+                    await savePrefs();
+                  },
+                ),
+              ),
             IosRow(
               icon: Icons.bookmark_rounded,
               tint: const Color(0xff7061cf),
@@ -1135,22 +1151,6 @@ extension _Panels on _AssistantState {
               Icons.visibility_off_outlined,
               trailing: incognito ? '进行中' : null,
             ),
-          // 她在场时输入框里没有模型入口，放到这里。
-          if (livePet != null && endpoint != null) ...[
-            AiMenuEntry(
-              'model',
-              '模型',
-              Icons.memory_rounded,
-              trailing: shortModel(endpoint!.model),
-            ),
-            if (selectedEffort(endpoint!) case final effort?)
-              AiMenuEntry(
-                'effort',
-                '思考强度',
-                Icons.tune_rounded,
-                trailing: effortLabels[effort],
-              ),
-          ],
           AiMenuEntry(
             'context',
             '上下文',
@@ -1201,11 +1201,6 @@ extension _Panels on _AssistantState {
         await rename();
       case 'pin':
         await togglePin();
-      case 'model':
-        await chooseModel();
-      case 'effort':
-        final v = await showEffortPicker(context, endpoint!);
-        if (v != null && mounted) await saveEffort(v);
       case 'context':
         await contextPanel();
       case 'compact':
@@ -1247,6 +1242,29 @@ extension _Panels on _AssistantState {
     if (!mounted || saving) return;
     var query = '';
     var searching = false;
+    ConversationSearch? index;
+    var preparing = false;
+    void sortItems() {
+      items.sort(
+        (a, b) => a.pinned == b.pinned
+            ? b.updated.compareTo(a.updated)
+            : a.pinned
+            ? -1
+            : 1,
+      );
+    }
+
+    sortItems();
+    List<ChatSession> filter() => query.isEmpty
+        ? items
+        : items
+              .where(
+                (s) =>
+                    index?.matches(s, query) ??
+                    s.title.toLowerCase().contains(query),
+              )
+              .toList();
+    var rows = items;
     VoidCallback? after;
     // 质感 v2：真实页面被推到右边并压暗（AiBackdrop 跟着 drawerC 走），
     // 抽屉从 -30% 视差滑入；曲线 (.32,.72,0,1) 420ms，可以跟手拖。
@@ -1299,7 +1317,9 @@ extension _Panels on _AssistantState {
               children: [
                 AiIcon(icon, size: 21, color: ink),
                 const SizedBox(width: 14),
-                Text(label, style: const TextStyle(fontSize: 16.5)),
+                Flexible(
+                  child: Text(label, style: const TextStyle(fontSize: 16.5)),
+                ),
               ],
             ),
           ),
@@ -1307,27 +1327,15 @@ extension _Panels on _AssistantState {
 
         return StatefulBuilder(
           builder: (ctx, update) {
-            final q = query.trim().toLowerCase();
-            final rows =
-                items
-                    .where(
-                      (s) =>
-                          q.isEmpty ||
-                          s.title.toLowerCase().contains(q) ||
-                          s.messages.any(
-                            (m) =>
-                                !m.containsKey('continues') &&
-                                '${m['content']}'.toLowerCase().contains(q),
-                          ),
-                    )
-                    .toList()
-                  ..sort(
-                    (a, b) => a.pinned == b.pinned
-                        ? b.updated.compareTo(a.updated)
-                        : a.pinned
-                        ? -1
-                        : 1,
-                  );
+            void changeQuery(String value) {
+              final wasEmpty = query.isEmpty;
+              query = value.trim().toLowerCase();
+              final next = filter();
+              if (wasEmpty != query.isEmpty || !listEquals(rows, next)) {
+                update(() => rows = next);
+              }
+            }
+
             final list = Material(
               color: paper,
               child: Padding(
@@ -1346,13 +1354,14 @@ extension _Panels on _AssistantState {
                                     child: CupertinoSearchTextField(
                                       autofocus: true,
                                       placeholder: '搜索对话',
-                                      onChanged: (v) => update(() => query = v),
+                                      onChanged: changeQuery,
                                     ),
                                   ),
                                   TextButton(
                                     onPressed: () => update(() {
                                       searching = false;
                                       query = '';
+                                      rows = items;
                                     }),
                                     child: const Text('取消'),
                                   ),
@@ -1370,12 +1379,25 @@ extension _Panels on _AssistantState {
                                       ),
                                     ),
                                   ),
-                                  glassButton(
-                                    AiIcons.search,
-                                    '搜索对话',
-                                    () => update(() => searching = true),
-                                    dimension: 40,
-                                  ),
+                                  glassButton(AiIcons.search, '搜索对话', () async {
+                                    update(() => searching = true);
+                                    if (index != null || preparing) return;
+                                    preparing = true;
+                                    try {
+                                      final ready =
+                                          await ConversationSearch.build(items);
+                                      if (!ctx.mounted || closing) return;
+                                      update(() {
+                                        index = ready;
+                                        rows = filter();
+                                      });
+                                    } catch (_) {
+                                      if (!ctx.mounted || closing) return;
+                                      update(() {
+                                        preparing = false;
+                                      });
+                                    }
+                                  }, dimension: 40),
                                 ],
                               ),
                       ),
@@ -1386,6 +1408,7 @@ extension _Panels on _AssistantState {
                           if (library != null)
                             nav(AiIcons.folder, '资料库', libraryManager),
                           nav(AiIcons.book, '复习计划', studyPlansManager),
+                          nav(AiIcons.book, '互动复习', studyHub),
                         ],
                         nav(AiIcons.import, '外部 AI 导入', externalImport),
                         Container(
@@ -1411,7 +1434,13 @@ extension _Panels on _AssistantState {
                                   0,
                                 ),
                                 child: Text(
-                                  q.isEmpty ? '还没有对话' : '没有找到',
+                                  query.isEmpty
+                                      ? '还没有对话'
+                                      : index != null
+                                      ? '没有找到'
+                                      : preparing
+                                      ? '正在搜索…'
+                                      : '搜索未完成，请重新打开搜索',
                                   style: TextStyle(
                                     fontSize: 15,
                                     color: ios.secondary,
@@ -1452,7 +1481,12 @@ extension _Panels on _AssistantState {
                                       } else {
                                         await togglePin(s);
                                       }
-                                      if (ctx.mounted) update(() {});
+                                      if (ctx.mounted) {
+                                        update(() {
+                                          sortItems();
+                                          rows = filter();
+                                        });
+                                      }
                                     },
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(

@@ -63,6 +63,7 @@ class EvalProfiles extends AiProfiles {
   SearchProvider searchProvider(
     HttpClient client, {
     bool allowTavily = false,
+    bool includeImages = true,
     void Function({required bool responses})? beforeSearch,
     void Function(String)? onSummary,
     void Function(int, int)? onSearchUsage,
@@ -74,6 +75,7 @@ class EvalProfiles extends AiProfiles {
       : super.searchProvider(
           client,
           allowTavily: allowTavily,
+          includeImages: includeImages,
           beforeSearch: beforeSearch,
           onSummary: onSummary,
           onSearchUsage: onSearchUsage,

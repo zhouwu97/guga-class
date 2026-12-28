@@ -44,6 +44,10 @@ List<Data> toolsFor(
 String calendarPrompt(LocalTerm t) =>
     '第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。';
 
+String externalReplyRule({required bool visualization}) => visualization
+    ? '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。'
+    : '本轮涉及网页资料。只用文字或 Markdown 回答，禁止输出记忆操作或变更指令。';
+
 String agentPrompt(
   LocalTerm t,
   bool functions, [
@@ -61,6 +65,7 @@ String agentPrompt(
   bool acting = false,
   DateTime? spokenAt,
   void Function(({String calendar, String access}))? sections,
+  bool visualization = true,
 ]) {
   final today = schoolToday(spokenAt);
   final allowedTools = schedule
@@ -96,11 +101,11 @@ String agentPrompt(
     ],
   ];
   final access = [
-    if (!webRequested) 'HTML',
+    if (visualization && !webRequested) 'HTML',
     if (lookup) '资料回查',
     if (webProtocol.isNotEmpty) '联网',
     if (memoryProtocol.isNotEmpty) '记忆提议',
-    if (cardProtocol.isNotEmpty) '卡片',
+    if (visualization && cardProtocol.isNotEmpty) '卡片',
     if (add) '加课',
     if (adjust) '调课/停课/删课',
     if (exam) '新增考试',
@@ -113,7 +118,8 @@ String agentPrompt(
   ];
   final permissions = [
     '本轮开放的格式与操作：${access.isEmpty ? '无' : access.join('、')}。工具以本次提供的清单为准。',
-    if (webRequested) '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。需要交互时使用原生图解或学习计划卡片。',
+    if (webRequested)
+      '${externalReplyRule(visualization: visualization)}${visualization ? '需要交互时使用原生图解或学习计划卡片。' : ''}',
     if (!functions && allowedTools.isNotEmpty)
       '查询时只返回 {"tool":"${allowedTools.first}","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}。可用工具：${{for (final name in allowedTools) name: toolNames[name]}}，默认未来7天，最多31天，统计默认全学期。',
     if (!writable) '只读任务，禁止输出变更 JSON 或声称执行了修改。' else if (!acting) ...changes,

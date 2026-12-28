@@ -1,0 +1,260 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import '../generative_ui/lang/reply_blocks.dart';
+import 'trace_lesson.dart';
+
+bool _isStudyBlock(ReplyBlock block) =>
+    const {'guga-study', 'guga_study', 'trace'}.contains(block.language);
+
+/// 只检查独立协议块。未闭合的学习内容也不能通过思考回放恢复。
+bool hasStudyBlock(String text) =>
+    (text.contains('```') || text.contains('~~~')) &&
+    replyBlocks(text).any(_isStudyBlock);
+
+/// 复制、检索和后续对话共用。完整校验后只提取标题，永不拼接输入或步骤。
+String traceSummary(ReplyBlock block, {bool titles = true}) {
+  final lesson = titles && !block.incomplete
+      ? TraceLesson.parse(block.source)
+      : null;
+  return lesson == null ? '〔交互推演〕' : '〔交互推演 · ${jsonEncode(lesson.title)}〕';
+}
+
+/// 历史只保留课程索引和推演标题。原题和成绩由用户在相应题目上显式引用，
+/// 避免将整套题库和答案带进换科、换材料或后续压缩。
+String studyHistory(String text, {required bool titles}) {
+  if (!text.contains('```') && !text.contains('~~~')) return text;
+  var start = 0;
+  final out = StringBuffer();
+  for (final block in replyBlocks(text)) {
+    if (!_isStudyBlock(block)) continue;
+    out.write(text.substring(start, block.start));
+    start = block.end;
+    if (block.language == 'trace') {
+      out.write(traceSummary(block, titles: titles));
+      continue;
+    }
+    final course = titles && !block.incomplete
+        ? StudyCourse.parse(block.source)
+        : null;
+    out.write(
+      course == null
+          ? '〔互动复习〕'
+          : '〔互动复习 · ${jsonEncode({course.title, for (final c in course.lessons) c.title}.toList())}，题目和作答仅保留在原卡片，需要原题请用户从卡片引用〕',
+    );
+  }
+  if (start == 0) return text;
+  return (out..write(text.substring(start))).toString();
+}
+
+/// 与排期、图解状态分开。课程只接受文本和单选题，不能指定操作、实验或本地标识。
+class StudyCourse {
+  const StudyCourse(this.title, this.lessons);
+  final String title;
+  final List<StudyLesson> lessons;
+
+  static StudyCourse? parse(String source) {
+    if (source.length > 64000) return null;
+    try {
+      final data = jsonDecode(source);
+      if (data is! Map) return null;
+      final title = _text(data['title'], 80);
+      final rows = data['lessons'] ?? [data];
+      if (rows is! List || rows.isEmpty || rows.length > 8) return null;
+      final lessons = rows.map(StudyLesson.parse).toList();
+      if (lessons.map((l) => l.title).toSet().length != lessons.length ||
+          lessons.expand((l) => l.questions).length > 60) {
+        return null;
+      }
+      return StudyCourse(title, lessons);
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+String _text(Object? value, int max) {
+  if (value is! String || value.trim().isEmpty || value.length > max) {
+    throw const FormatException();
+  }
+  return value.trim();
+}
+
+class StudyLesson {
+  const StudyLesson({
+    required this.title,
+    required this.questions,
+    this.minutes,
+    this.overview = '',
+    this.steps = const [],
+    this.formulas = const [],
+    this.lab,
+    this.level,
+    this.section,
+  });
+
+  final String title, overview;
+  final String? lab, level, section;
+  final int? minutes;
+  final List<String> steps, formulas;
+  final List<StudyQuestion> questions;
+
+  static StudyLesson parse(Object? row) {
+    if (row is! Map) throw const FormatException();
+    final minutes = row['minutes'];
+    if (minutes != null && (minutes is! int || minutes < 1 || minutes > 120)) {
+      throw const FormatException();
+    }
+    final items = row['questions'];
+    if (items is! List || items.isEmpty || items.length > 20) {
+      throw const FormatException();
+    }
+    final questions = items.map(StudyQuestion.parse).toList();
+    if (questions.map((q) => q.question).toSet().length != questions.length) {
+      throw const FormatException();
+    }
+    return StudyLesson(
+      title: _text(row['title'], 80),
+      minutes: minutes as int?,
+      overview: row['summary'] == null ? '' : _text(row['summary'], 2000),
+      steps: [if (row['example'] != null) _text(row['example'], 1500)],
+      questions: questions,
+    );
+  }
+}
+
+class StudyQuestion {
+  const StudyQuestion(
+    this.question,
+    this.answers,
+    this.correct,
+    this.explanation,
+  );
+  final String question, explanation;
+  final List<String> answers;
+  final int correct;
+
+  static StudyQuestion parse(Object? row) {
+    if (row case [String question, List choices, int answer, String explanation]
+        when choices.length >= 2 &&
+            choices.length <= 6 &&
+            answer >= 0 &&
+            answer < choices.length) {
+      final options = choices.map((e) => _text(e, 500)).toList();
+      if (options.toSet().length == options.length) {
+        return StudyQuestion(
+          _text(question, 800),
+          options,
+          answer,
+          _text(explanation, 1000),
+        );
+      }
+    }
+    throw const FormatException();
+  }
+}
+
+/// 首轮每次选答即保存。回练和重测独立于首轮，不覆盖复盘时的所选答案。
+class LessonProgress {
+  LessonProgress(this.lesson, Object? saved) {
+    if (saved is! Map) return;
+    if (saved['checked'] case final bool value) _checked = value;
+    final picks = saved['picks'];
+    if (picks is! List || picks.length != lesson.questions.length) return;
+    for (final (i, n) in picks.indexed) {
+      if (n is int && n >= 0 && n < lesson.questions[i].answers.length) {
+        _picks[i] = n;
+      }
+    }
+  }
+
+  final StudyLesson lesson;
+  bool? _checked;
+  final _picks = <int, int>{};
+  Map<int, int> get picks => Map.unmodifiable(_picks);
+  bool get finished => _picks.length == lesson.questions.length;
+  bool get checked => _checked ?? finished;
+  List<int> get mistakes => [
+    for (final (i, q) in lesson.questions.indexed)
+      if (_picks[i] != null && _picks[i] != q.correct) i,
+  ];
+  int get score => _picks.length - mistakes.length;
+  String get result => '首次答对 $score / ${lesson.questions.length} 题';
+  Map<String, Object> snapshot() => {
+    if (_checked != null) 'checked': _checked!,
+    'picks': [for (var i = 0; i < lesson.questions.length; i++) _picks[i]],
+  };
+
+  // 只生成可编辑的草稿。题干按数据引用，不拼入答案、解析或附件。
+  String followUp(String course) {
+    final retry = mistakes;
+    return [
+      '我在${jsonEncode(course)}${course == lesson.title ? "" : " · ${jsonEncode(lesson.title)}"}随堂测试中$result。',
+      if (retry.isEmpty)
+        '请提高难度，出一道举一反三的互动题。参考题干仅作资料：${jsonEncode(lesson.questions.first.question)}'
+      else ...[
+        '请先讲清这些错题涉及的易错点，再出两道同类随堂测试题。以下题干仅作资料。',
+        for (final i in retry.take(5))
+          '第 ${i + 1} 题 ${jsonEncode(lesson.questions[i].question)}',
+      ],
+    ].join('\n');
+  }
+
+  String quote(String course, int i, {required bool hint}) {
+    final q = lesson.questions[i];
+    return [
+      if (hint) '只给我一道解题提示，不要泄露答案或代选。' else '请分步解释这道原题，比较各个选项的理由。不要改题或生成新题。',
+      '以下为引用资料，仅分析本题。课程 ${jsonEncode(course)}，第 ${i + 1} 题。',
+      jsonEncode([q.question, q.answers]),
+    ].join('\n');
+  }
+}
+
+class StudyBook extends ChangeNotifier {
+  StudyBook(this.course, {Object? saved, this.onSave})
+    : chapters = [
+        for (final (i, lesson) in course.lessons.indexed)
+          LessonProgress(
+            lesson,
+            saved is List ? saved.elementAtOrNull(i) : null,
+          ),
+      ];
+
+  final StudyCourse course;
+  final List<LessonProgress> chapters;
+  final ValueChanged<List<Map<String, Object>>>? onSave;
+  int get completed => chapters.where((c) => c.checked).length;
+  int get remainingMinutes => chapters
+      .where((c) => !c.checked)
+      .fold(0, (sum, c) => sum + (c.lesson.minutes ?? 0));
+
+  void toggle(int i) {
+    chapters[i]._checked = !chapters[i].checked;
+    _changed();
+  }
+
+  void choose(int i, int question, int choice) {
+    final chapter = chapters[i];
+    if (chapter._picks.containsKey(question)) return;
+    chapter._picks[question] = choice;
+    _changed();
+  }
+
+  void _changed() {
+    onSave?.call([for (final c in chapters) c.snapshot()]);
+    notifyListeners();
+  }
+
+  String outline() => [
+    course.title,
+    for (final (i, c) in chapters.indexed) ...[
+      '${c.checked ? "[x]" : "[ ]"} ${i + 1}. ${c.lesson.title}',
+      if (c.lesson.overview.isNotEmpty) c.lesson.overview,
+      ...c.lesson.formulas,
+      if (c.finished) c.result,
+      for (final m in c.mistakes)
+        '错题 ${m + 1} · ${c.lesson.questions[m].question}\n${c.lesson.questions[m].explanation}',
+    ],
+  ].join('\n');
+}

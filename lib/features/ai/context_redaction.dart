@@ -2,6 +2,7 @@ import 'generative_ui/lang/repair.dart' show figureBusinessBlock;
 import 'generative_ui/lang/reply_blocks.dart';
 import 'memory/chat_evidence.dart';
 import 'research.dart';
+import 'study/course.dart' show traceSummary;
 
 /// 仅用于主动回查。分别核验输入和回答后，用同一份遮盖结果生成检索文本、预览和原文。
 class ContextRedaction {
@@ -19,6 +20,7 @@ class ContextRedaction {
     for (final b in replyBlocks(answer)) {
       if (b.language != 'guga' && !figureBusinessBlock(b)) continue;
       text.writeln(answer.substring(at, b.start));
+      if (b.language == 'trace') text.writeln(traceSummary(b));
       at = b.end;
     }
     text.write(answer.substring(at));

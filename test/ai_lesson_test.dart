@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
@@ -24,6 +25,7 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/web_search.dart' show SearchSource;
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/figure_data.dart' show FigureData;
 import 'package:guga_schedule/features/ai/research.dart'
     show SearchPrivacy, researchPrompt;
 import 'package:guga_schedule/features/ai/answer.dart';
@@ -36,6 +38,8 @@ import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart'
     show HistoryFigure;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart'
+    show GugaParser;
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/ios.dart';
@@ -70,8 +74,13 @@ import 'package:guga_schedule/features/ai/agent_context.dart' show AgentContext;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 import 'fixtures/tcp_reassembly.dart';
+import 'fixtures/visual_samples.dart' as samples;
 
 part 'ai_chat_flows.dart';
+part 'ai_study_flows.dart';
+part 'ai_bound_figure_flows.dart';
+part 'ai_visualization_flows.dart';
+part 'ai_visual_sample_flows.dart';
 part 'ai_web_rounds.dart';
 part 'ai_report_flows.dart';
 part 'ai_memory_flows.dart';
@@ -375,6 +384,7 @@ void _expectStoppedQuestion(_Chat chat, String text) {
 void main() {
   _modelTests();
   _profileTests();
+  _visualizationSettingsTests();
   if (aiBuiltinEnabled) _profilePageTests();
   for (final responses in [false, true]) {
     group(responses ? 'Responses' : 'Chat', () {
@@ -388,6 +398,10 @@ void main() {
       if (aiBuiltinEnabled) {
         _timedPageTests();
         _chatFlowTests();
+        _studyFlows();
+        _boundFigureFlows();
+        _visualizationFlows();
+        _visualSampleFlows();
         _webRoundTests();
         _memoryFlows();
         _reportChatTests();
@@ -2316,6 +2330,8 @@ void _lessonFlows() {
       'query': '竞赛报名日期',
       'max_results': 5,
       'include_answer': false,
+      'include_images': true,
+      'include_image_descriptions': true,
     });
     expect(external.followRedirects, isFalse);
     expect(external.headers.values['authorization'], 'Bearer tvly-test-only');
@@ -2328,6 +2344,10 @@ void _lessonFlows() {
             'content': '来自检索的摘要',
           },
           {'url': 'file:///tmp/page', 'title': '伪造来源', 'content': '不可信'},
+        ],
+        'images': [
+          {'url': 'https://docs.example.org/photo.jpg', 'description': '赛场照片'},
+          {'url': 'https://127.0.0.1/x.jpg', 'description': '内网照片'},
         ],
       }),
     );
@@ -2344,6 +2364,8 @@ void _lessonFlows() {
     expect(toolResults.map((m) => m['tool_call_id']), ['w', 'free']);
     expect(toolResults.last['content'], contains('2026-12-20'));
     expect(jsonEncode(answer.body), isNot(contains('伪造来源')));
+    expect(toolResults.first['content'], contains('web_search.images[0].url'));
+    expect(toolResults.first['content'], isNot(contains('内网照片')));
     last.chunk(
       'data: {"choices":[{"delta":{"reasoning_content":"按日期安排"}}]}\n\n',
     );
@@ -2356,7 +2378,7 @@ void _lessonFlows() {
     await tester.pump();
     expect(find.textContaining('按日期安排'), findsOneWidget);
     last.delta(
-      '\n\n```guga\n<card title="两轮课时"><text>甲 3，乙 4</text></card>\n```',
+      '\n\n```guga\n<card title="两轮课时"><text>甲 3，乙 4</text><text>{web_search.images[0].alt}</text><text>{find_free_time["2026-12-20"][0]}</text><button ask>哪一项先练？</button></card>\n```',
     );
     last.delta(
       '\n\n```guga-card\n{"type":"study_plan","data":{"title":"周末备赛","items":[{"id":"1","date":"2026-12-20","start":"15:00","end":"16:00","subject":"算法","task":"模拟赛"}]}}\n```',
@@ -2371,6 +2393,17 @@ void _lessonFlows() {
     await tester.pumpAndSettle();
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
+    expect(find.text('赛场照片'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, '哪一项先练？'))
+          .enabled,
+      isFalse,
+    );
+    final saved = chat.saved!.messages.last;
+    expect(saved['figureImages'], ['https://docs.example.org/photo.jpg']);
+    expect(saved['content'], contains('{@const find_free_time='));
+    expect(jsonEncode(chat.saved!.context), isNot(contains('赛场照片')));
     // 手动展开的过程跨交付保留，单步只露首行。
     expect(find.textContaining('思考 · 按日期安排'), findsOneWidget);
     expect(find.text('查看思考摘要'), findsNothing);

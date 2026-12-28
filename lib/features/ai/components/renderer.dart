@@ -13,7 +13,7 @@ const String gugaCardProtocolPrompt =
     '原生卡片用 ```guga-card 围栏，JSON 为 {"type":"类型","data":{...}}。'
     '空档筛选（availability）仅限本轮 find_free_time 成功后用 {"type":"free_time","data":{"sections":["summary","chart","filters"],"view":"auto"}}。'
     '可选 min_minutes、period(all/morning/afternoon/evening)，保留 filters，日期和时段由本机提供，不写操作或地址。'
-    '复习先查考试和空档，优先给 study_plan 供调整，用户确认后才保存。各类型的 data：'
+    '安排复习日程时先查考试和空档，优先给 study_plan 供调整，用户确认后才保存。各类型的 data：'
     'study_plan {"id":"","title":"","items":[{"id":"1","date":"YYYY-MM-DD","start":"14:00","end":"16:00","subject":"","task":""}]}；'
     'exam_countdown {title,from,to}，schedule {title,date}，checklist {id,title,items:[{id,text,note}]}，chart {title,style:bar或donut,from,to}。'
     '日期用 YYYY-MM-DD，冲突与课时由本机核算。变更提案另用 json 围栏。';

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'expression.dart';
 import 'lang/guga_lang.dart';
@@ -303,32 +304,59 @@ class GugaUiStateRegistry {
   final _source = <String, String>{};
   // 仅记录用户操作后实际绘制成功的帧。删除再插入使顺序等同事件顺序。
   final _controls =
-      <String, ({
-        String source,
-        Map<String, Object?> state,
-        GugaFigureSummary frame,
-      })>{};
+      <
+        String,
+        ({String source, Map<String, Object?> state, GugaFigureSummary? frame})
+      >{};
 
-  void rememberFrame(String scope, String source, GugaResult frame) {
-    final visible = GugaFigureSummary.from(frame);
-    // 本机恢复所需的标量与发送给模型的可见读数分开。事件闭包不进入注册表。
+  // 生成结束时替换组件，刚提交的输入还没绘制。只留到本帧末，不进入历史读数。
+  final _pendingInputs =
+      <String, ({String source, Map<String, Object?> values})>{};
+
+  void stageInput(String scope, String source, GugaResult? frame) {
+    if (frame == null || !frame.hasPrivateInput) {
+      _pendingInputs.remove(scope);
+      return;
+    }
+    if (_pendingInputs.isEmpty) {
+      SchedulerBinding.instance.addPostFrameCallback(
+        (_) => _pendingInputs.clear(),
+      );
+    }
+    _pendingInputs[scope] = (source: source, values: _scalars(frame));
+  }
+
+  Map<String, Object?>? pendingInput(String scope, String source) {
+    final edit = _pendingInputs[scope];
+    return edit != null && edit.source == source ? edit.values : null;
+  }
+
+  // 本机恢复所需的标量与发送给模型的可见读数分开。事件闭包不进入注册表。
+  static Map<String, Object?> _scalars(GugaResult frame) {
     final state = <String, Object?>{};
     for (final node in frame.allNodes) {
       for (final key in node.eventTargets) {
         final v = frame.state[key];
         if (state.length < 32 &&
-            (v is num && v.isFinite || v is bool || v is String && v.length <= 256)) {
+            (v == null ||
+                v is num && v.isFinite ||
+                v is bool ||
+                v is String && v.length <= 256)) {
           state[key] = v;
         }
       }
     }
+    return Map.unmodifiable(state);
+  }
+
+  void rememberFrame(String scope, String source, GugaResult frame) {
+    // 输入可能被表达式带到图例、标题、按钮或读数。整张表单的交互帧仅供本机恢复。
+    final visible = frame.hasPrivateInput
+        ? null
+        : GugaFigureSummary.from(frame);
     _controls.remove(scope);
     if (_controls.length >= 32) _controls.remove(_controls.keys.first);
-    _controls[scope] = (
-      source: source,
-      state: Map.unmodifiable(state),
-      frame: visible,
-    );
+    _controls[scope] = (source: source, state: _scalars(frame), frame: visible);
   }
 
   // 兼容只有数值的调用者，也经同一帧投影。不能把任意传入的键直接写进历史。
@@ -350,7 +378,8 @@ class GugaUiStateRegistry {
   Map<String, num> controlValues(String scope, String source) =>
       controlFrame(scope, source)?.values ?? const {};
 
-  bool get hasControlFrames => _controls.isNotEmpty;
+  bool get hasControlFrames =>
+      _controls.values.any((entry) => entry.frame != null);
 
   GugaFigureSummary? controlFrame(String scope, String source) {
     final saved = _controls[scope];
@@ -366,8 +395,8 @@ class GugaUiStateRegistry {
       final i = keys[key];
       if (i == null) continue;
       final saved = _controls[key]!;
-      if (saved.source == sources[i]) {
-        return (index: i, frame: saved.frame);
+      if (saved.source == sources[i] && saved.frame != null) {
+        return (index: i, frame: saved.frame!);
       }
     }
     return null;
@@ -420,13 +449,14 @@ class GugaUiStateRegistry {
   }
 
   /// 仅面向当前对话的图解追问，禁止导出选项、任意文本或计算中间量。
-  Map<String,num> currentNumbers(String scopeKey) {
+  Map<String, num> currentNumbers(String scopeKey) {
     final controller = _controllers[scopeKey];
     if (controller == null) return const {};
     final snapshot = controller.snapshot;
     return {
-      for(final entry in controller.document.header.state.entries)
-        if (entry.value.kind == GugaStateKind.number && snapshot[entry.key] is num)
+      for (final entry in controller.document.header.state.entries)
+        if (entry.value.kind == GugaStateKind.number &&
+            snapshot[entry.key] is num)
           entry.key: snapshot[entry.key] as num,
     };
   }
@@ -451,6 +481,7 @@ class GugaUiStateRegistry {
   }
 
   void clearSession(String sessionId) {
+    _pendingInputs.removeWhere((k, _) => k.contains('|s:$sessionId|'));
     _controls.removeWhere((k, _) => k.contains('|s:$sessionId|'));
     final toRemove = [
       for (final k in _controllers.keys)
@@ -463,6 +494,7 @@ class GugaUiStateRegistry {
   }
 
   void disposeAll() {
+    _pendingInputs.clear();
     _controls.clear();
     for (final c in _controllers.values) {
       c.dispose();

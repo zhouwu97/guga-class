@@ -8,14 +8,18 @@ class GugaFigureSummary {
     this.controls,
     this.values,
     this.readings,
+    this.otherReadings,
     this.shapes,
     this.lineStyles,
     this.omissions,
+    this.displayed,
   );
 
   final String title;
+  final String displayed;
   final List<String> omissions, lineStyles;
   final List<String> readings;
+  final List<String> otherReadings;
   final Map<String, ({String spec, String value, String? id})> controls;
   final Map<String, num> values;
   final Map<String, int> shapes;
@@ -29,12 +33,25 @@ class GugaFigureSummary {
     return s.length <= max ? s : '${String.fromCharCodes(s.runes.take(max))}…';
   }
 
-  factory GugaFigureSummary.from(GugaResult frame) {
+  /// [onVisible] 只供本机侧栏按首帧建立索引。逐项交付可见文字和已选列的图表，
+  /// 不把索引写入历史摘要，也不让摘要的行数和字数上限截断本地查找。
+  factory GugaFigureSummary.from(
+    GugaResult frame, {
+    void Function(Object value)? onVisible,
+  }) {
+    void index(Object? value) {
+      if (value is String || value is num || value is bool) {
+        onVisible?.call(value!);
+      }
+    }
+
     var title = '', first = '';
     final counts = <String, int>{};
     final controls = <String, ({String spec, String value, String? id})>{};
     final values = <String, num>{};
     final readings = <String>{};
+    final otherReadings = <String>{};
+    final data = _DisplayedRows();
     final omissions = <String>[], styles = <String>[];
     void lines(List series, double width) {
       for (final (i, spec) in series.indexed) {
@@ -55,28 +72,94 @@ class GugaFigureSummary {
       if (n > 0) counts[name] = (counts[name] ?? 0) + n;
     }
 
-    void read(String text) {
-      if (readings.length < 8 && _digit.hasMatch(text)) readings.add(text);
+    void read(String text, {bool chart = false}) {
+      if (!_digit.hasMatch(text)) return;
+      if (readings.length < 8) readings.add(text);
+      if (!chart && otherReadings.length < 8) otherReadings.add(text);
     }
 
-    void visit(GugaNode node) {
+    void visit(GugaNode node, {bool svg = false}) {
       final type = node.type, p = node.props;
       if (type == '#omitted') {
         if (omissions.length < 16) omissions.add(p['location'] as String);
         return;
       }
       if (type == 'defs' || type == 'marker' || p['opacity'] == 0) return;
-      final text = _short(
-        node.text.isNotEmpty ? node.text : p['value'] ?? p['text'],
-      );
-      if (title.isEmpty) title = _short(type == 'title' ? text : p['title']);
+      // 节点保留了未注册的属性和子树。只读绘制器实际采用的字段，例如
+      // metric 只画 value，chart 与 image 不显示标签体。
+      final fields = gugaComponentProperties[type];
+      String? str(String key) => p[key] is String ? p[key] as String : null;
+      final value = fields?.contains('value') == true ? p['value'] : null;
+      final content = switch (type) {
+        'text' || 'label' when svg && p['fill'] == 'none' => null,
+        'text' || 'label' when svg =>
+          str('text') ?? (node.text.isNotEmpty ? node.text : value),
+        '#text' || 'title' || 'text' || 'caption' || 'button'
+            when node.children.isEmpty =>
+          node.text.isNotEmpty ? node.text : value,
+        'math' => str('value') ?? str('tex') ?? node.text,
+        'callout' when p['inline'] == true && node.text.isNotEmpty => node.text,
+        'metric' || 'progress' || 'callout' => value,
+        _ when _containers.contains(type) && type != 'carousel' => node.text,
+        _ => null,
+      };
+      final text = _short(content);
+      if (onVisible != null) {
+        if (type == 'metric' && content is num && p['digits'] is num) {
+          onVisible((
+            content,
+            (p['digits'] as num).toInt(),
+            p['trimZeros'] == true,
+          ));
+        } else if (type != 'button') {
+          index(content);
+        }
+        for (final key in const [
+          'title',
+          'subtitle',
+          'tag',
+          'unit',
+          'alt',
+          'caption',
+        ]) {
+          if (fields?.contains(key) == true) index(str(key));
+        }
+        if (type == 'button') {
+          if (node.children.isEmpty) index(str('label') ?? content);
+        } else if (type != 'lookup' && fields?.contains('label') == true) {
+          index(str('label'));
+        }
+        if (type == 'sequence') {
+          (p['actors'] as List).forEach(index);
+          for (final message in p['messages'] as List) {
+            index(message[2]);
+            if (message.length > 4) index(message[4]);
+          }
+        }
+        if (type == 'tabs' && p['labels'] is List) {
+          (p['labels'] as List).forEach(index);
+        }
+      }
+      if (title.isEmpty) {
+        if (type == 'title') {
+          title = text;
+        } else if (fields?.contains('title') == true) {
+          title = _short(str('title'));
+        }
+      }
       if (_controls.contains(type)) {
         final id = node.boundState;
-        final label = _short(p['label'] ?? (type == 'button' ? text : id), 16);
-        final value = p['value'];
+        final label = _short(switch (type) {
+          'button' when node.children.isNotEmpty => null,
+          'button' => str('label') ?? text,
+          'lookup' => id,
+          _ => str('label') ?? id,
+        }, 16);
+        var displayed = value;
         var rule = '';
         if (type == 'slider' || type == 'stepper' || type == 'lookup') {
           final (min, step, n) = node.controlRange;
+          displayed = node.number('value', min);
           rule = ' ${_short(min)}–${_short(min + n * step)}';
           if (id != null &&
               id.length <= 48 &&
@@ -86,24 +169,47 @@ class GugaFigureSummary {
             values[id] = value;
           }
         }
-        if (controls.length < 12) {
+        if (controls.length < 12 || onVisible != null) {
           final name = id == null || id == label ? label : '$label($id)';
-          var displayed = value;
-          if (p['options'] case final List options) {
-            for (final option in options.take(32)) {
-              if (option is Map && option['value'] == value) {
-                displayed = option['label'] ?? value;
-                break;
+          if (type == 'select' || type == 'segmented') {
+            // 原生选择器按字符串键去重。值不在选项中时显示第一项。
+            final labels = <String, Object>{};
+            if (p['options'] case final List options) {
+              for (final option in options.take(32)) {
+                final v = option is Map ? option['value'] : option;
+                if (v is! String && v is! num && v is! bool) continue;
+                labels.putIfAbsent(
+                  '$v',
+                  () => option is Map && option['label'] is String
+                      ? option['label'] as String
+                      : v as Object,
+                );
               }
             }
+            if (type == 'segmented' && onVisible != null) {
+              labels.values.forEach(index);
+            }
+            displayed = labels['$value'] ?? labels.values.firstOrNull;
+          } else if (type == 'checkbox') {
+            displayed = value == true;
           }
-          controls[node.path] = (
-            spec: '$type $name$rule'.trim(),
-            value: value == null
-                ? ''
-                : '${_short(displayed, 16)}${_short(p['unit'], 8)}',
-            id: id,
-          );
+          final unit = fields?.contains('unit') == true ? str('unit') : null;
+          if (onVisible != null &&
+              type != 'button' &&
+              type != 'input' &&
+              type != 'checkbox') {
+            index(displayed);
+          }
+          if (controls.length < 12) {
+            controls[node.path] = (
+              spec: '$type $name$rule'.trim(),
+              // 用户键入的文字只留在图里，要发给模型时由追问按钮带出。
+              value: displayed == null || type == 'input' && value is! num
+                  ? ''
+                  : '${_short(displayed, 16)}${_short(unit, 8)}',
+              id: id,
+            );
+          }
         }
       } else {
         if (first.isEmpty && text.isNotEmpty) first = text;
@@ -149,7 +255,7 @@ class GugaFigureSummary {
             count('节点', (p['nodes'] as List).length);
             count('边', (p['edges'] as List? ?? const []).length);
           case 'metric':
-            read('${_short(p['label'])} $text${_short(p['unit'])}'.trim());
+            read('${_short(str('label'))} $text${_short(str('unit'))}'.trim());
           case 'progress':
             final before = p['before'] == null
                 ? ''
@@ -165,12 +271,54 @@ class GugaFigureSummary {
                 : '/${_short(p['max'] ?? 100)}';
             count(type);
             read(
-              '${_short(p['label'])} $before$text$target$max${_short(p['unit'])}'
+              '${_short(str('label'))} $before$text$target$max${_short(str('unit'))}'
                   .trim(),
             );
           case 'sequence':
             count(type);
             count('消息', (p['messages'] as List).length);
+          case 'chart':
+            final chart = GugaChartData.read(p);
+            onVisible?.call(chart);
+            count(chart.type);
+            count('数据点', chart.labels.length * chart.series.length);
+            data.add(
+              [chart.axisLabel, for (final s in chart.series) s.label],
+              chart.labels.length,
+              (i) => [
+                chart.labels[i],
+                for (final s in chart.series) s.values[i],
+              ],
+              unit: chart.unit,
+            );
+            for (final s in chart.series) {
+              final row = [
+                for (final (i, v) in s.values.take(6).indexed)
+                  '${_short(chart.labels[i], 8)} ${_short(v)}',
+              ].join(',');
+              final more = s.values.length > 6 ? '…' : '';
+              read(
+                '${_short(s.label, 16)} $row$more${_short(chart.unit, 8)}',
+                chart: true,
+              );
+            }
+          case 'table':
+            count(type);
+            final rows = p['rows'], columns = p['columns'];
+            if (rows is List &&
+                columns is List &&
+                columns.isNotEmpty &&
+                rows.every((r) => r is List && r.length == columns.length)) {
+              if (onVisible != null) {
+                columns.forEach(index);
+                for (final row in rows) {
+                  (row as List).forEach(index);
+                }
+              }
+              data.add(columns, rows.length, (i) => rows[i] as List);
+            }
+          case 'image':
+            count(type);
           case 'bar_chart' when p['labels'] is List:
             count(type);
             for (final s in p['series'] as List) {
@@ -208,8 +356,21 @@ class GugaFigureSummary {
             read(text);
         }
       }
-      for (final child in node.children) {
-        visit(child);
+      if (svg
+          ? type == 'g'
+          : _containers.contains(type) ||
+                const {
+                  'tabs',
+                  'text',
+                  'title',
+                  'caption',
+                  'button',
+                  'svg',
+                }.contains(type)) {
+        for (final child
+            in type == 'tabs' ? node.children.take(1) : node.children) {
+          visit(child, svg: svg || type == 'svg');
+        }
       }
     }
 
@@ -221,9 +382,57 @@ class GugaFigureSummary {
       controls,
       values,
       readings.toList(),
+      otherReadings.toList(),
       counts,
       List.unmodifiable(styles),
       List.unmodifiable(omissions),
+      data.summary,
     );
+  }
+}
+
+/// 从求值后的横轴、系列和表格取行，不访问组件的原始 data 或模板状态。
+/// 仅按完整行截短，列位置始终与表头对应。
+class _DisplayedRows {
+  final _out = StringBuffer();
+  int _total = 0, _shown = 0;
+  bool _full = false;
+
+  String get summary => _total == 0
+      ? ''
+      : '图中数据（共$_total行${_shown < _total ? '，仅列前$_shown行' : ''}）\n$_out';
+
+  void add(
+    List columns,
+    int count,
+    List Function(int) row, {
+    String unit = '',
+  }) {
+    _total += count;
+    if (_full || count == 0) return;
+    String encode(List cells) => jsonEncode([
+      for (final value in cells)
+        if (value is num && value.isFinite)
+          value is double &&
+                  value.abs() < 1e15 &&
+                  value == value.truncateToDouble()
+              ? value.toInt()
+              : value
+        else if (value == null || value is bool)
+          value
+        else
+          GugaFigureSummary._short(value, 64),
+    ]).replaceAll('`', r'\u0060').replaceAll('<', r'\u003c');
+    final header = encode(columns);
+    final suffix = unit.isEmpty ? '' : ' 单位${encode([unit])}';
+    for (var i = 0; i < count; i++) {
+      final line = "${i == 0 ? '$header$suffix\n' : ''}${encode(row(i))}\n";
+      if (_shown == 32 || _out.length + line.length > 900) {
+        _full = true;
+        break;
+      }
+      _out.write(line);
+      _shown++;
+    }
   }
 }

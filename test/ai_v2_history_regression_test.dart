@@ -195,6 +195,32 @@ void main() {
       expect(await _copy(t), '[互动图解]');
     });
 
+    testWidgets('停止后从聊天页复制回答只带图解占位和图外文字', (t) async {
+      final saved = _Saved();
+      final previous = HttpOverrides.current;
+      final network = _Network();
+      HttpOverrides.global = network;
+      addTearDown(() => HttpOverrides.global = previous);
+      await _open(t, store, saved);
+      await t.enterText(find.byType(TextField).first, '展示表格');
+      await t.pump();
+      await t.tap(find.byTooltip('发送'));
+      await _pump(t);
+      final response = network.client.request.response;
+      response.emit(
+        '本月汇总\n```guga\n{@const file_table=[183,"未公开"]}\n'
+        '<text>共{file_table[0]}件</text>\n```\n',
+      );
+      await _pump(t);
+      expect(find.text('共183件'), findsOneWidget);
+      await t.tap(find.byTooltip('停止'));
+      await _pump(t);
+      response.finish();
+      await _pump(t);
+      expect(find.text('已停止'), findsOneWidget);
+      expect((await _copy(t))?.trim(), '本月汇总\n[互动图解]');
+    });
+
     testWidgets('默认 v2 围栏先闭合，流式中操作后保存仍保留读数，切旧版重开仍可操作', (t) async {
       final saved = _Saved();
       final previous = HttpOverrides.current;

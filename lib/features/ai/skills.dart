@@ -81,6 +81,17 @@ enum AiSkill {
   final String title, summary, example, prompt;
   final AiIcons icon;
   final OperationScope scope;
+
+  String promptFor({required bool visualization}) => visualization
+      ? prompt
+      : switch (this) {
+          freeTime =>
+            '先调用 find_free_time，按用户时长和时段筛选，简述结论和 08:00–22:00 计算范围。直接列出满足条件的时段。查询失败要明确说明。',
+          study =>
+            '先查考试和可用时间，再安排学习与休息，避开课程考试。每项列出具体日期、起止时间、科目和任务。保存计划须经用户确认，计划不写入课表。',
+          _ => prompt,
+        };
+
   Set<String> get allowed => scope.tools;
   bool get needsConfirm => scope.changes.isNotEmpty;
 

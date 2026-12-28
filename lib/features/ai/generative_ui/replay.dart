@@ -52,7 +52,7 @@ Widget replayLesson(
   fallback: (_) => const Text('示例暂时无法显示'),
 );
 
-/// 不接收网络、变更、审批或保存回调。筛选仅保存在内存，建议按钮最多回填草稿。
+/// 筛选仅保存在内存。追问须由用户点击，交给宿主的正常发送流程。
 Widget replayFigure({
   required String body,
   required String scope,

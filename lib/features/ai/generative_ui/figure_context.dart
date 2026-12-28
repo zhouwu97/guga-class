@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import '../figure_data.dart';
 import '../security/repair_privacy.dart';
+import '../study/course.dart' show studyHistory;
 import 'expression.dart';
 import 'figure_blocks.dart' show summarizeSvgBlocks;
 import 'lang/guga_lang.dart';
@@ -19,15 +21,20 @@ class FigureEditTarget {
     this.current, {
     this.historyContent,
     this.originals = const {},
+    this.bindings = const {},
     this.htmlKeys = const {},
   });
   final Map<int, String> originals;
+  // 只在本机恢复声明，不能放入 originals 或发送给在线修订。
+  final Map<int, FigureBindings> bindings;
   final Set<int> htmlKeys;
   bool get isHtml =>
       htmlKeys.isNotEmpty &&
       (originals.isEmpty || htmlKeys.length == originals.length);
 
   final String source;
+  // 只有可见行、没有源码的长图仍能按原名重画，不能拿摘要做补丁匹配。
+  bool get canPatch => source.isNotEmpty;
   final bool Function() current;
   final String? historyContent;
   bool sent = false;
@@ -87,10 +94,18 @@ class HistoryFigure {
   final ReplyBlock block;
   final int index;
   final GugaFigureSummary? initial;
+  late final bool bound = FigureData.hasBindings(block.source);
+  late final FigureBindings? bindings = FigureBindings.read(block.source);
+  String get editableSource => bindings?.source ?? block.source;
+  String? _dataText;
+  bool _includesSource = false;
+  String? get dataText => _dataText;
+  String? get dataOriginal => _includesSource ? _dataText : null;
   late final String _summary = describe();
   late final bool _safe =
       initial != null &&
-      RepairPrivacy.permitsFigure(block.source) &&
+      (!bound || bindings != null) &&
+      RepairPrivacy.permitsFigure(editableSource) &&
       RepairPrivacy.permitsFigure(_summary);
   static final _cache =
       Expando<({String text, Object? version, List<HistoryFigure> figures})>();
@@ -104,7 +119,8 @@ class HistoryFigure {
         message['role'] != 'assistant' ||
         !(text.contains('```') ||
             text.contains('~~~') ||
-            version == 'v2' && text.contains('<'))) {
+            version == 'v2' && text.contains('<') ||
+            text.contains('{@const '))) {
       return const [];
     }
     final cached = _cache[message];
@@ -122,12 +138,23 @@ class HistoryFigure {
     Map<String, GugaFigureSummary?> checked,
   ) {
     final result = <HistoryFigure>[];
+    // 数据图每轮都用同一份投影。预算只依赖原消息，不能随追问或选窗变化。
+    var remaining = 4096;
     final language = savedUiLanguage(version);
-    for (final b in replyBlocks(text)) {
-      if (!isGugaFigure(b, language)) continue;
+    // 读到截断的裸图时也要识别声明范围，避免把整行数据当成普通文字。
+    for (final b in replyBlocks(
+      text,
+      streaming: FigureData.hasBindings(text),
+    )) {
+      final playable = isGugaFigure(b, language);
+      // 缺少版本的裸图、旧语言和不完整的围栏不能回放，也不能把声明当正文。
+      if ((!playable || b.raw && b.incomplete) &&
+          !(b.language == 'guga' && FigureData.hasBindings(b.source))) {
+        continue;
+      }
       final raw = text.substring(b.start, b.end);
       GugaFigureSummary? initial;
-      if (!b.incomplete) {
+      if (playable && !b.incomplete) {
         if (checked.containsKey(raw)) {
           initial = checked[raw];
         } else {
@@ -135,7 +162,31 @@ class HistoryFigure {
           initial = inspectGuga(b.source, limit: 0).figure;
         }
       }
-      result.add(HistoryFigure._(b, result.length, initial));
+      final figure = HistoryFigure._(b, result.length, initial);
+      result.add(figure);
+      final data = figure.bindings;
+      if (data == null || !figure._safe) continue;
+      final note = '〔应用保留了 ${data.names.join("、")} 的数据，改图时沿用原名，不要声明或改写。〕';
+      final summary = '$note\n${figure._summary}';
+      if (summary.length > remaining) continue;
+      figure._dataText = summary;
+      remaining -= summary.length;
+    }
+    // 同一回答有多张图时，先为可见数据留位，再用余量提供可编辑源码。
+    for (final figure in result) {
+      final summary = figure._dataText;
+      if (summary == null) continue;
+      final b = figure.block;
+      final prefix = '\n〔图 ${figure.index + 1} 原件〕\n';
+      final source =
+          text.substring(b.start, b.sourceStart) +
+          figure.editableSource +
+          text.substring(b.sourceStart + b.source.length, b.end);
+      if (source.length <= 2400 && prefix.length + source.length <= remaining) {
+        figure._includesSource = true;
+        figure._dataText = '$summary$prefix$source';
+        remaining -= prefix.length + source.length;
+      }
     }
     return result;
   }
@@ -189,7 +240,8 @@ class HistoryFigure {
           : '';
       add('${c.spec}$start$now');
     }
-    for (final reading in view.readings) {
+    for (final reading
+        in bindings == null ? view.readings : view.otherReadings) {
       if (reading != view.title) add(reading);
     }
     for (final entry in view.shapes.entries) {
@@ -198,7 +250,7 @@ class HistoryFigure {
     for (final style in view.lineStyles) {
       add(style);
     }
-    return '$out$suffix';
+    return bindings == null ? '$out$suffix' : '${view.displayed}$out$suffix';
   }
 }
 
@@ -209,6 +261,8 @@ String figureContext(
   String text, {
   List<HistoryFigure>? figures,
   bool hideFigures = false,
+  bool allowDataFigures = false,
+  bool summaryOnly = false,
   HistoryFigure? source,
   Map<HistoryFigure, int> originals = const {},
   ({HistoryFigure figure, GugaFigureSummary frame})? live,
@@ -233,6 +287,26 @@ String figureContext(
       final b = f.block;
       out.write(text.substring(start, b.start));
       start = b.end;
+      if (f.bound) {
+        final value = f._dataText;
+        final safe =
+            (!hideFigures || allowDataFigures) &&
+            value != null &&
+            (permits ?? RepairPrivacy.permitsFigure)(f.editableSource) &&
+            (permits ?? RepairPrivacy.permitsFigure)(value);
+        if (!safe) {
+          out.write('〔图解〕');
+        } else if (summaryOnly) {
+          out.write(f.checkedSummary(permits: permits) ?? '〔图解〕');
+        } else {
+          final frame = live?.figure == f ? live?.frame : null;
+          final snapshot = frame == null
+              ? null
+              : f.checkedSummary(current: frame, permits: permits);
+          out.write(snapshot == null ? value : withReading(snapshot, value));
+        }
+        continue;
+      }
       if (hideFigures) {
         out.write('〔图解〕');
         continue;
@@ -278,6 +352,8 @@ String figureContext(
     out.write(text.substring(start));
     text = out.toString();
   }
+  // 实时读数和旧版 JSONL 会直接从原回答重建历史，也必须隔离同条消息里的题库和推演。
+  text = studyHistory(text, titles: !hideFigures && !summaryOnly);
   text = summarizeSvgBlocks(text, (xml) {
     if (hideFigures) return '〔示意图〕';
     final parsed = parseSafeSvg(xml);

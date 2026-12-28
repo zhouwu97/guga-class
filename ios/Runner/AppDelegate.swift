@@ -33,7 +33,7 @@ import WidgetKit
             result(self?.initialDestination)
             self?.initialDestination = nil
         }
-        registrar.register(HtmlPreviewFactory(), withId: "guga/html_preview")
+        registrar.register(HtmlPreviewFactory(messenger), withId: "guga/html_preview")
         registrar.register(SchoolViewFactory(messenger), withId: "guga/school")
         FlutterMethodChannel(name: "guga/platform", binaryMessenger: messenger)
             .setMethodCallHandler { [calendar = self.calendar, haptics = self.haptics, watch = self.watch] call, result in
@@ -506,15 +506,19 @@ private enum SyluTrustChain {
 }
 
 final class HtmlPreviewFactory: NSObject, FlutterPlatformViewFactory {
+    private let messenger: FlutterBinaryMessenger
+    init(_ messenger: FlutterBinaryMessenger) { self.messenger = messenger; super.init() }
     func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol { FlutterStandardMessageCodec.sharedInstance() }
     func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
-        HtmlPreview(frame: frame, html: args as? String ?? "")
+        HtmlPreview(frame: frame, html: args as? String ?? "",
+                    channel: FlutterMethodChannel(name: "guga/html_preview/\(viewId)", binaryMessenger: messenger))
     }
 }
 
 final class HtmlPreview: NSObject, FlutterPlatformView, WKNavigationDelegate {
     private let web: WKWebView
-    init(frame: CGRect, html: String) {
+    private var titleWatch: NSKeyValueObservation?
+    init(frame: CGRect, html: String, channel: FlutterMethodChannel) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -522,6 +526,13 @@ final class HtmlPreview: NSObject, FlutterPlatformView, WKNavigationDelegate {
         super.init()
         web.navigationDelegate = self
         web.allowsLinkPreview = false
+        // 外层页面用标题传出内容高度，网页本身接触不到任何原生接口。
+        titleWatch = web.observe(\.title, options: [.new]) { view, _ in
+            guard let title = view.title, title.hasPrefix("guga-height:"),
+                  let height = Int(title.dropFirst("guga-height:".count)),
+                  (160...520).contains(height) else { return }
+            channel.invokeMethod("height", arguments: height)
+        }
         let filters = ["^https?:", "^wss?:", "^ftp:", "^file:"].map { pattern in
             ["trigger": ["url-filter": pattern], "action": ["type": "block"]]
         }
@@ -538,5 +549,8 @@ final class HtmlPreview: NSObject, FlutterPlatformView, WKNavigationDelegate {
         let url = action.request.url?.absoluteString ?? ""
         decisionHandler(action.navigationType == .other && (url == "about:blank" || url == "about:srcdoc") ? .allow : .cancel)
     }
-    deinit { web.stopLoading() }
+    deinit {
+        titleWatch?.invalidate()
+        web.stopLoading()
+    }
 }

@@ -1247,8 +1247,10 @@ Widget _buildSegmented(
     crossAxisAlignment: CrossAxisAlignment.start,
     mainAxisSize: MainAxisSize.min,
     children: [
-      Text(label, style: TextStyle(fontSize: 13.5, color: ios.secondary)),
-      const SizedBox(height: 8),
+      if (label.trim().isNotEmpty) ...[
+        Text(label, style: TextStyle(fontSize: 13.5, color: ios.secondary)),
+        const SizedBox(height: 8),
+      ],
       Wrap(
         spacing: 6,
         runSpacing: 6,

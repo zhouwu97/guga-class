@@ -100,7 +100,7 @@ void main() {
       'sequence',
       'ranked',
       'target',
-      'percent',
+      '占比用 pie/donut',
       '量程',
       'checkbox',
       '重置',

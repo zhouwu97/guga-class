@@ -36,6 +36,8 @@ const _controls = {
   'select',
   'checkbox',
   'button',
+  'input',
+  'date',
 };
 
 /// 只带回纯数据。事件在后台按真实快照执行，不把组件树和事件闭包传给主线程。
@@ -246,6 +248,9 @@ GugaInspection inspectGuga(
                   'svg',
                   'lookup',
                   'table',
+                  'chart',
+                  'image',
+                  'timer',
                   'bar_chart',
                   'line_chart',
                   'donut_chart',

@@ -1,0 +1,78 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:uuid/uuid.dart';
+
+import 'course.dart';
+import 'sample.dart';
+
+/// 同名、同题也不能沿用其他轮次的回答。缓存随消息释放，首轮记录随会话加密保存。
+class StudyShelf {
+  final _books = Expando<Map<int, ({String source, StudyBook book})>>();
+
+  StudyBook? book(
+    Map<String, dynamic> message,
+    String source,
+    int index,
+    void Function() save,
+  ) {
+    final items = _books[message] ??= {};
+    final cached = items[index];
+    if (cached != null && cached.source == source) return cached.book;
+    final course = StudyCourse.parse(source);
+    if (course == null) return null;
+    final key = const Uuid().v5(
+      Namespace.url.value,
+      'study/$index/${source.trim()}',
+    );
+    final progress = message['studyProgress'];
+    final book = StudyBook(
+      course,
+      saved: progress is Map ? progress[key] : null,
+      onSave: (value) {
+        final old = message['studyProgress'];
+        message['studyProgress'] = {if (old is Map) ...old, key: value};
+        save();
+      },
+    );
+    items[index] = (source: source, book: book);
+    return book;
+  }
+
+  final _demos = <(String, bool), StudyBook>{};
+  Future<void> _tail = Future.value();
+
+  /// 离线示例不创建聊天记录，只保存题号对应的选项和勾选状态。
+  Future<StudyBook> demo({
+    required String workspace,
+    required bool temporary,
+    required Future<Directory> Function() directory,
+    required void Function() failed,
+  }) async {
+    final scope = (workspace, temporary);
+    if (_demos[scope] case final book?) return book;
+    if (temporary) return _demos[scope] = StudyBook(sampleCourse);
+    final root = await directory();
+    final key = const Uuid().v5(Namespace.url.value, 'hf-course-v1/$workspace');
+    final file = File('${root.path}/$key.study');
+    Object? saved;
+    if (await file.exists()) {
+      saved = jsonDecode(await file.readAsString());
+      if (saved is! List) throw const FormatException();
+    }
+    return _demos[scope] ??= StudyBook(
+      sampleCourse,
+      saved: saved,
+      onSave: (value) {
+        _tail = _tail
+            .then<void>((_) async {
+              await root.create(recursive: true);
+              final pending = File('${file.path}.tmp');
+              await pending.writeAsString(jsonEncode(value), flush: true);
+              await pending.rename(file.path);
+            })
+            .catchError((Object _) => failed());
+      },
+    );
+  }
+}

@@ -648,7 +648,7 @@ Widget _button(
       ? Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.north_west_rounded, size: 16),
+            const Icon(Icons.arrow_upward_rounded, size: 16),
             const SizedBox(width: 6),
             Flexible(
               child: Text(question, style: const TextStyle(fontSize: 14)),
@@ -702,7 +702,14 @@ Widget _button(
                       : IosColors.of(context).separator,
                 ),
         ),
-        child: child,
+        child: square
+            ? Semantics(
+                label: n.str('label').trim().isEmpty
+                    ? n.children.single.str('name')
+                    : n.str('label'),
+                child: child,
+              )
+            : child,
       ),
     ),
   );

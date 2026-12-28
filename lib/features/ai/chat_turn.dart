@@ -20,6 +20,7 @@ import 'host_message.dart';
 import 'history_window.dart' show shortPairs;
 import 'model_adapter.dart';
 import 'session_availability.dart';
+import 'plain_reply.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
 import 'research.dart';
@@ -44,7 +45,13 @@ class ChatTurn {
     required void Function(AgentRunView) publish,
     required void Function() onTimeout,
     bool directMcp = false,
-  }) : run = AgentRun(target.id, budget: budget, directMcp: directMcp),
+    bool visualization = true,
+  }) : run = AgentRun(
+         target.id,
+         budget: budget,
+         directMcp: directMcp,
+         visualization: visualization,
+       ),
        _before = ChatCheckpoint(target) {
     reply = AgentReply(run: run, active: active, publish: publish);
     _deadline = budget.watch(() {
@@ -119,6 +126,7 @@ class ChatTurn {
     _provider = profiles.searchProvider(
       client,
       allowTavily: allowTavily,
+      includeImages: run.visualization,
       beforeSearch: run.budget.search,
       onSearchUsage: run.budget.usage,
       onSearchReport: run.budget.observeUsage ? run.budget.observe : null,
@@ -184,7 +192,8 @@ class ChatTurn {
     for (final source in result.sources) {
       run.source(source.toJson());
     }
-    run.present(filterCitations(result.text, result.sources));
+    final text = filterCitations(result.text, result.sources);
+    run.present(run.visualization ? text : plainReply(text, allowCards: false));
     _singleSources = [
       for (final (index, source) in result.sources.indexed)
         (SourceEvidence()..summary = result.summaryOf(source)).record(
@@ -262,6 +271,7 @@ class ChatTurn {
             ? view.split
             : view.automaticSplit(
                 limit,
+                visualization: run.visualization,
                 threshold: threshold,
                 historyRoom: historyRoom == null
                     ? null
@@ -294,6 +304,7 @@ class ChatTurn {
         SourceAccess.available;
     final history = view.historyRows(
       includePairs: prefix != null,
+      visualization: run.visualization,
       memoryAllowed: allowed,
       withheld: withheld,
       start: from,
@@ -797,6 +808,8 @@ class ChatTurn {
   Data Function(String)? interruptedSources;
   Data interruption(String partial) => {
     'interrupted': true,
+    if (run.figures.imagesIn(partial) case final images when images.isNotEmpty)
+      'figureImages': images,
     if (committedDetails.isNotEmpty) 'committedDetails': [...committedDetails],
     'runId': run.runId,
     'excludeFromReview': true,
@@ -823,6 +836,7 @@ class ChatTurn {
         (text.trim().isEmpty && first['hasImages'] != true)) {
       return null;
     }
+    final partial = interruptedReply(reply.visible).text;
     return StoppedTurn(
       runId: run.runId,
       edit: MessageEdit.fromMessage(target, first),
@@ -830,9 +844,11 @@ class ChatTurn {
       hasImages: first['hasImages'] == true,
       images: messageImages(first),
       uiLanguage: UiLanguage.v2,
+      visualization: run.visualization,
       reason: run.budget.stopReason,
       localFigures: reply.localFigures,
-      partial: interruptedReply(reply.visible).text,
+      partial: partial,
+      figureImages: run.figures.imagesIn(partial).toSet(),
       process:
           reply.disclosure == null &&
               run.state.tasks.isEmpty &&
@@ -905,6 +921,7 @@ class ChatTurn {
           },
         },
         'uiLanguage': 'v2',
+        if (!run.visualization) 'visualization': false,
         if (!reply.localFigures) 'localFigures': false,
         'failed': true,
       });
@@ -957,8 +974,10 @@ class StoppedTurn {
     this.images = const [],
     this.reason,
     required this.uiLanguage,
+    this.visualization = true,
     required this.localFigures,
     required this.partial,
+    this.figureImages = const {},
     this.process,
     this.toolSteps = const [],
     this.sources = const [],
@@ -970,8 +989,10 @@ class StoppedTurn {
   final bool hasImages;
   final List<ChatImageRef> images;
   final UiLanguage uiLanguage;
+  final bool visualization;
   final bool localFigures;
   final String partial;
+  final Set<String> figureImages;
   final Data? process;
   final List<Data> toolSteps, sources;
   final String? reason;

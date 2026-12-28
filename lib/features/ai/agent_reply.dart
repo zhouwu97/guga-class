@@ -5,6 +5,7 @@ import 'agent_run.dart';
 import 'companion.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
+import 'plain_reply.dart';
 import 'reply_protocol.dart';
 import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
@@ -36,6 +37,11 @@ class AgentReply {
   bool Function()? historyCurrent;
   FigureEditTarget? edit;
   FigureEditTarget? Function()? pendingEdit;
+  FigureEditTarget? get _sentEdit {
+    final target = edit ?? pendingEdit?.call();
+    return target != null && target.sent && target.current() ? target : null;
+  }
+
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
@@ -73,6 +79,13 @@ class AgentReply {
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
     if (head == _saidOf) return _said;
     _saidOf = head;
+    if (!run.visualization) {
+      return _said = plainReply(
+        head,
+        streaming: true,
+        allowCards: false,
+      ).trim();
+    }
     final body = _protocol?.present(head, streaming: true) ?? head;
     return _said = body.trim();
   }
@@ -151,26 +164,37 @@ class AgentReply {
   // 停止、失败和后台快照保留获准的原图，进度中的视图只显示正文。
   String get visible {
     var patch = false;
-    final body = _presentation(() => patch = true);
+    final body = _presentation(() => patch = true, snapshot: true);
     if (!patch) return body;
     final target = edit ?? pendingEdit?.call();
     if (target == null ||
         !target.sent ||
         !target.current() ||
+        !target.canPatch ||
         target.originals.length > 1) {
       return '';
     }
     return originalFigureBlock(
-      target.source,
+      target.bindings[target.originals.keys.singleOrNull]?.original ??
+          target.source,
       language: target.isHtml ? 'html' : 'guga',
       forceFence: true,
     );
   }
 
-  String _presentation(void Function() onPatch) {
+  String _presentation(void Function() onPatch, {bool snapshot = false}) {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
     var text = _join(project?.call(tail) ?? tail);
+    if (!run.visualization) {
+      final plain = plainReply(
+        text,
+        streaming: !snapshot,
+        interrupted: snapshot,
+        allowCards: _protocol != null,
+      );
+      return _protocol?.present(plain, streaming: true) ?? plain;
+    }
     if ((edit ?? pendingEdit?.call())?.sent == true) {
       // 开围栏也可能被拆成几个流片。已闭合的普通代码示例保持原样。
       final start = text.lastIndexOf('\n') + 1;
@@ -187,7 +211,11 @@ class AgentReply {
         text = text.substring(0, start);
       }
     }
-    return _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text;
+    return run.figures.bind(
+      _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text,
+      streaming: true,
+      originals: _sentEdit?.bindings.values ?? const [],
+    );
   }
 
   void refresh() {
@@ -224,7 +252,10 @@ class AgentReply {
           );
     final prose = withoutMemoryPayload(raw);
     _memoryProtocol |= prose != raw;
-    final part = _projectCompleted(prose);
+    // 在轮次边界截掉未闭合的图解，防止吞掉工具返回后的正常回答。
+    final part = _projectCompleted(
+      run.visualization ? prose : plainReply(prose, streaming: true),
+    );
     _prefix = _join(part);
     if (part.isNotEmpty) _round = part;
     _partial = null;
@@ -283,13 +314,26 @@ class AgentReply {
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
+    if (!run.visualization) {
+      // 只交付正文和通过原有权限校验的业务卡，不取原图、不填数据、不请求修复。
+      final body = protocol.present(
+        plainReply(stripped, interrupted: answer.interrupted),
+        streaming: answer.interrupted,
+      );
+      _checkCurrent();
+      run.present(body);
+      return body;
+    }
     final clean = edit != null && replyBlocks(stripped).any((b) => b.isPatch)
         ? stripEditBusiness(stripped)
         : stripped;
-    final body = protocol.present(
-      clean,
-      // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
-      streaming: answer.interrupted,
+    final body = run.figures.bind(
+      protocol.present(
+        clean,
+        // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
+        streaming: answer.interrupted,
+      ),
+      originals: _sentEdit?.bindings.values ?? const [],
     );
     _checkCurrent();
     // 合并前不向视图、停止快照和事件流暴露补丁。
@@ -305,8 +349,12 @@ class AgentReply {
       active: active,
       contextLimit: budget,
       audit: audit,
-      editSource: replyBlocks(body).any((b) => b.isPatch) ? edit?.source : null,
+      editSource:
+          edit?.canPatch == true && replyBlocks(body).any((b) => b.isPatch)
+          ? edit?.source
+          : null,
       originals: edit?.originals ?? const {},
+      bindings: _sentEdit?.bindings ?? const {},
       htmlOriginals: edit?.htmlKeys ?? const {},
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>

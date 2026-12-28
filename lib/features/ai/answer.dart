@@ -1,21 +1,29 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show Factory;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
+import '../../ai_endpoint.dart' show aiBuiltinEnabled;
 import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
 import 'answer_table.dart';
+import 'study/course.dart' show traceSummary;
 import 'search_view.dart';
 import 'web_search.dart';
 import 'components/availability_binding.dart';
+import 'figure_data.dart';
+import 'figure_images.dart';
 import 'generative_ui/svg_diagram.dart';
 import 'generative_ui/replay.dart';
 export 'generative_ui/replay.dart' show isGugaFigure, savedUiLanguage;
@@ -26,14 +34,57 @@ import 'generative_ui/lang/guga_lang.dart'
 import 'generative_ui/lang/reply_blocks.dart';
 import 'generative_ui/state.dart' show GugaUiStateRegistry;
 
-String previewDocument(String html) {
+/// [measure] 让页面报告自己的内容高度，供嵌在回答里时贴合内容。
+/// 只通过外层标题传一个整数，不向页面开放任何接口。
+String previewDocument(String html, {bool measure = false}) {
   const policy =
       """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">""";
   final doc = const HtmlEscape().convert(
-    '$policy<style>:root{color-scheme:light dark}body{font:16px system-ui;overflow-wrap:anywhere}</style>$html',
+    '$policy<style>:root{color-scheme:light dark}body{font:16px system-ui;overflow-wrap:anywhere}</style>${measure ? _reportHeight : ''}$html',
   );
-  return """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"><style>body{margin:0}iframe{border:0;width:100%;height:100dvh;position:fixed;inset:0;height:100%}</style><iframe sandbox="allow-scripts" srcdoc="$doc"></iframe>""";
+  return """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"><style>body{margin:0}iframe{border:0;width:100%;height:100dvh;position:fixed;inset:0;height:100%}</style><iframe sandbox="allow-scripts" srcdoc="$doc"></iframe>${measure ? _relayHeight : ''}""";
 }
+
+// 在页面脚本执行前交出测高端口，普通的 window.postMessage 不能冒充测量结果。
+const _reportHeight = '''<script>(()=>{
+  const {port1,port2}=new MessageChannel();
+  const send=port1.postMessage.bind(port1);
+  parent.postMessage("guga-measure","*",[port2]);
+  const report=()=>{
+    const b=document.body;
+    if(!b)return;
+    const bottom=b.getBoundingClientRect().bottom;
+    const margin=parseFloat(getComputedStyle(b).marginBottom)||0;
+    send(Math.ceil(bottom+margin));
+  };
+  addEventListener("DOMContentLoaded",()=>{
+    if(typeof ResizeObserver!=="undefined"&&document.body){
+      new ResizeObserver(report).observe(document.body);
+    }
+    report();
+  },{once:true});
+  addEventListener("load",report);
+})()</script>''';
+
+const _relayHeight = '''<script>(()=>{
+  const frame=document.querySelector("iframe");
+  let next, pending;
+  const resize=({data:h})=>{
+    if(!Number.isSafeInteger(h)||h<=0)return;
+    next=Math.max(160,Math.min(520,h));
+    if(!pending)pending=setTimeout(()=>{
+      pending=null;
+      const title="guga-height:"+next;
+      if(document.title!==title)document.title=title;
+    },80);
+  };
+  function connect(e){
+    if(e.source!==frame.contentWindow||e.data!=="guga-measure"||e.ports.length!==1)return;
+    removeEventListener("message",connect);
+    e.ports[0].onmessage=resize;
+  }
+  addEventListener("message",connect);
+})()</script>''';
 
 final fences = RegExp(
   r'^```([^\n]*)\n([\s\S]*?)^```[ \t]*\r?$',
@@ -76,6 +127,44 @@ final _openComponent = RegExp(
   caseSensitive: false,
 );
 
+/// 复制或降级展示前隔离数据图和交互推演。普通代码围栏仍是屏障。
+String withoutDataFigures(String text) {
+  if (!FigureData.startsBinding(text) &&
+      !text.contains('```') &&
+      !text.contains('~~~')) {
+    return text;
+  }
+  const label = '[互动图解]';
+  final out = StringBuffer();
+  var start = 0;
+  void prose(int end) {
+    final part = text.substring(start, end);
+    // 裸图若损坏到无法辨认根节点，至少遮住整行（含被截断的声明）。
+    if (FigureData.startsBinding(part)) {
+      out.write(
+        part
+            .split('\n')
+            .map((line) => FigureData.startsBinding(line) ? label : line)
+            .join('\n'),
+      );
+    } else {
+      out.write(part);
+    }
+  }
+
+  for (final block in replyBlocks(text, streaming: true)) {
+    prose(block.start);
+    out.write(switch (block.language) {
+      'trace' => traceSummary(block),
+      'guga' when FigureData.startsBinding(block.source) => label,
+      _ => text.substring(block.start, block.end),
+    });
+    start = block.end;
+  }
+  prose(text.length);
+  return out.toString();
+}
+
 /// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
 String copyableReply(
   String text, {
@@ -95,6 +184,7 @@ String _copyBody(
   UiLanguage? uiLanguage = UiLanguage.v2,
   List sources = const [],
 }) {
+  text = withoutDataFigures(text);
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
     caseSensitive: false,
@@ -112,6 +202,7 @@ String _copyBody(
       'guga-failure' => block.source.trim(),
       'guga-ui' || 'guga_ui' => '[互动图解]',
       'guga-card' || 'guga_card' => '[互动卡片]',
+      'guga-study' || 'guga_study' => '[互动复习]',
       'svg' when !block.incomplete && parseSafeSvg(block.source) != null =>
         '[示意图]',
       _ => null,
@@ -308,12 +399,15 @@ class _HtmlSheetState extends State<_HtmlSheet> {
                   color: ios.secondary,
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  '离线沙盒运行 · 不联网、不读取文件',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurfaceVariant,
+                Flexible(
+                  child: Text(
+                    '离线沙盒运行 · 不联网、不读取文件',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -358,11 +452,17 @@ class Answer extends StatelessWidget {
     this.text, {
     super.key,
     this.streaming = false,
+    this.stopped = false,
+    this.temporary = false,
     this.cardBuilder,
+    this.studyBuilder,
+    this.traceBuilder,
     this.uiBuilder,
     this.uiLanguage = storedJsonLanguage,
+    this.visualization = true,
     this.figureControls,
     this.onDraftPrompt,
+    this.images = const {},
     this.figureNumber,
     this.firstFigureKey,
     this.onRenderError,
@@ -375,8 +475,12 @@ class Answer extends StatelessWidget {
   });
 
   final UiLanguage? uiLanguage;
+  final bool visualization;
   final Key? firstFigureKey;
   final bool Function(String)? onDraftPrompt;
+
+  /// 本条消息获准加载的配图地址，来自应用自己的取网页记录。
+  final Set<String> images;
   final int? Function(String)? figureNumber;
   final ({GugaUiStateRegistry registry, String scope})? figureControls;
   final void Function(String source, String message)? onRenderError;
@@ -387,9 +491,11 @@ class Answer extends StatelessWidget {
   final Set<String>? verifiedLinks;
   final Widget? question;
   final List toolSteps, sources;
-  final bool streaming;
+  final bool streaming, stopped, temporary;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
+  final Widget Function(String body, int index)? studyBuilder;
+  final Widget Function(String body, int index)? traceBuilder;
   final Widget Function(
     String body,
     int blockIndex,
@@ -461,7 +567,8 @@ class Answer extends StatelessWidget {
   Widget build(BuildContext context) {
     final children = <Widget>[];
     void markdownBlock(String s) {
-      s = prepareAnswerMath(s, streaming: streaming);
+      // 无法按存档版本回放的裸图可能落入正文，不能让选择复制绕过隔离。
+      s = prepareAnswerMath(withoutDataFigures(s), streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
         Answer.markdown(
@@ -560,8 +667,41 @@ class Answer extends StatelessWidget {
       prose(s.substring(cursor));
     }
 
-    var uiBlockIndex = 0;
+    var uiBlockIndex = 0, studyIndex = 0, traceIndex = 0;
     void code(String lang, String body, {bool blockStreaming = false}) {
+      if (lang == 'trace') {
+        children.add(
+          !visualization
+              ? const Text('可视化已关闭，请参考文字说明。')
+              : streaming
+              ? const Text('正在整理推演…')
+              : stopped || blockStreaming
+              ? const Text('推演数据不完整，请重试。')
+              : traceBuilder?.call(body, traceIndex++) ?? const Text('[交互推演]'),
+        );
+        return;
+      }
+      if (lang == 'guga-study' || lang == 'guga_study') {
+        children.add(
+          !visualization
+              ? const Text('可视化已关闭，请参考文字说明。')
+              : streaming || blockStreaming
+              ? const Text('正在整理练习…')
+              : studyBuilder?.call(body, studyIndex++) ??
+                    const Text('互动复习暂不可用'),
+        );
+        return;
+      }
+      if (!visualization &&
+          const {'guga', 'guga-ui', 'guga_ui', 'svg', 'html'}.contains(lang)) {
+        children.add(const Text('可视化已关闭，请参考文字说明。'));
+        return;
+      }
+      if (lang == 'guga' && FigureData.startsBinding(body)) {
+        // 旧语言将完整围栏当代码显示，代码卡自身也有复制入口。
+        children.add(const Text('[互动图解]'));
+        return;
+      }
       if (lang == 'guga-failure') {
         children.add(
           Card(
@@ -594,7 +734,14 @@ class Answer extends StatelessWidget {
                 availabilityRequest('guga-card', body) == null)) {
           children.add(const Text('正在整理卡片…'));
         } else if (cardBuilder != null) {
-          children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
+          children.add(
+            cardBuilder!(
+              body,
+              (_) => visualization
+                  ? CodeCard(lang, body)
+                  : const Text('卡片暂时无法显示，请参考文字说明。'),
+            ),
+          );
         } else {
           children.add(const Text('卡片暂时无法显示，请参考文字说明。'));
         }
@@ -614,24 +761,33 @@ class Answer extends StatelessWidget {
       );
     }
 
-    final rawUi = uiBuilder == null ? null : _rawUi.firstMatch(text);
+    final blocks = replyBlocks(text, streaming: streaming);
+    final hasTrace =
+        text.toLowerCase().contains('trace') &&
+        blocks.any((block) => block.language == 'trace');
+    final rawUi = uiBuilder == null || hasTrace
+        ? null
+        : _rawUi.firstMatch(text);
     if (rawUi != null) {
       code('guga-ui', rawUi[1]!, blockStreaming: streaming);
-    } else if (RegExp(
-      r'^\s*<(?:!doctype html|html)',
-      caseSensitive: false,
-    ).hasMatch(text)) {
+    } else if (!hasTrace &&
+        RegExp(
+          r'^\s*<(?:!doctype html|html)',
+          caseSensitive: false,
+        ).hasMatch(text)) {
       code('html', text);
     } else {
       var start = 0;
-      if (!decodeJsonFences(uiLanguage)) {
+      if (hasTrace || !decodeJsonFences(uiLanguage)) {
         var figureIndex = 0;
-        for (final block in replyBlocks(text, streaming: streaming)) {
+        for (final block in blocks) {
           final figure = isGugaFigure(block, uiLanguage);
           if (block.raw && !figure) continue;
-          if (block.incomplete && !figure) break;
+          if (block.incomplete && !figure && block.language != 'trace') break;
           markdown(text.substring(start, block.start), start);
-          if (figure) {
+          if (figure && !visualization) {
+            children.add(const Text('可视化已关闭，请参考文字说明。'));
+          } else if (figure) {
             final controls = figureControls;
             final scope = controls == null
                 ? ''
@@ -650,6 +806,9 @@ class Answer extends StatelessWidget {
                     : ValueKey(scope),
                 onDraftPrompt: streaming ? null : onDraftPrompt,
                 figureNumber: figureNumber,
+                formScope: controls == null
+                    ? null
+                    : (registry: controls.registry, scope: scope),
                 initialControls:
                     controls?.registry.controlState(scope, block.source) ??
                     const {},
@@ -663,13 +822,28 @@ class Answer extends StatelessWidget {
                 term: term,
                 capabilities: capabilities,
                 streaming: streaming,
+                stopped: stopped,
+                tools: true,
+                images: images,
+                loadImage: aiBuiltinEnabled
+                    ? (url) => FigureImages.load(
+                        url,
+                        approved: images,
+                        temporary: temporary,
+                        active: () => context.mounted,
+                      )
+                    : null,
                 incomplete: block.incomplete,
                 unfenced: block.raw,
                 onRenderError: onRenderError,
               ),
             );
           } else {
-            code(block.language, block.source);
+            code(
+              block.language,
+              block.source,
+              blockStreaming: block.incomplete,
+            );
           }
           start = block.end;
         }
@@ -857,6 +1031,140 @@ class _CodeCardState extends State<CodeCard> {
   }
 }
 
+/// 直接在回答里运行的网页。沙盒与全屏预览相同，高度跟随内容，
+/// 过高时只露出上半部分，其余到全屏里看。竖向滑动仍归聊天列表。
+class HtmlInline extends StatefulWidget {
+  const HtmlInline(this.html, {super.key});
+  final String html;
+  static const minHeight = 160.0, maxHeight = 520.0;
+
+  @override
+  State<HtmlInline> createState() => _HtmlInlineState();
+}
+
+class _HtmlInlineState extends State<HtmlInline> {
+  double height = 320;
+  MethodChannel? _channel;
+  Timer? _idle;
+  int _updates = 0;
+  late final _document = previewDocument(widget.html, measure: true);
+  ScrollNotificationObserverState? _observer;
+  ScrollPosition? _position;
+  bool _visible = false, _scheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 同一条消息里的网页在一个 Column 里。相邻网页报高也会改变可见范围。
+    _observer?.removeListener(_onScroll);
+    _position?.removeListener(_checkViewport);
+    _observer = ScrollNotificationObserver.maybeOf(context);
+    _observer?.addListener(_onScroll);
+    _position = _observer == null
+        ? Scrollable.maybeOf(context)?.position
+        : null;
+    _position?.addListener(_checkViewport);
+    _checkViewport();
+  }
+
+  void _onScroll(ScrollNotification event) {
+    if (event.metrics.axis == Axis.vertical) _checkViewport();
+  }
+
+  void _checkViewport() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.endOfFrame.then((_) {
+      _scheduled = false;
+      if (!mounted) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      // 已打开的网页在视口边缘留一点余地，来回小幅滚动时不重置页面。
+      final margin = _visible ? HtmlInline.minHeight : 0.0;
+      final visible =
+          viewport == null ||
+          viewport.paintBounds
+              .inflate(margin)
+              .overlaps(
+                box.localToGlobal(Offset.zero, ancestor: viewport) & box.size,
+              );
+      if (visible == _visible) return;
+      if (!visible) _disconnect();
+      setState(() => _visible = visible);
+    });
+  }
+
+  void _disconnect() {
+    _idle?.cancel();
+    _updates = 0;
+    _channel?.setMethodCallHandler(null);
+    _channel = null;
+  }
+
+  void _created(int id) {
+    if (!mounted || !_visible) return;
+    _disconnect();
+    _channel = MethodChannel('guga/html_preview/$id')
+      ..setMethodCallHandler((call) async {
+        final value = call.arguments;
+        if (!mounted ||
+            call.method != 'height' ||
+            value is! int ||
+            value <= 0) {
+          return;
+        }
+        final next = value.toDouble().clamp(
+          HtmlInline.minHeight,
+          HtmlInline.maxHeight,
+        );
+        if ((next - height).abs() <= 1) return;
+        // 页面可能按视口高度布局。连续反馈时固定较高一帧，稳定后再响应交互。
+        _idle?.cancel();
+        _idle = Timer(const Duration(milliseconds: 600), () => _updates = 0);
+        if (++_updates > 3 && next < height) return;
+        setState(() => height = next);
+      });
+  }
+
+  @override
+  void dispose() {
+    _observer?.removeListener(_onScroll);
+    _position?.removeListener(_checkViewport);
+    _disconnect();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_visible) return SizedBox(height: height, width: double.infinity);
+    // 横向手势交给网页，页内滑杆才能拖动。
+    final gestures = {
+      const Factory<OneSequenceGestureRecognizer>(
+        HorizontalDragGestureRecognizer.new,
+      ),
+    };
+    return SizedBox(
+      height: height,
+      child: Platform.isAndroid
+          ? AndroidView(
+              viewType: 'guga/html_preview',
+              creationParams: _document,
+              creationParamsCodec: const StandardMessageCodec(),
+              gestureRecognizers: gestures,
+              onPlatformViewCreated: _created,
+            )
+          : UiKitView(
+              viewType: 'guga/html_preview',
+              creationParams: _document,
+              creationParamsCodec: const StandardMessageCodec(),
+              gestureRecognizers: gestures,
+              onPlatformViewCreated: _created,
+            ),
+    );
+  }
+}
+
 /// HTML 交付卡：「生成了 1 个页面」，页面标题，点「打开预览」全屏查看。
 class PageCard extends StatelessWidget {
   const PageCard(this.html, {super.key, this.streaming = false});
@@ -935,6 +1243,8 @@ class PageCard extends StatelessWidget {
               ],
             ),
           ),
+          if (!streaming && (Platform.isAndroid || Platform.isIOS))
+            HtmlInline(html, key: ValueKey(html)),
           Divider(height: .6, thickness: .6, color: ios.separator),
           IosPressable(
             onTap: streaming ? null : () => showHtmlPreview(context, html),

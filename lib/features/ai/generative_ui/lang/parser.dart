@@ -6,7 +6,7 @@ const _maxDepth = 64;
 const _maxSteps = 100000;
 const _maxNodes = 600;
 const _unsafeKeys = {'__proto__', 'prototype', 'constructor'};
-const _globals = {'Math', 'Number', 'String', 'Array', 'Object'};
+const _globals = {'Math', 'Number', 'String', 'Array', 'Object', 'Date'};
 const _reserved = {
   'new',
   'function',
@@ -41,7 +41,6 @@ const _reserved = {
   'require',
   'Function',
   'RegExp',
-  'Date',
   'Promise',
   'WebSocket',
   'XMLHttpRequest',
@@ -79,6 +78,9 @@ class _Lexer {
   }
 
   void spaces() {
+    if (pos >= end) return;
+    final c = code.codeUnitAt(pos);
+    if (c > 32 && c < 127) return;
     pos = _space.matchAsPrefix(code, pos)?.end ?? pos;
   }
 
@@ -90,6 +92,11 @@ class _Lexer {
     if (_tokenAt == pos) return _token;
     spaces();
     if (pos >= end) return '';
+    // 表格常量里大半是单字符分隔符，不必逐个试读标识符、数和运算符。
+    if ('",:[]{}'.contains(code[pos])) {
+      _tokenAt = pos;
+      return _token = code[pos];
+    }
     final s =
         (_id.matchAsPrefix(code, pos) ??
         _number.matchAsPrefix(code, pos) ??
@@ -191,14 +198,46 @@ enum _Kind { state, local, fixed }
 final gugaTextLessThan = RegExp(r'<(?=[\s0-9=]|\{(?![#@:/])|</)');
 
 class _Parser extends _Lexer {
+  // 大表随流式图块反复到达。只复用已经严格解析过的纯字面量，按完整原文和
+  // 偏移核对，声明仍须经过本次作用域检查。弱引用不延长任何一张图的寿命。
+  static final _largeConstants = <WeakReference<_Declaration>>[];
+  static final _lines = Expando<String>();
+  static const _constStart = '{@const ';
+
+  static bool _literal(_Expr e) => switch (e) {
+    _Literal() => true,
+    _Unary(op: '-', value: _Literal(value: num())) => true,
+    _Array() => e.items.every(_literal),
+    _Object() => e.entries.every((v) => v.$1 is _Literal && _literal(v.$2)),
+    _ => false,
+  };
+
+  _Declaration? _reuse(int at) {
+    for (final ref in _largeConstants.reversed) {
+      final d = ref.target;
+      if (d == null || d.at != at + _constStart.length) continue;
+      final line = _lines[d]!;
+      if (at + line.length <= end && code.startsWith(line, at)) {
+        _declare(d.name, d.at);
+        pos = at + line.length;
+        return d;
+      }
+    }
+    return null;
+  }
+
   final Set<String> known;
   final bool prefix;
   final Set<String>? ignoredAttributes;
+  final Set<String>? unresolved;
+  final Set<String>? declarations;
   _Parser(
     super.input,
     this.known, {
     this.prefix = false,
     this.ignoredAttributes,
+    this.unresolved,
+    this.declarations,
   });
 
   final _scopes = <Map<String, _Kind>>[{}];
@@ -242,6 +281,7 @@ class _Parser extends _Lexer {
     bool state = false,
     bool mutable = false,
   }) {
+    declarations?.add(name);
     if (_globals.contains(name) ||
         const {'true', 'false', 'null'}.contains(name)) {
       fail('不能声明 $name', at);
@@ -265,6 +305,11 @@ class _Parser extends _Lexer {
     }
     if (state) fail('只能绑定或赋值给已声明的 state：$name', at);
     if (!_globals.contains(name)) {
+      // 探测工具引用不求值，也不在遇到第一个未声明的派生值时中断。
+      if (unresolved != null) {
+        unresolved!.add(name);
+        return;
+      }
       _issue(at, '未声明的标识符 $name，不支持访问全局对象', '变量未声明');
     }
   }
@@ -310,6 +355,14 @@ class _Parser extends _Lexer {
           _owner = parent;
         } else if (take('{')) {
           if (take('@')) {
+            final large = end - at >= 1024 && code.startsWith(_constStart, at);
+            if (large) {
+              final cached = _reuse(at);
+              if (cached != null) {
+                body.add(cached);
+                continue;
+              }
+            }
             final state = eat('state');
             if (!state) expect('const');
             declarations = [];
@@ -329,6 +382,17 @@ class _Parser extends _Lexer {
               }
             } while (eat(','));
             expect('}');
+            if (large &&
+                pos - at >= 1024 &&
+                declarations.length == 1 &&
+                declarations.single.at == at + _constStart.length &&
+                _literal(declarations.single.value)) {
+              final d = declarations.single;
+              _lines[d] = code.substring(at, pos);
+              _largeConstants.removeWhere((ref) => ref.target == null);
+              if (_largeConstants.length >= 12) _largeConstants.removeAt(0);
+              _largeConstants.add(WeakReference(d));
+            }
             body.addAll(declarations);
           } else if (take('#')) {
             if (eat('each')) {

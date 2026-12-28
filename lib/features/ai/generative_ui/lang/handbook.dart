@@ -2,85 +2,81 @@ import 'guga_lang.dart';
 
 const gugaAnswerStrategy =
     '''可用 Markdown。只在图能帮助理解时配图，说明看什么。交互须能展示参数或操作的影响。核对首帧、极值、坐标轴、单位和读数，解释可见控件，读数只代表采样时刻。只用手册语法，不用外部库。
-改图时，对话里已看得到“〔图 N 原件〕”就直接按它改，看不到才用 search_context 查找；用一个 guga-patch 围栏写由 ["唯一原文","新片段"] 组成的 JSON 数组，片段不可重叠，不夹带业务操作。另画新图才重给完整源码。''';
+改图按“〔图 N 原件〕”，缺失才用 search_context。用一个 guga-patch 围栏写 ["唯一原文","新片段"] 组成的 JSON 数组，片段不可重叠，禁业务操作。表格和网页数据沿用应用保留的原名，勿写声明。课表数据须本轮重查。无原件或另画图给完整源码。''';
 
 const _principles = r'''# 咕嘎图解手册
 
 ## 回答与用图
-1. 文字讲直觉，图示流程、对比、构成、趋势、时间线或分层。可用排名条、目标进度、侧图例环图、打卡清单、时序图或路线图。
-2. 步进展示关键状态，滑杆、切换联动画面和读数。只提已有控件与读数。
-3. 优先用户数据，用表达式计算，核对轴、刻度、单位和读数。
-4. 寒暄、简单事实或只要文字时不画图。
-5. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
-6. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
+标题点明一个结论，主图配1–3个 metric，解释放正文。寒暄、简单事实、只要文字时不画图。
+比较或趋势用 chart，函数用 plot，几何用 plane，数组或矩阵用 tiles，关系用 network，流程用 list，往来用 sequence，排名用 bar_chart ranked，装置示意才手画 svg。
+步进展示关键帧，滑杆联动画面与读数。用用户数据和表达式计算。
+card 不嵌套。并列用 grid/row，多张图文用 carousel，注释用 caption。手机宽340，标签留边，连线避字。
+分组用 tone 浅底，标题、按钮、滑块不着色。每图至多四色（chart 自动配色），每卡至多一个图标。''';
 
 final _icons = '图标名可用 ${gugaIconPaths.keys.join(" ")}。';
 
-const _declarations = r'''字符串用引号，其余属性用花括号。无值属性即 true。
+const _opening = r'''## 语法
+每图独立，首行 ```guga，末行 ```。多根竖排，区分大小写。
+字符串用引号，其余属性用花括号。无值属性即 true。''';
+
+const _declarations = r'''
 <box gap={8} border={{size:1}}>**粗体** `代码` \(公式\) {表达式}</box><divider/>
-{@state x=2,k=0} 可变状态，初值只算一次。
-{@const y=x*2} 派生值按依赖重算。先声明再引用。
-{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 起，可省。
+{@state x=2,k=0} 初值只算一次。
+{@const y=x*2} 派生值联动。先声明后引用。
+{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从0起。
 ''';
 
 const _basics =
-    r'''## 语法
-每图独立，首行 ```guga，末行 ```。多根竖排，区分大小写。
-''' +
-    _declarations +
-    r'''{#if x>1}多{:else if x===1}一{:else}无{/if} 可以嵌套。
-bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
-onClick={()=>x=x+1} 只赋值给已声明的 state。
-多次赋值如 onClick={()=>(x=1,k=0)} 从左到右执行。
-<button ask>为何是{x}？</button> 点按把问题和读数填入空草稿，自行发送。限单行纯文字80字。
-<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
-可多组，点按查值。trend 可选，应用按组内全部数据拟合直线。''';
+    '$_opening\n$_declarations'
+    r'''{#if x>1}多{:else if x===1}一{:else}无{/if}
+bind:value={x} 双向绑定 state，onChange={v=>x=v}
+onClick={()=>x=x+1} 只改 state。
+多次赋值 onClick={()=>(x=1,k=0)} 从左到右。
+<button ask>为何是{x}？</button> 点按发送问题和所示读数，保留草稿。每图限两个，单行纯文字80字，联网时禁用。
+<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",trend:true}]}/> trend 按组拟合直线。
+新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片只用工具给的 src={fetch_url.images[0].url}。''';
 
 const _coreSyntax =
-    r'''## 语法
-每图独立，独行 ```guga 至 ```，多根竖排。区分大小写。
-''' +
-    _declarations +
-    r'''{#if x}甲{:else if y}乙{:else}丙{/if} 可嵌套。
-bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
-onClick={()=>x=x+1} 只写state。
-onClick={()=>(x=1,k=0)} 从左到右赋值。
-<button ask>为何是{x}？</button> 点按把可见问题和读数填入空草稿，自行发送。单行纯文字限80字。
-<plot curves={[{scatter:[[1,2],[3,4]],label:"甲",color:"blue",trend:true}]}/>
-多组点按查值，trend可选，应用按全组拟合直线。
-fn/points width:1~4,dashed''';
+    '$_opening\n'
+    r'''{@state x=2}{@const y=x*2}
+{#each items as v,i}{v}{/each}{#if x}有{:else}无{/if}
+bind:value={x} onChange={v=>x=v} onClick={()=>x=x+1} 只改 state。
+<button ask>为何是{x}？</button> 点按发送含读数的问题，保留草稿。单行80字，联网禁用。
+<plot curves={[{scatter:[[1,2],[3,4]],trend:true}]}/> 拟合直线，fn/points 可设 width,dashed。
+<chart type="line" data={[{月:"1月",量:3},{月:"2月",量:5}]} x="月" series={["量"]}/> 可选 bar area pie donut radar，最多5组。
+新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片限工具返回地址。''';
+
+const _charts =
+    r'''chart 用 data 行数组，x 填标签列名，series 填数值列名或 {key,label} 的数组，最多5组。也可用 data={{甲:3,乙:5}} 或 labels 配等长 series={[{label:"量",values:[3,5]}]}。
+type 比较用 bar(≤60项)，趋势用 line 或 area(≤400点)，允许负数，null 断开。bar 和 area 可 stacked，正负值分别从零累积，y={[最小,最大]}。占比用 pie/donut(单组非负)，多维用 radar(3–8项非负无缺数)。
+input 数字用 type="number"（空值 null）。date 限2000–2100年，天差 (Date.parse(b)-Date.parse(a))/86400000。''';
 
 final gugaSyntax = _syntax(_icons);
 String _syntax(String icons) =>
     '$_basics\n'
-    r'''表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
-支持算术、比较、!、&&、||、??、?:、属性、下标与可选链，== 按 === 比较。
-箭头函数只有表达式体，如 (v,i)=>v*i。没有语句、new、循环语句、原型、全局对象或 I/O。
-内置 Math、Number、String、Array.from({length:n},(_,i)=>i)，Object.keys/values/entries。
-数组支持 length、map filter reduce slice concat includes indexOf find findIndex some every join fill flat reverse sort，返回新值。
-数和字符串支持 toFixed toString padStart split trim replace（字符串参数）。
-尺寸用数、"24px" 或 "74%"，size 设宽高，gap 和 padding 用数。
-radius 用数或 none sm md lg xl full。align 交叉轴、justify 主轴，支持 center。
-row 用 spacer 占位，flex={1} 分余宽，wrap 换行。grid 用 columns 设列数。
+    r'''支持数、字符串、模板 `值 ${x}`、布尔、null、数组、对象、...展开。算术、比较、! && || ?? ?:、属性、下标、可选链，==同===。
+箭头函数只写表达式如 (v,i)=>v*i。无语句、new、原型或I/O。
+Math Number String Array.from({length:n},(_,i)=>i) Object.keys/values/entries
+数组 length map filter reduce slice concat includes indexOf find findIndex some every join fill flat reverse sort，返回新值。
+数和文本 toFixed toString padStart split trim replace(字符串)。
+尺寸用数、"24px"或"74%"，size 设宽高，radius 可用 none sm md lg xl full。
+align 交叉轴、justify 主轴，支持 center。row 用 flex={1} 分余宽，wrap 换行。
 字号 sm md lg xl 2xl，颜色 default secondary success danger warning surface-secondary surface-tertiary。
-button 默认 solid，可选 outline 或 ghost，block 平分余宽。math 的 value 是 TeX 字符串。
+button 可选 solid outline ghost，block 等宽。
 '''
+    '$_charts\n'
     '$icons\n'
-    r'''list 设 marker 为 number 或 dot。connector 用 solid 连线、divider 分行、arrow 串流程，同 group 连续项加括号。list-item 的 icon 为图标方块。
-sequence 为 2–4 人时序图，messages 项为 [发送下标,接收下标,消息,颜色?,说明?]，从 0 起。
-progress 显示 value/max，max 默认 100，showMax={false} 隐分母。before 双条或 target 给目标值，增量用浅色。callout 用 info、success、warning、danger。
-横条与环图 series 用 {label,value,color?}，value 非负。环图 percent 显示占比。横条默认量程取最大值，ranked 按增量降序。分组柱图设 labels（1–16 项）和 1–4 系列各自等长的非负 values 替代 value，点按查值。
-slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
-布局可混用 <svg>。以下图自闭合，可绑派生值。
-plot 的 x、y 递增，默认 [-5,5]。curves 还可用单参函数、{fn:函数}、{points:[[x,y],…]} 轨迹，后两者可加 color、fill:true 填至零线。null 断线。marks 标点 [[x,y,"标签"]]，guides 参考线 {x:[值],y:[值]}，越界不画。标签自动避让、引线、缩短或只留点。
-plot 的 fn/points 每条线可加 label、width（1–4）和 dashed:true 虚线，line_chart 也可设线宽和虚线。
-plane points 用 {A:[x,y],B:[x,y]}。segments、vectors、lengths 用点名对数组，长度自动算。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 在 B 标小角。
-tiles 的 values 是等长行组成的二维数组，matrix 加括号，index 标下标。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。下标从 0 起，网格按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 未算出或已排除，tones 用 {下标:"颜色"}。单行 tiles 加 arcs 画 from 到 result 的递推弧线，边界不连线。
-数据色含义固定。blue、purple 表示两个来源或左右界，green 结果，orange 焦点，red 错误或冲突，teal 第三类。当前步、选中项和结果须标色。
-plot 的 marks 和 guides 可写 [1,1,"P","green"]、[2,"orange"]。plane 的 segments、vectors、lengths 和 network 的 edges 末尾可加颜色，plane tones 用 {A:"green"}。SVG 图元和 text 的 color 用这些颜色名。
-SVG viewBox="0 0 340 180"，向右向下递增。样式用 camelCase，子图元继承 g 样式。
-文字用 <text>，fill 填充，stroke 描边。仅 SVG 另支持 currentColor、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
-每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';
+    r'''list 的 marker 用 number/dot，connector 用 solid/divider/arrow，同 group 加括号。
+sequence 限2–4人，messages 项为 [发送下标,接收下标,消息,颜色?,说明?]。
+progress 显示 value/max，默认100，showMax={false} 隐分母，before 双条或 target 目标。callout 用 info success warning danger。
+bar_chart 的 series 项为 {label,value,color?}，值非负。跨帧比较固定量程。
+slider 加 label 显示读数，marks 如 [{value:0,label:"起点"}]。options 用数组或 [{label,value}]。
+plot 的 x,y 递增，默认 [-5,5]。curves 还支持单参函数、{fn:函数}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。
+plane points 如 {A:[0,0],B:[1,1]}。segments,vectors,lengths 用点名对数组，可追加颜色。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 标B角。tones 如 {A:"green"}。
+tiles values 为等长二维数组，matrix 加括号，index 标下标。network nodes 用短标签数组，edges 用下标对数组(可加颜色)，directed 加箭头，tree 按父子排树。下标从0按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 待定，tones 如 {0:"blue"}。单行 tiles 加 arcs 连来源与结果。
+数据色含义固定。blue purple 来源，green 结果，orange 焦点，red 错误，teal 第三类。当前步和结果须标色。
+SVG viewBox="0 0 340 180"，右下为正，样式 camelCase，继承 g。fill 填充，stroke 描边，可用数据色、currentColor(文字优先)、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
+上限600节点、10万步、调用深度64、字面量8000字符、生成串32000字符。''';
 
 const _compatibilityOnly = {
   'diagram',
@@ -89,6 +85,8 @@ const _compatibilityOnly = {
   'function_plot',
   'lookup',
   'graph',
+  'line_chart',
+  'donut_chart',
 };
 
 // 部分兼容属性仅供读取旧消息，不推荐生成。
@@ -102,6 +100,7 @@ final handbookProperties = {
         if (e.key == 'svg' || e.key == 'marker') 'transform',
         if (e.key == 'marker') ...['markerStart', 'markerEnd'],
         if (e.key == 'math') ...['tex', 'vars', 'display'],
+        if (e.key == 'bar_chart') 'labels',
       }),
 };
 
@@ -130,32 +129,38 @@ final _table = [
     '${entry.key} | ${_compact(entry.value)} | ${gugaComponentUses[entry.key]!}',
 ].join('\n');
 
-final _reference = '$_principles\n\n$gugaSyntax\n\n$_table';
+// 成品示例随手册发送。照着它的层次写，比逐条描述版式更可靠。
+const _showcase = r'''## 成品示例
+```guga
+{@const a=[{月份:"9月",甲:12,乙:16},{月份:"10月",甲:18,乙:19},{月份:"11月",甲:24,乙:21}]}
+{@state k="bar"}
+<title>11月甲店销量反超乙店</title>
+<chart type={k} data={a} x="月份" series={["甲","乙"]} unit="件"/>
+<segmented options={[{label:"柱状",value:"bar"},{label:"折线",value:"line"}]} bind:value={k}/>
+<metric label="11月领先" value={a[2].甲-a[2].乙} unit="件"/>
+<button ask>甲店每月增长多少？</button>
+```
+```guga
+{@const a=[2,4,1]}{@state i=0}
+<title>前缀和逐格累加</title>
+<tiles values={[a]} focus={i} index/>
+<metric label="当前前缀和" value={a.slice(0,i+1).reduce((s,v)=>s+v,0)}/>
+<stepper min={0} max={a.length-1} bind:value={i}/>
+```''';
+
+final _reference = '$_principles\n\n$gugaSyntax\n\n$_table\n\n$_showcase';
 
 const _examples = r'''## 结构示例
 
 递推如 {@state i=2}<tiles values={[[1,1,2,3,5]]} index arcs from={[i-1,i-2]} result={i} pending={i<4?[4]:[]}/><stepper min={2} max={4} bind:value={i}/>
 
-函数交点可用 <plot x={[-3,3]} curves={[x=>x*x,x=>1/x]} marks={[[1,1,"P"]]}/>
-阶段成果用 <list-item icon="brain" tone="blue" label="年代" title="阶段">说明</list-item>。分隔列表里去掉 icon，label 配 tone 作大字左标，current 标当前版本。
-流程中可放 text 原话、list-item 节点、grid 分叉。时序如 <sequence actors={["浏览器","服务器"]} messages={[[0,1,"请求"],[1,0,"应答","green"]]}/>
-
-### 步进联动，观察橙色焦点与前缀和同步变化
-```guga
-{@const a=[2,4,1]}{@state i=0}
-<tiles values={[a]} focus={i} index/>
-<text>前缀和 {a.slice(0,i+1).reduce((s,v)=>s+v,0)}</text>
-<stepper min={0} max={a.length-1} bind:value={i}/>
-```
-
 ### 同量程比较
-调通过数观察读数。已知总数用总数做分母。横条比较同一时刻的大小可省略 max。比较多帧时取覆盖各帧的最小共同上限，避免轨道大半留空或每帧比例不同。
 ```guga
 {@state n=8}
 <slider label="通过" min={0} max={12} bind:value={n}/>
 <progress label="通过数" before={3} value={n} max={12}/>
 <metric label="通过率" value={100*n/12} digits={1} unit="%"/>
-<callout inline tone={n===12?"success":"info"} value={n===12?"全部通过":"仍有项目待核对"}/>
+<callout inline value={n===12?"全部通过":"仍需核对"}/>
 ```
 
 ### 打卡与重置
@@ -169,24 +174,24 @@ const _examples = r'''## 结构示例
 <button onClick={()=>a=a.fill(false)}>重置</button>
 ```
 
-并排看两组变化用 <bar_chart labels={["甲","乙"]} series={[{label:"之前",values:[5,6]},{label:"现在",values:[7,9]}]}/>。点按其中一组读数。
-
 ### 路线图
 ```guga
-<list connector="arrow" marker="number">
-<list-item group="网络" tone="blue" title="查址" tag="DNS">域名转为 IP</list-item>
-<list-item group="网络" tone="blue" title="连接">建立安全通道</list-item>
-<list-item tone="green" title="请求">发送 HTTP 请求</list-item>
+<list connector="arrow">
+<list-item title="查址" tag="DNS">域名转为 IP</list-item>
+<list-item title="连接">建立安全通道</list-item>
+<list-item title="请求">发送 HTTP 请求</list-item>
 </list>
 ```''';
 
-/// 不含日期、用户数据、技能或本轮意图，始终置于系统消息开头。
+/// 完整手册另含三段结构示例，供开发预览和验证。
 final gugaHandbook = '$_reference\n\n$_examples';
 
 /// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
     '# 咕嘎图解手册\n$_coreSyntax\n'
     '组件：${handbookProperties.keys.join(" ")}。SVG 宽约340，文字留边。';
+
+/// 系统提示的常规档。沿用旧名称，仅省去结构示例，保留两段成品示例。
 String get gugaHandbookWithoutExamples => _reference;
 
 /// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。

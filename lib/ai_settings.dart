@@ -197,6 +197,7 @@ class AiProfiles {
   SearchProvider searchProvider(
     HttpClient client, {
     bool allowTavily = false,
+    bool includeImages = true,
     void Function({required bool responses})? beforeSearch,
     void Function(String)? onSummary,
     void Function(int input, int output)? onSearchUsage,
@@ -217,6 +218,7 @@ class AiProfiles {
       : TavilySearchProvider(
           client,
           items.any((item) => item['key'] == tavilyKey) ? '' : tavilyKey,
+          includeImages: includeImages,
           beforeSend: () => beforeSearch?.call(responses: false),
         );
   AiEndpoint? get endpoint {

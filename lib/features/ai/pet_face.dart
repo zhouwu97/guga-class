@@ -392,102 +392,111 @@ extension _PetFacing on _AssistantState {
   }
 
   /// 首页的建议，横着排，直接浮在她身前。
-  Widget _petIdeas() {
-    final ios = IosColors.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
+  Widget _petIdeas() => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    clipBehavior: Clip.none,
+    child: Row(
+      spacing: 8,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          clipBehavior: Clip.none,
-          child: Row(
-            spacing: 8,
-            children: [
-              for (final (_, label, onTap) in _suggestions())
-                AiPressable(
-                  scale: .97,
-                  onTap: busy ? null : onTap,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 15,
-                      vertical: 8,
-                    ),
-                    decoration: PetCard.decoration(context, 22),
-                    child: Text(label, style: const TextStyle(fontSize: 14)),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (!external)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-            child: Text(
-              '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: ios.secondary, fontSize: 12),
+        for (final (_, label, onTap) in _suggestions())
+          AiPressable(
+            scale: .97,
+            onTap: busy ? null : onTap,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
+              decoration: PetCard.decoration(context, 22),
+              child: Text(label, style: const TextStyle(fontSize: 14)),
             ),
           ),
       ],
-    );
-  }
+    ),
+  );
 
   /// 她在场时常驻的输入框：不和标签栏互相切换，键盘弹起时贴住键盘。
-  Widget _petComposer({required bool small}) => TextFieldTapRegion(
-    key: const ValueKey('guga-composer-region'),
-    child: DecoratedBox(
-      decoration: PetCard.decoration(context, 26),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_items.isNotEmpty) attachments(),
-            if (_savable.isNotEmpty) _saveRow(IosColors.of(context)),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                const SizedBox(width: 4),
-                TapRegion(
-                  groupId: _menuRegion,
-                  child: AiPressable(
-                    tooltip: '添加附件',
-                    onTap: busy ? null : attach,
-                    child: SizedBox(
-                      width: 44,
-                      height: 52,
-                      child: Center(
-                        child: AnimatedRotation(
-                          turns: _photosOpen ? .125 : 0,
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutBack,
-                          child: AiIcon(AiIcons.plus, size: 22, color: ink),
+  Widget _petComposer({required bool small}) {
+    final hasModel = endpoint != null;
+    final expanded = hasModel && composing;
+    final compact = hasModel && !expanded;
+    return TextFieldTapRegion(
+      key: const ValueKey('guga-composer-region'),
+      child: DecoratedBox(
+        decoration: PetCard.decoration(context, 26),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_items.isNotEmpty) attachments(),
+              if (_savable.isNotEmpty) _saveRow(IosColors.of(context)),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (!expanded) ...[
+                    const SizedBox(width: 4),
+                    TapRegion(
+                      groupId: _menuRegion,
+                      child: AiPressable(
+                        tooltip: '添加附件',
+                        onTap: busy ? null : attach,
+                        child: SizedBox(
+                          width: 44,
+                          height: 52,
+                          child: Center(
+                            child: AnimatedRotation(
+                              turns: _photosOpen ? .125 : 0,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutBack,
+                              child: AiIcon(AiIcons.plus, size: 22, color: ink),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: _inputField(
-                      key: const ValueKey('guga-ai-input'),
-                      maxLines: small ? 2 : 4,
-                      hint: external ? '粘贴 AI 回复…' : '和小咕嘎说点什么',
+                  ],
+                  Expanded(
+                    key: const ValueKey('pet-draft'),
+                    flex: 5,
+                    child: Padding(
+                      padding: expanded
+                          ? const EdgeInsets.fromLTRB(18, 14, 18, 0)
+                          : const EdgeInsets.symmetric(vertical: 14),
+                      child: _inputField(
+                        key: const ValueKey('guga-ai-input'),
+                        // 首次聚焦时键盘沿用收起状态的输入类型，始终允许换行。
+                        maxLines: compact || small ? 2 : 4,
+                        hint: external
+                            ? '粘贴 AI 回复…'
+                            : compact
+                            ? '问问课表'
+                            : '和小咕嘎说点什么',
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(height: 52, child: Center(child: sendButton())),
-                const SizedBox(width: 8),
-              ],
-            ),
-          ],
+                  if (!expanded) ...[
+                    if (hasModel)
+                      Expanded(
+                        flex: 6,
+                        child: SizedBox(
+                          height: 52,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: effortChip(context),
+                          ),
+                        ),
+                      ),
+                    const SizedBox(width: 6),
+                    SizedBox(height: 52, child: Center(child: sendButton())),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+              if (expanded) _composerTools(IosColors.of(context), small: small),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

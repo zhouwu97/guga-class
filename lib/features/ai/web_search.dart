@@ -55,9 +55,12 @@ class SearchSource {
   static SearchSource? read(Object? data) {
     if (data is! Map || data['url'] is! String) return null;
     final url = data['url'] as String;
+    // Uri 会规范化空用户名和部分非十进制端口，超长端口在取值时才抛错。
+    // 在解析前检查原始 authority，坏地址只丢弃这一项。
     if (url.length > 2048 ||
-        RegExp(
-          r'[\s\\<>"\x00-\x1f\x7f]|^https://[^/?#]*@',
+        RegExp(r'[\s\\<>"\x00-\x1f\x7f]').hasMatch(url) ||
+        !RegExp(
+          r'^https://[^:/?#@]+(?::443)?(?:[/?#]|$)',
           caseSensitive: false,
         ).hasMatch(url)) {
       return null;
@@ -98,7 +101,15 @@ class SearchSource {
 }
 
 class WebSearchResult {
-  const WebSearchResult(this.text, this.sources, {this.excerpts = const {}});
+  const WebSearchResult(
+    this.text,
+    this.sources, {
+    this.excerpts = const {},
+    this.images = const [],
+  });
+
+  /// 搜索服务随结果给出的配图地址。
+  final List<({String url, String alt})> images;
   final String text;
   final List<SearchSource> sources;
 
@@ -246,7 +257,13 @@ class ResponsesWebSearchProvider implements SearchProvider {
 }
 
 class TavilySearchProvider implements SearchProvider {
-  const TavilySearchProvider(this.client, this.key, {this.beforeSend});
+  const TavilySearchProvider(
+    this.client,
+    this.key, {
+    this.beforeSend,
+    this.includeImages = true,
+  });
+  final bool includeImages;
   final void Function()? beforeSend;
   final HttpClient client;
   final String key;
@@ -282,7 +299,15 @@ class TavilySearchProvider implements SearchProvider {
     beforeSend?.call();
     req.add(
       utf8.encode(
-        jsonEncode({'query': input, 'max_results': 5, 'include_answer': false}),
+        jsonEncode({
+          'query': input,
+          'max_results': 5,
+          'include_answer': false,
+          if (aiBuiltinEnabled && includeImages) ...{
+            'include_images': true,
+            'include_image_descriptions': true,
+          },
+        }),
       ),
     );
     final response = await req.close().timeout(const Duration(seconds: 45));
@@ -324,6 +349,23 @@ class TavilySearchProvider implements SearchProvider {
       ].join('\n\n'),
       sources,
       excerpts: passages,
+      images: [
+        if (aiBuiltinEnabled)
+          if (data['images'] case final List found)
+            for (final item in found.take(6))
+              if ((item is Map ? item['url'] : item) case final String url)
+                if (SearchSource.read({'title': '图片', 'url': url}) != null)
+                  (
+                    url: url,
+                    alt: item is Map && item['description'] is String
+                        ? String.fromCharCodes(
+                            (item['description'] as String).trim().runes.take(
+                              60,
+                            ),
+                          )
+                        : '',
+                  ),
+      ],
     );
   }
 }

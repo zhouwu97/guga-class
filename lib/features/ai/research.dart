@@ -10,6 +10,7 @@ import 'memory/memory_filter.dart';
 import 'public_page.dart';
 import 'session.dart' show Data;
 import 'source_evidence.dart';
+import 'table_rows.dart' show tableSample;
 import 'web_search.dart';
 
 /// 模型可以提出检索词，只有通过本机检查的简短公开关键词才能发到搜索服务。
@@ -300,7 +301,8 @@ class AgentResearch {
     required this.run,
     this.allowPages = true,
     this.readPage,
-  });
+    PublicPageReader? reader,
+  }) : _reader = reader ?? PublicPageReader();
 
   final WebSearchMode mode;
   final SearchProvider provider;
@@ -314,9 +316,10 @@ class AgentResearch {
   List<SearchSource> get sources => List.unmodifiable(_sources);
   final bool allowPages;
   final Future<String> Function(SearchSource source)? readPage;
-  final _reader = PublicPageReader();
+  final PublicPageReader _reader;
   final _sources = <SearchSource>[];
   final _pages = <int, String>{};
+  final _extras = <int, PageExtras>{};
   final _evidence = <SourceEvidence>[];
 
   /// 工具搜索和显式单次搜索都在发送前检查。等待首次告知期间可能已停止或切换会话。
@@ -393,6 +396,7 @@ class AgentResearch {
     _closed = true;
     _reader.close();
     _pages.clear();
+    _extras.clear();
     _queries.clear();
     privacy.clear();
   }
@@ -523,6 +527,10 @@ class AgentResearch {
       }
       if (refs.isEmpty) return toolError('没有可核验来源');
       run.webStep(refs, query: query);
+      final pictures = _images(result.images);
+      final figure = pictures.isEmpty
+          ? null
+          : run.figures.add('web_search', {'images': pictures});
       final list = _list();
       return jsonEncode({
         'sources': [
@@ -533,6 +541,7 @@ class AgentResearch {
                 'untrusted_excerpt': String.fromCharCodes(text.runes.take(440)),
             },
         ],
+        if (figure != null) 'images': _pictures(figure, pictures),
         if (result.excerpts.isEmpty)
           'untrusted_excerpt': String.fromCharCodes(
             filterCitations(result.text, result.sources).runes.take(2200),
@@ -572,6 +581,7 @@ class AgentResearch {
       _checkActive();
       try {
         Uri? finalAddress;
+        PageExtras? extras;
         if (readPage != null) run.budget.page();
         final page =
             await (readPage
@@ -583,10 +593,14 @@ class AgentResearch {
                   beforeSend: run.budget.page,
                   approveRedirect: permitted,
                   onRead: (uri) => finalAddress = uri,
+                  onExtras: run.visualization
+                      ? (found) => extras = found
+                      : null,
                 ));
         _checkActive();
         if (page.trim().isEmpty) return toolError('未读到页面正文');
         _pages[n] = page;
+        if (extras case final found?) _extras[n] = found;
         _evidence[n - 1]
           ..page = page
           ..address = finalAddress;
@@ -603,7 +617,66 @@ class AgentResearch {
       'page_read': true,
       if (_evidence[n - 1].address case final Uri uri) 'host': uri.host,
       'untrusted_excerpt': String.fromCharCodes(_pages[n]!.runes.take(1800)),
+      if (_extras[n] case final found?) ..._offer(found),
     });
+  }
+
+  static List<Data> _pictures(String figure, List<Data> list) => [
+    for (final (i, item) in list.indexed)
+      {'src': '$figure.images[$i].url', 'alt': item['alt']},
+  ];
+
+  List<Data> _images(Iterable<({String url, String alt})> found) {
+    if (!aiBuiltinEnabled || !run.visualization) return const [];
+    final accepted = <String, String>{};
+    for (final image in found) {
+      final source = SearchSource.read({'url': image.url, 'title': image.alt});
+      if (source == null) continue;
+      final address = source.uri.removeFragment().toString();
+      final text = Uri.decodeComponent(address);
+      if (credentials.any(text.contains) || !privacy.permitsSearch(text)) {
+        continue;
+      }
+      if ((accepted[address] ?? '').isEmpty) {
+        final alt = image.alt.trim().isEmpty ? '' : source.title;
+        accepted[address] = String.fromCharCodes(alt.runes.take(60));
+      }
+      if (accepted.length == 6) break;
+    }
+    return run.figures.addImages(
+      accepted.entries.map((e) => (url: e.key, alt: e.value)),
+    );
+  }
+
+  /// 网页里的表格与配图登记到本轮，模型按名引用，数字和网址都不经手抄。
+  Data _offer(PageExtras found) {
+    final images = _images(found.images);
+    final tables = [...found.tables];
+    String? name;
+    while (tables.isNotEmpty || images.isNotEmpty) {
+      name = run.figures.add('fetch_url', {
+        if (tables.isNotEmpty) 'tables': tables,
+        if (images.isNotEmpty) 'images': images,
+      });
+      if (name != null || tables.isEmpty) break;
+      // 第一张表过长时仍应允许引用后面的短表。
+      final sizes = [for (final table in tables) jsonEncode(table).length];
+      tables.removeAt(sizes.indexOf(sizes.reduce((a, b) => a > b ? a : b)));
+    }
+    if (name == null) return const {};
+    return {
+      if (tables.isNotEmpty)
+        'untrusted_tables': [
+          for (final (i, rows) in tables.indexed)
+            {
+              'data': '$name.tables[$i]',
+              'rows': rows.length,
+              'columns': rows.first.keys.toList(),
+              'sample': tableSample(rows.take(2)),
+            },
+        ],
+      if (images.isNotEmpty) 'images': _pictures(name, images),
+    };
   }
 
   String _find(Data args) {

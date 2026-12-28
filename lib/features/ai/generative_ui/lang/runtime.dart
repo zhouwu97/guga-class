@@ -35,7 +35,7 @@ class _Builtin {
   const _Builtin(this.receiver, this.name);
 }
 
-enum _Namespace { math, array, object }
+enum _Namespace { math, array, object, date }
 
 /// 混排文本按相邻片段合并；纯文本直接存到父元素，不额外占用组件数。
 class _Output {
@@ -204,8 +204,10 @@ class _Runtime {
     _Output out, [
     String path = '',
   ]) {
-    var ordinal = 0;
-    for (final (index, block) in body.indexed) {
+    var ordinal = 0, index = -1;
+    for (final block in body) {
+      // 不可见声明不占视图位置。流式前置工具常量时 each/if 的路径保持不变。
+      if (block is! _Declaration) index++;
       final at = block.at;
       tick(at);
       switch (block) {
@@ -396,7 +398,7 @@ class _Runtime {
       }
     }
     return switch (expr.name) {
-      'Math' || 'Array' || 'Object' => _namespaces[expr.name],
+      'Math' || 'Array' || 'Object' || 'Date' => _namespaces[expr.name],
       'String' || 'Number' => _Builtin(null, expr.name),
       _ => fail(expr.at, '${expr.name} 在初始化前被读取'),
     };

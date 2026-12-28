@@ -16,6 +16,7 @@ import 'reasoning_replay.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'study/course.dart' show hasStudyBlock;
 import 'tool_history.dart';
 import 'tools.dart' show calendarPrompt;
 import 'turn_access.dart';
@@ -79,6 +80,7 @@ class TurnHistory {
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||
           body.contains('```guga-ui') ||
           body.contains('```guga-card') ||
+          hasStudyBlock(body) ||
           body.contains('```guga-failure')) {
         break;
       }
@@ -116,6 +118,7 @@ class TurnHistory {
     required GugaUiStateRegistry figures,
     required CardStateStore? Function() cards,
     required bool allowAvailability,
+    bool visualization = true,
     bool Function(Data)? memoryAllowed,
     int? sceneFrom,
     AnswerSources? sources,
@@ -130,6 +133,13 @@ class TurnHistory {
     final start = session.conversationStart(sceneFrom ?? decision.legacyStart);
     final from = start ?? session.historyFrom;
     final original = session.messages;
+    bool dataPair(int i) =>
+        i > from &&
+        original[i]['role'] == 'assistant' &&
+        original[i - 1]['role'] == 'user' &&
+        HistoryFigure.inMessage(original[i]).any((f) => f.bound) &&
+        session.dataFigureAccess(i, memoryAllowed: memoryAllowed) &&
+        session.dataFigureAccess(i - 1, memoryAllowed: memoryAllowed);
     final protected = privacy ?? SearchPrivacy();
     final same = !contextualInput && term.id == session.term;
     final allow = same && !decision.noTools;
@@ -160,12 +170,32 @@ class TurnHistory {
     bool visiblePair(int i) => _visiblePair(original, from, visible, i);
     // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
     final previous = original.length - 2;
-    if (allow) {
+    if (visualization && allow) {
       eligible.addAll(_figureReplies(original, previous, visiblePair, false));
+      // 表格追问的答复可能只有一句话。沿可见问答找到最近的数据图，
+      // 不跨新图、隐藏问答或会话边界，也不根据问题文字猜测改图意图。
+      if (eligible.isEmpty) {
+        for (var i = previous; i > from; i -= 2) {
+          final answer = original[i];
+          if (dataPair(i)) {
+            eligible.add((
+              index: i,
+              text: answer['content'] as String,
+              figures: HistoryFigure.inMessage(answer),
+            ));
+            break;
+          }
+          if (!visiblePair(i) ||
+              HistoryFigure.inMessage(answer).isNotEmpty ||
+              hasStudyBlock(answer['content'] as String)) {
+            break;
+          }
+        }
+      }
     }
     final immediate = eligible.firstOrNull;
     // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
-    if (hasFrames && immediate != null) {
+    if (hasFrames && immediate != null && immediate.index == previous) {
       final event = figures.latestFrame(scope(immediate.index), [
         for (final f in immediate.figures) f.block.source,
       ]);
@@ -185,17 +215,20 @@ class TurnHistory {
 
     final originals = <HistoryFigure, int>{};
     if (reply != null) {
-      final prior = _figureReplies(
-        original,
-        previous,
-        (i) => _visiblePair(
-          original,
-          session.conversationStart(null) ?? session.historyFrom,
-          session.inHistory,
-          i,
-        ),
-        true,
-      );
+      final dataReply = dataPair(reply.index);
+      final prior = dataReply
+          ? const <_FigureReply>[]
+          : _figureReplies(
+              original,
+              previous,
+              (i) => _visiblePair(
+                original,
+                session.conversationStart(null) ?? session.historyFrom,
+                session.inHistory,
+                i,
+              ),
+              true,
+            );
       final offset = prior.skip(1).fold<int>(0, (n, r) => n + r.figures.length);
       var room = replayWindow > 0
           ? AgentContext.limit(replayWindow) ~/ 2
@@ -205,6 +238,13 @@ class TurnHistory {
         if (live != null) live.figure,
         ...reply.figures.reversed,
       }) {
+        if (dataReply) {
+          final value = f.dataText;
+          if (value != null && permits(value) && permits(f.editableSource)) {
+            originals[f] = f.index + 1;
+          }
+          continue;
+        }
         final raw = reply.text.substring(f.block.start, f.block.end);
         if (f.checkedSummary(permits: permits) == null ||
             !permits(raw) ||
@@ -229,6 +269,7 @@ class TurnHistory {
     var hasFigures = false;
     Data? targetRow, previousRow;
     for (final (:index, :row, tools: _) in session.historyRows(
+      visualization: visualization,
       memoryAllowed: memoryAllowed,
       withheld: sources?.withheld,
       start: start,
@@ -268,7 +309,9 @@ class TurnHistory {
         }
         final question = session.questionOf(answer['runId']);
         if (question == null &&
+            (visualization || answer['visualization'] == false) &&
             answer.containsKey('replay') &&
+            !hasStudyBlock(answer['content'] as String) &&
             !(index == original.length - 2 &&
                 original.last['continues'] != null &&
                 original.last['continues'] == answer['runId']) &&
@@ -278,6 +321,7 @@ class TurnHistory {
             visible(index) &&
             HistoryFigure.inMessage(answer).every(
               (f) =>
+                  !f.bound &&
                   f.checkedSummary(permits: permits) != null &&
                   permits(f.block.source),
             )) {
@@ -351,10 +395,12 @@ class TurnHistory {
       final states = <String>[];
       final a = original[reply.index];
       final stable =
-          toolHistoryPrefix(completedToolLabels(a)) +
+          (hasWebHistory(a) ? '' : toolHistoryPrefix(completedToolLabels(a))) +
           figureContext(
             reply.text,
             figures: HistoryFigure.inMessage(a),
+            hideFigures: dataPair(reply.index),
+            allowDataFigures: dataPair(reply.index),
             originals: originals,
             live: live,
             permits: permits,
@@ -367,6 +413,7 @@ class TurnHistory {
       );
     }
     final htmlEligible =
+        visualization &&
         allow &&
         previousRow != null &&
         visiblePair(previous) &&
@@ -389,10 +436,12 @@ class TurnHistory {
           if (reply != null && reply.index == i)
             for (final f in reply.figures)
               if (originals[f] case final n?
-                  when row.contains(
-                    '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
-                  ))
-                n: f.block.source,
+                  when (!f.bound || f.dataOriginal != null) &&
+                      row.contains(
+                        f.dataOriginal ??
+                            '〔图 $n 原件〕\n${reply.text.substring(f.block.start, f.block.end)}',
+                      ))
+                n: f.editableSource,
         };
         final htmlSent = <int, String>{};
         if (htmlEligible) {
@@ -424,9 +473,17 @@ class TurnHistory {
           }
         }
         final allOriginals = {...sent, ...htmlSent};
-        if (allOriginals.isNotEmpty) {
+        final bindings = {
+          if (reply != null && reply.index == i)
+            for (final f in reply.figures)
+              if (f.bindings case final data?
+                  when originals.containsKey(f) && row.contains(f.dataText!))
+                originals[f]!: data,
+        };
+        if (allOriginals.isNotEmpty || bindings.isNotEmpty) {
+          final sentData = dataPair(i);
           target = FigureEditTarget(
-            allOriginals.values.first,
+            allOriginals.values.firstOrNull ?? '',
             () =>
                 identical(session.messages.elementAtOrNull(i - 1), q) &&
                 identical(session.messages.elementAtOrNull(i), a) &&
@@ -435,9 +492,9 @@ class TurnHistory {
                 a['content'] == text &&
                 a['runId'] == run &&
                 a['uiLanguage'] == version &&
-                visible(i - 1) &&
-                visible(i),
+                (sentData ? dataPair(i) : visible(i - 1) && visible(i)),
             historyContent: row,
+            bindings: Map.unmodifiable(bindings),
             originals: Map.unmodifiable(allOriginals),
             htmlKeys: Set.unmodifiable(htmlSent.keys),
           );
@@ -445,7 +502,8 @@ class TurnHistory {
       }
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
-    if (allow &&
+    if (visualization &&
+        allow &&
         previousRow != null &&
         visiblePair(previous) &&
         HistoryFigure.inMessage(original[previous]).isEmpty) {

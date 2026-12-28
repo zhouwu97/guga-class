@@ -314,11 +314,11 @@ void main() {
     }
   });
 
-  testWidgets('手册四个示例在手机宽度下渲染，无警告或异常', (t) async {
+  testWidgets('手册五个示例在手机宽度下渲染，无警告或异常', (t) async {
     final examples = RegExp(
       r'```guga\n([\s\S]*?)\n```',
     ).allMatches(gugaHandbook);
-    expect(examples, hasLength(4));
+    expect(examples, hasLength(5));
     for (final match in examples) {
       final log = GugaLangDiagnostics();
       await show(t, GugaLangView(match[1]!, diagnostics: log));

@@ -37,6 +37,48 @@ extension _VisualProperties on _Runtime {
     }
 
     switch (type) {
+      case 'chart':
+        try {
+          final chart = GugaChartData.read(p);
+          tick(at, 200 + chart.labels.length * chart.series.length * 4);
+        } on FormatException catch (e) {
+          fail(at, '<chart> ${e.message}');
+        }
+      case 'image':
+        text('src');
+        text('alt');
+      case 'input':
+        if (p.containsKey('type') &&
+            !const {'text', 'number'}.contains(p['type'])) {
+          invalid('type', '应为 text 或 number');
+        }
+      case 'date':
+        for (final key in ['value', 'min', 'max']) {
+          final v = p[key];
+          if (v == null || v == '') continue;
+          final d = gugaDate(v);
+          if (d == null || d.year < 2000 || d.year > 2100) {
+            invalid(key, '应为 2000 至 2100 年间的 "YYYY-MM-DD"');
+          }
+        }
+        final min = gugaDate(p['min']), max = gugaDate(p['max']);
+        if (min != null && max != null && min.isAfter(max)) {
+          invalid('min', '不能晚于 max');
+        }
+      case 'timer':
+        final minutes = p['minutes'] ?? 0, seconds = p['seconds'] ?? 0;
+        if (minutes is! num ||
+            seconds is! num ||
+            !minutes.isFinite ||
+            !seconds.isFinite ||
+            minutes < 0 ||
+            minutes > 1440 ||
+            seconds < 0 ||
+            seconds > 86400 ||
+            minutes * 60 + seconds < 1 ||
+            minutes * 60 + seconds > 86400) {
+          invalid('时长', '用 minutes、seconds 给出 1 秒至 24 小时');
+        }
       case 'line_chart':
         if (GugaLineStyle.error(p) case final reason?) invalid('折线', reason);
       case 'function_plot' when p['fns'] is List:

@@ -1,14 +1,20 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'dart:ui' show PointMode;
 
+import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart' as tex;
+import 'package:share_plus/share_plus.dart';
 
 import '../../../../glass_dock.dart' show showDockToast;
 import '../../../../ios.dart';
+import '../../figure_data.dart';
 import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
 import '../actions.dart';
@@ -39,6 +45,9 @@ part 'lang_layout.dart';
 part 'lang_native.dart';
 part 'grouped_bars.dart';
 part 'sequence.dart';
+part 'chart_view.dart';
+part 'life_view.dart';
+part 'figure_tools.dart';
 
 class GugaLangDiagnostics {
   GugaLangDiagnostics({this.checkBounds = false, this.onPlotWarning});
@@ -68,6 +77,7 @@ class GugaLangView extends StatefulWidget {
     this.diagnostics,
     this.onRenderError,
     this.initialControls = const {},
+    this.formScope,
     this.onDraftPrompt,
     this.figureNumber,
     this.onControlsChanged,
@@ -75,18 +85,30 @@ class GugaLangView extends StatefulWidget {
     this.incomplete = false,
     this.unfenced = false,
     this.streaming = false,
+    this.stopped = false,
+    this.tools = false,
+    this.images = const {},
+    this.loadImage,
   });
+
+  /// 显示全屏与存图按钮。只在完成的聊天回答里打开。
+  final bool tools;
+
+  /// 可加载的图片地址。由应用在取得网页时登记，不采信图解源码。
+  final Set<String> images;
+  final Future<Uint8List> Function(String url)? loadImage;
   final String source;
   final LocalTerm? term;
   final AiCapabilityPolicy capabilities;
   final GugaLangDiagnostics? diagnostics;
   final Map<String, Object?> initialControls;
+  final ({GugaUiStateRegistry registry, String scope})? formScope;
   final bool Function(String)? onDraftPrompt;
   final int? Function(String)? figureNumber;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
-  final bool incomplete, streaming, unfenced;
+  final bool incomplete, streaming, unfenced, stopped;
 
   @override
   State<GugaLangView> createState() => _GugaLangViewState();
@@ -101,6 +123,7 @@ class _GugaLangViewState extends State<GugaLangView>
   bool _due = false;
   bool _arriving = false;
   bool _grew = false;
+  bool _editedForm = false;
   final _contentKey = GlobalKey();
   Widget? _tree;
   bool get _open => widget.incomplete && widget.streaming;
@@ -115,6 +138,7 @@ class _GugaLangViewState extends State<GugaLangView>
   GugaResult Function()? pending;
   final cache = <String, (GugaNode, Widget)>{};
   final active = <String>{};
+  late Set<String> _images = Set.of(widget.images);
   final diagnostics = GugaLangDiagnostics();
   GugaLangDiagnostics get log => widget.diagnostics ?? diagnostics;
 
@@ -122,7 +146,27 @@ class _GugaLangViewState extends State<GugaLangView>
   void initState() {
     super.initState();
     _load();
+    // 终态组件在同一帧接手时，仍从上一次成功显示的值开始，保留原来的失败回退。
+    final form = widget.formScope;
+    final saved = result;
+    if (!widget.streaming &&
+        form != null &&
+        saved != null &&
+        saved.hasPrivateInput) {
+      final input = form.registry.pendingInput(form.scope, widget.source);
+      if (input != null) _interact(() => saved.update(input));
+    }
   }
+
+  // 新工具名可能在第二张图才出现，应用会把常量补到同一围栏开头。
+  // 正文仍在追加时沿用同一批动画和初值，解析失败也保留可见前缀。
+  static bool _continues(String before, String next) =>
+      next.startsWith(before) ||
+      next.length > before.length &&
+          FigureData.hasBindings(next) &&
+          FigureData.withoutBindings(
+            next,
+          ).startsWith(FigureData.withoutBindings(before));
 
   @override
   void didUpdateWidget(GugaLangView oldWidget) {
@@ -130,16 +174,21 @@ class _GugaLangViewState extends State<GugaLangView>
     if (oldWidget.diagnostics != widget.diagnostics) log.current = result;
     if ((oldWidget.onDraftPrompt == null) != (widget.onDraftPrompt == null) ||
         oldWidget.streaming != widget.streaming ||
+        oldWidget.incomplete != widget.incomplete ||
+        oldWidget.stopped != widget.stopped ||
         oldWidget.term != widget.term ||
         oldWidget.capabilities != widget.capabilities ||
+        !setEquals(_images, widget.images) ||
+        (oldWidget.loadImage == null) != (widget.loadImage == null) ||
         oldWidget.diagnostics != widget.diagnostics) {
+      _images = Set.of(widget.images);
       cache.clear();
       _tree = null;
     }
     if (_open &&
         oldWidget.streaming &&
         oldWidget.incomplete &&
-        widget.source.startsWith(oldWidget.source)) {
+        _continues(oldWidget.source, widget.source)) {
       if (GugaPrefixSession.shouldParse(oldWidget.source, widget.source)) {
         _schedulePrefix();
       }
@@ -151,7 +200,7 @@ class _GugaLangViewState extends State<GugaLangView>
         oldWidget.streaming &&
         !oldWidget.incomplete &&
         widget.source.length > oldWidget.source.length &&
-        widget.source.startsWith(oldWidget.source) &&
+        _continues(oldWidget.source, widget.source) &&
         result != null &&
         error == null &&
         _session != null;
@@ -159,6 +208,22 @@ class _GugaLangViewState extends State<GugaLangView>
       _session!.retain(result!);
       _motion.update(result!.nodes, animate: false);
       _load(extending: true);
+      // 无围栏表单可在后续内容抵达前填写。聊天收尾会按最终图源恢复，
+      // 因此把已填写的本机快照同步到追加后的图源。
+      final current = result;
+      if (_editedForm &&
+          current != null &&
+          current.hasPrivateInput &&
+          error == null) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              result == current &&
+              error == null &&
+              _rootErrors.isEmpty) {
+            widget.onControlFrame?.call(current);
+          }
+        });
+      }
       return;
     }
     if (!oldWidget.incomplete &&
@@ -208,6 +273,7 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   void _load({bool extending = false}) {
+    if (!extending) _editedForm = false;
     _cancelFrame();
     _beforeInteraction = _pendingRender = null;
     _cooldown?.cancel();
@@ -223,7 +289,7 @@ class _GugaLangViewState extends State<GugaLangView>
     _literal = false;
     if (_open) {
       if (!extending) {
-        _session = GugaPrefixSession();
+        _session = GugaPrefixSession(continues: _continues);
         _grew = false;
         _motion.seen.clear();
         _motion.arrivals.clear();
@@ -236,7 +302,9 @@ class _GugaLangViewState extends State<GugaLangView>
     final hadPrefix = _session != null;
     final session =
         _session ??
-        (widget.unfenced && widget.streaming ? GugaPrefixSession() : null);
+        (widget.unfenced && widget.streaming
+            ? GugaPrefixSession(continues: _continues)
+            : null);
     _session = widget.unfenced && widget.streaming ? session : null;
     if (!hadPrefix) {
       _grew = false;
@@ -298,13 +366,21 @@ class _GugaLangViewState extends State<GugaLangView>
     pending = null;
   }
 
-  void _interact(GugaResult Function() action) {
+  void _interact(GugaResult Function() action, {bool input = false}) {
     // 无围栏图解的其他根节点仍可操作，值变化后让失败的分支重新布局。
     if (_canRestore) _rootErrors.clear();
     _beforeInteraction ??= result;
     _pendingRender = null;
-    setState(() => _evaluate(action));
+    _evaluate(action);
     final current = result;
+    final form = widget.formScope;
+    if (input && widget.streaming && form != null) {
+      form.registry.stageInput(
+        form.scope,
+        widget.source,
+        error == null ? current : null,
+      );
+    }
     if (current == null || error != null) return;
     // 求值成功后仍可能在本帧布局、绘制时失败。只有实际显示成功的读数才用于
     // 重新打开图解和后续对话；同一帧内的连续操作只提交最后一次。
@@ -317,6 +393,7 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   void _reportControls(GugaResult current) {
+    _editedForm = current.hasPrivateInput;
     widget.onControlFrame?.call(current);
     final report = widget.onControlsChanged;
     if (report == null) return;
@@ -359,11 +436,13 @@ class _GugaLangViewState extends State<GugaLangView>
         frame = null;
         final task = pending;
         pending = null;
-        if (mounted && task != null) _interact(task);
+        if (mounted && task != null) setState(() => _interact(task));
       });
     } else {
       _cancelFrame();
-      _interact(() => action(value));
+      setState(
+        () => _interact(() => action(value), input: node.type == 'input'),
+      );
     }
   }
 
@@ -377,6 +456,7 @@ class _GugaLangViewState extends State<GugaLangView>
 
   bool get _canDraft =>
       widget.onDraftPrompt != null &&
+      !widget.stopped &&
       !widget.streaming &&
       !widget.incomplete &&
       error == null;
@@ -435,7 +515,8 @@ class _GugaLangViewState extends State<GugaLangView>
 
   Widget _node(GugaNode n) {
     final path = n.path;
-    final locked = _open || error != null;
+    final locked =
+        _open || error != null || n.type == 'timer' && widget.stopped;
     // 前缀中的事件不执行，闭合时换成严格求值产生的事件闭包。
     final reusable =
         locked ||
@@ -448,6 +529,8 @@ class _GugaLangViewState extends State<GugaLangView>
               'week_grid',
               'button',
               'tabs',
+              'carousel',
+              ..._lifeControls,
             }.contains(n.type) &&
             gugaSchemas[n.type]?.binding == null;
     if (reusable) {
@@ -469,6 +552,13 @@ class _GugaLangViewState extends State<GugaLangView>
         if (n.type == '#omitted') return _omitted(context, n);
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
         if (gugaFigureNames.contains(n.type)) return _figure(n, log);
+        if (n.type == 'chart') {
+          return _Chart(
+            GugaChartData.read(n.props),
+            locked: locked,
+            path: path,
+          );
+        }
         if (n.draftQuestion case final question?) {
           return _button(
             context,
@@ -478,6 +568,13 @@ class _GugaLangViewState extends State<GugaLangView>
           );
         }
         final view =
+            _life(
+              n,
+              children,
+              (v) => _dispatch(n, 'onChange', v),
+              images: _images,
+              loadImage: widget.loadImage,
+            ) ??
             _layout(
               context,
               n,
@@ -498,6 +595,7 @@ class _GugaLangViewState extends State<GugaLangView>
         if (!locked ||
             !(n.type == 'button' ||
                 n.type == 'tabs' ||
+                _lifeControls.contains(n.type) ||
                 gugaSchemas[n.type]?.binding != null)) {
           return view;
         }
@@ -522,6 +620,7 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   Widget _failure(String message) {
+    final source = FigureData.withoutBindings(widget.source);
     final details = ExpansionTile(
       subtitle: const Text(failedFigureHint),
       title: const Text(
@@ -537,13 +636,12 @@ class _GugaLangViewState extends State<GugaLangView>
           style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
         TextButton.icon(
-          onPressed: () =>
-              Clipboard.setData(ClipboardData(text: widget.source)),
+          onPressed: () => Clipboard.setData(ClipboardData(text: source)),
           icon: const Icon(Icons.copy, size: 16),
           label: const Text('复制源码'),
         ),
         SelectableText(
-          widget.source,
+          source,
           style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
         ),
       ],
@@ -588,7 +686,7 @@ class _GugaLangViewState extends State<GugaLangView>
     if (_due) _preview();
     // 围栏可先于整条回复结束。P4 仍有机会修复时继续展示上一帧。
     if (_literal && (!widget.streaming || result == null)) {
-      return Text(widget.source);
+      return Text(FigureData.withoutBindings(widget.source));
     }
     if (error != null && (!widget.streaming || _canRestore)) {
       return _failure(error!);
@@ -638,7 +736,7 @@ class _GugaLangViewState extends State<GugaLangView>
       );
       cache.removeWhere((key, _) => !active.contains(key));
     }
-    return _guard(
+    final figure = _guard(
       !_grew || reduced
           ? _tree!
           : AnimatedSize(
@@ -647,6 +745,66 @@ class _GugaLangViewState extends State<GugaLangView>
               curve: Curves.easeOut,
               child: _tree!,
             ),
+    );
+    // 工具随时可能出现或撤下，图解始终留在同一层级，读数和动画不重置。
+    if (!widget.tools) return figure;
+    final offer =
+        !widget.streaming &&
+        result!.allNodes.any((n) => _drawn.contains(n.type));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 2,
+      children: [
+        RepaintBoundary(key: _shot, child: figure),
+        if (offer)
+          _toolbar(
+            context,
+            onExpand: _expand,
+            onShare: () => _shareFigure(context, _shot),
+          ),
+      ],
+    );
+  }
+
+  final _shot = GlobalKey();
+
+  /// 从当前读数打开。全屏里的操作互不影响，关闭后原图保持原样。
+  void _expand() {
+    final now = result;
+    if (now == null) return;
+    final source = widget.source;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final expanded = GugaLangView(
+      source,
+      initialControls: now.state,
+      term: widget.term,
+      capabilities: widget.capabilities,
+      images: _images,
+      loadImage: widget.loadImage,
+      stopped: widget.stopped,
+      figureNumber: widget.figureNumber,
+      onDraftPrompt: !_canDraft
+          ? null
+          : (question) {
+              if (!mounted || widget.source != source || !_canDraft) {
+                return false;
+              }
+              navigator.pop();
+              return widget.onDraftPrompt!(question);
+            },
+    );
+    final charts = <String, _ChartReading>{};
+    final timers = <String, _TimerReading>{};
+    _visitFigure(context, (state) {
+      if (state is _ChartState) charts[state.path] = state.readingState;
+      if (state is _FigureTimerState) timers[state.path] = state.readingState;
+    });
+    navigator.push(
+      CupertinoPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _FigurePage(expanded, charts: charts, timers: timers),
+      ),
     );
   }
 

@@ -46,7 +46,7 @@ class MainActivity : FlutterActivity() {
             } else result.notImplemented()
         }
         engine.platformViewsController.registry.registerViewFactory("guga/school", SchoolViewFactory(messenger))
-        engine.platformViewsController.registry.registerViewFactory("guga/html_preview", HtmlPreviewFactory())
+        engine.platformViewsController.registry.registerViewFactory("guga/html_preview", HtmlPreviewFactory(messenger))
         // 冷启动带进来的分享先存着，Dart 挂好后自己来取。
         images = ImageImport(this, messenger).also { it.accept(intent) }
         MethodChannel(messenger, "guga/platform").setMethodCallHandler { call, result ->

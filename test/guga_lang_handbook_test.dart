@@ -26,6 +26,22 @@ const series =
 const samples = [
   '<button ask>换个例子？</button>',
   '''
+<chart title="两店月销量" type="bar" data={[{月:"九",甲:3,乙:4},{月:"十",甲:5,乙:9}]} x="月" series={["甲","乙"]} stacked y={[0,15]} digits={0} unit="件" height={155}/>
+<chart type="line" labels={["周一","周二"]} series={[{label:"步数",values:[3520,7640]}]}/>
+<carousel gap={6} itemWidth={148}>
+<image src="https://example.org/a.png" alt="春景" ratio={1.5}/>
+<image src="https://example.org/b.png" alt="夏景"/>
+</carousel>
+''',
+  '''
+{@state n=20,d="2026-01-01"}
+<input label="练习时长" type="number" placeholder="请输入" bind:value={n} unit="分钟"/>
+<date label="起始日" min="2026-01-01" max="2026-11-30" bind:value={d}/>
+<input label="补充" value={n} type="number" onChange={v=>n=v}/>
+<date label="截止日" value={d} onChange={v=>d=v}/>
+<timer label="专注" minutes={n} seconds={30}/>
+''',
+  '''
 <card tone="green"><title tag="通过" tone="green">结果</title><box tone="purple">摘要</box></card>
 <grid><grid-item tone="blue">TCP</grid-item></grid>
 <list connector="arrow" marker="number"><list-item group="连接" title="请求" tone="orange">获取资源</list-item></list>

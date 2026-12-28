@@ -6,6 +6,7 @@ import '../../ai_import.dart' show AiChange;
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
+import 'figure_data.dart';
 import 'agent_actions.dart';
 import 'agent_context.dart';
 import 'agent_runtime.dart';
@@ -24,6 +25,7 @@ import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
+import 'plain_reply.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
 import 'security/capabilities.dart';
@@ -229,6 +231,7 @@ class TurnAnswer {
         session: _session,
         route: ModelAdapter.identity(endpoint),
         scope: StateUpdate.digest([
+          if (!turn.run.visualization) 'plain',
           decision.legacyStart,
           decision.schedule,
           decision.noTools,
@@ -473,7 +476,11 @@ class TurnAnswer {
       ...state.processRecord(),
       if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
+      if (run.figures.imagesIn(content) case final List<String> images
+          when images.isNotEmpty)
+        'figureImages': images,
       'uiLanguage': 'v2',
+      if (!run.visualization) 'visualization': false,
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
       if (turn.reply.disclosure case final note?) 'applicationNote': note,
@@ -756,8 +763,13 @@ class TurnAnswer {
       message.addAll(turn.interruption(content));
       if (_researched && !_insufficient) message.remove('unverifiedWeb');
     }
+    if (FigureData.hasBindings(content)) {
+      message['privateFigures'] = true;
+    }
     if (audit.delivered.isNotEmpty) {
-      if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
+      if (message['privateFigures'] == true ||
+          sources.isNotEmpty ||
+          turn.reply.repairSources.isNotEmpty) {
         message['privateFigures'] = true;
       } else if (turn.run.state.tools.isNotEmpty) {
         message['publicFigureTools'] = true;
@@ -768,6 +780,22 @@ class TurnAnswer {
     if (answer.interrupted ||
         turn.run.budget.attempted('ask_user') ||
         turn.run.budget.questionErrors > 0) {
+      return message;
+    }
+    // 回放协议要求原始内容逐字一致。若交付时移除了可视化内容，
+    // 不要通过原始推理或工具轨迹把它重新写进存档。
+    if (!turn.run.visualization &&
+        [
+          finalText,
+          answer.reasoning,
+          answer.summary,
+          ?answer.progressText,
+          for (final row in toolHistory)
+            if (row['role'] == 'assistant') ...[
+              if (row['content'] case final String text) text,
+              if (row['reasoning_content'] case final String text) text,
+            ],
+        ].any((text) => plainReply(text, allowCards: false) != text)) {
       return message;
     }
     ReasoningReplay.save(

@@ -56,7 +56,7 @@ const Set<String> gugaUiAllowedActions = {
   'save_plan',
 };
 
-/// 追问展示的文字就是回填的文字。不插值，不允许多行、隐形控制符或指令载荷。
+/// 追问展示的文字就是发送的文字。不插值，不允许多行、隐形控制符或指令载荷。
 bool isDraftQuestion(Object? text) =>
     text is String &&
     text.trim() == text &&

@@ -25,6 +25,8 @@ class LivePetScene extends StatefulWidget {
     required this.top,
     required this.bottom,
     required this.composer,
+    this.menu,
+    this.menuBarrier,
     required this.lift,
     required this.liftMost,
     required this.onKeyboard,
@@ -65,6 +67,7 @@ class LivePetScene extends StatefulWidget {
 
   /// 常驻的输入框，停在底栏上方，键盘弹起时贴住键盘。
   final Widget composer;
+  final Widget? menu, menuBarrier;
 
   /// 选图抽屉占去的高度，超过 [liftMost] 时输入框不再跟着抬。
   final ValueListenable<double> lift;
@@ -370,7 +373,15 @@ class _LivePetSceneState extends State<LivePetScene>
                   ),
                 ),
               ),
-              LayoutId(id: _Part.composer, child: widget.composer),
+              if (widget.menuBarrier case final barrier?)
+                LayoutId(id: _Part.barrier, child: barrier),
+              LayoutId(
+                key: const ValueKey(_Part.composer),
+                id: _Part.composer,
+                child: widget.composer,
+              ),
+              if (widget.menu case final menu?)
+                LayoutId(id: _Part.menu, child: menu),
             ],
           );
         },
@@ -536,7 +547,18 @@ class _GripGuardState extends State<_GripGuard> {
   Widget build(BuildContext context) => widget.child;
 }
 
-enum _Part { backdrop, stage, fade, talk, drawer, status, speech, composer }
+enum _Part {
+  backdrop,
+  stage,
+  fade,
+  talk,
+  drawer,
+  status,
+  speech,
+  barrier,
+  composer,
+  menu,
+}
 
 class _SceneLayout extends MultiChildLayoutDelegate {
   _SceneLayout({
@@ -569,6 +591,25 @@ class _SceneLayout extends MultiChildLayoutDelegate {
       );
       floor -= field.height;
       positionChild(_Part.composer, Offset((size.width - wide) / 2, floor));
+      // 输入卡会随草稿、附件和工具行增高。菜单贴住实际卡片上沿。
+      if (hasChild(_Part.barrier)) {
+        layoutChild(_Part.barrier, BoxConstraints.tight(size));
+        positionChild(_Part.barrier, Offset.zero);
+      }
+      if (hasChild(_Part.menu)) {
+        final menu = layoutChild(
+          _Part.menu,
+          BoxConstraints(
+            minWidth: wide,
+            maxWidth: wide,
+            maxHeight: math.max(0, floor - top),
+          ),
+        );
+        positionChild(
+          _Part.menu,
+          Offset((size.width - wide) / 2, floor - menu.height),
+        );
+      }
     }
     // 横屏放不下上下两层，她站左边，话在右边。
     final side = size.height < 520 && size.width > size.height * 1.2;

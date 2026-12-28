@@ -490,6 +490,71 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
+  if (aiBuiltinEnabled) {
+    testWidgets('立绘输入框可直接调强度，滑杆避开多行草稿并保持键盘焦点', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'ai.profiles': jsonEncode([
+          {
+            'key': 'local',
+            'url': 'https://example.invalid/v1',
+            'model': 'gpt-6.1-sol',
+            'effort': 'medium',
+          },
+        ]),
+      });
+      await open(
+        tester,
+        size: const Size(320, 680),
+        brightness: Brightness.dark,
+      );
+      final chip = find.byTooltip('模型与思考强度');
+      final slider = find.bySemanticsLabel('思考强度');
+      final field = find.byType(TextField);
+      final card = find.byKey(const ValueKey('guga-composer-region'));
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(find.textContaining('对话、附件和查询结果将发送到'), findsNothing);
+      await tester.tap(chip);
+      await _run(tester, 10);
+      expect(slider.hitTestable(), findsOneWidget);
+      await tester.tap(chip);
+      await _run(tester, 10);
+      expect(slider, findsNothing);
+      await tester.tap(field);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await _run(tester, 30);
+      expect(
+        tester.testTextInput.setClientArgs?['inputAction'],
+        'TextInputAction.newline',
+      );
+      const draft = '零基础教我 Go 语言\n请给我一个例子';
+      await tester.enterText(field, draft);
+      await _run(tester, 5);
+      expect(
+        tester.getBottomLeft(field).dy,
+        lessThan(tester.getTopLeft(chip).dy),
+      );
+      await tester.tap(chip);
+      await _run(tester, 10);
+      expect(
+        tester.getBottomLeft(slider).dy,
+        lessThan(tester.getTopLeft(card).dy),
+      );
+      expect(
+        find.byKey(const ValueKey('guga-ai-config')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tapAt(tester.getTopRight(slider) + const Offset(-12, 22));
+      await _run(tester, 20);
+      expect(find.text('Ultra'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await _run(tester, 10);
+      expect(slider, findsNothing);
+      expect(find.textContaining('Ultra'), findsOneWidget);
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(tester.widget<TextField>(field).controller!.text, draft);
+    });
+  }
+
   testWidgets('打字时看着写，点她不收输入框，点空白才收', (tester) async {
     await open(tester);
     final pet = controller(tester);

@@ -24,6 +24,7 @@ const _containers = {
   'grid-item',
   'list',
   'list-item',
+  'carousel',
 };
 const _annotations = {
   'text',

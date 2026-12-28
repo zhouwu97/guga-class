@@ -133,6 +133,25 @@ void main() {
     expect(names(long), names(full));
     expect(system(full), system(medium));
     expect(system(full), contains(gugaHandbookWithoutExamples));
+    expect(system(full), contains('比较或趋势用 chart'));
+    expect(system(full), contains('多张图文用 carousel'));
+    expect(system(full), contains('data={get_statistics.课时}'));
+    expect(system(full), contains('表格和网页数据沿用应用保留的原名'));
+    expect(system(full), contains('课表数据须本轮重查'));
+    expect(system(full), contains('src={fetch_url.images[0].url}'));
+    final examples = RegExp(r'```guga\n([\s\S]*?)\n```')
+        .allMatches(system(full))
+        .map((m) => GugaParser().parse(m[1]!).evaluate())
+        .toList();
+    expect(examples, hasLength(2));
+    expect(
+      examples.first.allNodes.map((n) => n.type),
+      containsAll(['chart', 'segmented', 'metric']),
+    );
+    expect(
+      examples.last.allNodes.map((n) => n.type),
+      containsAll(['tiles', 'stepper', 'metric']),
+    );
     expect(system(full), contains('长期记忆由应用在聊天后自动整理，不要声称已经存好。'));
     expect(names(medium), names(full));
   });
@@ -242,7 +261,7 @@ void main() {
     expect((await service.confirm(pending.single, policy: policy)).ok, isTrue);
     expect((await store.load()).single.text, '喜欢深色界面');
   });
-  test('手册组件与登记属性一致，兼容标签保留解析，四个示例可运行', () {
+  test('手册组件与登记属性一致，兼容标签保留解析，五个示例可运行', () {
     expect(gugaComponentUses.keys.toSet(), gugaComponentNames);
     expect(gugaComponentNames.difference(handbookProperties.keys.toSet()), {
       'diagram',
@@ -251,6 +270,8 @@ void main() {
       'function_plot',
       'lookup',
       'graph',
+      'line_chart',
+      'donut_chart',
     });
     final rows = gugaHandbook
         .split('\n')
@@ -274,11 +295,11 @@ void main() {
       '手册 ${gugaHandbook.runes.length} 字符，估算 ${estimateTokens(gugaHandbook)} token',
     );
     final blocks = RegExp(r'```guga\n([\s\S]*?)\n```').allMatches(gugaHandbook);
-    expect(blocks, hasLength(4));
+    expect(blocks, hasLength(5));
     for (final (i, m) in blocks.indexed) {
       final result = GugaParser().parse(m[1]!).evaluate();
       final controls = result.allNodes.where((n) => n.boundState != null);
-      expect(controls.length, i < 2 ? 1 : 0);
+      expect(controls.length, i < 3 ? 1 : 0);
       expect(controls.every(result.drivesOutput), isTrue);
     }
   });

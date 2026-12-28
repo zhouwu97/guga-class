@@ -1,6 +1,7 @@
 /// 只解释围栏内容。入口为 [GugaParser.parse] 和 [GugaTemplate.evaluate]。
 library;
 
+import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -13,6 +14,7 @@ part 'statements.dart';
 part 'runtime.dart';
 part 'omissions.dart';
 part 'builtins.dart';
+part 'chart_data.dart';
 part 'values.dart';
 part 'components.dart';
 part 'icon_paths.dart';
@@ -46,6 +48,23 @@ class GugaParser {
   /// 末尾尚未读完的语法单元不进入 AST。结束时必须重新调用 parse。
   GugaTemplate parsePrefix(String source) =>
       _Parser(source, knownComponents, prefix: true).parse();
+
+  /// 按表达式作用域收集外部名字，跳过文字、属性名、局部声明及函数参数。
+  Set<String> unresolvedNames(String source, {Set<String>? declarations}) {
+    final names = <String>{};
+    try {
+      _Parser(
+        source,
+        knownComponents,
+        prefix: true,
+        unresolved: names,
+        declarations: declarations,
+      ).parse();
+    } on GugaLangException {
+      // 流式前缀可能不完整，保留错误之前已经看到的引用。
+    }
+    return names;
+  }
 }
 
 class GugaTemplate {
@@ -54,6 +73,15 @@ class GugaTemplate {
   final Set<String> stateNames;
   final Map<int, _Issue> _issues;
   GugaTemplate._(this._source, this._body, this.stateNames, this._issues);
+
+  // 检查整棵语法树，输入后隐藏控件的分支仍可能通过其他节点显示输入值。
+  late final bool _hasPrivateInput = _body.any(_private);
+  static bool _private(_Block b) => switch (b) {
+    _Element() => b.type == 'input' || b.type == 'date' || b.body.any(_private),
+    _If() => b.branches.any((branch) => branch.$2.any(_private)),
+    _Each() => b.body.any(_private),
+    _ => false,
+  };
 
   /// 新建一次独立求值。快照中已有的 state 不再执行初始化表达式。
   GugaResult evaluate([Map<String, Object?> state = const {}]) =>
@@ -126,7 +154,7 @@ class GugaNode {
     return trend ? '$note，趋势线按全部数据计算' : note;
   }
 
-  /// 追问没有事件闭包，按钮显示和点击回填共用同一份已校验的文字。
+  /// 追问没有事件闭包，按钮显示和点击发送共用同一份已校验的文字。
   String? get draftQuestion => type == 'button' && props['ask'] == true
       ? (props['label'] as String?) ?? text
       : null;
@@ -141,6 +169,7 @@ class GugaNode {
 
 class GugaResult {
   final GugaTemplate _template;
+  bool get hasPrivateInput => _template._hasPrivateInput;
   final Map<_Declaration, _Binding> _cache;
   final Map<String, Object?> state;
   final List<GugaNode> nodes;
@@ -186,6 +215,7 @@ class GugaResult {
         'list',
         'list-item',
         'card',
+        'carousel',
       }.contains(node.type)) {
         return [
               'title',

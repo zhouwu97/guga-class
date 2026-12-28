@@ -195,6 +195,7 @@ class _LocalSearch extends EvalProfiles implements SearchProvider {
   SearchProvider searchProvider(
     HttpClient client, {
     bool allowTavily = false,
+    bool includeImages = true,
     void Function({required bool responses})? beforeSearch,
     void Function(String)? onSummary,
     void Function(int, int)? onSearchUsage,
@@ -867,6 +868,30 @@ void main() {
     }
     expect(f.turn.run.diagnostics!.snapshot['priorMessagesKept'], false);
   }, skip: !aiBuiltinEnabled);
+
+  test('后台预计算仅增加末条回答的历史正文，课表图只计占位，来源不明时不计入', () {
+    final session = f.session
+      ..record('user', '上次的提问')
+      ..record('assistant', '早期回答' * 120)
+      ..record('user', '画图');
+    expect(session.lastAnswerTokens, 0);
+    final answer = session.record(
+      'assistant',
+      '如图\n```guga\n{@const file_table=[357,456]}\n'
+          '<metric label="首行" value={file_table[0]}/>\n```',
+    )..addAll({'uiLanguage': 'v2', 'privateFigures': true});
+    final visible = session.outbound().last['content'] as String;
+    expect(visible, contains('357'));
+    expect(visible, isNot(contains('456')));
+    expect(session.lastAnswerTokens, estimateTokens(visible));
+    answer['content'] = (answer['content'] as String).replaceAll(
+      'file_table',
+      'get_schedule',
+    );
+    expect(session.lastAnswerTokens, estimateTokens('如图\n〔图解〕'));
+    answer['chatReferences'] = [];
+    expect(session.lastAnswerTokens, 0);
+  });
 
   test('CTX1a 来源清理只留合法编号、整数与有接触依据的版本', () {
     final id = f.session.id, other = f.term.id;
@@ -6581,6 +6606,55 @@ void main() {
           expect(f.session.summary, '重新写的摘要Z713');
           expect(jsonEncode(f.model.bodies.last), isNot(contains(prepared)));
         });
+      }
+
+      for (final reported in [false, true]) {
+        test(
+          '附件图未展示的大列不计入提前量，${reported ? "服务商已报高用量仍预写" : "低用量不预写"}',
+          () async {
+            for (var i = 0; i < 6; i++) {
+              f.session.record('user', '记录$i');
+              f.session.record('assistant', '已记录。');
+            }
+            final csv = [
+              '月份,销量,内部备注',
+              for (var i = 0; i < 160; i++) '$i月,${i + 456},私有${"甲" * 94}',
+            ].join('\n');
+            f.model.tool('file_table', {'file': 1});
+            f.model.reply(
+              '```guga\n<metric label="首月销量" value={file_table[0].销量}/>\n```',
+              usage: {
+                'prompt_tokens': reported ? 21800 : 300,
+                'completion_tokens': 40,
+              },
+            );
+            await f.send(
+              question: '取表后显示首月销量',
+              files: [
+                (
+                  name: '销量.csv',
+                  content: SelectedDocument.parse('csv', utf8.encode(csv)),
+                  image: null,
+                  mime: null,
+                  view: null,
+                ),
+              ],
+              measurePressure: true,
+            );
+            saved = f.dispatch;
+            expect(saved.compressed, isFalse);
+            expect(f.model.bytes, hasLength(2));
+            final raw = f.session.messages.last['content'] as String;
+            expect(estimateTokens(raw), greaterThan(18000));
+            final visible = f.session.outbound().last['content'] as String;
+            expect(visible, contains('456'));
+            expect(visible, isNot(contains('私有')));
+            f.model.reply(prepared);
+            await start();
+            expect(f.model.bytes, hasLength(reported ? 3 : 2));
+            expect(summaries.preparedCount, reported ? 1 : 0);
+          },
+        );
       }
 
       test('短对话与剩余输出预算不足不启动', () async {

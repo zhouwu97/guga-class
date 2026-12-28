@@ -17,6 +17,7 @@ import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
+import 'plain_reply.dart';
 import 'research.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
@@ -180,13 +181,21 @@ class ContextSearch {
   bool get _canReadOtherChats =>
       otherChats && _allowed('history') && live()?.canReferenceChats == true;
 
-  List<AgentTool> tools(SearchPrivacy privacy, bool Function() active) {
+  List<AgentTool> tools(
+    SearchPrivacy privacy,
+    bool Function() active, {
+    bool visualization = true,
+  }) {
+    // 工具声明、默认查询和参数校验共用同一份清单。关闭时仍可查问答正文。
+    final sources = visualization
+        ? this.sources
+        : this.sources.where((s) => s != 'figure').toList();
     if (sources.isEmpty) return const [];
     _projection ??= ContextRedaction(policy.credentials, privacy);
     final files = sources.contains('file');
     final label = files
         ? '查找资料'
-        : sources.length == 1
+        : sources.length == 1 && sources.single == 'memory'
         ? '查找记忆'
         : '查找以前的对话';
     return [
@@ -195,7 +204,11 @@ class ContextSearch {
           search,
           [
             '查找历史资料，返回候选编号。对话里已经看得到的内容不用查。省略 sources 查全部可用来源。',
-            if (otherChats)
+            if (!visualization)
+              otherChats
+                  ? 'history 是以前各会话的问答原文，包括未保存成记忆的内容。目录里的条目可以直接按标题检索。'
+                  : 'history 是本会话的问答原文。'
+            else if (otherChats)
               'history 是以前各会话的问答原文，包括未保存成记忆的内容。figure 是以前回答里的图解。目录里的条目可以直接按标题检索。'
             else
               'history 是问答原文，figure 是回答里的图解，两者只能查本会话。',
@@ -221,7 +234,7 @@ class ContextSearch {
           optional: const {'sources', 'limit'},
         ),
         label,
-        (args) => _search(args, privacy, active),
+        (args) => _search(args, privacy, active, sources),
         describe: (args) => switch (args['sources']) {
           ['memory'] => '查找记忆',
           final List only when files && !only.contains('file') => '查找以前的对话',
@@ -231,7 +244,7 @@ class ContextSearch {
       AgentTool(
         toolSchema(
           read,
-          '用本轮候选编号读取原文或图解原件，对话里已经看得到的内容不用查。长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
+          '用本轮候选编号读取原文${visualization ? '或图解原件' : ''}，对话里已经看得到的内容不用查。长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
           {
             'id': {'type': 'string'},
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 80},
@@ -240,7 +253,7 @@ class ContextSearch {
           optional: const {'query', 'from'},
         ),
         '读取以前的对话',
-        (args) => _read(args, privacy, active),
+        (args) => _read(args, privacy, active, sources),
         describe: (args) => switch (_issued[args['id']]?.source) {
           'figure' => '读取以前的图解',
           'memory' => '查找记忆',
@@ -259,6 +272,7 @@ class ContextSearch {
     Data args,
     SearchPrivacy privacy,
     bool Function() active,
+    List<String> sources,
   ) async {
     final query = args['query'];
     final limit = args.containsKey('limit') ? args['limit'] : 4;
@@ -341,6 +355,7 @@ class ContextSearch {
         selected,
         () => _historyCurrent(generation, snapshot.reviewAfter) && permitted(),
         match,
+        visualization: sources.contains('figure'),
         likely: (raw) => terms.any((t) => historyContains(raw, t)),
       );
       // 扫描其他会话时可能撤权。排序前重新核对，不能靠已撤权的回答命中。
@@ -568,6 +583,7 @@ class ContextSearch {
     bool Function() valid,
     bool Function(_Entry) visit, {
     bool directory = false,
+    bool visualization = true,
     bool Function(String raw)? likely,
   }) async {
     final disk = _canReadOtherChats ? archive : null;
@@ -592,6 +608,7 @@ class ContextSearch {
         unchanged,
         scan,
         likely,
+        visualization,
       )) {
         if (scan.expired || !visit(entry)) return false;
         if (directory) break;
@@ -849,6 +866,7 @@ class ContextSearch {
     bool Function() unchanged,
     ChatScan scan,
     bool Function(String raw)? likely,
+    bool visualization,
   ) sync* {
     final redaction = _projection!;
     final local = identical(s, session);
@@ -946,7 +964,11 @@ class ContextSearch {
       var response = '';
       if (omission == null) {
         final answer = a['content'] as String;
-        final prose = redaction.prose(answer);
+        // 回查的普通代码可含旧网页。预览、匹配和读原文都使用同一份文字副本。
+        final visible = redaction.prose(answer);
+        final prose = visualization
+            ? visible
+            : plainReply(visible, streaming: true, allowCards: false);
         if (!safe(answer) ||
             _legacyExcluded(q, answer) ||
             prose != answer && (!safe(prose) || _legacyExcluded(q, prose))) {
@@ -1019,6 +1041,7 @@ class ContextSearch {
         continue;
       }
       for (final f in HistoryFigure.inMessage(a)) {
+        if (f.bound) continue;
         final code = f.block.source;
         final view = f.initial;
         if (view == null ||
@@ -1046,11 +1069,17 @@ class ContextSearch {
     }
   }
 
-  String _read(Data args, SearchPrivacy privacy, bool Function() active) {
+  String _read(
+    Data args,
+    SearchPrivacy privacy,
+    bool Function() active,
+    List<String> sources,
+  ) {
     final entry = _visible(_issued[args['id']]);
     if (!active() ||
         !current ||
         entry == null ||
+        !sources.contains(entry.source) ||
         args.keys.any((k) => !const {'id', 'query', 'from'}.contains(k)) ||
         args.containsKey('query') && !_valid(args['query'])) {
       return _invalid();

@@ -5,11 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 
-import 'fixtures/figure_guide.dart';
-
 void main() {
   test('图解新语法各档一致，核算完整手册预算', () {
-    final previous = [4117, 3425, 419];
+    // 历史快照对应旧语法。直接限制实际发送的文本，三档均不得超过原预算。
+    const budgets = {
+      HandbookLevel.full: 4117,
+      HandbookLevel.reference: 3425,
+      HandbookLevel.core: 419,
+    };
     for (final level in HandbookLevel.values) {
       final text = level.handbook();
       stdout.writeln(
@@ -34,19 +37,9 @@ void main() {
           );
         }
       }
-      final raw = jsonEncode({
-        'messages': [
-          {'role': 'system', 'content': text},
-        ],
-      });
-      final String old = jsonDecode(
-        beforeFigureGuide(raw),
-      )['messages'].first['content'];
-      expect(estimateTokens(old), previous[level.index]);
       if (level == HandbookLevel.full) {
-        expect(utf8.encode(old), hasLength(12708));
-        expect(utf8.encode(text).length, 12708 + guideTextDelta);
-        expect(utf8.encode(jsonEncode(text)).length, 12972 + guideWireDelta);
+        expect(utf8.encode(text).length, lessThanOrEqualTo(12708));
+        expect(utf8.encode(jsonEncode(text)).length, lessThanOrEqualTo(12972));
       }
       for (final token in [
         '独立',
@@ -60,7 +53,14 @@ void main() {
         '读数',
         '<button ask>',
         '80',
-        '草稿',
+        '点按发送',
+        '保留草稿',
+        'chart',
+        'series={[',
+        'file_table',
+        'get_statistics.课时',
+        'fetch_url.tables[0]',
+        '工具名_2',
         'scatter',
         'trend:true',
         'width',
@@ -72,7 +72,7 @@ void main() {
       }
       expect(
         estimateTokens(text),
-        lessThanOrEqualTo(previous[level.index] * 1.05),
+        lessThanOrEqualTo(budgets[level]!),
         reason: '$level',
       );
     }

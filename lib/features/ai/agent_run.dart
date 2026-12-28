@@ -5,6 +5,7 @@ import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
+import 'figure_data.dart';
 import 'agent_budget.dart';
 import 'limit_stop.dart';
 import 'session.dart' show Data;
@@ -14,6 +15,7 @@ import '../../error_log.dart';
 import 'model_adapter.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
+import 'plain_reply.dart';
 import 'process_step.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
@@ -246,10 +248,20 @@ class AgentRunState {
 /// 使用 AG-UI 的事件类型组织本机运行。既有模型适配器仍负责供应商协议，
 /// 手机不上报事件、不新增中转服务器。每轮单独创建并结束。
 class AgentRun {
-  AgentRun(this.threadId, {AgentBudget? budget, this.directMcp = false})
-    : budget = budget ?? AgentBudget();
+  AgentRun(
+    this.threadId, {
+    AgentBudget? budget,
+    this.directMcp = false,
+    this.visualization = true,
+  }) : budget = budget ?? AgentBudget();
   final bool directMcp;
+
+  /// 在发送时确定，流式输出、中止和最终归档使用同一种格式。
+  final bool visualization;
   final AgentBudget budget;
+
+  /// 本轮可在图解里按名引用的真实数据。
+  final figures = FigureData();
   // 区分主任务截止、单次接口错误与交付后的辅助请求。
   bool mainPending = false, blockedByLimit = false;
   String? limitReason;
@@ -355,6 +367,9 @@ class AgentRun {
 
   /// 传入当前模型轮次已清理的累计推理说明。只有实际返回非空内容才开段。
   void reason(String value) {
+    if (!visualization) {
+      value = plainReply(value, streaming: true, allowCards: false);
+    }
     if (state.ended || value.isEmpty || !value.startsWith(_publicThought)) {
       return;
     }
@@ -489,7 +504,7 @@ class AgentRun {
     } else if (state._preview.isNotEmpty) {
       _emit(const ag.CustomEvent(name: 'guga.figure_preview', value: ''));
     }
-    if (next.contains('```') || next.contains('~~~')) {
+    if (visualization && (next.contains('```') || next.contains('~~~'))) {
       for (final block in replyBlocks(next, streaming: true)) {
         if (block.end <= offset || block.raw || block.language != 'guga') {
           continue;
@@ -519,7 +534,7 @@ class AgentRun {
     }
     // 保留可能成为图解的行首，避免下一片到达后回卷已完成图块。
     final head = next.lastIndexOf('\n') + 1;
-    if (head >= offset && head < next.length) {
+    if (visualization && head >= offset && head < next.length) {
       final tail = next.substring(head);
       if (RegExp(
         r'^ {0,3}(?:`{1,2}|~{1,2}|(?:`{3,}|~{3,})(?:g(?:u(?:g(?:a)?)?)?)?)\s*$',

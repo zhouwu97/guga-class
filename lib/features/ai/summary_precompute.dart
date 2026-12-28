@@ -314,13 +314,11 @@ class SummaryPrecompute {
             ? seed.window * 16 ~/ 100 + estimateTokens(s.summary)
             : 0);
     final lead = min(60000, max(0, ceiling - cycleStart) ~/ 2);
-    final total = max(
-      d.answer?.usage ?? 0,
-      seed.input + estimateTokens(answer['content'] as String),
-    );
+    final total = max(d.answer?.usage ?? 0, seed.input + s.lastAnswerTokens);
     if (total < ceiling - lead || s.messages.length - s.historyFrom < 6) return;
     final end = s.automaticSplit(
       seed.window,
+      visualization: d.turn.run.visualization,
       threshold: seed.threshold,
       historyRoom: max(0, seed.room - min(2048, seed.window ~/ 8)),
     );
@@ -428,6 +426,7 @@ class SummaryPrecompute {
     try {
       final worker = held.worker = ChatTurn(
         target: ChatCheckpoint(s).committedCopy(),
+        visualization: d.turn.run.visualization,
         budget: budget,
         isCurrent: valid,
         publish: (_) {},

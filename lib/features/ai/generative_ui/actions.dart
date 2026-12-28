@@ -128,7 +128,7 @@ class GugaActionDispatcher {
     return result;
   }
 
-  // 两代图解共用的唯一草稿入口，不能从表达式或事件抽样调用。
+  // 两代图解共用的追问入口，不能从表达式或事件抽样调用。
   GugaActionResult draft(
     BuildContext? context,
     Object? text, {
@@ -139,11 +139,11 @@ class GugaActionDispatcher {
         !context.mounted ||
         !isDraftQuestion(text) ||
         callbacks.onDraftPrompt == null) {
-      return const GugaActionResult(ok: false, message: '当前不能填写追问');
+      return const GugaActionResult(ok: false, message: '当前不能追问');
     }
     return callbacks.onDraftPrompt!(text as String)
-        ? const GugaActionResult(ok: true, message: '已填入输入框')
-        : const GugaActionResult(ok: false, message: '请先处理当前草稿或等待回复完成');
+        ? const GugaActionResult(ok: true, message: '已发送')
+        : const GugaActionResult(ok: false, message: '暂时不能追问，请检查接口或等待回复完成');
   }
 
   Future<GugaActionResult> _execute(

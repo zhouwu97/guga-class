@@ -51,15 +51,24 @@ import 'run_progress.dart';
 import 'process_step.dart';
 import 'answer.dart';
 import 'chat_timeline.dart';
+import 'conversation_search.dart';
 import 'components/availability_binding.dart' show availabilityRequest;
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
+import 'figure_images.dart';
 import 'generative_ui/replay.dart';
 import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
+import 'generative_ui/lang/lang_view.dart' show FigureThumbnailScope;
 import 'generative_ui/lang/render_probe.dart';
+import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
+import 'study/pages.dart';
+import 'study/shelf.dart';
+import 'study/topic.dart';
+import 'study/trace_lesson.dart';
+import 'study/trace_view.dart';
 import 'generative_ui/state.dart';
 import 'live2d/scene.dart';
 import 'live2d/stage.dart';
@@ -98,6 +107,7 @@ part 'library_flow.dart';
 part 'panels.dart';
 part 'queue_host.dart';
 part 'pet_face.dart';
+part 'study_host.dart';
 
 enum _ComposerMenu { attachments, effort }
 
@@ -398,6 +408,10 @@ class _AssistantState extends State<AssistantPage>
   }
 
   final GugaUiStateRegistry _uiRegistry = GugaUiStateRegistry();
+  final _studyShelf = StudyShelf();
+  StudyShelf? _temporaryStudies;
+  // 只记录用户点选的入口。可编辑草稿，清空输入框即解除关联。
+  StudyIntent? _pendingStudy;
   GugaUiStateRegistry? _incognitoUiRegistry;
   GugaUiStateRegistry get activeUiRegistry => incognito
       ? (_incognitoUiRegistry ??= GugaUiStateRegistry())
@@ -498,7 +512,8 @@ class _AssistantState extends State<AssistantPage>
   int autoCompactThreshold = 75;
   bool get external => endpoint == null;
   int? usage;
-  int get tokens => usage ?? session.tokens;
+  int get tokens =>
+      usage ?? session.historyTokens(visualization: visualization);
   final pending = <Data, List<AiChange>>{};
   final checked = <Data, Set<AiChange>>{};
   final stamps = <Data, int>{};
@@ -568,6 +583,7 @@ class _AssistantState extends State<AssistantPage>
 
   bool memoryEnabled = true;
   bool autoMemory = false;
+  bool visualization = true;
   bool referenceChats = false;
   final _chatTitles = <String, String>{};
   bool memoryGuideSeen = false;
@@ -953,6 +969,7 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
+      if (input.text.isEmpty) _pendingStudy = null;
       if (!input.text.startsWith(_suggestion)) _draftSkill = null;
       if (input.text.isEmpty) _restoredQuestion = null;
       widget.dock?.refresh();
@@ -1010,6 +1027,7 @@ class _AssistantState extends State<AssistantPage>
         if (aiBuiltinEnabled) {
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
           memoryEnabled = p['memory_enabled'] != false;
+          visualization = p['visualization'] != false;
           autoMemory = p['auto_memory'] == true;
           referenceChats = p['reference_chats'] == true;
           memoryGuideSeen = p['memory_guide_seen'] == true;
@@ -1712,6 +1730,7 @@ class _AssistantState extends State<AssistantPage>
       _incognitoCardState = null;
       _incognitoUiRegistry?.disposeAll();
       _incognitoUiRegistry = null;
+      _temporaryStudies = null;
     }
     if (leaving != null) {
       unawaited(_saveInterrupted(leaving));
@@ -3109,8 +3128,11 @@ class _AssistantState extends State<AssistantPage>
     bool singleSearch = false,
     MessageEdit? edit,
     QueuedMessage? queued,
+    String? followUp,
   }) async {
     if (busy || _preparing || !widget.active) return false;
+    final directReply = followUp != null;
+    if (directReply && (external || session.hasQueuedMessages)) return false;
     if (queued == null &&
         session.hasQueuedMessages &&
         _queue.items.any((item) => item.state == QueueState.sending)) {
@@ -3122,8 +3144,10 @@ class _AssistantState extends State<AssistantPage>
     _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
-    final original = queued?.text ?? input.text;
-    final attachments = queued == null ? [...files] : const <ChatAttachment>[];
+    final original = followUp ?? queued?.text ?? input.text;
+    final attachments = queued == null && !directReply
+        ? [...files]
+        : const <ChatAttachment>[];
     bool stillClaimed() =>
         queued != null &&
         _canDispatch &&
@@ -3137,6 +3161,8 @@ class _AssistantState extends State<AssistantPage>
         identical(session, initial) &&
         (queued != null
             ? stillClaimed()
+            : directReply
+            ? !external && !session.hasQueuedMessages
             : original == input.text && listEquals(attachments, files));
     var completed = false;
     String? webQuery;
@@ -3207,6 +3233,7 @@ class _AssistantState extends State<AssistantPage>
       // 恢复输入绑定到原消息。排队、重试或后来追加的轮次不替换它。
       final index = session.messages.length - 2;
       final replacing =
+          !directReply &&
           continueFrom == null &&
           queued == null &&
           !fromCard &&
@@ -3219,13 +3246,21 @@ class _AssistantState extends State<AssistantPage>
       final requestSession = replacing
           ? session.forkBefore(index, inPlace: true)
           : session;
-      final skill = queued == null ? _draftSkill : _queuedSkill(queued);
+      final skill = directReply
+          ? null
+          : queued == null
+          ? _draftSkill
+          : _queuedSkill(queued);
       if (queued?.skill != null && skill == null) {
         notice('找不到这条消息选的技能，已暂停排队。请撤回后重新选择');
         return false;
       }
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
+      final study =
+          !directReply && queued == null && edit == null && !compress
+          ? _pendingStudy
+          : null;
       if (continueFrom == null &&
           !replacing &&
           edit == null &&
@@ -3234,7 +3269,10 @@ class _AssistantState extends State<AssistantPage>
           !fromCard &&
           retryExplanation == null &&
           current != null &&
-          !attachments.any((f) => f.image != null)) {
+          study == null &&
+          !attachments.any((f) => f.image != null) &&
+          (attachments.isEmpty ||
+              !hasStudyContext(session.messages, session.messages.length))) {
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
@@ -3243,6 +3281,7 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       final prepared = TurnInput.prepare(
+        study: study,
         userSkills: skills,
         selectedSkill:
             edit == null &&
@@ -3274,6 +3313,7 @@ class _AssistantState extends State<AssistantPage>
         () => completed = true,
         finished,
         queued,
+        directReply,
       );
       return completed;
     } finally {
@@ -3300,6 +3340,7 @@ class _AssistantState extends State<AssistantPage>
     VoidCallback onSuccess,
     Completer<void> finished,
     QueuedMessage? queued,
+    bool directReply,
   ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
     final readTerm = AgentRun.termReader(term, () => term);
@@ -3312,7 +3353,7 @@ class _AssistantState extends State<AssistantPage>
     final revision = store.revision;
     final e = endpoint;
     if (e == null) {
-      if (compress || prepared.edited) return;
+      if (compress || prepared.edited || directReply) return;
       session.provider = null;
       session.record(
         'assistant',
@@ -3340,7 +3381,9 @@ class _AssistantState extends State<AssistantPage>
         epoch == _memoryEpoch &&
         term.id == termId &&
         identical(requestSettings, profiles) &&
-        (queued == null
+        (directReply
+            ? !session.hasQueuedMessages
+            : queued == null
             ? originalInput == input.text && listEquals(originalFiles, files)
             : _canDispatch &&
                   !_queue.paused &&
@@ -3516,6 +3559,7 @@ class _AssistantState extends State<AssistantPage>
     turn = ChatTurn(
       target: target,
       budget: budget,
+      visualization: visualization,
       isCurrent: valid,
       onTimeout: () {
         if (turn.sent) turn.keepInterrupted = true;
@@ -3656,12 +3700,13 @@ class _AssistantState extends State<AssistantPage>
               : const <ChatAttachment>[];
           unawaited(_keepFiles(keep));
           setState(() {
-            _saveFiles = false;
+            if (!directReply) _saveFiles = false;
             _figureOffset = null;
             _pausedFollow = false;
             _preferBottom = false;
             _manualScrollDir = 0;
-            if (!prepared.keepDraft &&
+            if (!directReply &&
+                !prepared.keepDraft &&
                 (webQuery == null || input.text.trim() == webQuery)) {
               input.clear();
               if (webQuery == null && !prepared.fromCard) {
@@ -3860,6 +3905,7 @@ class _AssistantState extends State<AssistantPage>
                     canPrecompute() &&
                     autoCompact &&
                     threshold == autoCompactThreshold &&
+                    turn.run.visualization == visualization &&
                     !incognito &&
                     identical(session, target) &&
                     profiles.effectiveWindow ==
@@ -4666,81 +4712,77 @@ class _AssistantState extends State<AssistantPage>
             ),
             FadeTransition(
               opacity: docked ? _toolsOpacity : kAlwaysCompleteAnimation,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(10, small ? 6 : 13, 10, 10),
-                child: Row(
-                  children: [
-                    TapRegion(
-                      groupId: _menuRegion,
-                      child: AiPressable(
-                        tooltip: '添加附件',
-                        onTap: busy ? null : attach,
-                        child: Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: ios.fill,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Center(
-                            child: AnimatedRotation(
-                              turns: _photosOpen ? .125 : 0,
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutBack,
-                              child: AiIcon(AiIcons.plus, size: 21, color: ink),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    if (_shown.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 2),
-                        child: Text(
-                          '${_shown.length}/$_attachmentLimit',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: ios.secondary,
-                            fontFeatures: const [
-                              ui.FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (endpoint != null)
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: effortChip(context),
-                        ),
-                      )
-                    else ...[
-                      const Spacer(),
-                      IconButton(
-                        tooltip: '粘贴',
-                        onPressed: () async {
-                          final data = await Clipboard.getData('text/plain');
-                          if (mounted) input.text = data?.text ?? '';
-                        },
-                        icon: Icon(
-                          Icons.content_paste_rounded,
-                          size: 20,
-                          color: ink,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 4),
-                    sendButton(),
-                  ],
-                ),
-              ),
+              child: _composerTools(ios, small: small),
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _composerTools(IosColors ios, {required bool small}) => Padding(
+    padding: EdgeInsets.fromLTRB(10, small ? 6 : 13, 10, 10),
+    child: Row(
+      children: [
+        TapRegion(
+          groupId: _menuRegion,
+          child: AiPressable(
+            tooltip: '添加附件',
+            onTap: busy ? null : attach,
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: ios.fill,
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: AnimatedRotation(
+                  turns: _photosOpen ? .125 : 0,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutBack,
+                  child: AiIcon(AiIcons.plus, size: 21, color: ink),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        if (_shown.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: Text(
+              '${_shown.length}/$_attachmentLimit',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: ios.secondary,
+                fontFeatures: const [ui.FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        if (endpoint != null)
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: effortChip(context),
+            ),
+          )
+        else ...[
+          const Spacer(),
+          IconButton(
+            tooltip: '粘贴',
+            onPressed: () async {
+              final data = await Clipboard.getData('text/plain');
+              if (mounted) input.text = data?.text ?? '';
+            },
+            icon: Icon(Icons.content_paste_rounded, size: 20, color: ink),
+          ),
+        ],
+        const SizedBox(width: 4),
+        sendButton(),
+      ],
+    ),
+  );
 
   // ───────────────────────── 消息 ─────────────────────────
 
@@ -5308,6 +5350,10 @@ class _AssistantState extends State<AssistantPage>
           Answer(
             partial,
             uiLanguage: stopped.uiLanguage,
+            visualization: stopped.visualization,
+            temporary: incognito,
+            images: stopped.figureImages,
+            stopped: true,
             toolSteps: stopped.toolSteps,
             sources: stopped.sources,
             verifiedLinks: stopped.sources.isEmpty
@@ -5346,7 +5392,7 @@ class _AssistantState extends State<AssistantPage>
                             applicationNote:
                                 stopped.process?['applicationNote'] as String?,
                           )
-                        : partial,
+                        : withoutDataFigures(partial),
                   ),
                 ),
               ),
@@ -5497,6 +5543,12 @@ class _AssistantState extends State<AssistantPage>
     final user = m['role'] == 'user';
     final steps = m['toolSteps'] is List ? m['toolSteps'] as List : const [];
     final researched = m['agentSearch'] == true && m['webSources'] is List;
+    final canFollowUp =
+        m['agentSearch'] != true &&
+        m['webQuery'] != true &&
+        m['interrupted'] != true &&
+        m['stopped'] != true &&
+        _messageCanAct(m, i);
     final String text = m['content'];
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -5530,6 +5582,13 @@ class _AssistantState extends State<AssistantPage>
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
               uiLanguage: language,
+              visualization: m['visualization'] != false,
+              studyBuilder: aiBuiltinEnabled
+                  ? (body, index) => _studyReader(i, body, index)
+                  : null,
+              traceBuilder: aiBuiltinEnabled
+                  ? (body, index) => _traceReader(i, body, index)
+                  : null,
               question: switch (session.questionOf(m['runId'])) {
                 final result? => QuestionCard.history(
                   result,
@@ -5552,9 +5611,12 @@ class _AssistantState extends State<AssistantPage>
                   ? (body, fallback) =>
                         _nativeCard(body, fallback, message: m, index: i)
                   : null,
+              temporary: incognito,
+              images: FigureImages.approved(m['figureImages']),
+              stopped: m['stopped'] == true || m['interrupted'] == true,
               figureNumber: (source) =>
                   TurnHistory.figureNumber(session, i, source),
-              onDraftPrompt: !researched && !external && _messageCanAct(m, i)
+              onDraftPrompt: canFollowUp
                   ? (value) => _draftFromReplay(m, i, value)
                   : null,
               uiBuilder: aiBuiltinEnabled && isReadOnlyReplay(m)
@@ -5569,7 +5631,7 @@ class _AssistantState extends State<AssistantPage>
                           ),
                           registry: activeUiRegistry,
                           cards: replayCards,
-                          draft: researched
+                          draft: !canFollowUp
                               ? null
                               : (value) => _draftFromReplay(m, i, value),
                           fallback: fallback,
@@ -5685,7 +5747,7 @@ class _AssistantState extends State<AssistantPage>
                                   ? m['webSources'] as List
                                   : const [],
                             )
-                          : text,
+                          : withoutDataFigures(text),
                     ),
                   ),
                 ),
@@ -5818,6 +5880,8 @@ class _AssistantState extends State<AssistantPage>
               sources: progress.sources,
               streaming: true,
               firstFigureKey: _streamFigure,
+              temporary: incognito,
+              images: _turn?.run.figures.images ?? const {},
               onRenderError: _turn?.reply.recordRenderError,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) => _nativeCard(
@@ -5827,6 +5891,7 @@ class _AssistantState extends State<AssistantPage>
                     )
                   : null,
               uiLanguage: language,
+              visualization: _turn?.run.visualization ?? visualization,
               figureControls: _figureControls(_turn?.run.runId),
               term: _turn?.reply.localFigures == true ? term : null,
               capabilities: capabilityPolicy,
@@ -6098,6 +6163,7 @@ class _AssistantState extends State<AssistantPage>
     return external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),
+            if (aiBuiltinEnabled) (AiIcons.book, '互动复习', studyHub),
             if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
             (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
             if (aiBuiltinEnabled) preview,
@@ -6112,6 +6178,7 @@ class _AssistantState extends State<AssistantPage>
                 attach();
               },
             ),
+            if (aiBuiltinEnabled) (AiIcons.book, '互动复习', studyHub),
             (
               AiIcons.clock,
               '找出下周的空闲时间',
@@ -6238,7 +6305,7 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ],
                 const Spacer(flex: 4),
-                // 打字时问候语留在原处，建议项和数据去向说明随输入卡展开淡出，
+                // 打字时问候语留在原处，建议项随输入卡展开淡出，
                 // 不会在输入卡上沿被切掉一半。只重建这一段的透明度和位移。
                 AnimatedBuilder(
                   animation: _composerMotion,
@@ -6293,14 +6360,6 @@ class _AssistantState extends State<AssistantPage>
                             ),
                           ),
                         ),
-                      // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
-                      if (!external) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-                          style: TextStyle(color: ios.secondary, fontSize: 12),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -6520,13 +6579,35 @@ class _AssistantState extends State<AssistantPage>
     );
     late final regular = composer(small: false);
     late final compact = composer(small: true);
+    final menuBarrier = menuOpen
+        ? Listener(
+            behavior: HitTestBehavior.opaque,
+            child: _menu == _ComposerMenu.effort
+                ? BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 3, sigmaY: 3),
+                    child: ColoredBox(color: paper.withValues(alpha: .2)),
+                  )
+                : null,
+          )
+        : null;
+    final menu = menuOpen
+        ? SingleChildScrollView(
+            primary: false,
+            child: composerMenu(withComposer: withComposer || petRoom),
+          )
+        : null;
     Widget chatLayout({required List<Widget> children}) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: Stack(children: children)),
         if (hasQueue && !petRoom)
           Builder(
-            builder: (ctx) => _queueArea(ctx, bottom: withComposer ? 0 : base),
+            builder: (ctx) => _queueArea(
+              ctx,
+              bottom: withComposer
+                  ? 0
+                  : math.max(base, MediaQuery.viewInsetsOf(ctx).bottom),
+            ),
           ),
         // 有附件时保留缩略图和滚动位置，重新弹出键盘的首帧无需再创建整条图片列表。
         if (withComposer || !petRoom && _items.isNotEmpty)
@@ -6591,14 +6672,43 @@ class _AssistantState extends State<AssistantPage>
         child: NotificationListener<ScrollNotification>(
           onNotification: (event) =>
               event.depth == 0 && _onScrollNotification(event),
-          child: ChatTimeline(
-            key: ValueKey(session.id),
-            controller: scroll,
-            padding: pad,
-            count: storedCount + (_turn != null || hasStopped ? 1 : 0),
-            buildEntry: (_, i) => i < storedCount
-                ? message(i)
-                : (_turn != null ? streaming() : _stoppedEntry(_stopped!)),
+          child: FigureThumbnailScope(
+            session: !incognito && aiBuiltinEnabled ? session.id : null,
+            active: widget.active,
+            approved: (url) =>
+                _turn?.run.figures.images.contains(url) == true ||
+                hasStopped && _stopped?.figureImages.contains(url) == true ||
+                session.messages.any(
+                  (m) =>
+                      m['role'] == 'assistant' &&
+                      m['figureImages'] is List &&
+                      (m['figureImages'] as List).take(40).contains(url),
+                ),
+            child: Builder(
+              builder: (context) {
+                // 输入卡和待发区会自行避让。收起时让图内编辑框看到真实视口，
+                // 浮动底栏被键盘盖住的部分不重复计入列表末尾留白。
+                final keyboard = withComposer || hasQueue || petRoom
+                    ? 0.0
+                    : MediaQuery.viewInsetsOf(context).bottom;
+                return Padding(
+                  padding: EdgeInsets.only(bottom: keyboard),
+                  child: ChatTimeline(
+                    key: ValueKey(session.id),
+                    controller: scroll,
+                    padding: pad.copyWith(
+                      bottom: pad.bottom - math.min(reserve, keyboard),
+                    ),
+                    count: storedCount + (_turn != null || hasStopped ? 1 : 0),
+                    buildEntry: (_, i) => i < storedCount
+                        ? message(i)
+                        : (_turn != null
+                              ? streaming()
+                              : _stoppedEntry(_stopped!)),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -6696,6 +6806,8 @@ class _AssistantState extends State<AssistantPage>
                         paper: paper,
                         top: top + 56,
                         bottom: base + 8,
+                        menu: menu,
+                        menuBarrier: menuBarrier,
                         composer: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -6857,23 +6969,8 @@ class _AssistantState extends State<AssistantPage>
                       ],
                     ),
                   ),
-                  if (menuOpen)
-                    Positioned.fill(
-                      child: Listener(
-                        behavior: HitTestBehavior.opaque,
-                        child: _menu == _ComposerMenu.effort
-                            ? BackdropFilter(
-                                filter: ui.ImageFilter.blur(
-                                  sigmaX: 3,
-                                  sigmaY: 3,
-                                ),
-                                child: ColoredBox(
-                                  color: paper.withValues(alpha: .2),
-                                ),
-                              )
-                            : null,
-                      ),
-                    ),
+                  if (!petRoom && menuBarrier != null)
+                    Positioned.fill(child: menuBarrier),
                   // 小咕嘎悬在输入框上沿，轨道不为正文留空，只有角色和气泡响应触摸。
                   AnimatedBuilder(
                     animation: _expansion,
@@ -6890,51 +6987,34 @@ class _AssistantState extends State<AssistantPage>
                       );
                     },
                   ),
-                  Builder(
-                    key: const ValueKey('guga-composer-stack'),
-                    builder: (context) => Positioned(
-                      top: menuOpen ? top + 4 : null,
-                      left: inset,
-                      right: inset,
-                      bottom: withComposer
-                          ? 0
-                          : petRoom
-                          ? math.max(
-                              lift,
-                              MediaQuery.viewInsetsOf(context).bottom +
-                                  LivePetScene.composerHeight +
-                                  16,
-                            )
-                          : (showPet ? base + 56 : lift),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (!external &&
-                              !petRoom &&
-                              !busy &&
-                              !menuOpen &&
-                              tokens > _contextWindow * .75)
-                            Center(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 6),
-                                child: _contextHint(),
-                              ),
-                            ),
-                          if (menuOpen)
-                            Flexible(
-                              child: SingleChildScrollView(
-                                primary: false,
-                                child: composerMenu(
-                                  withComposer: withComposer || petRoom,
+                  if (!petRoom)
+                    Builder(
+                      key: const ValueKey('guga-composer-stack'),
+                      builder: (context) => Positioned(
+                        top: menuOpen ? top + 4 : null,
+                        left: inset,
+                        right: inset,
+                        bottom: withComposer ? 0 : (showPet ? base + 56 : lift),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (!external &&
+                                !busy &&
+                                !menuOpen &&
+                                tokens > _contextWindow * .75)
+                              Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: _contextHint(),
                                 ),
                               ),
-                            ),
-                        ],
+                            if (menu != null) Flexible(child: menu),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

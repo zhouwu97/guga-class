@@ -12,6 +12,7 @@ class _ChatFlow {
     this.memory,
     this.photos,
     this.readPage,
+    this.allowTavily = false,
     List<String>? paths,
   }) : plans = plans ?? StudyPlanStore.ephemeral(),
        store = workspace ?? _Store(),
@@ -27,6 +28,7 @@ class _ChatFlow {
   final MemoryStore? memory;
   final FakePhotoLibrary? photos;
   final Future<String> Function(SearchSource)? readPage;
+  final bool allowTavily;
   final WorkspaceStore store;
   final ChatStorage? disk;
 
@@ -40,6 +42,7 @@ class _ChatFlow {
         memoryStore: memory,
         photoLibrary: photos,
         readPage: readPage,
+        allowTavily: allowTavily,
       ),
     ),
   );
@@ -49,9 +52,12 @@ class _ChatFlow {
     String? model,
     int? outputCap,
     Data? profile,
+    bool configured = true,
   }) async {
     _size(tester, const Size(393, 940));
-    if (limit == null && outputCap == null && profile == null) {
+    if (!configured) {
+      FlutterSecureStorage.setMockInitialValues({});
+    } else if (limit == null && outputCap == null && profile == null) {
       _seed(model: model);
     } else {
       FlutterSecureStorage.setMockInitialValues({
@@ -837,6 +843,47 @@ void _replyReviewTests() {
 }
 
 void _draftSuggestionTests() {
+  for (final queued in [false, true]) {
+    testWidgets(queued ? '图解追问不能插到已有的排队消息前面' : '接口未配置时追问提示不可用，保留草稿', (
+      tester,
+    ) async {
+      final chat = _Chat();
+      final flow = _ChatFlow(tester, [], chat: chat);
+      final session = ChatSession(flow.store.book.active.id)
+        ..title = '之前的对话'
+        ..provider = 'https://example.org'
+        ..messages = [
+          {'role': 'user', 'content': '举例'},
+          {
+            'role': 'assistant',
+            'content': '```guga\n<button ask>再讲一步？</button>\n```',
+            'uiLanguage': 'v2',
+          },
+        ];
+      if (queued) {
+        session.queueFor(incognito: false)
+          ..enqueue('待发的问题')
+          ..pause();
+      }
+      chat.initial = session;
+      await flow.start(configured: queued);
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      await flow.tap('之前的对话');
+      await tester.enterText(find.byType(TextField).last, '草稿留在这里');
+      await flow.flush();
+      await flow.tap('再讲一步？');
+      expect(flow.client.requests, isEmpty);
+      expect(find.textContaining('暂时不能追问'), findsOneWidget);
+      expect(find.text('草稿留在这里'), findsOneWidget);
+      expect(session.messages, hasLength(2));
+      if (queued) {
+        expect(session.queueFor(incognito: false).items.single.text, '待发的问题');
+      }
+      await flow.flush(20);
+    });
+  }
+
   testWidgets('图解追问补全指向被点击的第一张图', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(tester, [
@@ -853,14 +900,12 @@ void _draftSuggestionTests() {
     await tester.ensureVisible(hint);
     await tester.tap(hint);
     await flow.flush();
-    final input = tester
-        .widget<TextField>(find.byType(TextField).first)
-        .controller!
-        .text;
-    expect(input, '请修改第1张图，把没显示出来的那处补上，其他不变。');
-    expect(flow.client.requests, hasLength(1));
-    await tester.tap(find.byTooltip('发送'));
-    await flow.flush();
+    const input = '请修改第1张图，把没显示出来的那处补上，其他不变。';
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      isEmpty,
+    );
+    expect(flow.client.requests, hasLength(2));
     final messages = flow.client.requests.last.body['messages'] as List;
     final prior = messages.lastWhere(
       (m) => m['role'] == 'assistant',
@@ -875,12 +920,14 @@ void _draftSuggestionTests() {
     expect(prior, contains(b));
     await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
   });
-  testWidgets('图解追问按当前读数回填，已有草稿不覆盖，发送前不请求', (tester) async {
+  testWidgets('图解追问按当前读数发送一次，保留草稿和附件', (tester) async {
     final chat = _Chat();
-    final flow = _ChatFlow(tester, [
-      _Response(200),
-      _Response(200),
-    ], chat: chat);
+    final flow = _ChatFlow(
+      tester,
+      [_Response(200), _Response(200)],
+      chat: chat,
+      photos: FakePhotoLibrary(),
+    );
     await flow.start();
     await flow.send('演示参数变化');
     const source =
@@ -895,18 +942,25 @@ void _draftSuggestionTests() {
     String input() => tester.widget<TextField>(field).controller!.text;
     expect(input(), isEmpty);
     const question = '为什么是 2？';
-    await tester.enterText(field, '草稿');
-    await flow.tap(question);
-    expect(input(), '草稿');
-    await tester.enterText(field, '');
-    await tester.pump();
-    await flow.tap(question);
-    expect(input(), question);
-    expect(flow.client.requests, hasLength(1));
-    expect(chat.saved!.messages.last['content'], source);
-    await tester.tap(find.byTooltip('发送'));
+    await tester.tap(find.byTooltip('添加附件').first);
+    await tester.pumpAndSettle();
+    await flow.tap('照片');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(PhotoTile).first);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '独有草稿QZ583');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(question));
+    await tester.tap(find.text(question));
+    await tester.tap(find.text(question));
     await flow.flush();
+    expect(input(), '独有草稿QZ583');
+    expect(find.text('发送本轮附件？'), findsNothing);
     expect(flow.client.requests, hasLength(2));
+    expect(
+      jsonEncode(flow.client.requests.last.body),
+      isNot(contains('独有草稿QZ583')),
+    );
     // 状态追加时，读数和本轮说明都在用户问句之后。去掉说明后仍须核对独立读数。
     final messages = flow.client.requests.last.body['messages'] as List;
     final rows = conversationRows(messages);
@@ -920,9 +974,21 @@ void _draftSuggestionTests() {
     expect(sent['role'], 'user');
     expect(clockBody(sent['content']), question);
     await flow.reply(1, '已经增加一步。');
+    expect(input(), '独有草稿QZ583');
+    expect(
+      tester
+          .widget<ComposerAttachments>(find.byType(ComposerAttachments))
+          .items
+          .single
+          .photo
+          ?.id,
+      'p0',
+    );
+    expect(chat.saved!.messages[2]['content'], question);
+    expect(chat.images, isEmpty);
   });
   for (final formal in [false, true]) {
-    testWidgets('教学追问只回填，保留已有草稿，按发送才会请求 · ${formal ? '标准协议' : '简写'}', (
+    testWidgets('教学追问直接发出，生成时不重复发送，保留已有草稿 · ${formal ? '标准协议' : '简写'}', (
       tester,
     ) async {
       const question = '换个角度解释刚才的现象？';
@@ -974,21 +1040,13 @@ void _draftSuggestionTests() {
       final field = find.byType(TextField).first;
       String input() => tester.widget<TextField>(field).controller!.text;
       expect(input(), isEmpty);
-      await flow.tap(question);
-      expect(input(), question);
-      expect(flow.client.requests, hasLength(0));
-      expect(chat.saved!.messages, hasLength(2));
       await tester.enterText(field, '已经写下的草稿');
-      await tester.pump();
+      await tester.pumpAndSettle();
       await flow.tap(other);
       expect(input(), '已经写下的草稿');
-      expect(flow.client.requests, hasLength(0));
-      await tester.enterText(field, '');
-      await tester.pump();
-      await flow.tap(other);
-      expect(input(), other);
-      expect(flow.client.requests, hasLength(0));
-      await tester.tap(find.byTooltip('发送'));
+      expect(flow.client.requests, hasLength(1));
+      await tester.ensureVisible(find.text(question));
+      await tester.tap(find.text(question));
       await flow.flush();
       expect(flow.client.requests, hasLength(1));
       final messages = flow.client.requests.last.body['messages'] as List;

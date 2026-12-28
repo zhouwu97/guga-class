@@ -94,7 +94,7 @@ void main() {
     run.finish();
   });
 
-  test('正式入口使用当前接口授权，关闭联网不注册工具，读页在拿到来源后可用', () {
+  test('正式入口使用当前接口授权，关闭联网不注册工具，读页在拿到来源后可用', () async {
     final settings = profiles();
     for (final mode in WebSearchMode.values) {
       settings.active['web_mode'] = mode.name;
@@ -114,6 +114,19 @@ void main() {
       );
       final r = turn.research;
       expect(r == null, !aiBuiltinEnabled || mode == WebSearchMode.off);
+      if (!aiBuiltinEnabled) {
+        await expectLater(
+          turn.searchOnce('天文年历'),
+          throwsA(
+            isA<AiEndpointException>().having(
+              (e) => e.message,
+              '发行版',
+              contains('当前发行版不提供内置联网'),
+            ),
+          ),
+        );
+        expect(turn.run.budget.counts['searchRequests'], 0);
+      }
       if (r != null) {
         expect(
           r.tools.map((t) => t.name),

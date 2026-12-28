@@ -32,6 +32,7 @@ const legacyToolNames = {
   '读取所选文件': 'read_file',
   '查找所选文件': 'search_file',
   '统计所选文件': 'file_stats',
+  '取出表格数据': 'file_table',
   contextRequestLabel: 'request_context',
   '查阅技能': 'load_skills',
   '查阅图解参考': 'load_skills',

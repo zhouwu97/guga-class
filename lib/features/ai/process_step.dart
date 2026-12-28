@@ -486,7 +486,7 @@ String _verb(String name, [Data args = const {}, String? lookup]) =>
       'read_memory_path' => '查记忆',
       'update_memory' => '记住',
       'forget_memory' => '忘记',
-      'read_file' || 'search_file' || 'file_stats' => '读文件',
+      'read_file' || 'search_file' || 'file_stats' || 'file_table' => '读文件',
       'ask_user' => '向你提问',
       'request_context' => '申请资料',
       'change_schedule' => '改课表',

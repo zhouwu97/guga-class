@@ -10,6 +10,7 @@ import 'memory/memory_filter.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'study/course.dart' show traceSummary;
 
 /// 授权后只查本轮问题之前的原始问答，不查摘要、选窗副本或其他会话。
 Data lookupHistory(
@@ -100,6 +101,7 @@ Data lookupHistory(
         session.canRecallPair(i);
     if (figure) {
       for (final f in HistoryFigure.inMessage(a)) {
+        if (f.bound) continue;
         final title = f.initial?.title ?? '';
         if (f.checkedSummary(permits: safe) == null ||
             !safe(f.block.source) ||
@@ -203,6 +205,7 @@ List<String> historyProse(String body) {
   var cursor = 0;
   for (final b in replyBlocks(body)) {
     append(body.substring(cursor, b.start));
+    if (b.language == 'trace') append(traceSummary(b));
     cursor = b.end;
   }
   append(body.substring(cursor));

@@ -20,6 +20,7 @@ import 'host_message.dart';
 import 'token_usage.dart';
 import 'agent_runtime.dart';
 import 'ask_user.dart';
+import 'plain_reply.dart';
 import 'prompt_skills.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
@@ -240,8 +241,19 @@ Future<Completion> runAgent(
       .proposalKinds(imported: imported)
       .intersection(skill.scope.changes);
   final diagnostics = run?.diagnostics;
-  final context = AgentContext(question, messages.length - 1, diagnostics);
-  context.reading = figurePrivacy?.reading;
+  final visualization = run?.visualization ?? true;
+  if (!visualization) figureEdit = null;
+  bool canRepeat(String text) =>
+      visualization ||
+      text.isEmpty ||
+      plainReply(text, streaming: true, allowCards: false) == text;
+  final context = AgentContext(
+    question,
+    messages.length - 1,
+    diagnostics,
+    visualization: visualization,
+  );
+  if (visualization) context.reading = figurePrivacy?.reading;
   context.updates = updates;
   if (beforeHistoryFit != null && answerSources != null) {
     context.summaryRevisions.addAll(answerSources.replayRevisions);
@@ -309,7 +321,11 @@ Future<Completion> runAgent(
   final extended = !noTools && capacity >= 4096;
   final fileTools = hasAttachments
       ? snapshotTools(
-          extraTools.where((t) => t.source == ToolSource.attachment),
+          extraTools.where(
+            (t) =>
+                t.source == ToolSource.attachment &&
+                (visualization || t.name != 'file_table'),
+          ),
         )
       : const <AgentTool>[];
   final remoteTools =
@@ -391,7 +407,7 @@ Future<Completion> runAgent(
           canLookUp() &&
           contextSearch != null &&
           identical(contextSearch.policy, memoryPolicy)
-      ? contextSearch.tools(privacy, canLookUp)
+      ? contextSearch.tools(privacy, canLookUp, visualization: visualization)
       : const <AgentTool>[];
   final contextTool =
       !extended ||
@@ -1008,10 +1024,12 @@ Future<Completion> runAgent(
             calendar = parts.calendar;
             accessText = parts.access;
           },
+          visualization,
         );
         final role = [
           if (persona.isNotEmpty) persona,
-          if (access.explicitSkill case final chosen?) chosen.prompt,
+          if (access.explicitSkill case final chosen?)
+            chosen.promptFor(visualization: visualization),
           if (searchAllowed && web?.preferSearch == true)
             '用户设置了每次先联网再回答，本轮明说不要联网时照他说的做。',
         ].join('\n');
@@ -1029,7 +1047,7 @@ Future<Completion> runAgent(
       if (retainRules && changed) {
         updates.temporary = [
           if (updates.temporary.isNotEmpty) updates.temporary,
-          '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。工具清单中的本步禁用项不得调用。',
+          '${externalReplyRule(visualization: visualization)}工具清单中的本步禁用项不得调用。',
         ].join('\n');
       }
       final inactive = [
@@ -1077,11 +1095,7 @@ Future<Completion> runAgent(
       contextSearch?.refreshPreviews(prompt);
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = capacity - context.reserved(capacity);
-      var size = context.size(schemas, contextLimit);
-      // 首包尚未选窗，长历史本身超窗不代表清单放不下。收尾不能挤掉已有结果。
-      if (size > contextLimit && context.dropReplay()) {
-        size = context.size(schemas, contextLimit);
-      }
+      var size = context.fitReplay(schemas, capacity, first: first);
       if (references != null &&
           references.pending &&
           (size > contextLimit || !limits.canAfford(size, 1))) {
@@ -1165,7 +1179,7 @@ Future<Completion> runAgent(
       final edit = figureEdit?.call();
       final editing = edit?.included(prompt, context.trailing) == true;
       // 选窗后才添加本轮提示。紧窗优先保留完整原件，不挤占正常回答的预算。
-      if (edit != null && editing) {
+      if (edit != null && edit.canPatch && editing) {
         final header = prompt[context.layerIndex];
         prompt[context.layerIndex] = {
           ...header,
@@ -1556,7 +1570,14 @@ Future<Completion> runAgent(
             },
             allowEmpty: true,
             responses: wire.responses,
-            onOutput: (items, answer) => wire.remember(payload, items, answer),
+            onOutput: (items, answer) {
+              // Responses 可能把说明和思考摘要独立于正文重发。遇到被过滤的
+              // 内容时仅沿用执行器组装的工具调用和结果，不复用整份原生快照。
+              if (canRepeat(answer.text) &&
+                  canRepeat(answer.progressText ?? answer.publicReasoning)) {
+                wire.remember(payload, items, answer);
+              }
+            },
             progress: exchange.progress,
             active: active,
             observeUsage: limits.observeUsage,
@@ -1879,6 +1900,7 @@ Future<Completion> runAgent(
         break;
       }
       if (!limits.canContinue(reason) ||
+          !canRepeat(body) ||
           queryFromText(body) != null ||
           changePayload(body) != null ||
           withoutMemoryPayload(body) != body ||
@@ -1891,7 +1913,7 @@ Future<Completion> runAgent(
         chain.add({
           'role': 'assistant',
           'content': answer.text,
-          if (answer.reasoning.isNotEmpty)
+          if (answer.reasoning.isNotEmpty && canRepeat(answer.reasoning))
             'reasoning_content': answer.reasoning,
         });
       }

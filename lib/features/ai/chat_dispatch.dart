@@ -502,6 +502,7 @@ class ChatDispatch {
       await turn.searchOnce(query);
       _check();
       final result = session.record('assistant', run.state.body);
+      if (!run.visualization) result['visualization'] = false;
       result.addAll(turn.sources.fields(run.state.body));
       result['planSources'] = <String>[];
       result['excludeFromReview'] = true;
@@ -525,6 +526,7 @@ class ChatDispatch {
       if (attempted) return false;
       if (projectedHistory.shouldCompact(
         prefix.window,
+        visualization: run.visualization,
         usage: previousUsage,
         threshold: autoCompactThreshold,
         input: prefix.input,
@@ -589,7 +591,8 @@ class ChatDispatch {
         decision: decision,
         term: term,
         question: question,
-        content: input.content,
+        content: input.requestContent(visualization: run.visualization),
+        visualization: run.visualization,
         contextualInput: input.contextual,
         figures: figures,
         cards: cards,
@@ -636,7 +639,10 @@ class ChatDispatch {
       }
       _check();
       final extraTools = tools ??= [
-        ...input.fileTools(turn.active),
+        ...input.fileTools(
+          turn.active,
+          figures: run.visualization ? run.figures : null,
+        ),
         if (!decision.noTools &&
             !input.selected.any((skill) => skill.external) &&
             approveMcp != null &&
@@ -796,6 +802,7 @@ class ChatDispatch {
       failed.addAll(turn.interruption(kept.text));
     }
     failed['uiLanguage'] = 'v2';
+    if (!turn.run.visualization) failed['visualization'] = false;
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;

@@ -9,6 +9,7 @@ import 'agent_budget.dart';
 import 'ask_user.dart';
 import 'completion.dart';
 import 'host_message.dart';
+import 'plain_reply.dart';
 import 'session.dart' show Data;
 
 /// 每轮只注册本次实际授权的工具。模型看到的 schema 与执行器使用同一张表。
@@ -60,7 +61,10 @@ class AgentTool {
     'fetch_url' ||
     'find_in_page' ||
     'search_sources' => ToolSource.publicWeb,
-    'read_file' || 'search_file' || 'file_stats' => ToolSource.attachment,
+    'read_file' ||
+    'search_file' ||
+    'file_stats' ||
+    'file_table' => ToolSource.attachment,
     'search_context' || 'read_context' => ToolSource.memory,
     'request_context' => ToolSource.oneShot,
     'change_schedule' || 'save_study_plan' => ToolSource.action,
@@ -458,6 +462,9 @@ class AgentRuntime {
                 label: tool.processLabel?.call(args),
               );
               hasObservation = true;
+              if (run?.visualization == true) {
+                run?.figures.observe(tool.name, data);
+              }
               onTool(label);
             }
             // 先实际查询，再与同一组参数上次的结果比较。写操作仍走前面的防重保护。
@@ -745,11 +752,15 @@ class AgentRuntime {
           dispatch('text_$round', query['tool'], {...query}..remove('tool')),
         );
       }
+      String forHistory(String text) => run?.visualization == false
+          ? plainReply(text, streaming: true, allowCards: false)
+          : text;
+      final reasoning = forHistory(answer.reasoning);
       history.add({
         'role': 'assistant',
-        'content': answer.text,
+        'content': calls.isEmpty ? answer.text : forHistory(answer.text),
         if (calls.isNotEmpty) 'tool_calls': calls.toList(),
-        if (answer.reasoning.isNotEmpty) 'reasoning_content': answer.reasoning,
+        if (reasoning.isNotEmpty) 'reasoning_content': reasoning,
       });
       return actions;
     }

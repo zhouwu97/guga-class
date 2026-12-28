@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import '../../agent_run.dart';
+import '../../figure_data.dart';
 import '../../memory/memory_filter.dart';
 import '../../process_step.dart';
 import '../../security/repair_privacy.dart';
@@ -320,6 +321,12 @@ Future<Map<int, String>> _revise(
         if (errors[i].initialFailure == initial) i,
   ];
   for (final i in ordered) {
+    // 声明里可能有未展示的列。图源和求值错误都不得进入修复请求。
+    if (FigureData.hasBindings(blocks[i].source) ||
+        edit != null && FigureData.hasBindings(edit)) {
+      run.activity('图解 ${i + 1} · 含本轮工具数据，未发起修复');
+      continue;
+    }
     if (trailingFigureProse(blocks[i]) != null) {
       run.activity('图解 ${i + 1} · 围栏未闭合，后文边界不明，未发起修复');
       continue;
@@ -416,6 +423,7 @@ Future<String> checkGugaReply(
   String body, {
   String? editSource,
   Map<int, String> originals = const {},
+  Map<int, FigureBindings> bindings = const {},
   Set<int> htmlOriginals = const {},
   bool editBusiness = false,
   required AgentRun run,
@@ -629,6 +637,20 @@ Future<String> checkGugaReply(
         failedFigure(alternative: '这次没有改成，原图保留在之前的消息中。$detail。'),
       );
     }
+    final data = bindings[editKey];
+    // 只匹配发出的原文。补丁不能创建工具声明，也不能在子作用域遮蔽原值。
+    final forged = merged != null && FigureData.declaresTool(merged);
+    if (!mixed && (forged || merged == null && data != null)) {
+      record.notice = FigureNotice.kept.text;
+      record.degraded++;
+      run.degraded++;
+      run.activity('图解补丁无法匹配原文或改写了工具声明，已保留原图');
+      return body.replaceRange(
+        patch.start,
+        patch.end,
+        originalGugaBlock(data?.original ?? editSource, forceFence: true),
+      );
+    }
     if (merged == null && !mixed) {
       run.activity('图解 1 · $reason，改为请求完整修改稿');
       rewrite =
@@ -638,10 +660,16 @@ Future<String> checkGugaReply(
           '用户要求：${jsonEncode(question)}\n原图：\n${originalGugaBlock(editSource, forceFence: true)}';
     }
     // 占位只用于复用单图送修与保留原图的流程，绝不展示或作为原件。
+    if (data != null) editSource = data.original;
     final replacement = merged == null
         ? _fence('')
-        : originalGugaBlock(merged, forceFence: true);
-    body = body.replaceRange(patch.start, patch.end, replacement);
+        : originalGugaBlock(data?.restore(merged) ?? merged, forceFence: true);
+    // 补丁本身是 JSON，只在确认匹配、合并成图之后才解析本轮引用。
+    body = body.replaceRange(
+      patch.start,
+      patch.end,
+      run.figures.bind(replacement),
+    );
     all = replyBlocks(body).toList();
   }
   final blocks = all.where((b) => b.language == 'guga').toList();
@@ -783,7 +811,7 @@ Future<String> checkGugaReply(
         r.empty) {
       out.write(
         failedFigure(
-          alternative: r.readings.isEmpty
+          alternative: r.readings.isEmpty || FigureData.hasBindings(b.source)
               ? null
               : '文字说明：初始值为 ${r.readings.join("，")}。本图暂不支持操作。',
         ),

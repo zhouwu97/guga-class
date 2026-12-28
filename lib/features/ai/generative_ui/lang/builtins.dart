@@ -71,7 +71,18 @@ const _namespaces = {
   'Array': _Namespace.array,
   'Object': _Namespace.object,
   'Math': _Namespace.math,
+  'Date': _Namespace.date,
 };
+
+/// 只接受 YYYY-MM-DD。按 UTC 零点计算，天数差不受时区与夏令时影响。
+DateTime? gugaDate(Object? raw) {
+  if (raw is! String) return null;
+  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(raw.trim());
+  if (m == null) return null;
+  final month = int.parse(m[2]!), day = int.parse(m[3]!);
+  final d = DateTime.utc(int.parse(m[1]!), month, day);
+  return d.month == month && d.day == day ? d : null;
+}
 
 bool _hasMember(Object? obj, String key) {
   if (obj is List || obj is String) {
@@ -79,6 +90,7 @@ bool _hasMember(Object? obj, String key) {
   }
   return switch (obj) {
     _Namespace.array => key == 'from',
+    _Namespace.date => key == 'parse',
     _Namespace.object => const {'keys', 'values', 'entries'}.contains(key),
     _Namespace.math =>
       _mathMethods.contains(key) || _constants.containsKey(key),
@@ -122,6 +134,11 @@ extension _Builtins on _Runtime {
     }
     if (obj == _Namespace.math) return _math(key, args, at);
     if (obj == _Namespace.array) return _from(args, at);
+    if (obj == _Namespace.date) {
+      final date = gugaDate(first);
+      if (date == null) fail(at, 'Date.parse 只接受 "YYYY-MM-DD"');
+      return date.millisecondsSinceEpoch;
+    }
     if (obj == _Namespace.object) {
       if (first == null) fail(at, 'Object.$key 不能读取 null');
       final map = properties(first, at);

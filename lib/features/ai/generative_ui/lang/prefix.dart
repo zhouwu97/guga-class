@@ -4,6 +4,8 @@ typedef _Initial = ({Object? value, int cost, int draws});
 
 /// 一段正在追加的源码拥有一份初始化记录。不会把交互状态带到新消息。
 class GugaPrefixSession {
+  GugaPrefixSession({this.continues});
+  final bool Function(String before, String next)? continues;
   final _initial = <String, _Initial>{};
   final _parser = GugaParser();
   String _source = '';
@@ -15,7 +17,7 @@ class GugaPrefixSession {
       !next.startsWith(before) || next.indexOf(_boundary, before.length) >= 0;
 
   void _advance(String source) {
-    if (!source.startsWith(_source)) {
+    if (!(continues?.call(_source, source) ?? source.startsWith(_source))) {
       _initial.clear();
       _last = null;
     }

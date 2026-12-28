@@ -12,7 +12,12 @@ String failedFigure({String? alternative}) =>
 /// 仅检查独立协议块。普通代码、图内文本和公式不作为操作。
 bool figureBusinessBlock(ReplyBlock block) {
   final language = block.language.replaceAll('_', '-');
-  if (language == 'guga-card' || language == 'guga-ui') return true;
+  if (language == 'guga-card' ||
+      language == 'guga-ui' ||
+      language == 'guga-study' ||
+      language == 'trace') {
+    return true;
+  }
   if (language != 'json' && language.isNotEmpty) return false;
   try {
     final data = jsonDecode(block.source);

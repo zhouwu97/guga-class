@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'generative_ui/lang/reply_blocks.dart';
+import 'study/course.dart';
+import 'study/trace_lesson.dart';
 import 'turn_access.dart';
 
 /// 同时约束流式、停止时的片段和最终入库的回答。只替换独立协议块，
@@ -63,6 +65,19 @@ class ReplyProtocol {
         replacement = '';
       } else if (language == 'guga-ui') {
         replacement = '';
+      } else if (language == 'trace') {
+        if (streaming) {
+          replacement = '正在整理推演…';
+        } else if (block.incomplete ||
+            TraceLesson.parse(block.source) == null) {
+          replacement = '推演数据不完整，请重试。';
+        }
+      } else if (language == 'guga-study') {
+        if (block.incomplete) {
+          replacement = streaming ? '正在整理练习…' : '练习未生成完整，请重试。';
+        } else if (!streaming && StudyCourse.parse(block.source) == null) {
+          replacement = '练习格式有误，请让助手重新生成题目和解析。';
+        }
       } else if (language == 'guga-card') {
         if (block.incomplete) {
           replacement = '';
