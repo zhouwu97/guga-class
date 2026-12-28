@@ -41,6 +41,7 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/delivery_text.dart'
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart'
     show GugaParser;
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
@@ -52,6 +53,7 @@ import 'package:guga_schedule/features/ai/glass.dart' show AiGlass, AiPressable;
 import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart'
@@ -901,7 +903,16 @@ void main() {
     expect(instructions, isNot(contains('课程用 {"courses":')));
     expect(instructions, isNot(contains('考试用 {"exams":')));
     expect(instructions, isNot(contains('不可泄露')));
-    expect(instructions, isNot(contains('"kind"')));
+    // 只有固定教学示例可以带 kind，本轮说明和其余前缀仍不得混入旧图解协议。
+    final example = replyBlocks(
+      rows.first['content'],
+    ).singleWhere((block) => block.language == 'trace');
+    expect(example.incomplete, isFalse);
+    expect(TraceLesson.parse(example.source)?.kind, 'array');
+    expect(
+      instructions.replaceRange(example.start, example.end, ''),
+      isNot(contains('"kind"')),
+    );
     expect(instructions, startsWith('# 咕嘎图解手册'));
     // 精确核对新增信封与权限概览，原提示仍受 9600 字符上限约束。
     debugPrint('不启用工具的系统与本轮说明 ${instructions.length} 字符');
