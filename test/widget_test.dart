@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -2496,11 +2497,24 @@ void main() {
     IosSwitch toggle(String key) =>
         tester.widget<IosSwitch>(find.byKey(ValueKey(key)));
     Future<void> flip(String key, bool v) async {
+      final before = store.revision;
       await tester.runAsync(() async {
-        toggle(key).onChanged!(v);
-        await Future.delayed(const Duration(milliseconds: 200));
+        // 主题在文件更名后才提交。等待真实写入通知，避免把帧稳定当成落盘。
+        final saved = Completer<void>();
+        void onSaved() {
+          if (store.revision > before && !saved.isCompleted) saved.complete();
+        }
+
+        store.addListener(onSaved);
+        try {
+          toggle(key).onChanged!(v);
+          await saved.future.timeout(const Duration(seconds: 5));
+        } finally {
+          store.removeListener(onSaved);
+        }
       });
       await tester.pumpAndSettle();
+      expect(store.revision, before + 1);
     }
 
     expect(store.book.theme, 'system');
