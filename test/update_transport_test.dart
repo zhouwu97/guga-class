@@ -235,6 +235,56 @@ void main() {
       expect(r?.sums, endsWith('/SHA256SUMS.txt'));
     });
 
+    test('镜像只有源码、其他版本的包或缺校验清单时，用 GitHub 同版完整版', () async {
+      const apk = 'guga-2.0.6-2021-full-arm64.apk';
+      const sums = 'SHA256SUMS.txt';
+      for (final files in [
+        <String>[],
+        ['guga-watch-1.0.0.apk', 'guga-2.0.6-2021-store-arm64.apk', sums],
+        [apk],
+      ]) {
+        final client = Client([
+          json([gitee('v2.0.6', files: files)]),
+          json([
+            {
+              'tag_name': 'v2.0.6',
+              'html_url': 'https://github.com/$githubRepo/releases/tag/v2.0.6',
+              'assets': [
+                for (final name in [apk, sums])
+                  {
+                    'name': name,
+                    'browser_download_url':
+                        'https://github.com/$githubRepo/releases/download/v2.0.6/$name',
+                  },
+              ],
+            },
+          ]),
+        ]);
+        final r = await HttpOverrides.runZoned(
+          () => fetchLatestRelease(),
+          createHttpClient: (_) => client,
+        );
+        expect(r?.source, 'GitHub');
+        expect(r?.download, endsWith('/$apk'));
+        expect(r?.sums, endsWith('/$sums'));
+      }
+    });
+
+    test('GitHub 不可用时保留发布页，不把手表包装到手机', () async {
+      final client = Client([
+        json([
+          gitee('v2.0.6', files: ['guga-watch-1.0.0.apk', 'SHA256SUMS.txt']),
+        ]),
+        Response(502),
+      ]);
+      final r = await HttpOverrides.runZoned(
+        () => fetchLatestRelease(),
+        createHttpClient: (_) => client,
+      );
+      expect(r?.url, endsWith('/tag/v2.0.6'));
+      expect(r?.download, isNull);
+    });
+
     test('Gitee 出错或没有 App 版本时退回 GitHub', () async {
       for (final first in [
         Response(500),

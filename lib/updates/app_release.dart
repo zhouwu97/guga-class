@@ -78,19 +78,36 @@ int _comparePre(String a, String b) {
 /// adapter-stable-v1）即使没有标成预发布，也不会被当成 App 版本。
 final _appTag = RegExp(r'^[vV]?\d+\.\d+\.\d+$');
 
-/// 先查 Gitee，查不到或连不上再查 GitHub；两边都失败时抛出 GitHub 的错误。
+/// 镜像先创建发布页再上传附件。未传齐时优先用同版或更新的 GitHub 安装包。
 /// 请求合并与进入后台后的取消由调用者负责。
 Future<Release?> fetchLatestRelease({DownloadCancel? cancel}) async {
+  Release? gitee;
   try {
-    final gitee = await fetchGiteeRelease(cancel: cancel);
-    if (gitee != null) return gitee;
+    gitee = await fetchGiteeRelease(cancel: cancel);
+    if (gitee?.download != null && gitee?.sums != null) return gitee;
   } on UpdateCancelled {
     rethrow;
   } catch (_) {
     /* Gitee 不可用时退回 GitHub。 */
   }
   cancel?.check();
-  return fetchGithubRelease(cancel: cancel);
+  try {
+    final github = await fetchGithubRelease(cancel: cancel);
+    if (gitee == null) return github;
+    if (github == null || isNewerVersion(gitee.version, github.version)) {
+      return gitee;
+    }
+    if (github.version == gitee.version && github.download == null) {
+      return gitee;
+    }
+    return github;
+  } on UpdateCancelled {
+    rethrow;
+  } catch (_) {
+    cancel?.check();
+    if (gitee == null) rethrow;
+    return gitee;
+  }
 }
 
 Future<List<Map<String, dynamic>>?> _releaseList(
@@ -166,17 +183,20 @@ Release? pickRelease(
   if (best == null) return null;
   final assets = (best['assets'] as List? ?? const [])
       .cast<Map<String, dynamic>>();
-  final apks = assets
-      .where((a) => (a['name'] as String? ?? '').endsWith('.apk'))
-      .toList();
-  // 完整版用户只该装完整版：优先 full-arm64，其次任意完整版，最后任意 APK。
-  final apk =
-      apks
-          .where((a) => (a['name'] as String).contains('-full-arm64'))
-          .firstOrNull ??
-      apks.where((a) => (a['name'] as String).contains('-full-')).firstOrNull ??
-      apks.firstOrNull;
-  final sums = assets
+  bool downloadable(Map<String, dynamic> asset) {
+    final url = asset['browser_download_url'];
+    if (url is! String) return false;
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  }
+
+  // 同一发布页也有商店版和手表版，不能拿它们替代手机完整版。
+  final files = assets.where(downloadable);
+  Map<String, dynamic>? apkFor(String abi) => files
+      .where((a) => (a['name'] as String? ?? '').endsWith('-full-$abi.apk'))
+      .firstOrNull;
+  final apk = apkFor('arm64') ?? apkFor('universal');
+  final sums = files
       .where((a) => a['name'] == 'SHA256SUMS.txt')
       .firstOrNull?['browser_download_url'];
   return (
