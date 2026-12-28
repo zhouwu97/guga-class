@@ -1517,7 +1517,8 @@ class _SchedulePageState extends State<SchedulePage>
   /// 此时仍可再点一次底栏「课表」回到本周。
   Widget backToWeekPill(TimetableColors tokens) => LayoutBuilder(
     builder: (context, box) {
-      const full = 114.0, compact = 46.0;
+      const compact = 46.0;
+      final full = 58 + 4 * MediaQuery.textScalerOf(context).scale(14);
       if (box.maxWidth < compact) return const SizedBox.shrink();
       final icon = Icon(Icons.replay_rounded, size: 16, color: tokens.tagText);
       return Semantics(
@@ -1587,41 +1588,49 @@ class _SchedulePageState extends State<SchedulePage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Text(
-                        '第 $week 周',
-                        style: TextStyle(
-                          color: tokens.textPrimary,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w800,
-                          height: 1.2,
-                        ),
-                      ),
-                      Flexible(
-                        child: AnimatedSwitcher(
-                          duration: IosSpring.snappy.settle,
-                          transitionBuilder: (child, a) => FadeTransition(
-                            opacity: CurvedAnimation(
-                              parent: a,
-                              curve: const Interval(0, .5),
-                            ),
-                            child: ScaleTransition(
-                              scale: Tween(begin: .85, end: 1.0).animate(
-                                CurvedAnimation(
-                                  parent: a,
-                                  curve: IosSpring.snappy.curve,
-                                ),
+                  LayoutBuilder(
+                    builder: (context, space) => Row(
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: space.maxWidth),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              '第 $week 周',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                                height: 1.2,
                               ),
-                              child: child,
                             ),
                           ),
-                          child: week == currentWeek
-                              ? const SizedBox.shrink()
-                              : backToWeekPill(tokens),
                         ),
-                      ),
-                    ],
+                        Flexible(
+                          child: AnimatedSwitcher(
+                            duration: IosSpring.snappy.settle,
+                            transitionBuilder: (child, a) => FadeTransition(
+                              opacity: CurvedAnimation(
+                                parent: a,
+                                curve: const Interval(0, .5),
+                              ),
+                              child: ScaleTransition(
+                                scale: Tween(begin: .85, end: 1.0).animate(
+                                  CurvedAnimation(
+                                    parent: a,
+                                    curve: IosSpring.snappy.curve,
+                                  ),
+                                ),
+                                child: child,
+                              ),
+                            ),
+                            child: week == currentWeek
+                                ? const SizedBox.shrink()
+                                : backToWeekPill(tokens),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
@@ -1640,7 +1649,12 @@ class _SchedulePageState extends State<SchedulePage>
           Container(
             height: titleLine,
             alignment: Alignment.center,
-            constraints: const BoxConstraints(maxWidth: 180),
+            constraints: BoxConstraints(
+              // 保留原来的学期按钮位置。窄屏下为周次、导入按钮和两侧边距留宽。
+              maxWidth: (MediaQuery.sizeOf(context).width - 36 - 38 - 110)
+                  .clamp(80.0, 180.0)
+                  .toDouble(),
+            ),
             child: TextButton(
               key: const ValueKey('guga-term-chip'),
               onPressed: () => guarded(termMenu),

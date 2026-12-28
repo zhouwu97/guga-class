@@ -1720,6 +1720,35 @@ void main() {
     );
   });
 
+  testWidgets('窄屏导入课表后周数、学期标签和导入按钮不重叠', (tester) async {
+    await tester.runAsync(
+      () => store.change((b) {
+        b.active.start = schoolToday().subtract(const Duration(days: 70));
+        b.active.saveManual((
+          name: '高等数学',
+          weekday: 2,
+          startSection: 1,
+          endSection: 2,
+          weeks: [11],
+          teacher: null,
+          location: 'A301',
+          note: null,
+        ));
+      }),
+    );
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    final title = tester.getRect(find.text('第 11 周'));
+    final chip = tester.getRect(find.byKey(const ValueKey('guga-term-chip')));
+    expect(title.right, lessThanOrEqualTo(chip.left));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('首次改开学日期立即定位到新的本周；离开本周出现「回到本周」', (tester) async {
     final today = schoolToday();
     await tester.runAsync(
