@@ -3196,6 +3196,46 @@ void main() {
     });
   }
 
+  testWidgets('切页前删除记忆，返回后只重发原问，不恢复已经显示的记忆正文', (t) async {
+    final f = _Flow(t);
+    await f.start(manualOnly: true, recovery: true);
+    const marker = '喜欢靛蓝色硬壳纸';
+    final item = MemoryItem.create(
+      category: MemoryCategory.preference,
+      text: marker,
+      pinned: true,
+      source: MemorySource.manual,
+    );
+    var ready = false;
+    unawaited(f.memory.update(item).then((_) => ready = true));
+    await f.until(() => ready);
+    const question = '按喜好推荐纸张。';
+    final stream = await f.openStream(question);
+    expect(utf8.decode(f.model.bytes.single), contains(marker));
+    await f.delta(stream, {'content': '你$marker。'});
+    expect(find.textContaining(marker), findsWidgets);
+    var removed = false;
+    unawaited(f.memory.remove(item.id).then((_) => removed = true));
+    await f.until(() => removed);
+    await f.mount(active: false);
+    await f.mount();
+    await f.finish(0, '');
+    expect(find.text(question), findsOneWidget);
+    expect(find.text('已停止'), findsOneWidget);
+    expect(find.textContaining(marker), findsNothing);
+    expect(find.byTooltip('复制回答'), findsNothing);
+    await f.tap(find.text('重新发送'));
+    await f.until(() => f.model.bytes.length == 2);
+    final request = utf8.decode(f.model.bytes.last);
+    expect(request, contains(question));
+    expect(request, isNot(contains(marker)));
+    await f.finish(1, '试试哑光纸。');
+    final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+    expect(saved.messages.map((row) => row['content']), [question, '试试哑光纸。']);
+    expect(jsonEncode(saved.toJson()), isNot(contains(marker)));
+    expect(saved.pendingTask, isNull);
+  });
+
   for (final mode in ['对话中', '写入中', '返回前台', '未删除']) {
     testWidgets('返回时重新检查记忆来源 · $mode', (t) async {
       final f = _Flow(t);

@@ -828,7 +828,7 @@ class ChatTurn {
   };
 
   /// 本页保留重发和修改入口；历史只取本轮已保存的中断副本。
-  StoppedTurn? captureStopped() {
+  StoppedTurn? captureStopped({bool leaving = false}) {
     if (!historyCurrent) return null;
     final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
@@ -841,7 +841,9 @@ class ChatTurn {
         (text.trim().isEmpty && first['hasImages'] != true)) {
       return null;
     }
-    final partial = interruptedReply(reply.visible).text;
+    final partial = leaving
+        ? _displayedOnExit(first)
+        : interruptedReply(reply.visible).text;
     return StoppedTurn(
       runId: run.runId,
       edit: MessageEdit.fromMessage(target, first),
@@ -855,9 +857,10 @@ class ChatTurn {
       partial: partial,
       figureImages: run.figures.imagesIn(partial).toSet(),
       process:
-          reply.disclosure == null &&
-              run.state.tasks.isEmpty &&
-              run.state.processSteps.every((s) => s.thought)
+          leaving ||
+              reply.disclosure == null &&
+                  run.state.tasks.isEmpty &&
+                  run.state.processSteps.every((s) => s.thought)
           ? null
           : {
               ...run.state.processRecord(interrupted: true),
@@ -869,8 +872,8 @@ class ChatTurn {
               'activities': run.state.activities,
               'tools': run.state.tools,
             },
-      toolSteps: run.state.toolSteps,
-      sources: run.state.sources,
+      toolSteps: leaving ? const [] : run.state.toolSteps,
+      sources: leaving ? const [] : run.state.sources,
     );
   }
 
@@ -883,7 +886,7 @@ class ChatTurn {
 
   // 生成中保存的副本会在进程重启后直接成为历史。授权失效时未必还有
   // 机会覆盖它，故受保护的输入、回放或工具结果要等本轮通过最终复核再保存。
-  bool _canCheckpointReply(Data question) =>
+  bool _canCheckpointReply(Data question, {bool displayed = false}) =>
       !ChatSession.privateInput(question) &&
       !sources.hasMemory &&
       sources.allowsToolReplay &&
@@ -898,6 +901,7 @@ class ChatTurn {
           ToolSource.publicWeb ||
           ToolSource.question ||
           ToolSource.progress => true,
+          ToolSource.workspace => displayed,
           _ => false,
         },
       );
@@ -917,10 +921,23 @@ class ChatTurn {
       ? displayedBody
       : '';
 
+  // 页面离开时原授权已不能继续出流。仅在原会话保留已绘制的普通正文，
+  // 不携带记忆、附件、受限历史、工具过程或尚未显示的尾段。
+  String _displayedOnExit(Data first) =>
+      !sources.hasMemoryInputs &&
+          _canCheckpointReply(first, displayed: true) &&
+          reply.historyCurrent?.call() != false
+      ? interruptedReply(displayedPrefix).text
+      : '';
+
   /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
   /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
   /// 授权失效时只保留原问题和已确认的写入，不把未交付的回答或过程带回历史。
-  ChatSession? interruptedCopy({String? reason, bool? retainReply}) {
+  ChatSession? interruptedCopy({
+    String? reason,
+    bool? retainReply,
+    bool leaving = false,
+  }) {
     if (!historyCurrent) return null;
     final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
@@ -936,11 +953,14 @@ class ChatTurn {
     // 本轮已过接收方授权，回滚暂存行时也保留实际接收方，换域名仍须重新确认。
     if (sent) copy.provider = target.provider;
     // 空闲超时不代表后台的正文已经交付。显式撤销时连已显示的前缀也不保留。
-    final allowed = retainReply ?? (reason != null || canResumeReply);
+    final allowed =
+        !leaving && (retainReply ?? (reason != null || canResumeReply));
     final keep =
         allowed &&
         (retainReply == true || reason != null || _canCheckpointReply(first));
-    final partial = allowed
+    final partial = leaving
+        ? _displayedOnExit(first)
+        : allowed
         ? interruptedReply(keep ? reply.visible : displayedPrefix).text
         : '';
     if (copy.title.isEmpty && !first.containsKey('continues')) {

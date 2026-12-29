@@ -58,6 +58,9 @@ class AnswerSources {
         ({Map<String, int> revisions, Iterable<(String, int)> chats, bool read})
       >{};
   final _dependencies = <String>{};
+  // 旧记录和已发送的历史也可能用到记忆，即使当前没有直接展示的条目。
+  bool get hasMemoryInputs =>
+      hasMemory || _dependencies.isNotEmpty || _oldestLegacy != null;
   final replayRevisions = Map<Data, Map<String, int>>.identity();
   final _replayed = <String, int>{};
   final _sentReplay = <String, int>{};

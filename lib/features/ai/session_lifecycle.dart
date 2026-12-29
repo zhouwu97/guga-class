@@ -191,10 +191,13 @@ extension _SessionLifecycle on _AssistantState {
     }
     final running = _foreground;
     if (running == null) return;
-    final keepStop = userStop && running.turn.canResumeReply;
+    // 工作区切换通知中仍可能点到旧页面的停止键。停止属于原会话，
+    // 即使页面已不能继续接收回答，也要保留用户的停止操作。
+    final leaving = userStop && term.id != running.target.term;
+    final keepStop = userStop && (leaving || running.turn.canResumeReply);
     if (userStop && !keepStop) running.turn.keepInterrupted = true;
     _foreground = null;
-    _cancel(running, deleting: deleting, userStop: keepStop);
+    _cancel(running, deleting: deleting, userStop: keepStop, leaving: leaving);
     if (rebuild && mounted) setState(() {});
   }
 
@@ -202,6 +205,7 @@ extension _SessionLifecycle on _AssistantState {
     _PageTurn running, {
     bool deleting = false,
     bool userStop = false,
+    bool leaving = false,
   }) {
     final turn = running.turn;
     final question = running.question;
@@ -219,6 +223,7 @@ extension _SessionLifecycle on _AssistantState {
         ? turn.interruptedCopy(
             reason: userStop ? '已停止' : null,
             retainReply: userStop,
+            leaving: leaving,
           )
         : null;
     if (keep != null) {
@@ -296,12 +301,10 @@ extension _SessionLifecycle on _AssistantState {
   StoppedTurn? _captureRunning() {
     final running = _turn;
     if (_foreground?.keepRow == true && running?.sent == true) return null;
-    if (running == null ||
-        !identical(running.target, session) ||
-        !running.canResumeReply) {
-      return null;
-    }
-    final stopped = running.captureStopped();
+    if (running == null || !identical(running.target, session)) return null;
+    final leaving = !widget.active || term.id != running.target.term;
+    if (!leaving && !running.canResumeReply) return null;
+    final stopped = running.captureStopped(leaving: leaving);
     if (stopped?.process case final record?) _processOpen[record] = _runOpen;
     return stopped;
   }
