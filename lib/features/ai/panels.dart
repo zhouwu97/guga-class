@@ -295,6 +295,7 @@ extension _Panels on _AssistantState {
         ),
       ),
     );
+    _recheckMemorySources();
     await _refreshMemoryCache();
   }
 

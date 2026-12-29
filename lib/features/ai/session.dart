@@ -1828,6 +1828,7 @@ class ChatStorage {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
     bool Function()? cancelBeforeCommit,
+    ChatSession? Function()? replacementOnCancel,
   }) {
     if (delete) _historyRevision++;
     _versions[s.id] = ++_lastWrite;
@@ -1854,7 +1855,24 @@ class ChatStorage {
         await pending.writeAsString(encoded, flush: true);
         if (cancelBeforeCommit?.call() == true) {
           await pending.delete();
-          return;
+          // 旧恢复点必须在同一项写入中替换。排队的读取不能看到撤回之前的快照。
+          final safe = replacementOnCancel?.call();
+          if (safe == null) return;
+          if (safe.id != id || safe.term != s.term) {
+            throw StateError('替换内容不属于当前会话');
+          }
+          safe.updated = s.updated;
+          safe.sanitize(stripInternalProtocol: stripInternalProtocol);
+          final bytes = utf8.encode(jsonEncode(safe._archive()));
+          await pending.writeAsString(
+            await _encodeEncrypted(id, bytes),
+            flush: true,
+          );
+          // 替换期间仍可能离开页面或删除会话，不能覆盖更新的操作。
+          if (cancelBeforeCommit?.call() == true) {
+            await pending.delete();
+            return;
+          }
         }
         await pending.rename(f.path);
       }

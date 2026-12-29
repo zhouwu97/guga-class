@@ -739,9 +739,17 @@ class ChatDispatch {
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
   void fail(Object error, void Function(String) notice, [StackTrace? stack]) {
     if (!turn.active()) return;
+    // 错误帧可能先于正常收包的来源复核抛出，不能只看传输错误类别。
     final denied =
-        error is AiEndpointException && error.kind == AiErrorKind.unauthorized;
-    final partial = denied ? '' : turn.reply.visible;
+        error is AiEndpointException &&
+            error.kind == AiErrorKind.unauthorized ||
+        !turn.canResumeReply;
+    final prefixOnly = turn.keepInterrupted && turn.protectedReply;
+    final partial = denied
+        ? ''
+        : prefixOnly
+        ? turn.displayedPrefix
+        : turn.reply.visible;
     final reason = switch (error) {
       AiEndpointException e => e.message,
       TimeoutException() =>
@@ -802,10 +810,8 @@ class ChatDispatch {
       turn.keepInterrupted = false;
       return;
     }
-    if (turn.reply.disclosure case final note?) {
-      failed['applicationNote'] = note;
-    }
-    failed.addAll(turn.sources.fields(kept.text));
+    final retainReply = !prefixOnly || kept.text.isNotEmpty;
+    if (retainReply) failed.addAll(turn.sources.fields(kept.text));
     // 仅常规运行时中断保留中断轮次（含首字前中断）；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
     final keepInterrupted = switch (error) {
       AiEndpointException(:final kind) => kind == AiErrorKind.interrupted,
@@ -813,7 +819,11 @@ class ChatDispatch {
       _ => partial.isNotEmpty,
     };
     if (keepInterrupted) {
-      failed.addAll(turn.interruption(kept.text));
+      failed.addAll(turn.interruption(kept.text, retainReply: retainReply));
+    }
+    if (prefixOnly) return;
+    if (turn.reply.disclosure case final note?) {
+      failed['applicationNote'] = note;
     }
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;

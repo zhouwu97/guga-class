@@ -115,6 +115,7 @@ class _Chat extends ChatStorage {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
     bool Function()? cancelBeforeCommit,
+    ChatSession? Function()? replacementOnCancel,
   }) async {
     _versions[s.id] = ++lastWrite;
     if (!delete) s.sanitize(stripInternalProtocol: stripInternalProtocol);
@@ -123,7 +124,16 @@ class _Chat extends ChatStorage {
         : ChatSession.read(jsonDecode(jsonEncode(s.toJson())));
     if (cancelBeforeCommit != null) {
       await Future<void>.value();
-      if (cancelBeforeCommit()) return;
+      if (cancelBeforeCommit()) {
+        final safe = replacementOnCancel?.call();
+        if (safe == null) return;
+        assert(safe.id == s.id && safe.term == s.term);
+        safe.sanitize(stripInternalProtocol: stripInternalProtocol);
+        final copy = ChatSession.read(jsonDecode(jsonEncode(safe.toJson())));
+        await Future<void>.value();
+        if (!cancelBeforeCommit()) saved = copy;
+        return;
+      }
     }
     saved = snapshot;
   }

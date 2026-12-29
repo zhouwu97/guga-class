@@ -639,7 +639,7 @@ class _AssistantState extends State<AssistantPage>
   int _memoryEpoch = 0;
   // 普通切换只结束当前页面访问。后台任务还要在提交前核对期间是否撤过权。
   int _accessEpoch = 0;
-  final _pendingDeliveries = <ChatTurn, Data>{};
+  final _pendingDeliveries = <ChatTurn, _PendingDelivery>{};
   AgentBudget? _activeBudget;
   bool get _preparing => _activeBudget != null;
   // 只有前台回答收尾时可以等待上一轮，准备请求时不能等自己。
@@ -3261,8 +3261,11 @@ class _AssistantState extends State<AssistantPage>
       onTimeout: () {
         if (turn.sent) turn.keepInterrupted = true;
         if (!visible() || turn.run.timeStop) return;
-        // 超时同样保留问题和已收到的部分，不随回滚一起消失。
-        if (owner.keepRow && turn.sent) return;
+        // 受保护的回复统一从中断快照恢复，避免停止气泡重放未展示的尾段。
+        if (turn.sent &&
+            (owner.keepRow || turn.protectedReply || !turn.canResumeReply)) {
+          return;
+        }
         final kept = turn.captureStopped();
         if (kept != null) setState(() => _stopped = kept);
         if (_stopped == null) {
@@ -3482,7 +3485,9 @@ class _AssistantState extends State<AssistantPage>
                   turn.sent && turn.run.timeStop && valid())
           ? turn.interruptedCopy()
           : null;
-      if (interrupted != null && turn.run.timeStop) {
+      // 释放轮次归属前核对，失效的目标不能作为恢复点重新挂回。
+      final resumable = interrupted != null && turn.canResumeReply;
+      if (interrupted != null && resumable && turn.run.timeStop) {
         final row = interrupted.messages.last;
         row['limitStop'] = turn.run.limitStop(readTerm());
         // 有正文时卡片已说明停在哪里。一个字都没写时，保留超时原因。
@@ -3541,7 +3546,9 @@ class _AssistantState extends State<AssistantPage>
       }
 
       if (interrupted != null) {
-        interrupted.pendingTask = limited ? null : owner.recovery?.pending;
+        interrupted.pendingTask = resumable && !limited
+            ? owner.recovery?.pending
+            : null;
         if (limited ||
             background ||
             owner.keepRow ||

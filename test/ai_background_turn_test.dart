@@ -119,6 +119,8 @@ class _RecordingStorage extends ChatStorage {
   final writes = <String>[];
   Completer<Directory>? nextDirectory;
   Completer<Directory>? nextGuardedSave;
+  // 保持磁盘队列可读，只延迟将保存完成通知交还页面。
+  Completer<void>? nextSaveNotification;
 
   @override
   Future<Directory> directory() {
@@ -133,18 +135,24 @@ class _RecordingStorage extends ChatStorage {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
     bool Function()? cancelBeforeCommit,
+    ChatSession? Function()? replacementOnCancel,
   }) {
     if (!delete) writes.add(s.id);
     if (cancelBeforeCommit != null && nextGuardedSave != null) {
       nextDirectory = nextGuardedSave;
       nextGuardedSave = null;
     }
-    return super.saveWithSanitizer(
+    final saved = super.saveWithSanitizer(
       s,
       delete: delete,
       stripInternalProtocol: stripInternalProtocol,
       cancelBeforeCommit: cancelBeforeCommit,
+      replacementOnCancel: replacementOnCancel,
     );
+    final notification = nextSaveNotification;
+    if (notification == null || cancelBeforeCommit == null) return saved;
+    nextSaveNotification = null;
+    return saved.then((_) => notification.future);
   }
 }
 
@@ -3187,6 +3195,262 @@ void main() {
       expect(find.text('确认变更'), findsNothing);
     });
   }
+
+  for (final mode in ['对话中', '写入中', '返回前台', '未删除']) {
+    testWidgets('返回时重新检查记忆来源 · $mode', (t) async {
+      final f = _Flow(t);
+      await f.start(manualOnly: true, recovery: true);
+      const marker = '喜欢灰蓝色厚纸';
+      final item = MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: marker,
+        pinned: true,
+        source: MemorySource.manual,
+      );
+      var ready = false;
+      unawaited(f.memory.update(item).then((_) => ready = true));
+      await f.until(() => ready);
+      const question = '能按我的喜好选纸张吗？';
+      final stream = await f.openStream(question);
+      expect(utf8.decode(f.model.bytes.single), contains(marker));
+      final modal = mode == '对话中' || mode == '写入中';
+      final kept = mode == '未删除';
+      if (modal) {
+        await f.select('记忆');
+        await f.until(() => find.text(marker).evaluate().isNotEmpty);
+      } else {
+        f.pause();
+        await f.read();
+      }
+      const body = '刚收到的建议：$marker';
+      await f.delta(stream, {'content': body});
+      final block = mode == '对话中' ? null : await f.holdSave('', guarded: true);
+      if (modal) {
+        final row = find.byKey(ValueKey('memory-row-${item.id}'));
+        await t.ensureVisible(row);
+        await f.flush();
+        await t.drag(row, const Offset(-370, 0));
+        await f.flush();
+        await t.pump(const Duration(seconds: 6));
+        await f.flush();
+      } else if (!kept) {
+        var removed = false;
+        unawaited(f.memory.remove(item.id).then((_) => removed = true));
+        await f.until(() => removed);
+      }
+      List<MemoryItem>? present;
+      unawaited(f.memory.load().then((entries) => present = entries));
+      await f.until(() => present != null);
+      expect(present!.isNotEmpty, kept);
+      if (modal) {
+        await t.binding.handlePopRoute();
+      } else {
+        f.resume();
+      }
+      await f.flush();
+      expect(find.byType(MemoryPage), findsNothing);
+      bool visible() =>
+          find.textContaining(body, findRichText: true).evaluate().isNotEmpty;
+      final shown = visible();
+      String? copied;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final copies = find.byTooltip('复制回答');
+      if (copies.evaluate().isNotEmpty) {
+        await t.ensureVisible(copies.last);
+        await f.tap(copies.last);
+      }
+      if (block == null) {
+        final stop = find.byTooltip('停止');
+        if (stop.evaluate().isNotEmpty) await f.tap(stop);
+        await f.finish(0, '');
+      } else {
+        block.complete(f.disk.root!);
+      }
+      final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(saved.messages.first['content'], question);
+      expect(saved.pendingTask, isNull);
+      expect(visible(), kept);
+      expect(jsonEncode(saved.toJson()).contains(marker), kept);
+      if (!kept) {
+        expect(shown, isFalse);
+        expect(copied?.contains(marker), isNot(true));
+        await f.send('换个角度说。');
+        expect(utf8.decode(f.model.bytes.last), isNot(contains(marker)));
+        await f.finish(1, '先看厚度。');
+        await f.read();
+      }
+    });
+  }
+
+  void interruptedStream(
+    String scenario, {
+    bool memory = true,
+    bool once = false,
+    bool paused = false,
+    bool remove = false,
+  }) {
+    for (final timeout in [false, true]) {
+      final ending = timeout ? '工具片段超时' : '服务端错误帧';
+      testWidgets('会话归属 · 后台流异常 · $ending · $scenario', (t) async {
+        final f = _Flow(t);
+        await f.start(manualOnly: memory, prompt: memory, recovery: true);
+        const marker = '偏爱雾蓝色的方格纸';
+        late String memoryId;
+        if (memory) {
+          final item = MemoryItem.create(
+            category: MemoryCategory.preference,
+            text: marker,
+            pinned: true,
+            source: MemorySource.manual,
+          );
+          memoryId = item.id;
+          var ready = false;
+          unawaited(f.memory.update(item).then((_) => ready = true));
+          await f.until(() => ready);
+        }
+        const question = '给我推荐一款笔记本。';
+        const intro = '先说纸张。';
+        const tail = '你$marker。';
+        final stream = await f.openStream(
+          question,
+          consent: !memory
+              ? null
+              : once
+              ? '本次允许'
+              : '始终允许此服务商',
+        );
+        expect(utf8.decode(f.model.bytes.single).contains(marker), memory);
+        await f.delta(stream, {'content': intro});
+        expect(find.textContaining(intro), findsWidgets);
+        if (paused) {
+          f.pause();
+        } else {
+          await f.fresh();
+        }
+        final before = (await f.read()).singleWhere(
+          (s) => s.id != f.history.id,
+        );
+        expect(before.pendingTask?['text'], question);
+        await f.delta(stream, {'content': tail});
+        expect(find.textContaining(marker), findsNothing);
+        final barrier = remove ? Completer<void>() : null;
+        if (barrier != null) {
+          f.disk.nextSaveNotification = barrier;
+          addTearDown(() {
+            if (!barrier.isCompleted) barrier.complete();
+          });
+          var deleted = false;
+          unawaited(f.memory.remove(memoryId).then((_) => deleted = true));
+          await f.until(() => deleted);
+        }
+        if (timeout) {
+          // 未完成的调用不可续写，走空闲超时的中断副本路径。
+          await f.delta(stream, {
+            'tool_calls': [
+              {
+                'index': 0,
+                'id': 'partial_call',
+                'function': {
+                  'name': 'calculate',
+                  'arguments': '{"expression":"',
+                },
+              },
+            ],
+          });
+          await t.pump(const Duration(seconds: 61));
+        } else {
+          await t.runAsync(() async {
+            stream.write('data: {"error":{"type":"server_error"}}\n\n');
+            await stream.flush();
+          });
+        }
+        await f.until(() => f.http.clients.single.closed);
+        await f.finish(0, '');
+        if (barrier != null) {
+          await f.until(() => f.disk.nextSaveNotification == null);
+          final queued = (await f.read()).singleWhere((s) => s.id == before.id);
+          barrier.complete();
+          await f.flush();
+          expect(
+            {
+              '排队读取的正文': queued.messages.last['content'],
+              '排队读取的恢复点': queued.pendingTask != null,
+            },
+            {'排队读取的正文': '', '排队读取的恢复点': false},
+          );
+        }
+        final saved = (await f.read()).singleWhere((s) => s.id == before.id);
+        expect(saved.messages.first['content'], question);
+        final last = saved.messages.last;
+        if (paused) {
+          f.resume();
+          await f.flush();
+        }
+        final denied = once || remove;
+        expect(last['failed'], isTrue);
+        expect(last['stopped'], isNot(isTrue));
+        expect(
+          {
+            if (paused)
+              '页面尾段': find.textContaining(marker).evaluate().isNotEmpty,
+            '正文': last['content'],
+            '尾段': jsonEncode(saved.toJson()).contains(marker),
+            '恢复点': saved.pendingTask != null,
+          },
+          {
+            if (paused) '页面尾段': false,
+            '正文': denied
+                ? ''
+                : memory
+                ? intro
+                : '$intro$tail',
+            '尾段': !memory,
+            '恢复点': !denied,
+          },
+        );
+        expect(f.model.bytes, hasLength(1));
+        if (denied) {
+          expect(jsonEncode(saved.toJson()), isNot(contains(memoryId)));
+          if (!paused) await f.select(question);
+          expect(find.textContaining(marker), findsNothing);
+          expect(find.textContaining(intro), findsNothing);
+          await f.send('再推荐一次。', consent: once ? '不允许，继续无记忆对话' : null);
+          final packet = utf8.decode(f.model.bytes.last);
+          expect(packet, isNot(contains(marker)));
+          expect(packet, isNot(contains(intro)));
+          await f.finish(1, '可以选纯色封面。');
+          await f.read();
+        } else {
+          expect(saved.pendingTask, before.pendingTask);
+          if (paused) await f.fresh();
+          await f.select('待继续 · $question');
+          await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+          await f.tap(find.text('继续'));
+          await f.until(() => f.model.bytes.length == 2);
+          expect(utf8.decode(f.model.bytes.last), isNot(contains(tail)));
+          await f.finish(1, '已接着回答。');
+          final resumed = (await f.read()).singleWhere(
+            (s) => s.id == before.id,
+          );
+          expect(resumed.pendingTask, isNull);
+          expect(resumed.messages.last['content'], '已接着回答。');
+        }
+      });
+    }
+  }
+
+  interruptedStream('普通回答', memory: false);
+  interruptedStream('始终允许');
+  interruptedStream('本次允许失效', once: true);
+  interruptedStream('原会话暂停', paused: true);
+  interruptedStream('暂停期间删除记忆', paused: true, remove: true);
 
   void memoryReply(
     String action, {

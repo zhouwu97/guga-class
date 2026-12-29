@@ -1,5 +1,13 @@
 part of 'assistant.dart';
 
+class _PendingDelivery {
+  _PendingDelivery(this.message, this.inputsCurrent);
+  final Data message;
+  final bool Function() inputsCurrent;
+  ChatSession? replacement;
+  bool get valid => replacement == null && inputsCurrent();
+}
+
 /// 只管理页面与轮次的归属、交接和落盘。模型调度和单轮回滚仍由 ChatDispatch、ChatTurn 负责。
 extension _SessionLifecycle on _AssistantState {
   void resetContext() {
@@ -113,10 +121,7 @@ extension _SessionLifecycle on _AssistantState {
 
   void _handleSessionLifecycle(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (_turn?.sent == true &&
-          _turn?.sources.canResumeReply?.call() == false) {
-        _abortTurn(rebuild: true);
-      }
+      _recheckMemorySources();
       for (final owner in [_foreground, _background]) {
         final q = owner?.question;
         if (q != null && !DateTime.now().isBefore(q.expires)) q.expire();
@@ -186,8 +191,10 @@ extension _SessionLifecycle on _AssistantState {
     }
     final running = _foreground;
     if (running == null) return;
+    final keepStop = userStop && running.turn.canResumeReply;
+    if (userStop && !keepStop) running.turn.keepInterrupted = true;
     _foreground = null;
-    _cancel(running, deleting: deleting, userStop: userStop);
+    _cancel(running, deleting: deleting, userStop: keepStop);
     if (rebuild && mounted) setState(() {});
   }
 
@@ -289,20 +296,44 @@ extension _SessionLifecycle on _AssistantState {
   StoppedTurn? _captureRunning() {
     final running = _turn;
     if (_foreground?.keepRow == true && running?.sent == true) return null;
-    if (running == null || !identical(running.target, session)) return null;
+    if (running == null ||
+        !identical(running.target, session) ||
+        !running.canResumeReply) {
+      return null;
+    }
     final stopped = running.captureStopped();
     if (stopped?.process case final record?) _processOpen[record] = _runOpen;
     return stopped;
   }
 
-  bool _withdrawDelivery(ChatTurn turn) {
-    final target = turn.target;
-    final message = _pendingDeliveries[turn];
-    if (message == null || !identical(target.messages.lastOrNull, message)) {
-      return false;
+  // 返回前台或关闭记忆管理页时同步检查。不能等写盘结束才收起正文和复制入口。
+  void _recheckMemorySources() {
+    if (!mounted) return;
+    final turn = _turn;
+    if (turn != null && turn.sent && !turn.canResumeReply) {
+      turn.keepInterrupted = true;
+      _abortTurn(rebuild: true);
     }
+    for (final entry in _pendingDeliveries.entries) {
+      final delivery = entry.value;
+      if (delivery.replacement == null && !delivery.inputsCurrent()) {
+        if (_withdrawDelivery(entry.key) != null &&
+            identical(session, entry.key.target)) {
+          setState(() {});
+        }
+      }
+    }
+  }
+
+  ChatSession? _withdrawDelivery(ChatTurn turn) {
+    final target = turn.target;
+    final delivery = _pendingDeliveries[turn];
+    if (delivery == null) return null;
+    if (delivery.replacement != null) return delivery.replacement;
+    final message = delivery.message;
+    if (!identical(target.messages.lastOrNull, message)) return null;
     final copy = turn.interruptedCopy(retainReply: false);
-    if (copy == null) return false;
+    if (copy == null) return null;
     pending.remove(message);
     checked.remove(message);
     stamps.remove(message);
@@ -311,7 +342,9 @@ extension _SessionLifecycle on _AssistantState {
     }
     turn.rollbackUnsent();
     _restoreInterrupted(target, copy);
-    return true;
+    copy.pendingTask = null;
+    delivery.replacement = copy;
+    return copy;
   }
 
   // 后台回答收尾时已释放任务槽。提交仍须核对原接口和授权，不能只看当前页面。
@@ -324,7 +357,7 @@ extension _SessionLifecycle on _AssistantState {
     if (backgroundProvider == null) return _persistSession(result);
     final access = _accessEpoch;
     if (turn.target.messages.lastOrNull case final message? when turn.sent) {
-      _pendingDeliveries[turn] = message;
+      _pendingDeliveries[turn] = _PendingDelivery(message, memoryInputsCurrent);
     }
     try {
       final disk = storage;
@@ -336,26 +369,30 @@ extension _SessionLifecycle on _AssistantState {
           term.id == result.term &&
           endpoint == backgroundProvider &&
           disk.versionOf(result.id) == version;
-      var authorized = false;
+      var replacing = false;
+      var accepted = false;
       final write = disk.saveWithSanitizer(
         result,
         stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
         cancelBeforeCommit: () {
           if (!current()) return true;
-          authorized = memoryInputsCurrent();
-          return !authorized;
+          if (replacing) return false;
+          accepted = _pendingDeliveries[turn]?.valid ?? memoryInputsCurrent();
+          return !accepted;
+        },
+        replacementOnCancel: () {
+          // 只有本轮仍拥有的快照可退回到原问题。切号、删除或新一轮写入直接取消。
+          if (!current()) return null;
+          final safe = _withdrawDelivery(turn);
+          if (safe == null) return null;
+          replacing = true;
+          if (identical(session, turn.target)) setState(() {});
+          return safe;
         },
       );
       version = disk.versionOf(result.id);
       await write;
-      if (!current()) return false;
-      if (authorized) return true;
-      // 删除单条记忆不改变全局授权。只替换仍属本轮的快照，并清除旧恢复点。
-      if (_withdrawDelivery(turn)) {
-        if (identical(session, turn.target)) setState(() {});
-        await _persistSession(turn.target);
-      }
-      return false;
+      return current() && accepted;
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
       return false;

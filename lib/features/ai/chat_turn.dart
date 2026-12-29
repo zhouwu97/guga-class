@@ -902,6 +902,21 @@ class ChatTurn {
         },
       );
 
+  bool get canResumeReply => sources.canResumeReply?.call() != false;
+
+  bool get protectedReply {
+    final index = _questionIndex;
+    return index != null &&
+        index < target.messages.length &&
+        !_canCheckpointReply(target.messages[index]);
+  }
+
+  // 后台收到的进度可能领先于最后一次绘制，替换过的正文也不能按旧长度截取。
+  String get displayedPrefix =>
+      displayedBody.isNotEmpty && reply.visible.startsWith(displayedBody)
+      ? displayedBody
+      : '';
+
   /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
   /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
   /// 授权失效时只保留原问题和已确认的写入，不把未交付的回答或过程带回历史。
@@ -920,23 +935,14 @@ class ChatTurn {
     if (index < copy.messages.length) copy.messages.length = index;
     // 本轮已过接收方授权，回滚暂存行时也保留实际接收方，换域名仍须重新确认。
     if (sent) copy.provider = target.provider;
-    // 用户主动停止和超时是本轮的最终结果，仍保留已经交付的片段。
+    // 空闲超时不代表后台的正文已经交付。显式撤销时连已显示的前缀也不保留。
+    final allowed = retainReply ?? (reason != null || canResumeReply);
     final keep =
-        retainReply ??
-        (reason != null ||
-            run.budget.stopReason != null ||
-            _canCheckpointReply(first));
-    // 受保护的流可能比页面快一帧或在后台继续追加。仅恢复仍获准的已显示前缀，
-    // 不把后到的过程和说明一起落盘。显式撤销时连前缀也不保留。
-    var partial = '';
-    if (keep) {
-      partial = interruptedReply(reply.visible).text;
-    } else if (retainReply == null &&
-        displayedBody.isNotEmpty &&
-        sources.canResumeReply?.call() != false &&
-        reply.visible.startsWith(displayedBody)) {
-      partial = interruptedReply(displayedBody).text;
-    }
+        allowed &&
+        (retainReply == true || reason != null || _canCheckpointReply(first));
+    final partial = allowed
+        ? interruptedReply(keep ? reply.visible : displayedPrefix).text
+        : '';
     if (copy.title.isEmpty && !first.containsKey('continues')) {
       copy.title = text.trim().isEmpty
           ? '图片'
