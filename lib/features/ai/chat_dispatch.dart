@@ -796,6 +796,9 @@ class ChatDispatch {
     if (!input.decision.localFigures) failed['localFigures'] = false;
     // 本机授权或来源失效，不能经失败记录写回正文、过程、引用或旧恢复点。
     if (denied) {
+      // 空映射表示这条失败记录不带记忆来源，缺失字段会按旧格式读取。
+      failed['exposedMemories'] = <String, int>{};
+      failed['usedMemories'] = <String, int>{};
       turn.keepInterrupted = false;
       return;
     }
