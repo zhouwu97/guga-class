@@ -37,24 +37,65 @@ class _MemoryChat extends _Chat {
   Future<void> savePrefs(Data value) async => preferences.addAll(value);
 }
 
+// 暂停确认成功后的首次非空读取，独立实例仍可检查实际落盘内容。
+class _DelayedMemoryRefresh extends MemoryStore {
+  _DelayedMemoryRefresh({required super.root, required super.keyProvider});
+  final write = Completer<void>();
+  final resume = Completer<void>();
+  bool reading = false;
+
+  @override
+  Future<bool> commitPreview({
+    required Map<String, int> revisions,
+    required int reviewAfter,
+    required Map<String, MemoryItem?> changes,
+    Set<String> superseded = const {},
+    bool review = false,
+    required bool Function() canCommit,
+    DateTime? now,
+  }) async {
+    await write.future;
+    return super.commitPreview(
+      revisions: revisions,
+      reviewAfter: reviewAfter,
+      changes: changes,
+      superseded: superseded,
+      review: review,
+      canCommit: canCommit,
+      now: now,
+    );
+  }
+
+  @override
+  Future<List<MemoryItem>> load({DateTime? now}) async {
+    final records = await super.load(now: now);
+    if (records.isNotEmpty && !resume.isCompleted) {
+      reading = true;
+      await resume.future;
+    }
+    return records;
+  }
+}
+
 Future<_ChatFlow> _memoryFlow(
   WidgetTester t, {
   Data options = const {},
   int requests = 3,
+  bool delayRefresh = false,
 }) async {
   t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   final dir = (await t.runAsync(
     () => Directory.systemTemp.createTemp('memory-flow-'),
   ))!;
   addTearDown(() => dir.delete(recursive: true));
+  Future<List<int>> key() async => List.filled(32, 42);
   final flow = _ChatFlow(
     t,
     List.generate(requests, (_) => _Response(200)),
     chat: _MemoryChat(options),
-    memory: MemoryStore(
-      root: dir,
-      keyProvider: () async => List.filled(32, 42),
-    ),
+    memory: delayRefresh
+        ? _DelayedMemoryRefresh(root: dir, keyProvider: key)
+        : MemoryStore(root: dir, keyProvider: key),
   );
   if (!options.containsKey('periodic_review_turns')) {
     flow.client.reviewScript = [];
@@ -597,6 +638,7 @@ void _memoryFlows() {
       await f.ask(2, relevant);
       final related = f.system(2);
       await f.complete(2, '好的');
+      await f.drainMemoryReads();
       expect(saved.qualifier, 'topic:$topic');
       expect(saved.text, contains(fact));
       _expectScoped(unrelated, topic, saved.text);
@@ -1693,8 +1735,15 @@ void _memoryFlows() {
   }
 
   const proposal = '我喜欢简洁回答';
-  Future<_ChatFlow> proposeMemory(WidgetTester t) async {
-    final f = await _memoryFlow(t, options: {'auto_memory': false});
+  Future<_ChatFlow> proposeMemory(
+    WidgetTester t, {
+    bool delayRefresh = false,
+  }) async {
+    final f = await _memoryFlow(
+      t,
+      options: {'auto_memory': false},
+      delayRefresh: delayRefresh,
+    );
     await f.ask(0, '记住，$proposal。');
     await f.query(0, 'update_memory', {
       'operations': [
@@ -1716,6 +1765,30 @@ void _memoryFlows() {
     expect(saved['processSteps'].single['status'], 'waiting');
     return f;
   }
+
+  testWidgets('M3B S5 记忆已落盘但读取未完成时不再显示等待确认', (t) async {
+    final f = await proposeMemory(t, delayRefresh: true);
+    final store = f.memory! as _DelayedMemoryRefresh;
+    try {
+      await f.tap('确认变更');
+      await t.pumpAndSettle();
+      expect(find.text('等待确认'), findsOneWidget);
+      expect(await f.records(), isEmpty);
+      store.write.complete();
+      await f.until(() => store.reading);
+      expect((await f.records()).single.text, proposal);
+      expect(
+        f.chat!.saved!.messages.last['processSteps'].single['status'],
+        'done',
+      );
+      expect(find.text('确认变更'), findsNothing);
+      expect(find.text('等待确认'), findsNothing);
+    } finally {
+      if (!store.write.isCompleted) store.write.complete();
+      store.resume.complete();
+      await f.flush();
+    }
+  });
 
   testWidgets('M3B S5 显式工具确认再落盘，不重复自动提案', (t) async {
     final f = await proposeMemory(t);

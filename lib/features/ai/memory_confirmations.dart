@@ -165,7 +165,11 @@ extension _MemoryConfirmationHost on _AssistantState {
         if (!current()) return;
         notice(outcome.message);
         settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
-        if (outcome.ok) await _refreshMemoryCache();
+        if (outcome.ok) {
+          // 内容已经落盘，先同步确认状态。缓存重读期间仍需阻止下一轮发送。
+          setState(() {});
+          await _refreshMemoryCache();
+        }
       } catch (_) {
         settled(resolved: false, failure: '更新失败');
         if (current()) notice('记忆更新失败');
