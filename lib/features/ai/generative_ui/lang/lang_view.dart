@@ -42,10 +42,14 @@ part 'figure_plane.dart';
 part 'figure_structure.dart';
 part 'lang_motion.dart';
 part 'lang_layout.dart';
+part 'layout_content.dart';
+part 'layout_containers.dart';
+part 'layout_lists.dart';
 part 'lang_native.dart';
 part 'grouped_bars.dart';
 part 'sequence.dart';
 part 'chart_view.dart';
+part 'chart_painter.dart';
 part 'life_view.dart';
 part 'figure_tools.dart';
 
