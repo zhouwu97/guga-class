@@ -14,17 +14,17 @@ extension _StudyHost on _AssistantState {
       message['interrupted'] != true;
 
   static final _traces =
-      Expando<Map<int, ({String source, TraceLesson? lesson})>>();
+      Expando<Map<int, ({String source, TraceRead result})>>();
 
   Widget _traceReader(int i, String source, int index) {
     final message = session.messages[i];
     if (!_canStudy(message)) return const Text('推演暂不可用，请重试。');
     final cache = _traces[message] ??= {};
     if (cache[index]?.source != source) {
-      cache[index] = (source: source, lesson: TraceLesson.parse(source));
+      cache[index] = (source: source, result: TraceLesson.read(source));
     }
-    final lesson = cache[index]!.lesson;
-    if (lesson == null) return const Text('推演数据不完整，请重试。');
+    final (:lesson, :error) = cache[index]!.result;
+    if (lesson == null) return Text(error!);
     return TraceView(
       key: ObjectKey(lesson),
       lesson: lesson,

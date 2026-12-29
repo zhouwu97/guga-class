@@ -68,9 +68,10 @@ class ReplyProtocol {
       } else if (language == 'trace') {
         if (streaming) {
           replacement = '正在整理推演…';
-        } else if (block.incomplete ||
-            TraceLesson.parse(block.source) == null) {
+        } else if (block.incomplete) {
           replacement = '推演数据不完整，请重试。';
+        } else {
+          replacement = TraceLesson.read(block.source).error;
         }
       } else if (language == 'guga-study') {
         if (block.incomplete) {
