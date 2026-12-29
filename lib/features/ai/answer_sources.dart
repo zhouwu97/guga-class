@@ -1,3 +1,4 @@
+import 'generative_ui/figure_context.dart' show HistoryFigure;
 import 'host_message.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_recall.dart';
@@ -32,6 +33,8 @@ class AnswerSources {
             row['webInContext'] == true ||
             row['contextRead'] == true ||
             row['privateFigures'] == true ||
+            // 旧存档可能没有标记，实际入窗的图仍可能带有本机数据。
+            HistoryFigure.inMessage(row).any((figure) => figure.bound) ||
             row['libraryRefs'] != null ||
             row['inheritedLibraryRefs'] != null ||
             row['chatReferences'] != null ||
@@ -41,6 +44,8 @@ class AnswerSources {
       });
   bool hasWeb = false;
   bool Function()? historyCurrent;
+  // 切回对话时，流式视图也要复核已用来源，不能直接重放后台缓存。
+  bool Function()? canResumeReply;
   final _exposed = <String, int>{};
   bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};
@@ -61,9 +66,12 @@ class AnswerSources {
     (e) => replayAllowed?.call(e.key, e.value) == true,
   );
   int? _oldestLegacy;
-  bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
+  // 加密文件提交时轮次已关闭，仍需单独核实原始记忆是否存在且可读。
+  bool memoryInputsCurrent(int reviewAfter, bool Function(String) accessible) =>
       (_oldestLegacy == null || _oldestLegacy! > reviewAfter) &&
-      _dependencies.every(accessible) &&
+      _dependencies.every(accessible);
+  bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
+      memoryInputsCurrent(reviewAfter, accessible) &&
       _sentReplay.entries.every(
         (e) => replayAllowed?.call(e.key, e.value) == true,
       );

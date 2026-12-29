@@ -103,13 +103,18 @@ class TurnAnswer {
     for (final item in turn.sources.available)
       if (item.originalUserEvidence case final evidence?) item.id: evidence,
   };
+  bool _memoryAccessible(String id) => service.store.accessible(
+    id,
+    policy,
+    evidence: turn.sources.localOrigins[id]?.evidence ?? _evidence[id],
+  );
+  bool get memoryInputsCurrent => turn.sources.memoryInputsCurrent(
+    service.store.reviewAfter,
+    _memoryAccessible,
+  );
   bool _memoriesCurrent() => turn.sources.memoriesCurrent(
     service.store.reviewAfter,
-    (id) => service.store.accessible(
-      id,
-      policy,
-      evidence: turn.sources.localOrigins[id]?.evidence ?? _evidence[id],
-    ),
+    _memoryAccessible,
   );
   final List<AgentTool> extraTools;
 
@@ -317,6 +322,11 @@ class TurnAnswer {
         updates?.current != false &&
         _memoriesCurrent() &&
         replayCurrent();
+    turn.sources.canResumeReply = () =>
+        sourcesCurrent() &&
+        (!turn.sources.hasMemory ||
+            currentPolicy()?.evaluate(MemoryOperation.autoRecall).isAllowed ==
+                true);
     final search =
         settings.endpoint == null || contextualInput || decision.noTools
         ? null

@@ -25,6 +25,11 @@ extension _SessionLifecycle on _AssistantState {
     _petHidden = null;
     livePet?.face = PetFace.calm;
     final normal = !incognito && !temporary;
+    if (!temporary &&
+        _background?.target.id == next.id &&
+        _background?.turn.sources.canResumeReply?.call() == false) {
+      _abortBackground();
+    }
     final returning = !temporary && _background?.target.id == next.id
         ? _background
         : null;
@@ -108,6 +113,10 @@ extension _SessionLifecycle on _AssistantState {
 
   void _handleSessionLifecycle(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_turn?.sent == true &&
+          _turn?.sources.canResumeReply?.call() == false) {
+        _abortTurn(rebuild: true);
+      }
       for (final owner in [_foreground, _background]) {
         final q = owner?.question;
         if (q != null && !DateTime.now().isBefore(q.expires)) q.expire();
@@ -195,14 +204,18 @@ extension _SessionLifecycle on _AssistantState {
       question.finish(closed);
     }
     final recovery = running.recovery;
-    // 回滚暂存消息之前先截取安全片段。队列已转为用户消息，不能随回滚消失。
-    final keep = !deleting && (userStop || running.keepRow) && turn.sent
-        ? turn.interruptedCopy(reason: '已停止', retainReply: userStop)
+    // 已保存的中断问题在内存中也要保留，否则切回后再发送会覆盖磁盘上的问题。
+    final keep =
+        !deleting &&
+            turn.sent &&
+            (userStop || running.keepRow || turn.keepInterrupted)
+        ? turn.interruptedCopy(
+            reason: userStop ? '已停止' : null,
+            retainReply: userStop,
+          )
         : null;
     if (keep != null) {
       turn.keepInterrupted = true;
-    } else if (!deleting && turn.keepInterrupted) {
-      unawaited(_saveInterrupted(running, stopped: true));
     } else if (!deleting && recovery != null) {
       unawaited(
         recovery.discard().catchError((Object _) {
@@ -212,13 +225,17 @@ extension _SessionLifecycle on _AssistantState {
     }
     turn.finish(success: false);
     if (keep != null) {
-      running.target
-        ..messages = keep.messages
-        ..provider = keep.provider
-        ..title = keep.title
-        ..pendingTask = null;
+      _restoreInterrupted(running.target, keep);
       if (!running.temporary) unawaited(_persistSession(running.target));
     }
+  }
+
+  void _restoreInterrupted(ChatSession target, ChatSession copy) {
+    target
+      ..messages = copy.messages
+      ..provider = copy.provider
+      ..title = copy.title
+      ..pendingTask = null;
   }
 
   void _abortBackground({bool deleting = false}) {
@@ -247,27 +264,24 @@ extension _SessionLifecycle on _AssistantState {
     if (includeBackground) {
       _accessEpoch++;
       _abortBackground();
+      // 后台完成时，页面或已打开的侧栏仍可能持有正在写盘的会话对象。
+      // 撤权要同步撤回这份正文，不能让它随下一次普通保存重新出现。
+      for (final turn in _pendingDeliveries.keys) {
+        _withdrawDelivery(turn);
+      }
+      _pendingDeliveries.clear();
       _chatTitles.clear();
     }
     providerConsents.clearOnce();
     _confirmations.rejectAll();
   }
 
-  Future<void> _saveInterrupted(
-    _PageTurn running, {
-    bool stopped = false,
-  }) async {
+  Future<void> _saveInterrupted(_PageTurn running) async {
     if (running.temporary || !running.turn.sent) return;
-    // 普通切走或应用暂停前，前台对话已经交付的片段可以保留。
-    // 分离后收到的内容仍须按来源核对，撤权时不保留本次响应。
-    final delivered = identical(_foreground, running);
-    final copy = running.turn.interruptedCopy(
-      reason: stopped ? '已停止' : null,
-      retainReply: stopped ? false : (delivered ? true : null),
-    );
+    final copy = running.turn.interruptedCopy();
     if (copy == null) return;
     running.turn.keepInterrupted = true;
-    if (!stopped) copy.pendingTask = running.recovery?.pending;
+    copy.pendingTask = running.recovery?.pending;
     await _persistSession(copy);
   }
 
@@ -281,22 +295,73 @@ extension _SessionLifecycle on _AssistantState {
     return stopped;
   }
 
+  bool _withdrawDelivery(ChatTurn turn) {
+    final target = turn.target;
+    final message = _pendingDeliveries[turn];
+    if (message == null || !identical(target.messages.lastOrNull, message)) {
+      return false;
+    }
+    final copy = turn.interruptedCopy(retainReply: false);
+    if (copy == null) return false;
+    pending.remove(message);
+    checked.remove(message);
+    stamps.remove(message);
+    if (target.reviewJob?['answer'] == target.messages.length - 1) {
+      target.reviewJob = null;
+    }
+    turn.rollbackUnsent();
+    _restoreInterrupted(target, copy);
+    return true;
+  }
+
   // 后台回答收尾时已释放任务槽。提交仍须核对原接口和授权，不能只看当前页面。
   Future<bool> _saveTurnResult(
+    ChatTurn turn,
     ChatSession result,
     AiEndpoint? backgroundProvider,
-  ) {
+    bool Function() memoryInputsCurrent,
+  ) async {
     if (backgroundProvider == null) return _persistSession(result);
     final access = _accessEpoch;
-    return _persistSession(
-      result,
-      current: () =>
+    if (turn.target.messages.lastOrNull case final message? when turn.sent) {
+      _pendingDeliveries[turn] = message;
+    }
+    try {
+      final disk = storage;
+      late final int version;
+      bool current() =>
           mounted &&
           widget.active &&
           access == _accessEpoch &&
           term.id == result.term &&
-          endpoint == backgroundProvider,
-    );
+          endpoint == backgroundProvider &&
+          disk.versionOf(result.id) == version;
+      var authorized = false;
+      final write = disk.saveWithSanitizer(
+        result,
+        stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+        cancelBeforeCommit: () {
+          if (!current()) return true;
+          authorized = memoryInputsCurrent();
+          return !authorized;
+        },
+      );
+      version = disk.versionOf(result.id);
+      await write;
+      if (!current()) return false;
+      if (authorized) return true;
+      // 删除单条记忆不改变全局授权。只替换仍属本轮的快照，并清除旧恢复点。
+      if (_withdrawDelivery(turn)) {
+        if (identical(session, turn.target)) setState(() {});
+        await _persistSession(turn.target);
+      }
+      return false;
+    } catch (_) {
+      notice('会话保存失败，请检查可用空间');
+      return false;
+    } finally {
+      _pendingDeliveries.remove(turn);
+    }
   }
 
   Future<void> persist() async {
@@ -304,26 +369,8 @@ extension _SessionLifecycle on _AssistantState {
     await _persistSession(session);
   }
 
-  Future<bool> _persistSession(
-    ChatSession target, {
-    bool Function()? current,
-  }) async {
+  Future<bool> _persistSession(ChatSession target) async {
     try {
-      if (current != null) {
-        // 切走的对话已保留中断快照。只允许仍有效的回答覆盖它。
-        final disk = storage;
-        late final int version;
-        var cancelled = false;
-        final write = disk.saveWithSanitizer(
-          target,
-          stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
-          cancelBeforeCommit: () =>
-              cancelled = !current() || disk.versionOf(target.id) != version,
-        );
-        version = disk.versionOf(target.id);
-        await write;
-        return !cancelled && current();
-      }
       target.sanitize(
         stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
       );

@@ -639,6 +639,7 @@ class _AssistantState extends State<AssistantPage>
   int _memoryEpoch = 0;
   // 普通切换只结束当前页面访问。后台任务还要在提交前核对期间是否撤过权。
   int _accessEpoch = 0;
+  final _pendingDeliveries = <ChatTurn, Data>{};
   AgentBudget? _activeBudget;
   bool get _preparing => _activeBudget != null;
   // 只有前台回答收尾时可以等待上一轮，准备请求时不能等自己。
@@ -3526,7 +3527,16 @@ class _AssistantState extends State<AssistantPage>
       }
       Future<bool> saveResult(ChatSession result) async {
         if (identical(_activeBudget, budget)) _savingTurn = owner;
-        owner.persisted = await _saveTurnResult(result, background ? e : null);
+        final hidden =
+            background ||
+            !foreground() ||
+            ModalRoute.isCurrentOf(context) == false;
+        owner.persisted = await _saveTurnResult(
+          turn,
+          result,
+          hidden ? e : null,
+          () => dispatch.answer?.memoryInputsCurrent != false,
+        );
         return owner.persisted;
       }
 
@@ -5529,7 +5539,19 @@ class _AssistantState extends State<AssistantPage>
   /// 等待状态与正文分开保存，避免正文里的对勾、阶段字样被误作进度。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
-    builder: (_, progress, _) {
+    builder: (context, progress, _) {
+      // 恢复应用或切回对话后，先等正文随当前页绘制，才算已交付。
+      final turn = _turn;
+      if (turn != null && ModalRoute.isCurrentOf(context) == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              identical(_turn, turn) &&
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed) {
+            turn.displayedBody = progress.body;
+          }
+        });
+      }
       final researched = progress.sources.isNotEmpty;
       final question = _liveQuestion();
       const language = UiLanguage.v2;

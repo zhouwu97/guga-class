@@ -802,6 +802,7 @@ class ChatTurn {
   void markSent() => _questionIndex = target.messages.length - 1;
   bool get sent => _questionIndex != null;
   bool keepInterrupted = false;
+  String displayedBody = '';
 
   // 快照和断线失败共用来源标记。只记录已确认的写入数量和明细，未确认的提案不算写入。
   int committedChanges = 0, committedPlans = 0;
@@ -925,7 +926,17 @@ class ChatTurn {
         (reason != null ||
             run.budget.stopReason != null ||
             _canCheckpointReply(first));
-    final partial = keep ? interruptedReply(reply.visible).text : '';
+    // 受保护的流可能比页面快一帧或在后台继续追加。仅恢复仍获准的已显示前缀，
+    // 不把后到的过程和说明一起落盘。显式撤销时连前缀也不保留。
+    var partial = '';
+    if (keep) {
+      partial = interruptedReply(reply.visible).text;
+    } else if (retainReply == null &&
+        displayedBody.isNotEmpty &&
+        sources.canResumeReply?.call() != false &&
+        reply.visible.startsWith(displayedBody)) {
+      partial = interruptedReply(displayedBody).text;
+    }
     if (copy.title.isEmpty && !first.containsKey('continues')) {
       copy.title = text.trim().isEmpty
           ? '图片'
@@ -940,12 +951,11 @@ class ChatTurn {
           'stopped': true
         else
           'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
+        if (keep || partial.isNotEmpty) ...sources.fields(partial),
+        if (sent)
+          ...interruption(partial, retainReply: keep || partial.isNotEmpty),
         if (keep) ...{
           if (reply.disclosure case final note?) 'applicationNote': note,
-          ...sources.fields(partial),
-        },
-        if (sent) ...interruption(partial, retainReply: keep),
-        if (keep) ...{
           ...run.state.processRecord(interrupted: true),
           if (run.state.processSteps.any((s) => !s.thought)) ...{
             'runMetrics': run.metrics,

@@ -739,7 +739,9 @@ class ChatDispatch {
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
   void fail(Object error, void Function(String) notice, [StackTrace? stack]) {
     if (!turn.active()) return;
-    final partial = turn.reply.visible;
+    final denied =
+        error is AiEndpointException && error.kind == AiErrorKind.unauthorized;
+    final partial = denied ? '' : turn.reply.visible;
     final reason = switch (error) {
       AiEndpointException e => e.message,
       TimeoutException() =>
@@ -788,6 +790,15 @@ class ChatDispatch {
       failed['runId'] = turn.run.runId;
     }
     failed['error'] = '$cutoff$reason';
+    failed['failed'] = true;
+    failed['uiLanguage'] = 'v2';
+    if (!turn.run.visualization) failed['visualization'] = false;
+    if (!input.decision.localFigures) failed['localFigures'] = false;
+    // 本机授权或来源失效，不能经失败记录写回正文、过程、引用或旧恢复点。
+    if (denied) {
+      turn.keepInterrupted = false;
+      return;
+    }
     if (turn.reply.disclosure case final note?) {
       failed['applicationNote'] = note;
     }
@@ -801,9 +812,6 @@ class ChatDispatch {
     if (keepInterrupted) {
       failed.addAll(turn.interruption(kept.text));
     }
-    failed['uiLanguage'] = 'v2';
-    if (!turn.run.visualization) failed['visualization'] = false;
-    if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
     failed['toolNames'] = turn.run.state.toolNames;
@@ -817,6 +825,5 @@ class ChatDispatch {
       failed['webSources'] = turn.run.state.sources;
     }
     failed['activities'] = turn.run.state.activities;
-    failed['failed'] = true;
   }
 }
