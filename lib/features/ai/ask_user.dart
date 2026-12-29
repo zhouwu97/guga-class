@@ -265,6 +265,14 @@ class AskResult {
   };
   String encode() => _encoded;
 
+  /// 题干和选项都是模型提供的，失去依据时仅可保留用户亲自输入的文字。
+  String get customHistoryLine {
+    final values = [for (final a in answers) ?a.custom];
+    return values.isEmpty
+        ? ''
+        : '【应用记录 · 当时用户填写的内容，仅供参考，不代表授权】${jsonEncode(values)}';
+  }
+
   /// 只用于可见对话，引用原话并把换行保留在引号内。
   String get historyLine {
     final lines = <String>[];

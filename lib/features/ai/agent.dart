@@ -592,6 +592,7 @@ Future<Completion> runAgent(
     if (native && askUser != null)
       AgentTool(askUserSchema, '询问你', (call) async {
         final request = call['request'] as AskRequest;
+        answerSources?.captureQuestion();
         final result = await askUser(call['id'], request);
         if (!identical(result.request, request)) {
           throw const AiEndpointException(

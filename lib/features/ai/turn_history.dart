@@ -271,6 +271,7 @@ class TurnHistory {
     for (final (:index, :row, tools: _) in session.historyRows(
       visualization: visualization,
       memoryAllowed: memoryAllowed,
+      questionSources: sources?.questionSources,
       withheld: sources?.withheld,
       start: start,
       live: live,

@@ -522,7 +522,10 @@ class ChatSession {
 
   void _readQuestions(Object? raw) {
     if (raw is! Map || _invalidBounds) return;
-    for (final m in messages) {
+    final exposed = sourceRevisions(summarySources['exposedMemories']);
+    final used = usedRevisions(summarySources);
+    final before = used.length;
+    for (final (index, m) in messages.indexed) {
       final id = m['runId'];
       if (id is! String || m['role'] != 'assistant') continue;
       final entry = raw[id];
@@ -532,9 +535,23 @@ class ChatSession {
           id,
           AskRequest.parse(entry['request']).readResult(entry['result']),
         );
+        // 旧摘要可能写入了题干却只登记了回答正文的依据。只补压缩范围内
+        // 旧提问与摘要共同接触过的编号。下次正常保存后不再推断。
+        if (m['exposedMemories'] case final Map refs
+            when refs.isNotEmpty && !m.containsKey('questionMemories')) {
+          m['questionMemories'] = refs;
+          if (index >= accessFrom && index < compactedTo) {
+            for (final key in refs.keys.whereType<String>()) {
+              if (exposed[key] case final version?) used[key] = version;
+            }
+          }
+        }
       } on FormatException {
         // 损坏的卡片不能影响原轮正文。
       }
+    }
+    if (used.length > before) {
+      summarySources = {...summarySources, 'usedMemories': used};
     }
   }
 
@@ -940,10 +957,45 @@ class ChatSession {
     };
   }
 
+  String _questionLine(
+    Data message,
+    AskResult result,
+    bool Function(Data)? memoryAllowed,
+    Map<Data, Data>? questionSources,
+  ) {
+    // 退出时只保存原问题的中断快照没有助手来源，不能用单独落盘的卡片补回。
+    final exposed = message['exposedMemories'];
+    if (exposed is! Map || exposed.isEmpty) {
+      return exposed == null && message['interrupted'] == true
+          ? result.customHistoryLine
+          : result.historyLine;
+    }
+    // 旧档没有提问时点的记录，按该轮全部曝光核对。只约束附加的卡片文字，
+    // 不把普通回答永久改成依赖这些记忆，也不改写本地问答。
+    final refs = message['questionMemories'];
+    final ids =
+        refs is Map &&
+            refs.entries.every(_validRevision) &&
+            refs.keys.every(exposed.containsKey)
+        ? refs
+        : exposed;
+    if (ids.isNotEmpty) {
+      final source = {
+        ...message,
+        'usedMemories': {...usedRevisions(message), ...sourceRevisions(ids)},
+      };
+      if (memoryAllowed?.call(source) != true) return result.customHistoryLine;
+      questionSources?[message] = source;
+    }
+    return result.historyLine;
+  }
+
   Data _contextRow(
     Data m,
     _HistoryAccess access, {
     required String prefix,
+    bool Function(Data)? memoryAllowed,
+    Map<Data, Data>? questionSources,
     bool visualization = true,
     Map<HistoryFigure, int> originals = const {},
     HistoryFigure? source,
@@ -958,7 +1010,10 @@ class ChatSession {
             m['role'] == 'assistant'
         ? questionOf(m['runId'])
         : null;
-    final note = answer == null ? '' : '${answer.historyLine}\n';
+    final line = answer == null
+        ? ''
+        : _questionLine(m, answer, memoryAllowed, questionSources);
+    final note = line.isEmpty ? '' : '$line\n';
     var prose = m['role'] == 'assistant'
         ? figureContext(
             text,
@@ -1050,6 +1105,7 @@ class ChatSession {
   /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
   Iterable<({int? index, Data row, Set<String> tools})> historyRows({
     bool Function(Data)? memoryAllowed,
+    Map<Data, Data>? questionSources,
     Set<Data>? withheld,
     int? start,
     HistoryFigure? source,
@@ -1086,6 +1142,8 @@ class ChatSession {
               row: _contextRow(
                 m,
                 _HistoryAccess.full,
+                memoryAllowed: memoryAllowed,
+                questionSources: questionSources,
                 visualization: visualization,
                 prefix: toolHistoryPrefix(tools),
                 permits: permits,
@@ -1121,6 +1179,8 @@ class ChatSession {
         row: _contextRow(
           messages[i],
           access,
+          memoryAllowed: memoryAllowed,
+          questionSources: questionSources,
           visualization: visualization,
           prefix: toolHistoryPrefix(tools),
           originals: originals,
@@ -1189,7 +1249,13 @@ class ChatSession {
     final prefix = toolHistoryPrefix(completedToolLabels(m));
     int measure() => tokenWeight(
       jsonEncode(
-        _contextRow(m, access, prefix: prefix, visualization: visualization),
+        _contextRow(
+          m,
+          access,
+          prefix: prefix,
+          visualization: visualization,
+          memoryAllowed: _allAvailable,
+        ),
       ),
     );
     if (role is! String ||

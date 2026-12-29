@@ -9,6 +9,7 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart' show parseAiReply;
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
+import 'package:guga_schedule/features/ai/ask_user.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/components/card_model.dart'
@@ -373,6 +374,7 @@ class _Fixture {
     Data? retry,
     Data? continueFrom,
     AgentActions? actions,
+    AskUser? askUser,
     CardStateStore? cards,
     DateTime? at,
   }) async {
@@ -477,6 +479,7 @@ class _Fixture {
     try {
       ok = await request.execute(
         actions: actions,
+        askUser: askUser,
         allowTavily: false,
         autoCompact: autoCompact || measurePressure,
         // 原有用例显式模拟上一次已达到 40K。测量触发点时只看真实请求。
@@ -8540,6 +8543,46 @@ void main() {
         expect(state(), before);
       });
 
+      for (final legacy in [false, true]) {
+        test('CTX1b 提问卡进入摘要后删除记忆，重开撤下摘要与题干 legacy=$legacy', () async {
+          allow();
+          const value = '我喜欢收藏印章';
+          final m = await f.remember(value);
+          final refs = {m.id: m.revision};
+          final row = pair(0)
+            ..['runId'] = 'ask'
+            ..['exposedMemories'] = refs
+            ..['usedMemories'] = <String, int>{};
+          f.session.recordQuestion(
+            'ask',
+            AskRequest.parse({
+              'questions': [
+                {'id': 'q', 'question': '你说过「$value」，介绍这个吗？'},
+              ],
+            }).end(AskStatus.expired),
+          );
+          pair(1);
+          pair(2);
+          if (legacy) {
+            // 旧版压缩仅记录了普通正文的依据，缺少题干的记忆关联。
+            f.session.compact(2, value, sources: summaryDependencies([row]));
+            await f.storage.save(f.session);
+          } else {
+            row['questionMemories'] = refs;
+            await compact(value);
+            expect(raw(), contains(value));
+            expect(f.session.summarySources['usedMemories'], refs);
+          }
+          await f.store.remove(m.id);
+          f.session = await f.disk(f.session);
+          expect(f.session.summary, value);
+          f.model.reply('好。');
+          await f.send(question: '再看');
+          expect(raw(), isNot(contains(value)));
+          expect(raw(), contains('陶盘编号0号'));
+        });
+      }
+
       test('仅接触的记忆被删除后摘要仍可发出', () async {
         final m = await seed(used: false);
         await f.store.remove(m.id);
@@ -10058,6 +10101,146 @@ void main() {
         '已收到。',
       ]);
     });
+
+    for (final responses in [false, true]) {
+      for (final mode in [
+        '保留',
+        '过期',
+        '跳过',
+        '选择',
+        '手填',
+        '手填同文',
+        '换接口',
+        '撤权',
+        '写前删除',
+      ]) {
+        test('CTX1b 提问卡记忆来源 $mode responses=$responses', () async {
+          allow();
+          f.model.responses = responses;
+          final item = await f.remember(fact);
+          const original = '介绍一种爱好吧';
+          const custom = '想看盆栽入门指南';
+          const next = '继续讲讲';
+          final stem = mode == '选择' ? '选哪个方向？' : '你说过「$fact」，讲这个吗？';
+          f.model.tool('ask_user', {
+            'questions': [
+              {
+                'id': 'q',
+                'question': stem,
+                if (mode == '选择') 'options': [fact, '另一种爱好'],
+              },
+            ],
+          });
+          f.model.reply(line);
+          await f.send(
+            question: original,
+            askUser: (_, request) async {
+              final result = switch (mode) {
+                '手填' => request.submit([const AskAnswer('q', custom: custom)]),
+                '手填同文' => request.submit([const AskAnswer('q', custom: fact)]),
+                '选择' => request.submit([
+                  const AskAnswer('q', selected: [fact]),
+                ]),
+                '跳过' => request.submit([const AskAnswer.skip('q')]),
+                _ => request.end(AskStatus.expired),
+              };
+              f.session.recordQuestion(f.turn.run.runId, result);
+              return result;
+            },
+          );
+          expect(f.model.bytes, hasLength(2));
+          expect(utf8.decode(f.model.bytes.first), contains(fact));
+          if (mode == '写前删除') {
+            f.model.reply('不能写出');
+            await expectLater(
+              f.send(
+                question: next,
+                files: const [
+                  (
+                    name: 'a.txt',
+                    content: '说明',
+                    mime: null,
+                    image: null,
+                    view: null,
+                  ),
+                ],
+                beforeWrite: () async {
+                  await f.store.remove(item.id);
+                },
+              ),
+              throwsA(isA<AiEndpointException>()),
+            );
+            expect((await f.store.loadDetailed()).items, isEmpty);
+            expect(f.model.bytes, hasLength(2));
+            return;
+          }
+          if (mode == '撤权') {
+            f.consents.revokeOrigin(origin());
+          } else if (mode != '保留') {
+            await f.store.remove(item.id);
+            expect((await f.store.loadDetailed()).items, isEmpty);
+          }
+          f.session = await f.disk(f.session);
+          final row = f.session.messages.last;
+          expect(row['content'], line);
+          expect(row['exposedMemories'], contains(item.id));
+          expect(
+            f.session.questionOf(row['runId'])!.historyLine,
+            contains(fact),
+          );
+          final peer = mode == '换接口' ? await ModelLoopback.start() : f.model;
+          if (mode == '换接口') {
+            peer.responses = responses;
+            f.consents.record(
+              peer.endpoint.url,
+              ProviderConsentDecision.allowAlways,
+            );
+          }
+          final start = peer.bytes.length;
+          peer.reply('好。');
+          await f.send(provider: peer, question: next);
+          expect(peer.bytes, hasLength(start + 1));
+          final raw = utf8.decode(peer.bytes.last);
+          expect(raw, contains(original));
+          expect(raw, contains(next));
+          if (mode == '保留') {
+            expect(raw, contains(stem));
+          } else if (mode == '手填同文') {
+            expect(raw, isNot(contains(stem)));
+            expect(fact.allMatches(raw), hasLength(1));
+          } else {
+            expect(raw.contains(fact), isFalse);
+          }
+          if (mode == '手填') expect(raw, contains(custom));
+          if (mode != '撤权') expect(raw, contains(line));
+          if (mode == '过期') {
+            // 已经删除的旧曝光不应永久影响后来只依赖普通文字的新提问。
+            const follow = '你想先看第一章吗？';
+            peer.tool('ask_user', {
+              'questions': [
+                {'id': 'q', 'question': follow},
+              ],
+            });
+            peer.reply('介绍基本概念。');
+            await f.send(
+              question: '这本书讲什么',
+              askUser: (_, request) async {
+                final result = request.end(AskStatus.expired);
+                f.session.recordQuestion(f.turn.run.runId, result);
+                return result;
+              },
+            );
+            f.session = await f.disk(f.session);
+            peer.reply('好的。');
+            await f.send(question: '再说一次');
+            expect(utf8.decode(peer.bytes.last), contains(follow));
+            for (final bytes in peer.bytes.skip(start)) {
+              expect(utf8.decode(bytes), isNot(contains(fact)));
+            }
+          }
+        });
+      }
+    }
 
     for (final mode in ['常驻', '话题', '工具']) {
       test('CTX1b 删除$mode记忆后仅替换依赖它的回答，后续每包均不泄露', () async {

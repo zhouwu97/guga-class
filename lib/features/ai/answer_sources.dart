@@ -9,6 +9,8 @@ import 'web_history.dart';
 /// 按实际发出的消息登记本轮依赖。
 class AnswerSources {
   final history = Map<Data, Data>.identity();
+  // 仅当题干随本次投影发出，才给原回答追加提问时的记忆依据。
+  final questionSources = Map<Data, Data>.identity();
   final withheld = Set<Data>.identity();
   Iterable<Data> get visibleHistory => history.entries
       .where((e) => !withheld.contains(e.key))
@@ -58,6 +60,16 @@ class AnswerSources {
         ({Map<String, int> revisions, Iterable<(String, int)> chats, bool read})
       >{};
   final _dependencies = <String>{};
+  Map<String, int>? _questionMemories;
+
+  // 只绑定模型提问前实际收到的依据。旧历史的单纯曝光和提问后读取的资料不算。
+  void captureQuestion() {
+    _questionMemories = {
+      for (final id in _dependencies)
+        if (_exposed[id] case final revision?) id: revision,
+    };
+  }
+
   // 旧记录和已发送的历史也可能用到记忆，即使当前没有直接展示的条目。
   bool get hasMemoryInputs =>
       hasMemory || _dependencies.isNotEmpty || _oldestLegacy != null;
@@ -269,7 +281,9 @@ class AnswerSources {
           _replayed.addAll(refs);
         }
       }
-      _dependencies.addAll(usedRevisions(original).keys);
+      _dependencies.addAll(
+        usedRevisions(questionSources[original] ?? original).keys,
+      );
       final stamp = original['memoryAt'];
       if (!original.containsKey('exposedMemories') &&
           original['memoryRevisions'] != null &&
@@ -363,7 +377,7 @@ class AnswerSources {
     }
     late final copied = SearchPrivacy.passageMatcher(body);
     for (final (text, row) in _sent) {
-      final revisions = usedRevisions(row);
+      final revisions = usedRevisions(questionSources[row] ?? row);
       final refs = {
         ...sourceReferences(row['libraryRefs'], 'version'),
         ...sourceReferences(row['inheritedLibraryRefs'], 'version'),
@@ -388,6 +402,8 @@ class AnswerSources {
     return {
       if (web.isNotEmpty) 'inheritedWebSources': web.values.toList(),
       'exposedMemories': exposed,
+      if (_questionMemories != null && exposed.isNotEmpty)
+        'questionMemories': _questionMemories,
       if (exposed.isNotEmpty) 'memoryRevisions': exposed,
       'usedMemories': {
         for (final id in used)

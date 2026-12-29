@@ -299,6 +299,7 @@ class ChatTurn {
       }
     }
     final withheld = Set<Data>.identity();
+    final questionSources = Map<Data, Data>.identity();
     final states = Map<Data, SourceAccess>.identity();
     bool allowed(Data row) =>
         (states[row] ??= access?.call(row) ?? SourceAccess.paused) ==
@@ -307,6 +308,7 @@ class ChatTurn {
       includePairs: prefix != null,
       visualization: run.visualization,
       memoryAllowed: allowed,
+      questionSources: questionSources,
       withheld: withheld,
       start: from,
       permits: (text) => RepairPrivacy.permitsFigure(
@@ -433,7 +435,8 @@ class ChatTurn {
       toolSets.add(tools);
       if (index != null && row['role'] == 'assistant') {
         if (!withheld.contains(row)) {
-          originals.add(view.messages[index]);
+          final message = view.messages[index];
+          originals.add(questionSources[message] ?? message);
           sourcePositions.add(rows.length - 1);
         }
         end = index + 1;
