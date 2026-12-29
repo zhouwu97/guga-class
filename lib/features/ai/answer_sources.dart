@@ -10,7 +10,7 @@ import 'web_history.dart';
 class AnswerSources {
   final history = Map<Data, Data>.identity();
   // 仅当题干随本次投影发出，才给原回答追加提问时的记忆依据。
-  final questionSources = Map<Data, Data>.identity();
+  final questionSources = Map<Data, QuestionSource>.identity();
   final withheld = Set<Data>.identity();
   Iterable<Data> get visibleHistory => history.entries
       .where((e) => !withheld.contains(e.key))
@@ -282,7 +282,7 @@ class AnswerSources {
         }
       }
       _dependencies.addAll(
-        usedRevisions(questionSources[original] ?? original).keys,
+        usedRevisions(questionSources[original]?.row ?? original).keys,
       );
       final stamp = original['memoryAt'];
       if (!original.containsKey('exposedMemories') &&
@@ -377,7 +377,12 @@ class AnswerSources {
     }
     late final copied = SearchPrivacy.passageMatcher(body);
     for (final (text, row) in _sent) {
-      final revisions = usedRevisions(questionSources[row] ?? row);
+      // 复述普通讲解或用户手填的文字，不继承同一行中题干和选项的依据。
+      final card = questionSources[row];
+      if (card != null && card.modelText.any(copied)) {
+        used.addAll(usedRevisions(card.row).keys);
+      }
+      final revisions = usedRevisions(row);
       final refs = {
         ...sourceReferences(row['libraryRefs'], 'version'),
         ...sourceReferences(row['inheritedLibraryRefs'], 'version'),

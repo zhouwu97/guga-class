@@ -30,7 +30,16 @@ part 'state_update.dart';
 
 typedef Data = Map<String, dynamic>;
 
-enum _HistoryAccess { hidden, userOnly, proseOnly, dataFigures, full }
+typedef QuestionSource = ({Data row, List<String> modelText});
+
+enum _HistoryAccess {
+  hidden,
+  userOnly,
+  userAndCustom,
+  proseOnly,
+  dataFigures,
+  full,
+}
 
 // disabled 仅表示设置明确关闭。临时拒绝、待授权和读取失败仍用 paused。
 enum SourceAccess { available, paused, disabled, deleted }
@@ -831,7 +840,9 @@ class ChatSession {
           !web && !chats && memory && !a.containsKey('exposedMemories')) {
         return _HistoryAccess.hidden;
       }
-      return _HistoryAccess.userOnly;
+      return a['exposedMemories'] is Map && a['exposedMemories'].isNotEmpty
+          ? _HistoryAccess.userAndCustom
+          : _HistoryAccess.userOnly;
     }
     if (interrupted) return _HistoryAccess.proseOnly;
     // 附件问答和网页默认不提供原件。仅让正常完成且正文可发送的问答
@@ -961,7 +972,7 @@ class ChatSession {
     Data message,
     AskResult result,
     bool Function(Data)? memoryAllowed,
-    Map<Data, Data>? questionSources,
+    Map<Data, QuestionSource>? questionSources,
   ) {
     // 退出时只保存原问题的中断快照没有助手来源，不能用单独落盘的卡片补回。
     final exposed = message['exposedMemories'];
@@ -985,7 +996,13 @@ class ChatSession {
         'usedMemories': {...usedRevisions(message), ...sourceRevisions(ids)},
       };
       if (memoryAllowed?.call(source) != true) return result.customHistoryLine;
-      questionSources?[message] = source;
+      questionSources?[message] = (
+        row: source,
+        modelText: [
+          for (final q in result.request.questions) q.question,
+          for (final a in result.answers) ...a.selected,
+        ],
+      );
     }
     return result.historyLine;
   }
@@ -995,7 +1012,7 @@ class ChatSession {
     _HistoryAccess access, {
     required String prefix,
     bool Function(Data)? memoryAllowed,
-    Map<Data, Data>? questionSources,
+    Map<Data, QuestionSource>? questionSources,
     bool visualization = true,
     Map<HistoryFigure, int> originals = const {},
     HistoryFigure? source,
@@ -1105,7 +1122,7 @@ class ChatSession {
   /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
   Iterable<({int? index, Data row, Set<String> tools})> historyRows({
     bool Function(Data)? memoryAllowed,
-    Map<Data, Data>? questionSources,
+    Map<Data, QuestionSource>? questionSources,
     Set<Data>? withheld,
     int? start,
     HistoryFigure? source,
@@ -1160,11 +1177,17 @@ class ChatSession {
     ) {
       final access = _historyAccess(i, historyFrom, memoryAllowed);
       if (access == _HistoryAccess.hidden) continue;
-      if (access == _HistoryAccess.userOnly &&
+      if ((access == _HistoryAccess.userOnly ||
+              access == _HistoryAccess.userAndCustom) &&
           messages[i]['role'] == 'assistant') {
+        final custom = access == _HistoryAccess.userAndCustom
+            ? questionOf(messages[i]['runId'])?.customHistoryLine ?? ''
+            : '';
         final row = <String, dynamic>{
           'role': 'assistant',
-          'content': unavailableAnswer,
+          'content': custom.isEmpty
+              ? unavailableAnswer
+              : '$custom\n$unavailableAnswer',
         };
         withheld?.add(row);
         yield (index: i, row: row, tools: const <String>{});

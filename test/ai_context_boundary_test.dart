@@ -10242,6 +10242,129 @@ void main() {
       }
     }
 
+    group('CTX1b 提问卡学习接续', () {
+      const stem = '你想先了解哪一类建筑的结构？';
+      const option = '从古代宫殿的屋顶结构开始';
+      const custom = '请再讲讲石桥的拱形结构';
+      Future<MemoryItem> ask(String body) async {
+        allow();
+        final item = await f.remember(fact);
+        f.model.tool('ask_user', {
+          'questions': [
+            {
+              'id': 'q',
+              'question': stem,
+              'options': [option, '其他'],
+              'multiple': true,
+            },
+          ],
+        });
+        f.model.reply(body);
+        await f.send(
+          question: '介绍一下建筑',
+          appendState: false,
+          askUser: (_, request) async {
+            final result = request.submit([
+              const AskAnswer('q', selected: [option], custom: custom),
+            ]);
+            f.session.recordQuestion(f.turn.run.runId, result);
+            return result;
+          },
+        );
+        expect(f.session.messages.last['questionMemories'], {
+          item.id: item.revision,
+        });
+        return item;
+      }
+
+      for (final responses in [false, true]) {
+        test('正文依据删除后只保留多选中的手填 responses=$responses', () async {
+          f.model.responses = responses;
+          final item = await ask('你说过「$fact」。');
+          checkSources({item.id: item.revision});
+          await f.store.remove(item.id);
+          f.session = await f.disk(f.session);
+          f.model.reply('好。');
+          await f.send(question: '继续');
+          final raw = utf8.decode(f.model.bytes.last);
+          expect(raw, contains(unavailable));
+          expect(custom.allMatches(raw), hasLength(1));
+          for (final text in [stem, option, fact]) {
+            expect(raw, isNot(contains(text)));
+          }
+          expect(
+            f.session.questionOf(f.session.messages[1]['runId'])!.historyLine,
+            contains(option),
+          );
+        });
+      }
+
+      for (final quote in [line, custom, stem, option]) {
+        test('复述「$quote」只继承所引部分的来源', () async {
+          final item = await ask(line);
+          final refs = {item.id: item.revision};
+          checkSources(refs, {});
+          const addition = '下面分三步说明。';
+          f.model.reply('$quote。$addition');
+          await f.send(question: '复述一下', appendState: false);
+          final fromCard = quote == stem || quote == option;
+          checkSources(refs, fromCard ? refs : {});
+          await f.store.remove(item.id);
+          f.session = await f.disk(f.session);
+          f.model.reply('好。');
+          await f.send(question: '继续');
+          final raw = utf8.decode(f.model.bytes.last);
+          expect(
+            raw,
+            fromCard ? isNot(contains(addition)) : contains(addition),
+          );
+          expect(raw, contains(custom));
+          expect(raw, contains(line));
+          expect(raw, isNot(contains(option)));
+          expect(raw, isNot(contains(stem)));
+        });
+      }
+
+      test('同一编号编辑和置顶保留历史，自动摘要随删除撤下', () async {
+        var item = await ask(line);
+        checkSources({item.id: item.revision}, {});
+        for (final changed in ['编辑', '置顶']) {
+          item = await f.store.updateItem(
+            changed == '编辑'
+                ? item.copyWith(text: '我喜欢观赏兰花')
+                : item.copyWith(pinned: true),
+          );
+          f.model.reply('请继续。');
+          await f.send(question: '再说一点', appendState: false);
+          final history = packet()[2]['content'];
+          for (final text in [stem, option, custom, line]) {
+            expect(history, contains(text));
+          }
+        }
+        final start = f.model.bytes.length;
+        const summary = '屋顶讲解小结';
+        f.model.reply(summary);
+        f.model.reply('好的。');
+        await f.send(question: '接着看', autoCompact: true, appendState: false);
+        expect(f.dispatch.compressed, isTrue);
+        expect(f.model.bytes, hasLength(start + 2));
+        final compact = utf8.decode(f.model.bytes[start]);
+        expect(compact, contains(stem));
+        expect(compact, contains(custom));
+        expect(f.session.summarySources['usedMemories'], contains(item.id));
+        expect(utf8.decode(f.model.bytes.last), contains(summary));
+        await f.store.remove(item.id);
+        f.session = await f.disk(f.session);
+        f.model.reply('好。');
+        await f.send(question: '继续');
+        final raw = utf8.decode(f.model.bytes.last);
+        expect(raw, isNot(contains(summary)));
+        expect(raw, isNot(contains(stem)));
+        expect(raw, contains(custom));
+        expect(raw, contains(line));
+      });
+    });
+
     for (final mode in ['常驻', '话题', '工具']) {
       test('CTX1b 删除$mode记忆后仅替换依赖它的回答，后续每包均不泄露', () async {
         allow();

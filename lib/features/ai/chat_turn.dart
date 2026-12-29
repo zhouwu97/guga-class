@@ -299,7 +299,7 @@ class ChatTurn {
       }
     }
     final withheld = Set<Data>.identity();
-    final questionSources = Map<Data, Data>.identity();
+    final questionSources = Map<Data, QuestionSource>.identity();
     final states = Map<Data, SourceAccess>.identity();
     bool allowed(Data row) =>
         (states[row] ??= access?.call(row) ?? SourceAccess.paused) ==
@@ -420,7 +420,8 @@ class ChatTurn {
                 .fold<int>(0, (sum, item) => sum + wireCost(item))
           : cost;
       costs.add(actual + extra);
-      indices.add(index);
+      // 带用户手填的占位行也不能作为完整问答重新引用。
+      indices.add(withheld.contains(row) ? null : index);
       weight += actual + extra;
       if (index == null) hasSummary = true;
       if (prefix == null && weight > room * 4) {
@@ -436,7 +437,7 @@ class ChatTurn {
       if (index != null && row['role'] == 'assistant') {
         if (!withheld.contains(row)) {
           final message = view.messages[index];
-          originals.add(questionSources[message] ?? message);
+          originals.add(questionSources[message]?.row ?? message);
           sourcePositions.add(rows.length - 1);
         }
         end = index + 1;
