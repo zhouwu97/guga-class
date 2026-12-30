@@ -119,9 +119,11 @@ class StudyQuiz extends StatefulWidget {
     required this.nextLabel,
     this.continueLesson,
     this.draft,
+    this.inline = false,
     this.bottomInset = 0,
   }) : super(key: ValueKey((book, index)));
   final StudyBook book;
+  final bool inline;
   final int index;
   final double bottomInset;
   final VoidCallback next;
@@ -139,6 +141,7 @@ class _StudyQuizState extends State<StudyQuiz> {
   late _Mode mode;
   late int position;
   final feedback = GlobalKey();
+  final _stem = GlobalKey();
   final attempts = <int, int>{};
   String? lastResult;
   final paperItems = <int, GlobalKey>{};
@@ -164,6 +167,38 @@ class _StudyQuizState extends State<StudyQuiz> {
     position = chapter.finished || answeringPaper
         ? 0
         : order.firstWhere((i) => !chapter.picks.containsKey(i));
+    if (widget.inline) widget.book.visibleQuestion = _visibleQuestion;
+  }
+
+  @override
+  void dispose() {
+    if (widget.book.visibleQuestion == _visibleQuestion) {
+      widget.book.visibleQuestion = null;
+    }
+    super.dispose();
+  }
+
+  // 列表会预建下方题卡。仅在追问时核对当前题干是否实际处于可见区域。
+  StudyQuestion? _visibleQuestion() {
+    if (!mounted ||
+        !expanded ||
+        mode == _Mode.result ||
+        answeringPaper ||
+        widget.draft == null ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return null;
+    }
+    final box = _stem.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final RenderObject? frame = RenderAbstractViewport.maybeOf(box);
+    if (frame is! RenderBox || !frame.hasSize) return null;
+    final top = box.localToGlobal(Offset.zero, ancestor: frame).dy;
+    if (!top.isFinite ||
+        top < 0 ||
+        top + box.size.height > frame.size.height - widget.bottomInset) {
+      return null;
+    }
+    return questions[current];
   }
 
   // 离开对话去清单答题后，内联视图也应直接显示成绩。
@@ -188,6 +223,9 @@ class _StudyQuizState extends State<StudyQuiz> {
       position = at;
       expanded = true;
     });
+    widget.book.onQuestion?.call(
+      mode == _Mode.result || answeringPaper ? null : questions[current],
+    );
     reveal();
   }
 
@@ -241,6 +279,7 @@ class _StudyQuizState extends State<StudyQuiz> {
 
   void choose(int choice) {
     if (answers.containsKey(current)) return;
+    widget.book.onQuestion?.call(questions[current]);
     if (mode == _Mode.first) {
       widget.book.choose(widget.index, current, choice);
     } else {
@@ -253,6 +292,7 @@ class _StudyQuizState extends State<StudyQuiz> {
 
   void pickOnPaper(int i, int choice) {
     if (!answeringPaper) return;
+    widget.book.onQuestion?.call(questions[i]);
     if (mode == _Mode.first) {
       widget.book.choose(widget.index, i, choice);
     } else {
@@ -501,6 +541,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       if (mode == _Mode.mistakes || review) ...previousPrompts(ios, [current]),
       const SizedBox(height: 20),
       Semantics(
+        key: _stem,
         liveRegion: true,
         header: true,
         child: Text(
@@ -521,12 +562,10 @@ class _StudyQuizState extends State<StudyQuiz> {
         const SizedBox(height: 12),
         Align(
           alignment: Alignment.centerLeft,
-          child: StudyButton(
-            '引用原题要提示',
-            () => draft(
-              chapter.quote(widget.book.course.title, current, hint: true),
-            ),
-          ),
+          child: StudyButton('引用原题要提示', () {
+            widget.book.onQuestion?.call(q);
+            draft(chapter.quote(widget.book.course.title, current, hint: true));
+          }),
         ),
       ],
       if (pick != null) ...[
@@ -570,6 +609,7 @@ class _StudyQuizState extends State<StudyQuiz> {
                 q.explanation,
                 style: const TextStyle(fontSize: 16, height: 1.65),
               ),
+              if (!ok) ...similarPractice(current),
             ],
             if (widget.draft != null || !review || position + 1 < count)
               Padding(
@@ -585,6 +625,17 @@ class _StudyQuizState extends State<StudyQuiz> {
       ],
     ];
   }
+
+  List<Widget> similarPractice(int index) => [
+    if (widget.draft case final draft?) ...[
+      const SizedBox(height: 10),
+      StudyButton('换一道类似题', () {
+        widget.book.onQuestion?.call(questions[index]);
+        final text = chapter.similar(index);
+        if (text.isNotEmpty) draft(text);
+      }),
+    ],
+  ];
 
   Widget actions(bool complete, bool canAdvance) {
     final nextButton = StudyButton(
@@ -747,9 +798,17 @@ class _StudyQuizState extends State<StudyQuiz> {
                 title: pick == q.correct
                     ? '第 ${i + 1} 题 · ${letter(pick)} 正确'
                     : '第 ${i + 1} 题 · 选了 ${letter(pick)}，正确答案是 ${letter(q.correct)}',
-                child: Text(
-                  '${q.question}\n正确答案是${q.answers[q.correct]}。\n${q.explanation}',
-                  style: const TextStyle(fontSize: 16, height: 1.6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '${q.question}\n'
+                      '${pick == q.correct ? "" : "你选了${q.answers[pick]}。\n"}'
+                      '正确答案是${q.answers[q.correct]}。\n${q.explanation}',
+                      style: const TextStyle(fontSize: 16, height: 1.6),
+                    ),
+                    if (pick != q.correct) ...similarPractice(i),
+                  ],
                 ),
               ),
             ),

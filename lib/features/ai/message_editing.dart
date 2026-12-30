@@ -55,7 +55,7 @@ extension _MessageEditing on _AssistantState {
               .skip(session.accessFrom)
               .any((m) => identical(m, source));
       _studyQuote = quote;
-      _studyTopic = (line: null, valid: valid);
+      _studyTopic = _StudyTopic(valid);
     }
     input.text = text;
     _restoredQuestion = source;

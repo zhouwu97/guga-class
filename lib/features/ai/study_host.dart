@@ -1,7 +1,13 @@
 part of 'assistant.dart';
 
 // 只有按标题另开话题才有可延续的标题行。成绩引用也要复查来源，但只用一次。
-typedef _StudyTopic = ({String? line, bool Function() valid});
+class _StudyTopic {
+  const _StudyTopic(this.valid, {this.line, this.questionSource});
+  final bool Function() valid;
+  final String? line;
+  // 用户可能先询问提示，再回到同一条消息里的原题继续作答。
+  final Data? questionSource;
+}
 
 extension _StudyHost on _AssistantState {
   StudyShelf get _studies =>
@@ -151,6 +157,12 @@ extension _StudyHost on _AssistantState {
         for (final q in questions)
           if (q.question.runes.length == 1) ...quotedText(q.question),
       ],
+      topic.questionSource == null
+          ? null
+          : questions
+                .map((q) => jsonEncode([q.question, q.answers]))
+                .where(text.contains)
+                .singleOrNull,
     );
     _studyTopic = topic;
     input.value = TextEditingValue(
@@ -183,7 +195,7 @@ extension _StudyHost on _AssistantState {
         _courses().any(
           (item) => item.canAsk && identical(item.book, result.book),
         );
-    _quoteStudy(result.text, result.book, topic: (line: null, valid: valid));
+    _quoteStudy(result.text, result.book, topic: _StudyTopic(valid));
   }
 
   Widget _studyReader(int i, String source, int index) {
@@ -208,7 +220,11 @@ extension _StudyHost on _AssistantState {
         message['content'] == content &&
         _canAskStudy(message, i);
     void draft(String text) {
-      _quoteStudy(text, item.book, topic: (line: null, valid: available));
+      _quoteStudy(
+        text,
+        item.book,
+        topic: _StudyTopic(available, questionSource: message),
+      );
     }
 
     void startTopic(String title) {
@@ -218,7 +234,7 @@ extension _StudyHost on _AssistantState {
       _quoteStudy(
         '用以下标题开始新话题，请带我学。\n$line\n',
         item.book,
-        topic: (line: line, valid: valid),
+        topic: _StudyTopic(valid, line: line),
       );
     }
 
@@ -230,7 +246,7 @@ extension _StudyHost on _AssistantState {
       _quoteStudy(
         chapter.nextLessonDraft,
         item.book,
-        topic: (line: null, valid: valid),
+        topic: _StudyTopic(valid),
       );
     }
 

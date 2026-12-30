@@ -42,6 +42,84 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  for (final exam in [false, true]) {
+    testWidgets('错题反馈 · 仅在判分后对已答错题起草同类题，不带所选项、答案或解析 $exam', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 640);
+      addTearDown(t.view.reset);
+      final source = exam ? _paper : _paper.replaceFirst('"mode":"exam",', '');
+      final book = StudyBook(StudyCourse.parse(source)!);
+      final drafts = <String>[];
+      Future<void> show(bool allow) async {
+        await t.pumpWidget(
+          MaterialApp(
+            builder: (ctx, w) => MediaQuery(
+              data: MediaQuery.of(
+                ctx,
+              ).copyWith(textScaler: const TextScaler.linear(1.4)),
+              child: w!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: StudyQuiz(
+                  book: book,
+                  index: 0,
+                  next: () {},
+                  nextLabel: '结束',
+                  draft: allow ? drafts.add : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      Future<void> tap(String text) => _tap(t, find.text(text));
+      const similar = '换一道类似题';
+      await show(true);
+      expect(find.text(similar), findsNothing);
+      if (!exam) {
+        await tap('引用原题要提示');
+        final hint = drafts.removeLast();
+        expect(hint, contains('不要泄露答案'));
+        expect(hint, isNot(contains('两道折痕对应泉组')));
+        expect(hint, isNot(contains('星点标记')));
+      }
+      await tap('棠组');
+      if (exam) {
+        await tap('松组');
+        expect(find.text(similar), findsNothing);
+        expect(find.textContaining('引用原题'), findsNothing);
+        expect(find.textContaining('两道折痕'), findsNothing);
+        await tap('交卷查看成绩');
+        await tap('第 1 题 · 选了 C，正确答案是 B');
+        expect(find.textContaining('你选了棠组'), findsOneWidget);
+      }
+      expect(find.textContaining('两道折痕对应泉组'), findsOneWidget);
+      expect(drafts, isEmpty);
+      expect(find.text(similar), findsOneWidget);
+      await tap(similar);
+      final draft = drafts.single;
+      expect(draft, contains('同一考点'));
+      expect(draft, contains('不要提前'));
+      expect(
+        draft,
+        contains(
+          jsonEncode([
+            '折两次的纸片放哪组？',
+            ['云组', '泉组', '棠组'],
+          ]),
+        ),
+      );
+      for (final hidden in ['首次答对', '两道折痕对应泉组', '星点', '我选了', '正确答案是']) {
+        expect(draft, isNot(contains(hidden)));
+      }
+      await show(false);
+      expect(find.text(similar), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
   test('引用重发不能借单次搜索取消来源', () {
     final session = ChatSession('term');
     const original = '首次答对 1 / 2 题';

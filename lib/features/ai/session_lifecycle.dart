@@ -267,6 +267,7 @@ extension _SessionLifecycle on _AssistantState {
       _periodicReviewer?.cancel();
     }
     _memoryEpoch++;
+    _lastPdfLesson = null;
     _queue.pause();
     _abortTurn(
       cancelBudget: cancelBudget,

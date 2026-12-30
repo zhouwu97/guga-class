@@ -650,6 +650,7 @@ class _StudyReaderState extends State<StudyReader> {
           StudyQuiz(
             book: book,
             index: index,
+            inline: widget.inline,
             next: advance,
             continueLesson: last && canQuote ? widget.continueLesson : null,
             draft: widget.draft,

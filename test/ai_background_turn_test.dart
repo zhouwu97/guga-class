@@ -1476,6 +1476,8 @@ void main() {
       expect(jsonEncode(messages), contains('这一轮被用户中途停止，内容未写完'));
       f.answers.first.complete('迟到');
       await f.finish(1, '先看已知条件。');
+      final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(saved.messages.last['content'], '先看已知条件。');
     });
   }
   testWidgets('排队接线 追问与手动发送一样沿用授权的上一轮原图', (t) async {

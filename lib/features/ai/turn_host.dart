@@ -476,7 +476,8 @@ extension _TurnHost on _AssistantState {
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }
-        usage = answer.usage;
+        // 本轮的页图和文字不会进入下一次追问，按实际历史估算剩余空间。
+        usage = prepared.pdfReading == null ? answer.usage : null;
         parse(
           message,
           owner.before == null ? revision : owner.revision,
@@ -536,31 +537,63 @@ extension _TurnHost on _AssistantState {
       if (mounted && identical(turn, _turn)) {
         final last = target.messages.lastOrNull;
         // 只给这一页刚交付的文档图留下引用入口，读档和中断恢复不会生成它。
-        _lastPdfLesson =
-            accepted &&
-                ok &&
-                !limited &&
-                !temporary &&
-                !background &&
-                !prepared.edited &&
-                prepared.pdfReading != null &&
+        final prior = _lastPdfLesson;
+        // 只衔接本页刚交付的同一份资料。切换会话、接收方、附件或撤销后即失效。
+        final source =
+            prepared.pdfReading != null &&
                 prepared.attachments.length == 1 &&
                 prepared.attachments.single.wholePdf != null &&
                 prepared.attachments.single.pageCount == 0 &&
-                prepared.selected.isEmpty &&
-                !turn.run.usedUserSkill &&
                 (prepared.study == null ||
                     prepared.study == StudyIntent.material) &&
-                !turn.sources.hasMemoryInputs &&
-                turn.sources.allowsToolReplay &&
-                !turn.sources.replayedWorkspace &&
-                last != null &&
-                last['privateFigures'] == true
+                target.messages.length >= 2
+            ? target.messages[target.messages.length - 2]
+            : prepared.pdfFollowUp &&
+                  prior != null &&
+                  prior.epoch == epoch &&
+                  identical(prior.recipient.target, requestSettings) &&
+                  identical(prior.chat.target, target) &&
+                  target.messages.length >= 4 &&
+                  identical(
+                    target.messages[target.messages.length - 3],
+                    prior.answer.target,
+                  )
+            ? prior.source.target
+            : null;
+        // 已确认发送的原件和本次回答是两份不同的授权。失败、限额或不能引用的
+        // 回答不进入下一问；它们也不撤销仍在同一会话中的原件。
+        _lastPdfLesson =
+            accepted &&
+                turn.sent &&
+                epoch == _memoryEpoch &&
+                identical(target, session) &&
+                identical(requestSettings, profiles) &&
+                endpoint == e &&
+                !temporary &&
+                !background &&
+                !prepared.edited &&
+                source != null &&
+                prepared.selected.isEmpty &&
+                !turn.run.usedUserSkill &&
+                last?['role'] == 'assistant'
             ? (
                 epoch: epoch,
                 run: turn.run.runId,
                 chat: WeakReference(target),
-                answer: WeakReference(last),
+                answer: WeakReference(last!),
+                source: WeakReference(source),
+                document: prepared.pdfFollowUp
+                    ? prior!.document
+                    : prepared.attachments.single.wholePdf!,
+                canQuoteAnswer:
+                    ok &&
+                    !limited &&
+                    !turn.sources.hasMemoryInputs &&
+                    (prepared.pdfFollowUp
+                        ? turn.sources.isolatedLesson
+                        : turn.sources.allowsToolReplay) &&
+                    !turn.sources.replayedWorkspace,
+                previous: _pdfPrevious(prepared, source, last),
                 recipient: WeakReference(requestSettings),
               )
             : null;

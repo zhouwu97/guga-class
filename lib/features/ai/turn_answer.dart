@@ -70,6 +70,7 @@ class TurnAnswer {
     this.automatic = const [],
     this.hasAttachments = false,
     this.pdfReading,
+    this.pdfReference,
     this.previousPdfQuestion,
     this.actions,
     this.persona = '',
@@ -127,6 +128,7 @@ class TurnAnswer {
   final List<UserSkill> selected, automatic;
   final bool hasAttachments;
   final PdfReading? pdfReading;
+  final PdfPageReference? pdfReference;
   final String? previousPdfQuestion;
   bool get usedLibrary => _search?.usedLibrary == true;
   bool get _remote =>
@@ -389,7 +391,11 @@ class TurnAnswer {
         onFirstWrite: onFirstWrite,
         figurePrivacy: history.figurePrivacy,
         figureEdit: () => candidate,
-        budget: compactedWindow ?? settings.effectiveWindow,
+        budget:
+            compactedWindow ??
+            (pdfReading == null
+                ? settings.effectiveWindow
+                : settings.fullPdfWindow),
         extraTools: extraTools,
         selected: selected,
         automatic: automatic,
@@ -405,6 +411,7 @@ class TurnAnswer {
         persona: persona,
         hasAttachments: contextualInput,
         pdfReading: pdfReading,
+        pdfReference: pdfReference,
         previousPdfQuestion: previousPdfQuestion,
         approveContext: approveContext,
         askUser: askUser,

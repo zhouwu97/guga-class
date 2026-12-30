@@ -13,6 +13,7 @@ import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
 import 'limit_stop.dart';
+import 'host_message.dart';
 import 'agent_context.dart';
 import 'agent_budget.dart';
 import 'reasoning_replay.dart';
@@ -590,7 +591,10 @@ class ChatDispatch {
         memoryAllowed: memoryAllowed,
         sources: turn.sources,
         session: history,
-        sceneFrom: sceneFrom,
+        // 受限追问已有本轮可见题面/讲解，不再装入历史附件、原测验和工具轨迹。
+        sceneFrom: input.pdfFollowUp && history.messages.isNotEmpty
+            ? history.messages.length - 1
+            : sceneFrom,
         decision: decision,
         term: term,
         question: question,
@@ -604,6 +608,31 @@ class ChatDispatch {
         privacy: turn.research?.privacy,
         credentials: settings.reservedTokens,
       );
+      // 只在隔离的 PDF 追问中投影已经获准的相邻问答。角色由本机确定，
+      // 不把附件文字解释成消息，也不把这些临时行写入存档、工具回放或记忆。
+      final pair = input.citation?.lastTurn;
+      final rows = prepared.messages;
+      if (input.pdfFollowUp &&
+          input.fromCard &&
+          pair != null &&
+          rows.length == 1 &&
+          rows.single['role'] == 'user') {
+        final prior = <String, dynamic>{
+          'role': 'user',
+          'content': quoteHostMarker(pair.question),
+        };
+        turn.sources.privateInputs.add(prior);
+        rows.single['content'] = quoteHostMarker(
+          '${input.pdfReference!.scope}\n\n'
+          '这是紧接上一轮问答的追问。用户省略对象时，沿用刚讨论的内容。'
+          '讲解本身也可继续。用户换题或换话题后按新要求作答，仅限上一题的作答方式不延续。\n'
+          '用户的新问题\n${input.text}',
+        );
+        rows.insertAll(0, [
+          prior,
+          {'role': 'assistant', 'content': quoteHostMarker(pair.answer)},
+        ]);
+      }
       final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
       final checkChats = chats.isNotEmpty || turn.sources.replayedTitles;
       final summary = history.summarySources;
@@ -687,6 +716,7 @@ class ChatDispatch {
         automatic: input.automatic,
         hasAttachments: input.hasAttachments,
         pdfReading: input.pdfReading,
+        pdfReference: input.pdfReference,
         previousPdfQuestion:
             input.pdfReading != null &&
                 question.isEmpty &&

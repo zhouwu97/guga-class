@@ -5,7 +5,7 @@ import 'dart:ui' as ui;
 
 import 'decision_diagnostics.dart';
 import 'files/composer_attachments.dart';
-import 'files/document.dart' show SelectedDocument;
+import 'files/document.dart' show SelectedDocument, maxPdfPageImages;
 import 'files/library_page.dart';
 import 'files/library_store.dart';
 import 'files/image_import.dart';
@@ -63,6 +63,7 @@ import 'components/cards.dart';
 import 'components/renderer.dart';
 import 'figure_images.dart';
 import 'generative_ui/figure_context.dart' show HistoryFigure;
+import 'generative_ui/figure_notice.dart' show FigureNotice;
 import 'generative_ui/replay.dart';
 import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
@@ -83,7 +84,8 @@ import 'live2d/stage.dart';
 import 'live2d/talk.dart';
 import 'mascot.dart';
 import 'memory/memory_card.dart';
-import 'memory/memory_filter.dart' show containsSensitiveMemory;
+import 'memory/memory_filter.dart'
+    show containsPrivateDetails, containsSensitiveMemory;
 import 'memory/memory_model.dart';
 import 'memory/memory_page.dart';
 import 'memory/memory_service.dart';
@@ -258,9 +260,15 @@ class _AssistantState extends State<AssistantPage>
     String run,
     WeakReference<ChatSession> chat,
     WeakReference<Data> answer,
+    WeakReference<Data> source,
+    SelectedDocument document,
+    bool canQuoteAnswer,
+    String? previous,
     WeakReference<AiProfiles> recipient,
   })?
   _lastPdfLesson;
+  // 只记住本次输入开始时的可见题面。弱引用与当次讲解共用身份，不延长会话寿命。
+  ({WeakReference<Data> answer, String? prompt})? _questionAtFocus;
   _StudyTopic? _studyTopic;
   GugaUiStateRegistry? _incognitoUiRegistry;
   GugaUiStateRegistry get activeUiRegistry => incognito
@@ -479,6 +487,20 @@ class _AssistantState extends State<AssistantPage>
     widget.dock?._bar = compactBar;
     if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
     focus.addListener(() {
+      _questionAtFocus = null;
+      final reply = _lastPdfLesson?.answer;
+      final answer = reply?.target;
+      if (focus.hasFocus &&
+          input.text.isEmpty &&
+          !incognito &&
+          reply != null &&
+          answer != null &&
+          identical(answer, session.messages.lastOrNull)) {
+        _questionAtFocus = (
+          answer: reply,
+          prompt: _studies.activeQuestion(answer),
+        );
+      }
       if (!focus.hasFocus && typing && docked && !menuOpen && !_photosOpen) {
         sawKeyboard = false;
         setState(() => typing = false);
@@ -488,7 +510,10 @@ class _AssistantState extends State<AssistantPage>
         setState(() {});
       }
     });
+    var hadText = input.text.isNotEmpty;
     input.addListener(() {
+      if (hadText && input.text.isEmpty) _questionAtFocus = null;
+      hadText = input.text.isNotEmpty;
       final quote = _studyQuote;
       if (quote != null && !quote.retained(input.text)) {
         _studyQuote = null;
@@ -1084,7 +1109,11 @@ class _AssistantState extends State<AssistantPage>
             retryExplanation == null &&
             continueFrom == null &&
             !external
-        ? files.fold<int>(0, (sum, f) => sum + f.fullPdfPageCount)
+        ? files.fold<int>(0, (sum, f) {
+            final doc = f.content;
+            return sum +
+                (doc is SelectedDocument && doc.unit == '页' ? doc.length : 0);
+          })
         : 0;
     AgentBudget newBudget() => wholePages == 0
         ? AgentBudget(policy: profiles.taskLimits)
@@ -1261,6 +1290,7 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       var citation = study == null ? null : _studyQuote;
+      var followsPdf = false;
       if (study == null &&
           !directReply &&
           !fromCard &&
@@ -1281,39 +1311,21 @@ class _AssistantState extends State<AssistantPage>
           !session.hasQueuedMessages &&
           current != null) {
         if (!mounted) return false;
-        final excerpt = _recentPdfExplanation();
-        if (excerpt != null) {
-          final choice = await _choosePdfFollowUp(
-            excerpt,
-            Uri.parse(current.url).authority,
-            budget,
-          );
-          if (choice == null) return false;
-          if (!currentDraft() ||
-              busy ||
-              current != endpoint ||
-              _draftSkill != null ||
-              _studyQuote != null ||
-              session.hasQueuedMessages ||
-              _recentPdfExplanation() != excerpt) {
-            if (mounted &&
-                widget.active &&
-                identical(initial, session) &&
-                epoch == _memoryEpoch &&
-                input.text == original) {
-              notice('讲解预览已失效，问题未发送。请确认草稿后重试');
-            }
-            return false;
-          }
-          if (choice == '带上讲解发送') {
-            study = StudyIntent.quote;
-            citation = StudyQuote.explanation(original, preview: excerpt);
-          }
+        citation = _recentPdfLesson(original);
+        if (citation != null) {
+          study = StudyIntent.quote;
+          followsPdf = true;
         }
       }
       final prepared = TurnInput.prepare(
         study: study,
         citation: citation,
+        lessonPdf: _lastPdfLesson?.document,
+        pdfFollowUp:
+            followsPdf ||
+            (study == StudyIntent.quote &&
+                citation != null &&
+                _activePdfQuestion()),
         userSkills: skills,
         selectedSkill:
             edit == null &&
