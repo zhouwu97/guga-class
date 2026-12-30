@@ -124,17 +124,7 @@ class _Flow {
     addTearDown(t.view.reset);
     await t.runAsync(() async {
       root = await Directory('build').createTemp('library-flow-');
-      addTearDown(() async {
-        // 发送后的保存可能还占着文件，稍等再删。
-        for (var i = 0; ; i++) {
-          try {
-            return await root.delete(recursive: true);
-          } on FileSystemException {
-            if (i == 20) rethrow;
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
-      });
+      addTearDown(() => root.delete(recursive: true));
     });
   }
 
@@ -298,10 +288,18 @@ class _Flow {
   }
 
   // 回答可见时会话可能仍在写盘，此时界面已切回发送按钮，但不能发下一问。
-  Future<void> saved() => until(
-    () => find.byTooltip('停止').evaluate().isEmpty && disk.pending == 0,
-    '上一轮已结束并写盘',
-  );
+  Future<void> saved([String? answer]) async {
+    await until(
+      () => find.byTooltip('停止').evaluate().isEmpty && disk.pending == 0,
+      '上一轮已结束并写盘',
+    );
+    if (answer == null) return;
+    // 在 widget 时钟仍在推进时等写队列排空，再从磁盘核对末条回复。
+    List<ChatSession>? rows;
+    unawaited(disk.list(term).then((sessions) => rows = sessions));
+    await until(() => rows != null, '等待对话入档');
+    expect(rows!.single.messages.last['content'], answer);
+  }
 
   Future<void> send(String text) async {
     await saved();
@@ -696,6 +694,7 @@ void main() {
       await f.capture('picker', Brightness.light);
       await f.tap(find.text('添加 1 个'));
       await f.until(() => find.text('从资料库选择').evaluate().isEmpty);
+      await f.see('1/10');
       expect(find.byKey(const ValueKey('library-save')), findsNothing);
       f.model.reply('全文讲三章。');
       await f.send('总结全文');
@@ -710,7 +709,7 @@ void main() {
       expect(f.body(0), contains('相位条件为 2nπ'));
       expect(f.body(0), isNot(contains('别的学期.md')));
       expect(f.library.files, hasLength(2));
-      await f.flush(10);
+      await f.saved('全文讲三章。');
     });
 
     testWidgets('从侧栏进资料库，把文件带进新对话', (t) async {
@@ -792,12 +791,7 @@ void main() {
         await f.until(() => f.library.files.isNotEmpty);
         expect(f.library.files.single.name, '提纲.md');
         expect(f.library.files.single.workspaceId, f.term);
-        // 可见正文早于最终入档。等聊天写队列结束再清理文件，虚拟时钟不能推进真实 I/O。
-        await f.until(() => find.byTooltip('停止').evaluate().isEmpty, '交付');
-        List<ChatSession>? saved;
-        unawaited(f.disk.list(f.term).then((rows) => saved = rows));
-        await f.until(() => saved != null, '等待对话入档');
-        expect(saved!.single.messages.last['content'], '收到。');
+        await f.saved('收到。');
       });
     }
   });

@@ -16,6 +16,7 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/pdf_reading.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/study/topic.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
@@ -158,13 +159,7 @@ void main() {
 
   test('整份图文单独计算时限，普通文件、请求上限及原任务不变', () {
     final original = AgentBudget();
-    expect(PdfReading.maxWholePages, 64);
-    expect(PdfReading.minimumRequests(47), 7);
-    expect(PdfReading.minimumRequests(64), original.remainingModels);
-    expect(
-      PdfReading.minimumRequests(65),
-      greaterThan(original.remainingModels),
-    );
+    expect(PdfReading.wholeDeadline(65), PdfReading.wholeDeadline(64));
     expect(PdfReading.wholeDeadline(0), original.deadline);
     expect(PdfReading.wholeDeadline(47), const Duration(minutes: 15));
     expect(PdfReading.wholeDeadline(200), const Duration(minutes: 19));
@@ -257,9 +252,195 @@ void main() {
         userText: input.question,
         hasAttachments: true,
         pdfReading: input.pdfReading,
+        pdfReference: input.pdfReference,
         previousPdfQuestion: previous,
         extraTools: input.fileTools(() => true),
       );
+    }
+
+    void followUp(Future<Uint8List?> Function(int) render) {
+      final doc =
+          _file('材料.pdf', '页', [for (var n = 1; n <= 8; n++) '正文-$n']).content
+              as SelectedDocument;
+      input = TurnInput.prepare(
+        session: ChatSession('term')..provider = 'test',
+        input: '对照这些图再讲一次',
+        profiles: AiProfiles([]),
+        files: const [],
+        disabled: {},
+        notice: fail,
+        study: StudyIntent.quote,
+        citation: StudyQuote.explanation('前面讲到的材料'),
+        pdfFollowUp: true,
+        lessonPdf: doc.withPageReader(render),
+      )!;
+      expect(input.pdfReference, isNotNull);
+    }
+
+    List<String> urls(Data body) => [
+      for (final row in body['messages'] as List)
+        if (row['content'] is List)
+          for (final part in row['content'])
+            if (part['type'] == 'image_url') part['image_url']['url'] as String,
+    ];
+
+    Uint8List pageImage(int page) =>
+        Uint8List.fromList([255, 216, page, 255, 217]);
+
+    test('原页回看按窗口连续读取，短资料可超过三张，复查页不重复渲染', () async {
+      final rendered = <int>[];
+      followUp((page) async {
+        rendered.add(page);
+        return pageImage(page);
+      });
+      model
+        ..batch('read_file', 4, (i) => {'file': 1, 'part': 4 - i})
+        ..batch('read_file', 2, (i) => {'file': 1, 'part': 4 + i})
+        ..reply('ok');
+      await send();
+      expect(model.bodies, hasLength(3));
+      expect(urls(model.bodies.first), isEmpty);
+      for (final count in [4, 5]) {
+        final packet = model.bodies[count - 3];
+        final pages = [for (var i = 1; i <= count; i++) i];
+        expect(urls(packet), [
+          for (final n in pages)
+            'data:image/jpeg;base64,${base64Encode(pageImage(n))}',
+        ]);
+        expect(jsonEncode(packet), contains('物理页码排列：${jsonEncode(pages)}'));
+      }
+      expect(rendered, unorderedEquals([1, 2, 3, 4, 5]));
+      expect(
+        jsonEncode(model.bodies.first['tools']),
+        isNot(contains('每轮最多 3 张图')),
+      );
+      expect(input.session.messages, isEmpty);
+    });
+
+    void askPages(int count) {
+      model.batch('read_file', count, (i) => {'file': 1, 'part': i + 1});
+    }
+
+    for (final byWindow in [true, false]) {
+      test('原页回看按${byWindow ? "窗口" : "输入预算"}取图，保留所有已读正文并告知缺页', () async {
+        final rendered = <int>[];
+        followUp((page) async {
+          rendered.add(page);
+          return pageImage(page);
+        });
+        askPages(6);
+        model.reply('按已读材料作答');
+        final result = await send(
+          window: byWindow ? 16000 : 32000,
+          budget: byWindow
+              ? AgentBudget(requestLimit: 2)
+              : AgentBudget(policy: const TaskLimits(input: 24000)),
+        );
+        expect(result.text, '按已读材料作答');
+        expect(model.bytes, hasLength(2));
+        final last = model.bodies.last;
+        final images = urls(last);
+        expect(images.length, inInclusiveRange(1, 5));
+        expect(rendered.length, lessThan(6));
+        final text = jsonEncode(last['messages']);
+        expect(text, contains(byWindow ? '窗口不足' : '预算不足'));
+        expect(text, contains('根据已读内容作答'));
+        if (byWindow) expect(text, contains('用已取得的材料与结果直接回答'));
+        for (var page = 1; page <= 6; page++) {
+          expect(text, contains('正文-$page'));
+        }
+      });
+    }
+
+    test('原页回看含封装超出 32 MiB 时本地缩减，并保留一一对应的页码', () async {
+      final rendered = <int>[];
+      followUp((page) async {
+        rendered.add(page);
+        // 六张编码后恰好低于上限，加上问题、正文和工具描述后超限。
+        final image = Uint8List(PdfBatch.maxBytes - 32);
+        image.setAll(0, [255, 216, page]);
+        image.setAll(image.length - 2, [255, 217]);
+        return image;
+      });
+      askPages(6);
+      model.reply('ok');
+      await send();
+      expect(rendered, unorderedEquals([1, 2, 3, 4, 5, 6]));
+      expect(model.bytes, hasLength(2));
+      expect(model.bytes.last.length, inInclusiveRange(25 << 20, 32 << 20));
+      final text = utf8.decode(model.bytes.last);
+      expect(text, contains('物理页码排列：[2,3,4,5,6]'));
+      expect(text, contains('请求大小超限，本次未附页图：[1]'));
+      expect(text, contains('正文-1'));
+      expect(run.budget.counts['modelRequests'], 2);
+    }, skip: !fullEdition);
+
+    test('原页回看渲染失败不占名额，不把未读取的页当成已读', () async {
+      followUp((page) async {
+        if (page == 2) throw const FormatException('unreadable');
+        return page == 3 ? Uint8List(2) : pageImage(page);
+      });
+      askPages(6);
+      model.reply('ok');
+      await send(responses: true);
+      final packet = model.bodies.last;
+      expect(urls(packet).length, 4);
+      final text = jsonEncode(packet['messages']);
+      expect(text, contains('物理页码排列：[1,4,5,6]'));
+      expect(text, contains('页图读取失败，本次未附页图：[2,3]'));
+      expect(text, contains('正文-2'));
+    });
+
+    test('原页回看渲染期间撤权，不发送正文和图像', () async {
+      var active = true;
+      followUp((page) async {
+        active = false;
+        return pageImage(page);
+      });
+      askPages(4);
+      model.reply('unused');
+      await expectLater(
+        send(current: () => active),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(model.bytes.length, 1);
+      expect(urls(model.bodies.single), isEmpty);
+      expect(jsonEncode(model.bodies.single), isNot(contains('正文-')));
+    });
+
+    for (final status in [400, 413]) {
+      test('原页回看收到接口 $status 时按实际窗口重排或保留正文，不重跑工具', () async {
+        final rendered = <int>[];
+        followUp((page) async {
+          rendered.add(page);
+          return pageImage(page);
+        });
+        askPages(6);
+        model.replies.add((r) {
+          r.statusCode = status;
+          r.write(
+            jsonEncode({
+              'error': {
+                'message': status == 400
+                    ? 'maximum context length is 16000 tokens'
+                    : 'request too large',
+              },
+            }),
+          );
+        });
+        model.reply('用现有材料作答');
+        expect((await send()).text, '用现有材料作答');
+        expect(rendered, unorderedEquals([1, 2, 3, 4, 5, 6]));
+        expect(model.bytes.length, 3);
+        final packets = model.bodies;
+        expect(urls(packets[1]), hasLength(6));
+        final last = packets.last;
+        expect(urls(last).length, status == 400 ? inInclusiveRange(1, 5) : 0);
+        final text = jsonEncode(last['messages']);
+        expect(text, contains(status == 400 ? '窗口不足' : '接口请求大小超限'));
+        expect(text, contains('正文-6'));
+        expect(run.budget.counts['modelRequests'], 3);
+      });
     }
 
     String lastText(Data body) => body['messages'].last['content'] as String;
@@ -272,6 +453,7 @@ void main() {
       bool skipLast = false,
       bool wrong = false,
       bool extra = false,
+      bool fence = false,
     }) {
       model.replies.add((r) {
         final body = model.bodies.last['messages'].last['content'];
@@ -290,7 +472,13 @@ void main() {
         final description = jsonEncode({
           'pages': [...records, if (extra) records.first],
         });
-        r.write(model.encode(ModelLoopback.answer(description)));
+        r.write(
+          model.encode(
+            ModelLoopback.answer(
+              fence ? '```json\r\n$description\r\n```' : description,
+            ),
+          ),
+        );
       });
     }
 
@@ -380,6 +568,38 @@ void main() {
     }
 
     for (final native in [true, false]) {
+      test('整份图文大窗口直接随正式提问发送 47 张，工具往返不重绘 $native', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        attachPages(bytes: native ? 5 : 215000);
+        if (native) model.tool('read_file', {'file': 1, 'part': 1});
+        model.reply('根据原页回答');
+        final result = await send(window: 258000, responses: native);
+        expect(result.text, '根据原页回答');
+        expect(model.bytes.length, native ? 2 : 1);
+        for (final packet in model.bodies) {
+          final messages = packet['messages'] as List;
+          final fields =
+              messages.singleWhere(
+                    (m) => m['role'] == 'user' && m['content'] is List,
+                  )['content']
+                  as List;
+          expect(fields.length, 48);
+          final text = fields.first['text'] as String;
+          expect(text, startsWith('〔2025-'));
+          expect(text, contains(input.question));
+          final rows = jsonDecode(text.split('\n').last) as List;
+          expect(rows.length, 47);
+          for (final (i, row) in rows.indexed) {
+            final url = fields[i + 1]['image_url']['url'] as String;
+            expect(base64Decode(url.split(',').last)[2], i + 1);
+            expect(row, {'file': 1, 'page': i + 1, 'text': pages[i]});
+          }
+        }
+        expect(rendered, List.generate(47, (i) => i + 1));
+        expect(input.content, isNot(contains('data:image')));
+        expect(input.session.messages, isEmpty);
+      }, skip: !fullEdition);
       test('整份图文 47 张按原页码逐批提交，末次请求只保留阅读证据，纯扫描同样生效 $native', () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -429,6 +649,124 @@ void main() {
         expect(input.content, isNot(contains('data:image')));
       }, skip: !fullEdition);
     }
+    test('大窗直发可超过旧 64 页门槛，混入手选页图时按文件编号和实际顺序映射', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final scan =
+          (_file('扫描.pdf', '页', List.filled(65, '')).content
+                  as SelectedDocument)
+              .withPageReader(
+                (n) async => Uint8List.fromList([255, 216, n, 255, 217]),
+              );
+      final manual = (_file('其他.pdf', '页', ['文字层']).content as SelectedDocument)
+          .withPageImages({
+            1: Uint8List.fromList([255, 216, 92, 255, 217]),
+          });
+      input = _prepare([
+        (name: '扫描.pdf', content: scan, image: null, mime: null, view: null),
+        (name: '其他.pdf', content: manual, image: null, mime: null, view: null),
+      ])..approveFullPdfText();
+      model.reply('按图回答');
+      await send(window: 258000);
+      final parts = model.bodies.single['messages'].last['content'] as List;
+      final text = parts.first['text'] as String;
+      expect(text, contains('第 2 张附图起'));
+      expect(text, contains('[[2,1],[2,2]'));
+      final rows = jsonDecode(text.split('\n').last) as List;
+      expect(rows.first, {'file': 1, 'document': 2, 'page': 1, 'text': '文字层'});
+      expect(rows.last, {'file': 2, 'document': 1, 'page': 65, 'text': ''});
+      expect(
+        parts
+            .skip(1)
+            .map(
+              (p) => base64Decode(
+                (p['image_url']['url'] as String).split(',').last,
+              )[2],
+            ),
+        [92, ...List.generate(65, (i) => i + 1)],
+      );
+      expect((input.content as List).length, 2);
+    }, skip: !fullEdition);
+
+    for (final status in [400, 413]) {
+      test('服务端更小的请求限制 $status 按原图分批，保留已发生的调用和后续作答', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        attachPages();
+        model.replies.add((r) {
+          r.statusCode = status;
+          r.write(
+            jsonEncode({
+              'error': {
+                'message': status == 400
+                    ? 'maximum context length is 32000 tokens'
+                    : 'request too large',
+              },
+            }),
+          );
+        });
+        for (var i = 0; i < 6; i++) {
+          notes('证据$i');
+        }
+        model.reply('答复');
+        final answer = await send(window: 258000);
+        expect(answer.text, '答复');
+        expect(rendered, List.generate(47, (i) => i + 1));
+        final packets = model.bodies;
+        expect(packets.length, 8);
+        expect((packets.first['messages'].last['content'] as List).length, 48);
+        expect(lastText(packets.last), contains('证据5'));
+        expect(run.budget.counts['modelRequests'], 8);
+      }, skip: !fullEdition);
+    }
+    test('整包超过 32 MiB 在发送前分批，已生成页图复用', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      attachPages(count: 7, bytes: 3600000);
+      var sent = 0;
+      for (var i = 1; i <= 7; i++) {
+        model.replies.add((r) {
+          // 逐包核对后释放回环记录，避免测试端同时保留数千万个装箱整数。
+          final bytes = model.bytes.removeLast();
+          expect(bytes.length, lessThan(32 << 20));
+          final packet = jsonDecode(utf8.decode(bytes));
+          final fields = packet['messages'].last['content'] as List;
+          expect(fields.length, 2);
+          final url = fields.last['image_url']['url'] as String;
+          expect(base64Decode(url.split(',').last)[2], i);
+          sent++;
+          r.write(
+            model.encode(
+              ModelLoopback.answer(
+                jsonEncode({
+                  'pages': [
+                    {'file': 1, 'page': i, 'note': '已见$i', 'imageRead': true},
+                  ],
+                }),
+              ),
+            ),
+          );
+        });
+      }
+      model.reply('整份');
+      final answer = await send(window: 258000);
+      expect(answer.text, '整份');
+      expect(sent, 7);
+      expect(rendered, List.generate(7, (i) => i + 1));
+      expect(lastText(model.bodies.single), contains('已见7'));
+    }, skip: !fullEdition);
+    test('整份直发中途撤回，剩余页不再渲染，禁止发包', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      attachPages();
+      await expectLater(
+        send(window: 258000, current: () => rendered.length < 11),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(rendered, List.generate(11, (i) => i + 1));
+      expect(model.bytes, isEmpty);
+    }, skip: !fullEdition);
+
     for (final requests in [2, 3]) {
       test('批内图片超限按实际字节重排，始终给最终回答留一次请求 $requests', () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -437,7 +775,7 @@ void main() {
         final budget = AgentBudget(requestLimit: requests);
         if (requests == 2) {
           await expectLater(
-            send(budget: budget),
+            send(budget: budget, window: 14000),
             throwsA(isA<AiEndpointException>()),
           );
           expect(model.bytes, isEmpty);
@@ -447,7 +785,7 @@ void main() {
         notes('first-two');
         notes('last');
         model.reply('ok');
-        final answer = await send(budget: budget);
+        final answer = await send(budget: budget, window: 14000);
         expect(answer.text, 'ok');
         expect(rendered, [1, 2, 3]);
         expect(model.bytes, hasLength(3));
@@ -488,22 +826,48 @@ void main() {
         expect(delivered['content'], isNot(contains('data:image')));
       }, skip: !fullEdition);
     }
-    test('单张图超过限制只报失败，不发送残缺数据', () async {
+    test('单张图超过限制不发送图，保留已授权的文字且标明缺页', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       attachPages(count: 2, bytes: (4 << 20) + 1);
-      await expectLater(send(), throwsA(isA<AiEndpointException>()));
-      expect(rendered, [1]);
-      expect(model.bytes, isEmpty);
+      model.reply('从文字可知');
+      final result = await send();
+      expect(result.text, contains('文件 1 第 1–2 页'));
+      expect(result.text, contains('从文字可知'));
+      expect(rendered, [1, 2]);
+      final text = lastText(model.bodies.single);
+      expect(text, contains('开头-1'));
+      expect(text, contains('结尾-2'));
+      expect(text, isNot(contains('data:image')));
     }, skip: !fullEdition);
-    test('页图生成中断不发半批，不产生最终回答', () async {
+    test('单张页图渲染失败只跳过该页，其他图文保持配对，正式回答标出缺页', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       attachPages(failAt: 11);
-      notes('first');
-      await expectLater(send(), throwsA(isA<AiEndpointException>()));
-      expect(model.bytes, hasLength(1));
-      expect(rendered.last, 11);
+      for (var i = 0; i < 6; i++) {
+        notes('批$i');
+      }
+      model.reply('根据其他页');
+      final result = await send();
+      expect(result.text, contains('文件 1 第 11 页'));
+      expect(result.text, contains('根据其他页'));
+      expect(model.bytes.length, 7);
+      final ids = List.generate(47, (i) => i + 1);
+      expect(rendered, ids);
+      final data = model.bodies;
+      final delivered = <int>[];
+      for (final packet in data.take(6)) {
+        final fields = packet['messages'].last['content'] as List;
+        final pages =
+            jsonDecode((fields.first['text'] as String).split('\n').last)
+                as List;
+        for (final (i, row) in pages.indexed) {
+          final url = fields[i + 1]['image_url']['url'] as String;
+          expect(base64Decode(url.split(',').last)[2], row['page']);
+          delivered.add(row['page']);
+        }
+      }
+      expect(delivered, ids.where((i) => i != 11));
     }, skip: !fullEdition);
 
     test('服务端纠正窗口后改为分批，原始消息不重复，原有预留不重置', () async {
@@ -567,7 +931,7 @@ void main() {
       }
     });
 
-    test('预读返回截断不能视为整本已读', () async {
+    test('预读返回截断只重试该批，支持 JSON 围栏', () async {
       model.replies.add((res) {
         final partial = <String, dynamic>{
           'choices': [
@@ -579,11 +943,19 @@ void main() {
         };
         res.write(model.encode(partial));
       });
-      await expectLater(send(), throwsA(isA<AiEndpointException>()));
-      expect(model.bytes, hasLength(1));
+      notes('补读', fence: true);
+      notes('后续');
+      model.reply('讲解');
+      final answer = await send();
+      expect(answer.text, '讲解');
+      final packets = model.bodies;
+      expect(packets.length, 4);
+      expect(pieces(packets[0]), pieces(packets[1]));
+      expect(lastText(packets.last), contains('补读'));
+      expect(lastText(packets.last), contains('后续'));
     });
     for (final reason in ['缺页', '错页', '重复', '未见图']) {
-      test('预读返回$reason 时必须中止，不能把随意的文本当成全部读完', () async {
+      test('预读返回$reason 只重试该批，后续按原顺序继续', () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
         attachPages();
@@ -594,10 +966,117 @@ void main() {
           wrong: reason == '错页',
           extra: reason == '重复',
         );
-        await expectLater(send(), throwsA(isA<AiEndpointException>()));
-        expect(model.bytes, hasLength(1));
+        notes('retry');
+        for (var i = 1; i < 6; i++) {
+          notes('later-$i');
+        }
+        model.reply('讲解');
+        final answer = await send();
+        expect(answer.text, '讲解');
+        final packets = model.bodies;
+        expect(packets.length, 8);
+        expect(packets[0]['messages'], packets[1]['messages']);
+        expect(lastText(packets.last), contains('later-5'));
+        expect(rendered, List.generate(47, (i) => i + 1));
       }, skip: !fullEdition);
     }
+    test('两次都缺页时保留可用记录，准确标注文件和物理页，后续批仍能回答', () async {
+      notes('有效', skipLast: true, fence: true);
+      model.reply('格式失败');
+      notes('尾批');
+      model.reply('可回答部分');
+      final answer = await send();
+      final packets = model.bodies;
+      expect(packets.length, 4);
+      final page = pieces(packets[0]).last['page'];
+      final missing = '文件 2 第 $page 页';
+      expect(answer.text, contains(missing));
+      expect(answer.text, contains('可回答部分'));
+      final prompt = lastText(packets.last);
+      expect(prompt, contains(missing));
+      expect(prompt, contains('有效'));
+      expect(prompt, contains('尾批'));
+      expect(prompt, isNot(contains('格式失败')));
+    });
+    test('两次截断保留实际返回的完整页，未结束的记录和伪造页码不作依据', () async {
+      for (var i = 0; i < 2; i++) {
+        model.replies.add((r) {
+          final original = pieces(model.bodies.last);
+          final records = [
+            for (final page in original.take(original.length - 1))
+              {'file': 2, 'page': page['page'], 'note': '完整前缀'},
+            {'file': 99, 'page': 99, 'note': '无效编号'},
+          ];
+          final text =
+              '```JSON\n{"pages":${jsonEncode(records).substring(0, jsonEncode(records).length - 1)},{"file":2,"note":"未完成';
+          r.write(
+            model.encode({
+              'choices': [
+                {
+                  'finish_reason': 'length',
+                  'message': {'content': text},
+                },
+              ],
+            }),
+          );
+        });
+      }
+      notes('后续');
+      model.reply('答复');
+      final result = await send();
+      final packets = model.bodies;
+      expect(packets.length, 4);
+      final last = pieces(packets.first).last['page'];
+      expect(result.text, contains('文件 2 第 $last 页'));
+      final prompt = lastText(packets.last);
+      expect(prompt, contains('完整前缀'));
+      expect(prompt, contains('后续'));
+      expect(prompt, isNot(contains('无效编号')));
+      expect(prompt, isNot(contains('未完成')));
+    });
+
+    test('余量不够重试时优先保住后续批和正式回答，不让模型自报覆盖', () async {
+      model.reply('{"completed":true,"pages":[],"missing":[]}');
+      notes('尾批可答');
+      model.reply('答复');
+      final result = await send(budget: AgentBudget(requestLimit: 3));
+      expect(model.bytes.length, 3);
+      final packets = model.bodies;
+      expect(packets.take(2).expand(pieces), all);
+      final last = pieces(packets.first).last['page'];
+      expect(result.text, contains('文件 2 第 1–$last 页'));
+      expect(result.text, contains('答复'));
+      expect(jsonEncode(packets.last['messages']), contains('尾批可答'));
+      expect(packets.last['tool_choice'], 'none');
+    });
+    for (final status in [400, 503]) {
+      test('预读服务错误 $status 只重试瞬时故障，仍给出缺页和可用后续结果', () async {
+        final attempts = status == 503 ? 2 : 1;
+        for (var i = 0; i < attempts; i++) {
+          model.replies.add((r) {
+            r.statusCode = status;
+            r.write('{"error":"failed"}');
+          });
+        }
+        notes('尾批有效');
+        model.reply('已答');
+        final result = await send();
+        final packets = model.bodies;
+        expect(packets.length, attempts + 2);
+        final last = pieces(packets.first).last['page'];
+        expect(result.text, contains('文件 2 第 1–$last 页'));
+        expect(result.text, contains('已答'));
+        expect(lastText(packets.last), contains('尾批有效'));
+      });
+    }
+    test('服务端明确拒绝授权时不续传后续材料', () async {
+      model.replies.add((r) {
+        r.statusCode = 403;
+        r.write('{"error":"denied"}');
+      });
+      await expectLater(send(), throwsA(isA<AiEndpointException>()));
+      expect(model.bytes.length, 1);
+    });
     test('分批之前检查本轮总请求及输入预算，不够时不能拿片段冒充全文', () async {
       for (final budget in [
         AgentBudget(requestLimit: 2),
@@ -615,8 +1094,10 @@ void main() {
       model
         ..tool('read_file', {'file': 1, 'part': 1})
         ..reply('unused');
-      await expectLater(send(), throwsA(isA<AiEndpointException>()));
-      expect(model.bodies.length, 2);
+      final answer = await send();
+      expect(answer.text, contains('文件 2'));
+      expect(model.bodies.length, 3);
+      expect(lastText(model.bodies.last), contains('first'));
       expect(run.budget.remainingTools, AgentBudget.maxTools);
     });
     test('首批后撤回授权，不发第二批或未完成的笔记', () async {

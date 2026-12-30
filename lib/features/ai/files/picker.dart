@@ -19,12 +19,9 @@ Future<void> pickChatFiles({
   required bool Function() active,
   required FutureOr<void> Function(ChatAttachment) onFile,
   required void Function(String) notice,
-  Future<PdfPageSelection?> Function(
-    Uint8List original,
-    SelectedDocument document,
-    int limit,
-  )?
-  choosePdfPages,
+
+  /// 只有聊天草稿需要保留原件来重新选择页图。资料库只收到正文。
+  FutureOr<void> Function(ChatAttachment file, Uint8List original)? onPdf,
 
   /// 资料库只收能读出文字的文档。
   bool documentsOnly = false,
@@ -41,8 +38,6 @@ Future<void> pickChatFiles({
   );
   if (result == null) return;
   final files = result.files.take(remaining);
-  // 已多选的文件各占一位，剩下的名额可分配给 PDF 页图。
-  var pageRoom = remaining - files.length;
   for (final file in files) {
     if (!active()) return;
     try {
@@ -93,57 +88,44 @@ Future<void> pickChatFiles({
         throw const DocumentException('图片格式和后缀不一致');
       }
       Object? content;
+      Uint8List? original;
       if (localOnly) {
         content = utf8.decode(bytes);
       } else if (mime == null) {
-        final choose =
-            !documentsOnly && extension == 'pdf' && pdfPreviewAvailable
-            ? choosePdfPages
-            : null;
+        final whole =
+            !documentsOnly && extension == 'pdf' && pdfPreviewAvailable;
         final doc = await extractSelection(
           extension,
           bytes,
           active,
-          allowImageOnly: choose != null,
+          allowImageOnly: whole,
         );
         if (doc == null || !active()) return;
         content = doc;
-        if (choose != null) {
-          final limit = pageRoom.clamp(0, maxPdfPageImages);
-          // 文件只读一次。预览和后续渲染绑定已解析、已验证的同一份内存快照。
-          final original = bytes.asUnmodifiableView();
-          final selection = await choose(original, doc, limit);
-          if (!active()) return;
-          if (selection == null) {
-            pageRoom++;
-            continue;
-          }
-          if (selection.whole) {
-            content = doc.withPageReader(
-              (page) => renderPdfPreview(original, page, maxEdge: 1440),
-            );
-          } else {
-            final pages = selection.images;
-            if (pages.length > limit) {
-              throw DocumentException('当前最多可选 $limit 张页图');
-            }
-            content = doc.withPageImages(pages);
-            pageRoom -= pages.length;
-          }
+        if (whole) {
+          // 选完文件只准备一个草稿。确认发送或手动调整范围时才渲染页图。
+          final snapshot = bytes.asUnmodifiableView();
+          original = snapshot;
+          content = doc.withPageReader(
+            (page) => renderPdfPreview(snapshot, page, maxEdge: 1440),
+          );
         }
       }
-      await onFile((
+      final ChatAttachment attachment = (
         name: name,
         image: mime == null ? null : bytes,
         mime: mime,
         content: content,
         view: null,
-      ));
+      );
+      if (original != null && onPdf != null) {
+        await onPdf(attachment, original);
+      } else {
+        await onFile(attachment);
+      }
     } on DocumentException catch (e) {
-      pageRoom++;
       if (active()) notice(e.message);
     } catch (_) {
-      pageRoom++;
       if (active()) notice('无法读取附件，请核对文件格式');
     }
   }

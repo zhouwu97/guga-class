@@ -148,14 +148,14 @@ void main() {
 
   if (!fullEdition) return;
 
-  testWidgets('整份图文 · 64 页仍可选，65 页保留文字入口并提示合计上限', (t) async {
+  testWidgets('整份图文 · 不按分批张数拒绝可直发的 65 页，仍能仅用文字', (t) async {
     await open(t, count: 64);
     await t.tap(find.text('整份图文 · 全 64 页'));
     await settled(t);
     expect(answers.single!.whole, isTrue);
     await open(t, count: 65);
-    expect(find.textContaining('合计 65 页'), findsOneWidget);
-    expect(find.text('整份图文 · 全 65 页'), findsNothing);
+    expect(find.textContaining('合计 65 页'), findsNothing);
+    expect(find.text('整份图文 · 全 65 页'), findsOneWidget);
     await t.tap(find.text('只用文字'));
     await settled(t);
     expect(answers.last!.whole, isFalse);
@@ -165,8 +165,8 @@ void main() {
 
   testWidgets('整份图文 · 长扫描件不选择文字，仍能手选并确认页图', (t) async {
     await open(t, count: 65, empty: true, dark: true);
-    expect(find.textContaining('合计 65 页'), findsOneWidget);
-    expect(find.text('整份图文 · 全 65 页'), findsNothing);
+    expect(find.textContaining('合计 65 页'), findsNothing);
+    expect(find.text('整份图文 · 全 65 页'), findsOneWidget);
     expect(find.text('只用文字'), findsNothing);
     await t.tap(find.text('第 2 页'));
     await t.pump();
@@ -180,8 +180,8 @@ void main() {
   testWidgets('整份图文 · 超长扫描件没有手选名额时可返回，不加入空附件', (t) async {
     await open(t, count: 65, empty: true, limit: 0);
     expect(find.text('只用文字'), findsNothing);
-    expect(find.text('整份图文 · 全 65 页'), findsNothing);
-    await t.tap(find.text('返回调整附件'));
+    expect(find.text('整份图文 · 全 65 页'), findsOneWidget);
+    await t.tap(find.text('取消'));
     await settled(t);
     expect(answers, [null]);
     expect(singles, isEmpty);

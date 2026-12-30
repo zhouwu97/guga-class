@@ -201,7 +201,7 @@ extension _AttachmentHost on _AssistantState {
   }
 
   /// 读出图片尺寸并分配本机编号，发送后按编号加密保存。
-  Future<void> _addReady(ChatAttachment file) async {
+  Future<void> _addReady(ChatAttachment file, {Uint8List? original}) async {
     final current = _attachmentTarget();
     var value = file;
     if (file.image case final bytes?) {
@@ -229,8 +229,19 @@ extension _AttachmentHost on _AssistantState {
       notice('附件和 PDF 页图合计最多 $_attachmentLimit 个，请减少后再选');
       return;
     }
+    // 首次记忆提示会挡住草稿中调整 PDF 发送范围的入口。
+    if (original != null) _dismissMemoryGuide();
+    _lastPdfLesson = null;
     setState(
-      () => _items.add(ComposerItem.ready(value, key: const Uuid().v4())),
+      () => _items.add(
+        ComposerItem.ready(
+          value,
+          key: const Uuid().v4(),
+          pdf: original == null
+              ? null
+              : (original: original, whole: value.wholePdf!),
+        ),
+      ),
     );
   }
 
@@ -396,7 +407,42 @@ extension _AttachmentHost on _AssistantState {
     });
   }
 
+  Future<void> _editPdf(ComposerItem item) async {
+    final pdf = item.pdf!;
+    final file = item.data!;
+    final current = _attachmentTarget();
+    bool active() =>
+        current() && !busy && _shown.contains(item) && item.data == file;
+    final selection = await pickPdfPages(
+      context,
+      original: pdf.original,
+      document: file.content as SelectedDocument,
+      active: active,
+      limit: (_remainingAttachments + file.pageCount).clamp(
+        0,
+        maxPdfPageImages,
+      ),
+    );
+    if (selection == null || !active()) return;
+    final content = selection.whole
+        ? pdf.whole
+        : pdf.whole.withPageImages(selection.images);
+    setState(() {
+      item.data = (
+        name: file.name,
+        content: content,
+        image: null,
+        mime: null,
+        view: null,
+      );
+    });
+  }
+
   void _openItem(ComposerItem item) {
+    if (item.pdf != null) {
+      unawaited(_editPdf(item));
+      return;
+    }
     final images = [
       for (final i in _shown)
         if (i.image) i,
@@ -537,14 +583,7 @@ extension _AttachmentHost on _AssistantState {
         external: external,
         remaining: _remainingAttachments,
         active: active,
-        choosePdfPages: (original, document, limit) => pickPdfPages(
-          context,
-          original: original,
-          document: document,
-          active: active,
-          limit: limit,
-          wholePagesUsed: files.fold<int>(0, (n, f) => n + f.fullPdfPageCount),
-        ),
+        onPdf: (file, original) => _addReady(file, original: original),
         onFile: _addReady,
         notice: notice,
       );

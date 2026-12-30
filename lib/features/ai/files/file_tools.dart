@@ -14,6 +14,7 @@ List<AgentTool> selectedFileTools(
   bool Function() active, {
   List<String> names = const [],
   FigureData? figures,
+  Future<bool> Function(int, bool Function())? requestPdfPage,
 }) {
   if (documents.isEmpty) return const [];
   final docs = List<SelectedDocument>.unmodifiable(documents);
@@ -95,7 +96,11 @@ List<AgentTool> selectedFileTools(
       '读取所选文件',
       '按 part 从 1 起分段读取，长段可指定从 0 起的 UTF-16 offset。按 next 续读。每批最多 ${AgentRuntime.maxToolsPerRound} 个工具，含进度更新。引用以文件名、sheet 和 source 原始页/行/段号为准。表格每条是 JSON 数组，保留原始值，公式只读取缓存。'
           '${canPreview ? "默认 text 读正文。了解非表格长文档整体可先用 view=overview 看各段开头和长度，再按目标选读。概览不带 offset，不代表全文。" : ""}'
-          '${docs.any((d) => d.unit == "页") ? "PDF 正文每次只读指定页的文字层。缺图中条件且未附对应页图就请补充，勿猜。" : ""}',
+          '${requestPdfPage != null
+              ? "普通读取一次取一页正文并请求对应页图，概览不附图。按窗口和请求大小附图，以本次实际收到的页码为准。缺图时按已读内容回答，说明缺口，不猜测。"
+              : docs.any((d) => d.unit == "页")
+              ? "PDF 正文每次只读指定页的文字层。缺图中条件且未附对应页图就请补充，勿猜。"
+              : ""}',
       {
         'part': positive,
         'offset': {'type': 'integer', 'minimum': 0},
@@ -134,6 +139,7 @@ List<AgentTool> selectedFileTools(
         if (args.containsKey('view') && args['view'] != 'text') {
           throw const DocumentException('请核对读取方式，概览不支持表格或段内偏移');
         }
+        final page = d[i].source;
         var remaining = 3000;
         // PDF 的 part 是物理页号。只读取该页，避免并行选页时重复外发相邻页，
         // 也避免多次读取把本轮窗口挤满。超长页仍可按 next 继续。
@@ -164,6 +170,10 @@ List<AgentTool> selectedFileTools(
         return {
           'unit': d.unit,
           'items': items,
+          if (requestPdfPage != null && d.unit == '页')
+            'pageImage': await requestPdfPage(page, active)
+                ? '第 $page 页已请求，容量不足或读取失败时不附图'
+                : '未取得第 $page 页页图，不可猜测图中内容',
           if (i < d.length) 'next': {'part': i + 1, 'offset': offset},
         };
       },

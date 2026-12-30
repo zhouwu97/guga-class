@@ -34,7 +34,7 @@ import 'responses.dart';
 import 'web_search.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
-import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
+import 'generative_ui/lang/reply_blocks.dart' show ReplyBlock, replyBlocks;
 import 'mcp/discovery.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_protocol.dart';
@@ -43,6 +43,7 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'study/course.dart' show StudyCourse;
 import 'state_projection.dart';
 import 'memory/memory_model.dart' show MemoryItem;
 import 'turn_access.dart';
@@ -118,6 +119,7 @@ Future<Completion> runAgent(
   AnswerSources? answerSources,
   bool hasAttachments = false,
   PdfReading? pdfReading,
+  PdfPageReference? pdfReference,
   String? previousPdfQuestion,
   List<UserSkill> selected = const [],
   List<UserSkill> automatic = const [],
@@ -253,6 +255,14 @@ Future<Completion> runAgent(
     memoryPolicy: memoryPolicy,
     web: web,
   );
+  final review =
+      pdfReference != null &&
+          pdf == null &&
+          fileTools.isNotEmpty &&
+          request != null &&
+          identical(request, messages.last)
+      ? _PdfReview(pdfReference, request)
+      : null;
   final privacy = web?.privacy ?? SearchPrivacy();
   if (web != null || remoteTools.isNotEmpty) {
     privacy.said(question);
@@ -663,8 +673,9 @@ Future<Completion> runAgent(
     int round, {
     String? priorText,
     ContinuationReason? reason,
+    bool studyRepair = false,
   }) async {
-    final supplement = reason != null;
+    final supplement = reason != null || studyRepair;
     lastRegistry = registered;
     Completion? partial;
     final exchange = ModelExchange(
@@ -676,6 +687,7 @@ Future<Completion> runAgent(
     final triedHistory = <ReasoningHistory>{};
     var retry = false;
     var transportReplan = false;
+    var reviewBytes = _PdfRequests.requestBytes;
     while (true) {
       if (!active()) {
         throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
@@ -818,7 +830,7 @@ Future<Completion> runAgent(
             : null,
         directory: directory,
         control: !supplement && finalRound
-            ? pdf == null
+            ? pdf == null && review == null
                   ? '请停止调用工具，说明已完成什么、还剩什么以及下一步。'
                   : '请停止调用工具。用已取得的材料与结果直接回答，遵循用户指定的格式和提示深度。'
                         '能完成的内容现在给出。遇到确实缺少依据的部分，指出具体缺口。'
@@ -833,6 +845,14 @@ Future<Completion> runAgent(
       );
       lastFunctions = functions;
       final prompt = context.prompt;
+      if (review != null && review.reference.pages.isNotEmpty) {
+        // 工具往返、缩窗或重试都从同一个用户原问题重建，不重复叠加可选图片。
+        prompt[context.questionIndex] = review.original;
+      }
+      // 回退分批前先移除被拒的直接包，避免把其内容误计为待压缩的对话历史。
+      if (!first && pdf?.needsPreparation == true) {
+        prompt[context.questionIndex] = request!;
+      }
       context.reasoning = adapter.reasoningHistory;
       contextSearch?.refreshPreviews(prompt);
       if (supplement) references?.omitUserText(prompt);
@@ -892,7 +912,7 @@ Future<Completion> runAgent(
         if (changed) throw const HistoryCompacted();
       }
       // 在历史重建和本轮发送确认后装载。只改出站副本，缩窗重算，工具往返复用。
-      if (pdf != null && (first || resized && round == 0)) {
+      if (pdf != null && (first || resized || pdf.needsPreparation)) {
         await pdf.prepare(
           context: context,
           schemas: schemas,
@@ -972,6 +992,26 @@ Future<Completion> runAgent(
         context.reasoning = adapter.reasoningHistory;
         size = context.size(schemas, contextLimit);
       }
+      if (review != null && review.reference.pages.isNotEmpty) {
+        size = await review.attach(
+          context: context,
+          schemas: schemas,
+          limit: contextLimit,
+          size: size,
+          byteLimit: reviewBytes,
+          budget: limits,
+          check: () {
+            limits.check();
+            if (!active() || !review.reference.current) {
+              throw const AiEndpointException(
+                '已停止',
+                kind: AiErrorKind.interrupted,
+              );
+            }
+            sources.checkSources();
+          },
+        );
+      }
       if (context.selectedHistory) {
         size = await context.addEarlier(
           size: size,
@@ -1042,11 +1082,25 @@ Future<Completion> runAgent(
         ...wire.effort,
       };
       var payload = serializeStreamingRequest(e, fields);
-      if (first) context.freeze(payload);
       var wireJson = wire.encode(payload);
       var bytes = utf8.encode(wireJson);
+      if ((pdf != null || review != null) &&
+          bytes.length > _PdfRequests.requestBytes) {
+        if (pdf?.requireBatches() == true) continue;
+        if (review != null && review.imageBytes > 0) {
+          // 计入适配器封装和工具轨迹后，在本地缩减可选图，不发出超大请求。
+          reviewBytes =
+              review.imageBytes - (bytes.length - _PdfRequests.requestBytes);
+          continue;
+        }
+        throw PdfReading.tooLong;
+      }
+      if (first) context.freeze(payload);
       void authorize() {
         authorizeSources();
+        if (review != null && !review.reference.current) {
+          sources.deny(ReplanReason.authorizationChanged, '文件授权已失效');
+        }
         if (editing && !edit!.current()) {
           sources.deny(ReplanReason.sourceInvalidated, '图解原件已变化，请重新发送');
         }
@@ -1099,6 +1153,10 @@ Future<Completion> runAgent(
           wireJson = wire.encode(payload);
           bytes = utf8.encode(wireJson);
           authorize();
+        }
+        if ((pdf != null || review != null) &&
+            bytes.length > _PdfRequests.requestBytes) {
+          throw PdfReading.tooLong;
         }
         writeStreamingBytes(req, e, bytes);
         if (first &&
@@ -1172,10 +1230,24 @@ Future<Completion> runAgent(
       Completion? resize(ContextRejection rejected) {
         final limit = rejected.limit;
         if (limit != null) adapter.reportedWindow(limit);
+        if (pdf?.requireBatches() == true) {
+          // 未给出明确上限时只在本轮用保守窗口分批，不把推测写入服务商画像。
+          capacity = (limit ?? 32000).clamp(1024, capacity);
+          resized = true;
+          diagnostics?.replan(ReplanReason.providerWindowReduced);
+          adapter.fallback('context', '整份请求超限，本轮改为分批读取 PDF');
+          return null;
+        }
         if (limit == null ||
             resized ||
             limit >= capacity ||
             size + (sendMax ? available : 0) <= limit) {
+          if (review != null &&
+              review.imageBytes > 0 &&
+              limits.remainingModels > 0) {
+            review.rejected = '接口上下文窗口不足';
+            return null;
+          }
           if (named != null) {
             throw const AiEndpointException(AgentContext.skillTooLong);
           }
@@ -1207,6 +1279,7 @@ Future<Completion> runAgent(
             limits.observe(TokenUsage.fromErrorBody(body));
           }
           final error = body.toLowerCase();
+          if (studyRepair) throw completionProblem(status, error);
           // 补充只有一次机会，不能再因字段回退或窗口调整多发请求。
           if ([400, 422].contains(status) &&
               ContextRejection.parse(status, error) == null) {
@@ -1223,6 +1296,16 @@ Future<Completion> runAgent(
           if (supplement) throw completionProblem(status, error);
           final rejected = ContextRejection.parse(status, error);
           if (rejected != null) return resize(rejected);
+          if (status == 413 && pdf != null) {
+            return resize(const ContextRejection(null));
+          }
+          if (status == 413 &&
+              review != null &&
+              review.imageBytes > 0 &&
+              limits.remainingModels > 0) {
+            review.rejected = '接口请求大小超限';
+            return null;
+          }
           if (wire.retry(status, body, tools: schemas.isNotEmpty)) {
             diagnostics?.replan(ReplanReason.parameterFallback);
             return null;
@@ -1311,6 +1394,11 @@ Future<Completion> runAgent(
                 exchange.startBody();
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
+              if (studyRepair) {
+                // 补发结果只在原位置通过整块校验后交付，不把草稿追加到正文。
+                partial = value;
+                return;
+              }
               if (priorText != null) {
                 if (value.calls.isEmpty &&
                     !_actionProtocol.hasMatch(value.text)) {
@@ -1334,7 +1422,8 @@ Future<Completion> runAgent(
             onOutput: (items, answer) {
               // Responses 可能把说明和思考摘要独立于正文重发。遇到被过滤的
               // 内容时仅沿用执行器组装的工具调用和结果，不复用整份原生快照。
-              if (canRepeat(answer.text) &&
+              if (!studyRepair &&
+                  canRepeat(answer.text) &&
                   canRepeat(answer.progressText ?? answer.publicReasoning)) {
                 wire.remember(payload, items, answer);
               }
@@ -1719,6 +1808,49 @@ Future<Completion> runAgent(
         break;
       }
     }
+    // 使用本轮已经授权的上下文，仅补一次题块。补发不会进入工具派发或续写循环。
+    if (visualization &&
+        active() &&
+        continuable &&
+        !terminalCall &&
+        limits.remainingModels > 0 &&
+        answer.finished &&
+        (answer.finishReason == null || answer.finishReason == 'stop') &&
+        answer.calls.isEmpty) {
+      final invalid = _invalidExercises(body);
+      if (invalid.isNotEmpty) {
+        try {
+          run?.mainPending = false;
+          final replacement = await model(
+            [
+              ...chain,
+              {
+                'role': 'assistant',
+                'content': invalid
+                    .map((b) => body.substring(b.start, b.end))
+                    .join('\n'),
+              },
+              hostInstruction(
+                '刚才的练习未能通过解析。按原任务、题意和顺序仅重新输出上述 ${invalid.length} 个 '
+                'guga-study 代码块。每块是独立的严格 JSON 对象，核对数组和对象是否完整闭合、'
+                '选项互异、正确下标和解析相符。不要添加其他正文或调用工具。',
+              ),
+            ],
+            lastRegistry,
+            stepLimit,
+            studyRepair: true,
+          );
+          if (_replaceExercises(body, invalid, replacement) case final fixed?) {
+            body = fixed;
+            answer = replacement;
+          }
+        } on Exception {
+          if (sources.invalidated || !current()) rethrow;
+          sources.checkSources();
+          // 原讲解和合格练习仍可交付。未修复的题块由原协议显示失败提示。
+        }
+      }
+    }
     if (aiBuiltinEnabled &&
         run != null &&
         cap != null &&
@@ -1813,6 +1945,9 @@ Future<Completion> runAgent(
   wire.archive(answer);
   // 合并工具前的正文后，末段开头就不再是整条回答的开头了。
   answer.text = stripHostMarker(answer.text);
+  if (pdf?.notice case final missing?) {
+    answer.text = '$missing\n\n${answer.text}';
+  }
   // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。
   for (final action in pending) {
     if (run?.limitReason != null) {

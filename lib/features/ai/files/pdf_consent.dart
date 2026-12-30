@@ -24,7 +24,6 @@ extension _PdfConsent on _AssistantState {
   Future<T?> _pdfConsent<T>(
     AgentBudget budget, {
     required WidgetBuilder builder,
-    bool sheet = false,
   }) async {
     if (!budget.active) return null;
     final navigator = Navigator.of(context, rootNavigator: true);
@@ -33,19 +32,11 @@ extension _PdfConsent on _AssistantState {
       data: theme,
       child: Builder(builder: builder),
     );
-    final Route<T> route = sheet
-        ? CupertinoModalPopupRoute<T>(
-            barrierColor: CupertinoDynamicColor.resolve(
-              kCupertinoModalBarrierColor,
-              context,
-            ),
-            builder: themed,
-          )
-        : CupertinoDialogRoute<T>(
-            context: context,
-            barrierDismissible: false,
-            builder: themed,
-          );
+    final route = CupertinoDialogRoute<T>(
+      context: context,
+      barrierDismissible: false,
+      builder: themed,
+    );
     final pending = WeakReference(route);
     unawaited(
       budget.whenCancelled.then((_) {
@@ -67,13 +58,6 @@ extension _PdfConsent on _AssistantState {
     final pages = files.fold(0, (n, f) => n + f.pageCount);
     final images = files.where((f) => f.image != null).length;
     final pageTotal = files.fold(0, (n, f) => n + f.fullPdfPageCount);
-    final minimum = PdfReading.minimumRequests(pageTotal);
-    if (pageTotal > 0 && minimum > budget.remainingModels) {
-      notice(
-        '整份图文至少需要 $minimum 次请求，本轮剩余 ${budget.remainingModels} 次。请拆分文件或重新手选页图',
-      );
-      return null;
-    }
     final whole = [
       for (final (file, label) in _documentLabels(files))
         if (file.fullPdfPageCount > 0) '$label · 全 ${file.fullPdfPageCount} 页',
@@ -92,17 +76,21 @@ extension _PdfConsent on _AssistantState {
         : '共 $pageTotal 张整页图\n${whole.join('\n')}\n\n'
               '发送所有 PDF 的完整文字层。'
               '${files.any((f) => f.wholePdf == null && f.textDocument?.unit == '页') ? '仅上列文件附全部页图，其他 PDF 仅附手选页图。' : ''}'
-              '至少 $minimum 次请求，本轮最多 ${budget.remainingModels} 次。分批会产生额外请求和费用。'
-              '本轮最多等待 ${PdfReading.wholeDeadline(pageTotal).inMinutes} 分钟，单次请求可能提前超时，可随时停止。';
+              '放不下时才分批，可能产生额外费用。可随时停止。';
     return _pdfConsent<_PdfScope>(
       budget,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('发送本轮附件？'),
         content: Text(
-          '将向 $recipient 发送$shared。'
-          '${pages > 0 || whole.isNotEmpty ? '不发送原件，页图不存入聊天或资料库。' : '不发送原件或页图。'}\n\n'
-          '$scope${other ? '其他文档始终按需读取。' : ''}\n\n'
-          '文件仅本轮可读，回答中的引文可能保存在会话里。',
+          whole.length == 1 && files.length == 1
+              ? '${whole.single}\n\n'
+                    '将文件名、正文和页图发给 $recipient。放不下时才分批，可能产生额外费用。'
+                    '不发送原件，页图不存入会话。\n\n'
+                    '${incognito ? '临时会话仅本轮可用。' : '在本次对话中可接续讲解、按需回看原页。切换对话或接口后清除。'}'
+              : '将向 $recipient 发送$shared。'
+                    '${pages > 0 || whole.isNotEmpty ? '不发送原件，页图不存入聊天或资料库。' : '不发送原件或页图。'}\n\n'
+                    '$scope${other ? '其他文档始终按需读取。' : ''}\n\n'
+                    '文件仅本轮可读，回答中的引文可能保存在会话里。',
         ),
         actions: [
           CupertinoDialogAction(
@@ -120,107 +108,6 @@ extension _PdfConsent on _AssistantState {
             child: const Text('取消'),
           ),
         ],
-      ),
-    );
-  }
-
-  Future<String?> _choosePdfFollowUp(
-    String excerpt,
-    String recipient,
-    AgentBudget budget,
-  ) {
-    return _pdfConsent<String>(
-      budget,
-      sheet: true,
-      builder: (ctx) {
-        final ios = IosColors.of(ctx);
-        final ink = CupertinoColors.label.resolveFrom(ctx);
-        return CupertinoActionSheet(
-          title: Text(
-            '这次追问带上讲解吗？',
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: ink,
-            ),
-          ),
-          message: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                '下方文字仅这次发给 $recipient。\n不重发文件、图解或测验。',
-                style: TextStyle(
-                  fontSize: 14,
-                  height: 1.35,
-                  color: ios.secondary,
-                ),
-              ),
-              const SizedBox(height: 12),
-              _PdfFollowUpPreview(excerpt),
-            ],
-          ),
-          actions: [
-            for (final title in const ['带上讲解发送', '只发新问题'])
-              CupertinoActionSheetAction(
-                onPressed: () => Navigator.pop(ctx, title),
-                child: Text(title),
-              ),
-          ],
-          cancelButton: CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _PdfFollowUpPreview extends StatefulWidget {
-  const _PdfFollowUpPreview(this.excerpt);
-
-  final String excerpt;
-
-  @override
-  State<_PdfFollowUpPreview> createState() => _PdfFollowUpPreviewState();
-}
-
-class _PdfFollowUpPreviewState extends State<_PdfFollowUpPreview> {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final limit = math.min(220.0, MediaQuery.sizeOf(context).height * .25);
-    return Container(
-      constraints: BoxConstraints(maxHeight: limit),
-      decoration: BoxDecoration(
-        color: IosColors.of(context).cell,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: CupertinoScrollbar(
-        controller: _scroll,
-        thumbVisibility: true,
-        child: SingleChildScrollView(
-          controller: _scroll,
-          padding: const EdgeInsets.all(12),
-          child: Text(
-            widget.excerpt,
-            textAlign: TextAlign.start,
-            style: TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: CupertinoColors.label.resolveFrom(context),
-            ),
-          ),
-        ),
       ),
     );
   }

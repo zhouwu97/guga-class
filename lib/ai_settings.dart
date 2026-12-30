@@ -83,8 +83,17 @@ class AiProfiles {
     return TaskLimits.read(limits is Map ? limits[active['model']] : null);
   }
 
-  static int windowFor(int limit, int verified, {int feedback = 0}) {
-    final configured = (verified >= 1024 ? verified : 32000).clamp(1024, limit);
+  static int windowFor(
+    int limit,
+    int verified, {
+    int feedback = 0,
+    bool fullPdf = false,
+  }) {
+    final fallback = fullPdf ? limit : 32000;
+    final configured = (verified >= 1024 ? verified : fallback).clamp(
+      1024,
+      limit,
+    );
     return feedback >= 1024 && feedback < configured ? feedback : configured;
   }
 
@@ -96,16 +105,28 @@ class AiProfiles {
   int get effectiveWindow =>
       windowFor(limit, taskLimits.window, feedback: feedbackWindow);
 
+  // 仅用户选定整份 PDF 后，可先尝试配置窗口。已核对值和接口反馈仍是硬上限。
+  int get fullPdfWindow => windowFor(
+    limit,
+    taskLimits.window,
+    feedback: feedbackWindow,
+    fullPdf: true,
+  );
+
   static String windowSummary(int limit, int verified, {int feedback = 0}) {
     final size = windowFor(limit, verified, feedback: feedback);
     final actual = _windowLabel(size);
     final source = verified >= 1024
         ? '任务预算中已核对接口上限 ${_windowLabel(verified)}'
-        : '接口容量未核实，为避免超限，最多按 32K 使用';
+        : '接口容量未核实，普通对话按 $actual 使用';
     final accepted = size < windowFor(limit, verified)
         ? '接口反馈 $actual，缩窗重试成功后沿用该上限。在任务预算中重新填写并保存已核对容量可清除反馈'
         : source;
-    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$accepted';
+    final pdf = windowFor(limit, verified, feedback: feedback, fullPdf: true);
+    final extra = pdf > size
+        ? '\n选用整份 PDF 时优先尝试 ${_windowLabel(pdf)}，装不下时按预算分批。'
+        : '';
+    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$accepted$extra';
   }
 
   ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) {

@@ -620,7 +620,8 @@ class AgentRuntime {
         }
         if (omitted > 0) {
           final notice =
-              '本轮每批最多 $maxToolsPerRound 个工具。末尾 $omitted 项未执行，先核对已返回的正文，再按需分批补读缺少的部分。';
+              '本轮每批最多 $maxToolsPerRound 个工具。末尾 $omitted 项未执行（从第 ${maxToolsPerRound + 1} 项起）。'
+              '请只依据已返回的结果。仍需核对且工具可用时，可分批补查或补算。';
           history.add(hostMessage(notice));
           omitted = 0;
         }
@@ -641,20 +642,28 @@ class AgentRuntime {
         ];
       }
       if (calls.length > maxToolsPerRound) {
-        // 独立附件查询可以与本地进度展示同批。保留先后顺序，不增加执行次数。
-        // 必须先核验整批：混入其他工作区、远程或写入工具时仍然整批拒绝。
+        // 纯本地验算单独分批。附件仍可与进度展示同批，混入其他工具时整批拒绝。
+        final calculation = calls.first['function']['name'] == 'calculate';
         var hasFile = false;
-        bool localFileStep(Data call) {
+        bool localStep(Data call) {
           final name = call['function']['name'] as String;
           final source = _registry[name]?.source;
+          if (source == null ||
+              prohibited?.call(name) != null ||
+              offered?.call(name) == false) {
+            return false;
+          }
+          if (calculation) {
+            return name == 'calculate' && source == ToolSource.calculation;
+          }
           hasFile |= source == ToolSource.attachment;
-          return (source == ToolSource.attachment ||
-                  source == ToolSource.progress) &&
-              prohibited?.call(name) == null &&
-              offered?.call(name) != false;
+          return source == ToolSource.attachment ||
+              source == ToolSource.progress;
         }
 
-        if (calls.length > 12 || !calls.every(localFileStep) || !hasFile) {
+        if (calls.length > 12 ||
+            !calls.every(localStep) ||
+            !calculation && !hasFile) {
           throw const AiEndpointException(
             '一次查询过多，请缩小范围',
             kind: AiErrorKind.interrupted,

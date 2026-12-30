@@ -10,41 +10,32 @@ import '../ai_theme.dart';
 import '../glass.dart' show AiPressable;
 import 'document.dart';
 import 'pdf_preview.dart';
-import 'pdf_reading.dart';
 
-/// null 取消导入。手选和整份图文分别授权，页码始终从原件第 1 页起算。
+/// 从草稿调整范围。取消时保留原选择，页码始终按原件第 1 页起算。
 Future<PdfPageSelection?> pickPdfPages(
   BuildContext context, {
   required Uint8List original,
   required SelectedDocument document,
   required bool Function() active,
   required int limit,
-  int wholePagesUsed = 0,
 }) async {
   if (!active()) return null;
   final result = await Navigator.of(context).push(
     aiRoute<PdfPageSelection>(
       context,
-      (_) => _Picker(original, document, active, limit, wholePagesUsed),
+      (_) => _Picker(original, document, active, limit),
     ),
   );
   return active() ? result : null;
 }
 
 class _Picker extends StatefulWidget {
-  const _Picker(
-    this.original,
-    this.document,
-    this.active,
-    this.limit,
-    this.wholePagesUsed,
-  );
+  const _Picker(this.original, this.document, this.active, this.limit);
 
   final Uint8List original;
   final SelectedDocument document;
   final bool Function() active;
   final int limit;
-  final int wholePagesUsed;
 
   @override
   State<_Picker> createState() => _PickerState();
@@ -54,7 +45,7 @@ class _PickerState extends State<_Picker> {
   static const _batch = 9;
   static const _few = 80;
   final _input = TextEditingController();
-  final _chosen = <int>{};
+  late final _chosen = widget.document.pageImages.keys.toSet();
   final _target = GlobalKey();
   late final _lengths = {
     for (var i = 0; i < widget.document.length; i++)
@@ -72,8 +63,6 @@ class _PickerState extends State<_Picker> {
   List<ui.Image>? _images;
   ui.Image? _detail;
 
-  int get _wholePages => widget.wholePagesUsed + _all.length;
-  bool get _fits => _wholePages <= PdfReading.maxWholePages;
   bool get _active => mounted && _route.isActive && widget.active();
   List<int> get _pages => _filter ? _short : _all;
   List<int> get _visible => _pages.skip(_start).take(_batch).toList();
@@ -218,7 +207,7 @@ class _PickerState extends State<_Picker> {
   }
 
   void _chooseWhole() {
-    if (!_active || !_route.isCurrent || _saving || !_fits) return;
+    if (!_active || !_route.isCurrent || _saving) return;
     Navigator.pop(context, const PdfPageSelection.all());
   }
 
@@ -265,13 +254,9 @@ class _PickerState extends State<_Picker> {
     final selected = _chosen.length;
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
     final allLabel = '整份图文 · 全 ${_all.length} 页';
-    final wholeFirst = _fits && selected == 0 && zoom == null;
-    final noSelection = !_fits && selected == 0 && zoom == null && !_hasText;
-    final noRoom = noSelection && widget.limit == 0;
+    final wholeFirst = selected == 0 && zoom == null;
     final disabled =
-        _saving ||
-        (noSelection && !noRoom) ||
-        (zoom != null ? _detail == null : selected > 0 && _loading);
+        _saving || (zoom != null ? _detail == null : selected > 0 && _loading);
     void back() => _show(start: _start, jump: zoom);
     final label = zoom != null
         ? '${_chosen.contains(zoom) ? "取消选择" : "选择"}第 $zoom 页'
@@ -279,13 +264,7 @@ class _PickerState extends State<_Picker> {
         ? '正在生成页图…'
         : selected > 0
         ? '加入 $selected 张页图'
-        : _fits
-        ? allLabel
-        : noRoom
-        ? '返回调整附件'
-        : _hasText
-        ? '只用文字'
-        : '请先手选页图';
+        : allLabel;
     return PopScope<PdfPageSelection>(
       canPop: zoom == null,
       onPopInvokedWithResult: (popped, _) {
@@ -304,15 +283,12 @@ class _PickerState extends State<_Picker> {
                 _notice ??
                 (zoom != null
                     ? '双指缩放查看细节'
-                    : !_fits
-                    ? '整份图文合计 $_wholePages 页，上限 ${PdfReading.maxWholePages} 页。'
-                          '${widget.limit > 0 ? "请拆分文件或手选页图。" : "请拆分文件或移除附件。"}'
                     : _filter
                     ? '每页少于 $_few 字 · 页图仅本轮使用'
                     : widget.limit == 0
                     ? '附件已满，不能单独添加页图'
                     : _hasText
-                    ? '整份逐页附图，手选最多 ${widget.limit} 张。文字范围在发送时选择。'
+                    ? '默认附全文和所有页图。也可只选 ${widget.limit} 张以内的页图。'
                     : '没有文字层 · 可手选 ${widget.limit} 张或发送整份图文');
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -352,10 +328,7 @@ class _PickerState extends State<_Picker> {
                         ),
                       ),
                     ),
-                  if (!typing &&
-                      _fits &&
-                      zoom == null &&
-                      (_hasText || selected > 0))
+                  if (!typing && zoom == null && (_hasText || selected > 0))
                     IosTextButton(
                       wholeFirst ? '只用文字' : allLabel,
                       onPressed: _saving
@@ -370,8 +343,6 @@ class _PickerState extends State<_Picker> {
                       child: AiPressable(
                         onTap: disabled
                             ? null
-                            : noRoom
-                            ? () => Navigator.pop(context)
                             : wholeFirst
                             ? _chooseWhole
                             : zoom == null
@@ -383,9 +354,7 @@ class _PickerState extends State<_Picker> {
                           constraints: const BoxConstraints(minHeight: 48),
                           padding: const EdgeInsets.symmetric(vertical: 9),
                           decoration: BoxDecoration(
-                            color: noSelection && !noRoom
-                                ? ios.fill
-                                : color.onSurface,
+                            color: color.onSurface,
                             borderRadius: BorderRadius.circular(24),
                           ),
                           child: Row(
@@ -401,9 +370,7 @@ class _PickerState extends State<_Picker> {
                                 child: Text(
                                   label,
                                   style: TextStyle(
-                                    color: noSelection && !noRoom
-                                        ? ios.secondary
-                                        : color.surface,
+                                    color: color.surface,
                                     fontSize: 16,
                                     fontWeight: FontWeight.w600,
                                   ),

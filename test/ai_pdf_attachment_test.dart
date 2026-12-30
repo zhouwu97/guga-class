@@ -10,7 +10,6 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/edition.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/picker.dart';
-import 'package:guga_schedule/features/ai/files/pdf_preview.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 
@@ -94,7 +93,7 @@ void main() {
         active: () => true,
         onFile: accepted.add,
         notice: errors.add,
-        choosePdfPages: (_, _, _) async => fail('不应打开选页'),
+        onPdf: (_, _) async => fail('不应保留可选页的原件'),
       );
       if (fullEdition && !external) {
         expect(
@@ -186,7 +185,16 @@ void main() {
         contains('文件 1 第 1 页'),
       ),
     );
-    expect(() => pre.checkedNotes(reply(seen: false), '预读'), firstPage);
+    expect(
+      () => pre.checkedNotes(reply(seen: false), '预读'),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          'message',
+          contains('文件 1 第 1–2 页'),
+        ),
+      ),
+    );
     final unreadable = prepareOrder([
       _file('a.pdf', scan.withPageReader((_) async => null)),
       _file('b.pdf', doc),
@@ -423,10 +431,9 @@ void main() {
       active: () => true,
       onFile: accepted.add,
       notice: fail,
-      choosePdfPages: (raw, doc, limit) async {
-        expect(limit, 0);
+      onPdf: (file, raw) async {
         expect(() => raw[0] = 0, throwsUnsupportedError);
-        return const PdfPageSelection.all();
+        accepted.add(file);
       },
     );
     final picked = accepted.single;
@@ -444,50 +451,42 @@ void main() {
     expect(calls, [47]);
   });
 
-  test('选页随文件取消、过期或仅用文字，附件总数包含每张页图', () async {
+  test('聊天选文件后默认为整份，可从同一份草稿切到仅文字或手选页，撤销时不再导入', () async {
     final dir = await Directory.systemTemp.createTemp('guga-pages-');
     addTearDown(() => dir.delete(recursive: true));
     final bytes = pdf(['', 'two', 'three']);
     final file = await File('${dir.path}/book.pdf').writeAsBytes(bytes);
     FilePicker.platform = _Files([
-      PlatformFile(name: 'book.pdf', size: 1, path: file.path),
+      PlatformFile(name: 'book.pdf', size: bytes.length, path: file.path),
     ]);
     final accepted = <ChatAttachment>[];
-    final errors = <String>[];
     var active = true;
-    Future<void> choose(
-      int remaining,
-      Map<int, Uint8List>? result, {
-      bool expire = false,
-    }) => pickChatFiles(
+    Future<void> choose({bool expire = false}) => pickChatFiles(
       external: false,
-      remaining: remaining,
+      remaining: 1,
       active: () => active,
-      onFile: accepted.add,
-      notice: errors.add,
-      choosePdfPages: (original, doc, limit) async {
+      onStart: (_) => active = !expire,
+      onFile: (_) => fail('聊天 PDF 未绑定可调整的草稿'),
+      notice: fail,
+      onPdf: (f, original) {
         expect(original, bytes);
-        expect(doc[1].text, contains('two'));
-        expect(limit, remaining > 3 ? 3 : remaining - 1);
-        active = !expire;
-        return result == null ? null : PdfPageSelection.manual(result);
+        accepted.add(f);
       },
     );
-    await choose(10, null);
-    expect(accepted, isEmpty);
-    await choose(2, {});
-    expect(
-      (accepted.removeLast().content as SelectedDocument).pageImages,
-      isEmpty,
-    );
-    await choose(2, {1: _frame(1)});
+    await choose();
     final attachment = accepted.removeLast();
+    final doc = attachment.wholePdf!;
     expect(attachment.image, isNull);
     expect(attachment.view, isNull);
-    expect((attachment.content as SelectedDocument).pageImages, {1: _frame(1)});
-    await choose(2, {1: _frame(1), 2: _frame(2)});
-    expect(errors, hasLength(1));
-    await choose(10, {2: _frame(2)}, expire: true);
+    expect(doc[1].text, contains('two'));
+    expect(doc.length, 3);
+    expect(doc.textOnly.pageImages, isEmpty);
+    expect(doc.textOnly.pageReader, isNull);
+    final manual = doc.withPageImages({1: _frame(1)});
+    expect(manual.pageImages, {1: _frame(1)});
+    expect(manual.pageReader, isNull);
+    expect(doc.pageReader, isNotNull);
+    await choose(expire: true);
     expect(accepted, isEmpty);
   });
 
