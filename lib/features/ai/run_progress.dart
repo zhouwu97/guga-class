@@ -19,6 +19,102 @@ class _Palette {
   Color get well => ios.dark ? ios.cell : const Color(0xfff4f4f6);
 }
 
+// 只对本次回答的展示分组，保留原步骤、顺序和每次调用的结果。
+String _title(ProcessStep step) => switch (step.name) {
+  'read_file' || 'search_file' => '查阅附件',
+  'file_stats' => '文件统计',
+  'file_table' => '读取表格',
+  'calculate' => '数值验算',
+  'describe_numbers' => '数值统计',
+  'lookup_trace' => '查找数值',
+  _ => step.verb,
+};
+
+bool _reportFailure(ProcessStep step, bool terminal) =>
+    step.status == StepStatus.failed &&
+    (terminal ||
+        step.writes ||
+        step.name == 'update_memory' ||
+        step.name == 'forget_memory' ||
+        step.name == 'request_context' ||
+        step.name.startsWith('mcp_') ||
+        step.reason == '未授权' ||
+        step.reason == '已拒绝');
+
+List<int> _pageNumbers(ProcessStep step) {
+  final info = step.pageInfo;
+  if (info != null && (info.overview || info.pages.isNotEmpty)) {
+    return info.pages;
+  }
+  // 读取开始时和旧记录沿用文件工具的固定位置后缀。搜索的起点不算命中页。
+  if (step.name != 'read_file') return const [];
+  final label = step.summary;
+  final index = label.lastIndexOf(' · 第 ');
+  if (index < 0 || !label.endsWith(' 页')) return const [];
+  final start = index + ' · 第 '.length;
+  if (start >= label.length - 2) return const [];
+  final page = int.tryParse(label.substring(start, label.length - 2));
+  return page != null && page > 0 ? [page] : const [];
+}
+
+String _pageLabel(Iterable<int> numbers) =>
+    '第 ${(numbers.toSet().toList()..sort()).join("、")} 页';
+
+String _attachmentSummary(List<ProcessStep> steps) {
+  final pages = <int, Set<int>>{};
+  final files = <int>{};
+  for (final step in steps) {
+    if (step.pageInfo case final info?) files.add(info.file);
+    final numbers = _pageNumbers(step);
+    if (numbers.isEmpty) continue;
+    (pages[step.pageInfo?.file ?? 0] ??= {}).addAll(numbers);
+  }
+  if (pages.isEmpty) return steps.length == 1 ? '' : '${steps.length} 次';
+  return [
+    for (final entry in pages.entries)
+      if (files.length <= 1 || entry.key == 0)
+        _pageLabel(entry.value)
+      else
+        '文件 ${entry.key} ${_pageLabel(entry.value)}',
+  ].join('，');
+}
+
+class _StepGroup {
+  _StepGroup(this.index);
+  final int index;
+  final steps = <ProcessStep>[];
+  ProcessStep? failure;
+
+  String get summary {
+    final name = steps.first.name;
+    if (name == 'read_file' || name == 'search_file') {
+      return _attachmentSummary(steps);
+    }
+    return steps.length > 1 ? '${steps.length} 次' : '';
+  }
+
+  // 等待授权与执行中的状态不能被同组早先的结果遮住。
+  ProcessStep get current =>
+      steps.where((s) => s.status == StepStatus.waiting).firstOrNull ??
+      steps.where((s) => s.status == StepStatus.running).lastOrNull ??
+      failure ??
+      steps.where((s) => s.status != StepStatus.failed).lastOrNull ??
+      steps.last;
+}
+
+List<_StepGroup> _groupSteps(List<ProcessStep> steps, int terminal) {
+  final groups = <String, _StepGroup>{};
+  for (final (index, step) in steps.indexed) {
+    final key = step.name.startsWith('mcp_') || step.verb == '工具'
+        ? step.name
+        : _title(step);
+    final group = groups[key] ??= _StepGroup(index);
+    group.steps.add(step);
+    if (_reportFailure(step, index == terminal)) group.failure = step;
+  }
+  return groups.values.toList();
+}
+
 /// 流式与回放共用布局。显式开合优先于正文到达时的自动收起。
 class RunProgress extends StatefulWidget {
   const RunProgress(
@@ -56,33 +152,47 @@ class _RunProgressState extends State<RunProgress> {
     final expandable = steps.isNotEmpty || (!live && v.tasks.isNotEmpty);
     final waiting =
         v.awaitingApproval || steps.any((s) => s.status == StepStatus.waiting);
-    final expanded =
-        expandable && (_open ?? (waiting || (live && v.body.isEmpty)));
-    final failures = steps.where((s) => s.status == StepStatus.failed).length;
+    final last = steps.lastIndexWhere((s) => !s.thought);
+    final acted = last < 0 ? null : steps[last];
+    final terminal = widget.interrupted || widget.notice != null ? last : -1;
+    final groups = _groupSteps(steps, terminal);
+    final failures = groups.where((group) => group.failure != null).length;
     final verbs = {
       for (final s in steps)
-        if (!s.thought) s.verb,
+        if (!s.thought) _title(s),
     };
     final thought = steps.any((s) => s.thought);
-    final tools = steps.where((s) => !s.thought).length;
     final asking =
         live &&
         steps.any(
           (s) => s.name == 'ask_user' && s.status == StepStatus.running,
         );
+    // 等用户操作时保留原有确认提示。只有一个操作时，标题本身就是展开按钮。
+    final single = !waiting && !asking && groups.length == 1
+        ? groups.single
+        : null;
+    final expanded =
+        expandable &&
+        (_open ?? (waiting || (live && v.body.isEmpty && single == null)));
     final active =
         live &&
         !asking &&
-        (v.figurePending || steps.isEmpty || (v.body.isEmpty && expanded));
-    final countSteps =
-        !active &&
-        !waiting &&
-        !asking &&
-        (verbs.length > 3 || tools > verbs.length);
+        (v.figurePending ||
+            steps.isEmpty ||
+            (v.body.isEmpty && (single != null || expanded)));
+    final countSteps = !active && !waiting && !asking && verbs.length > 3;
     final label = asking
         ? '等你回答'
         : waiting
         ? '等待你确认 · ${v.seconds} 秒'
+        : single != null
+        ? [
+            ?widget.notice,
+            _title(single.steps.first),
+            if (single.summary case final summary when summary.isNotEmpty)
+              summary,
+            '${v.seconds == 0 && thought ? (v.thinkingMs / 1000).round() : v.seconds} 秒',
+          ].join(' · ')
         : active
         ? '${v.thinking && !v.figurePending ? "正在思考" : v.stage} · ${v.seconds} 秒'
         : [
@@ -91,9 +201,8 @@ class _RunProgressState extends State<RunProgress> {
             if (verbs.isNotEmpty) verbs.take(3).join('、'),
             if (steps.isEmpty && v.tasks.isNotEmpty) '任务清单',
           ].join(' · ');
-    final total = countSteps ? ' 等 ${steps.length} 步' : '';
+    final total = countSteps ? ' 等 ${groups.length} 步' : '';
     // 用户没让做就直说，不标成红色的失败。
-    final acted = steps.where((s) => !s.thought).lastOrNull;
     final skipped =
         failures == 0 &&
         acted?.status == StepStatus.skipped &&
@@ -118,7 +227,9 @@ class _RunProgressState extends State<RunProgress> {
             },
       child: Row(
         children: [
-          if (waiting || !live)
+          if (single?.failure != null)
+            const Icon(Icons.close_rounded, size: 16, color: _failure)
+          else if (waiting || !live)
             SizedBox.square(
               dimension: 20,
               child: Icon(
@@ -178,6 +289,15 @@ class _RunProgressState extends State<RunProgress> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (live) header else Tooltip(message: '查看过程', child: header),
+        if (single?.failure?.reason case final String reason
+            when !expanded && reason.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(26, 0, 0, 6),
+            child: Text(
+              reason,
+              style: TextStyle(fontSize: 13, height: 1.45, color: p.sub),
+            ),
+          ),
         if (v.tasks.isNotEmpty && (live || expanded))
           _TaskList(
             v.tasks,
@@ -189,7 +309,7 @@ class _RunProgressState extends State<RunProgress> {
           ),
         if (expanded) ...[
           const SizedBox(height: 2),
-          for (final (i, step) in steps.indexed) _row(i, step, v),
+          for (final group in groups) _row(group, v, direct: single != null),
           if (widget.details case final details?)
             Padding(
               padding: const EdgeInsets.only(left: 30),
@@ -215,11 +335,15 @@ class _RunProgressState extends State<RunProgress> {
     );
   }
 
-  Widget _row(int index, ProcessStep step, AgentRunView view) {
+  Widget _row(_StepGroup group, AgentRunView view, {required bool direct}) {
+    final index = group.index;
+    final step = group.current;
     final toggled = step.thought && step.status == StepStatus.running
         ? _hiddenWindows
         : _unfolded;
     return _StepRow(
+      group: group,
+      direct: direct,
       step: step,
       reasoning: view.reasoning,
       sources: view.sources,
@@ -359,17 +483,64 @@ class _TaskList extends StatelessWidget {
 
 class _StepRow extends StatelessWidget {
   const _StepRow({
+    required this.group,
+    required this.direct,
     required this.step,
     required this.reasoning,
     required this.sources,
     required this.open,
     required this.toggle,
   });
+  final _StepGroup group;
+  final bool direct;
   final ProcessStep step;
   final String reasoning;
   final List sources;
   final bool open;
   final VoidCallback toggle;
+
+  Widget _detail(ProcessStep item, _Palette p) {
+    final pages = _pageNumbers(item);
+    final description = switch (item.name) {
+      'read_file' => [
+        item.pageInfo?.overview == true ? '概览' : '读取',
+        if (item.summary.isNotEmpty)
+          item.summary
+        else if (pages.isNotEmpty)
+          _pageLabel(pages),
+      ].join(' · '),
+      'search_file' => [
+        '搜索',
+        if (pages.isNotEmpty) _pageLabel(pages),
+        if (item.summary.isNotEmpty) '起点：${item.summary}',
+      ].join(' · '),
+      _ when item.summary.isNotEmpty => item.summary,
+      _ when item.name == 'read_context' => item.verb,
+      _ => item.name,
+    };
+    final result = switch (item.status) {
+      StepStatus.running => '进行中',
+      StepStatus.waiting => '等待确认',
+      StepStatus.failed => item.reason.isEmpty ? '未完成' : item.reason,
+      StepStatus.skipped => item.reason.isEmpty ? '没有做' : item.reason,
+      StepStatus.done => item.count.isEmpty ? '已完成' : item.count,
+    };
+    final text = SelectableText(
+      item.thought
+          ? item.thoughtText(reasoning)
+          : direct && item.summary.isEmpty && item.status == StepStatus.failed
+          ? result
+          : '$description · $result',
+      style: TextStyle(fontSize: 13, height: 1.55, color: p.ink),
+    );
+    if (item.refs.isEmpty || item.verb != '搜索') return text;
+    final links = SourceDisclosure(sources, item.refs.toSet(), inline: true);
+    if (!direct && group.steps.length == 1) return links;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [text, links],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -377,21 +548,28 @@ class _StepRow extends StatelessWidget {
     final running = step.status == StepStatus.running;
     final liveThought = step.thought && running;
     final thought = step.thought ? step.thoughtText(reasoning) : '';
-    final summary = step.thought
+    final multiple = group.steps.length > 1;
+    final soft = step.status == StepStatus.failed && group.failure == null;
+    final summary = step.thought && (!multiple || liveThought)
         ? (running ? '' : thought.split('\n').first)
+        : multiple || step.name == 'read_file' || step.name == 'search_file'
+        ? group.summary
+        : soft
+        ? ''
         : step.summary;
-    final verb = liveThought ? '思考中' : step.verb;
+    final verb = liveThought ? '思考中' : _title(step);
     final status = switch (step.status) {
       StepStatus.running => '进行中',
       StepStatus.waiting => '等待确认',
-      StepStatus.failed => '失败',
+      StepStatus.failed => soft ? '已尝试' : '失败',
       StepStatus.skipped => '没有做',
       StepStatus.done => '已完成',
     };
-    final count =
-        const {StepStatus.failed, StepStatus.skipped}.contains(step.status)
-        ? step.reason
-        : step.count;
+    final count = switch (step.status) {
+      StepStatus.failed => soft ? '' : step.reason,
+      StepStatus.skipped => step.reason,
+      _ => multiple ? '' : step.count,
+    };
     // 改课表没改成的原因是一整句，放不进行尾，另起一行。
     final note = step.writes && step.status == StepStatus.failed ? count : '';
     final label = [
@@ -400,120 +578,130 @@ class _StepRow extends StatelessWidget {
       status,
       if (count.isNotEmpty) count,
     ].join('，');
-    final show = liveThought ? !open : open;
+    final show = direct || (liveThought ? !open : open);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _button(
-          label: label,
-          expanded: show,
-          tap: toggle,
-          child: Row(
-            children: [
-              Container(
-                width: 20,
-                height: 20,
-                decoration: BoxDecoration(
-                  color: p.ios.fill,
-                  borderRadius: BorderRadius.circular(6),
+        if (!direct)
+          _button(
+            label: label,
+            expanded: show,
+            tap: toggle,
+            child: Row(
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: p.ios.fill,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: step.thought
+                      ? _star(p.accent)
+                      : Icon(_icon(step.verb), size: 15, color: p.sub),
                 ),
-                child: step.thought
-                    ? _star(p.accent)
-                    : Icon(_icon(step.verb), size: 15, color: p.sub),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: verb,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          color: p.ink,
-                        ),
-                      ),
-                      if (summary.isNotEmpty)
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
                         TextSpan(
-                          text: ' · $summary',
-                          style: TextStyle(color: p.sub),
+                          text: verb,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w500,
+                            color: p.ink,
+                          ),
                         ),
-                    ],
-                  ),
-                  style: const TextStyle(fontSize: 14),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (count.isNotEmpty && note.isEmpty) ...[
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth:
-                        MediaQuery.sizeOf(context).width *
-                        (step.name == 'search_context' ? .45 : .28),
-                  ),
-                  child: Text(
-                    count,
+                        if (summary.isNotEmpty)
+                          TextSpan(
+                            text: ' · $summary',
+                            style: TextStyle(color: p.sub),
+                          ),
+                      ],
+                    ),
+                    style: const TextStyle(fontSize: 14),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: p.sub),
                   ),
                 ),
-                const SizedBox(width: 6),
-              ],
-              switch (step.status) {
-                StepStatus.running => SizedBox.square(
-                  dimension: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: p.accent,
-                    backgroundColor: p.ios.fill,
-                    value: MediaQuery.disableAnimationsOf(context) ? .3 : null,
-                  ),
-                ),
-                StepStatus.waiting => Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _warning.withValues(alpha: .12),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Text(
-                    '等待确认',
-                    style: TextStyle(
-                      color: _warning,
-                      fontSize: 12,
-                      height: 1.33,
-                      fontWeight: FontWeight.w500,
+                const SizedBox(width: 8),
+                if (count.isNotEmpty && note.isEmpty) ...[
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          MediaQuery.sizeOf(context).width *
+                          (step.name == 'search_context' ? .45 : .28),
+                    ),
+                    child: Text(
+                      count,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: p.sub),
                     ),
                   ),
-                ),
-                StepStatus.failed => const Icon(
-                  Icons.close_rounded,
-                  color: _failure,
-                  size: 15,
-                ),
-                StepStatus.skipped => Icon(
-                  Icons.remove_rounded,
-                  color: p.sub,
-                  size: 15,
-                ),
-                StepStatus.done => Icon(
-                  show
-                      ? Icons.keyboard_arrow_up_rounded
-                      : step.thought
-                      ? Icons.keyboard_arrow_down_rounded
-                      : Icons.check_rounded,
-                  color: p.sub,
-                  size: 15,
-                ),
-              },
-            ],
+                  const SizedBox(width: 6),
+                ],
+                switch (step.status) {
+                  StepStatus.running => SizedBox.square(
+                    dimension: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: p.accent,
+                      backgroundColor: p.ios.fill,
+                      value: MediaQuery.disableAnimationsOf(context)
+                          ? .3
+                          : null,
+                    ),
+                  ),
+                  StepStatus.waiting => Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _warning.withValues(alpha: .12),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Text(
+                      '等待确认',
+                      style: TextStyle(
+                        color: _warning,
+                        fontSize: 12,
+                        height: 1.33,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  StepStatus.failed when soft => Icon(
+                    show
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: p.sub,
+                    size: 15,
+                  ),
+                  StepStatus.failed => const Icon(
+                    Icons.close_rounded,
+                    color: _failure,
+                    size: 15,
+                  ),
+                  StepStatus.skipped => Icon(
+                    Icons.remove_rounded,
+                    color: p.sub,
+                    size: 15,
+                  ),
+                  StepStatus.done => Icon(
+                    show
+                        ? Icons.keyboard_arrow_up_rounded
+                        : step.thought
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.check_rounded,
+                    color: p.sub,
+                    size: 15,
+                  ),
+                },
+              ],
+            ),
           ),
-        ),
         if (note.isNotEmpty && !show)
           Padding(
             padding: const EdgeInsets.fromLTRB(30, 0, 0, 6),
@@ -525,7 +713,7 @@ class _StepRow extends StatelessWidget {
             ),
           ),
         if (show)
-          if (liveThought)
+          if (liveThought && !direct)
             _ThoughtWindow(thought)
           else
             Container(
@@ -538,26 +726,10 @@ class _StepRow extends StatelessWidget {
                 color: p.well,
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: step.refs.isNotEmpty && step.verb == '搜索'
-                  ? SourceDisclosure(sources, step.refs.toSet(), inline: true)
-                  : SelectableText(
-                      step.thought
-                          ? thought
-                          : [
-                              if (summary.isNotEmpty)
-                                summary
-                              else if (step.name == 'read_context')
-                                step.verb
-                              else
-                                step.name,
-                              if (count.isNotEmpty) count else status,
-                            ].join(' · '),
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.55,
-                        color: p.ink,
-                      ),
-                    ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (final item in group.steps) _detail(item, p)],
+              ),
             ),
       ],
     );

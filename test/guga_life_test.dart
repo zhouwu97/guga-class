@@ -34,6 +34,41 @@ Future<void> _show(WidgetTester t, Widget figure, {double scale = 1}) async {
 }
 
 void main() {
+  for (final nested in [false, true]) {
+    testWidgets('跨图追问 · 一条答复最多三个可选问题，不裁掉普通操作或改变图来源 $nested', (t) async {
+      final sent = <(String, int)>[];
+      const first = '<button ask>为何只看方向？</button>';
+      const second = '''{@state n=2}
+{#each [1,2,3,4] as i}<button ask>第{i}种情况？</button>{/each}
+<button onClick={()=>n=n+1}>增加</button><text>现值{n}</text>''';
+      final body = nested
+          ? '${second.replaceFirst("{#each", "<column height={280}>{#each")}</column>'
+          : second;
+      await _show(
+        t,
+        Answer(
+          '```guga\n$first\n```\n\n```guga\n$body\n```',
+          uiLanguage: UiLanguage.v2,
+          onDraftPrompt: (q, i, source) {
+            sent.add((q, i));
+            return true;
+          },
+        ),
+      );
+      expect(find.text('为何只看方向？'), findsOneWidget);
+      expect(find.textContaining('种情况？'), findsNWidgets(2));
+      await t.tap(find.text('增加'));
+      await t.pumpAndSettle();
+      expect(find.text('现值3'), findsOneWidget);
+      expect(find.textContaining('种情况？'), findsNWidgets(2));
+      expect(sent, isEmpty);
+      await t.tap(find.text('第2种情况？'));
+      await t.pumpAndSettle();
+      expect(sent, [('第2种情况？', 1)]);
+      await _show(t, const Answer('只有说明。', uiLanguage: UiLanguage.v2));
+      expect(find.byType(TextButton), findsNothing);
+    });
+  }
   for (final (size, scale, keyboard, stacked) in [
     (const Size(386, 754), 1.0, 285.0, false),
     (const Size(320, 640), 1.6, 255.0, false),

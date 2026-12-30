@@ -84,13 +84,25 @@ extension _ChatWelcome on _AssistantState {
     return '$when有 ${e.name} 考试${days > 1 ? ' · 还有 $days 天' : ''}';
   }
 
+  bool get _welcomeIdle => input.text.trim().isEmpty && _shown.isEmpty;
+
+  // 立绘页收起键盘后也可能仍有编辑中的草稿。
   List<(AiIcons, String, VoidCallback)> _suggestions() {
+    if (!_welcomeIdle) return const [];
+    final next = nextClass();
+    return _welcomeItems(next, next == null ? examLine() : null);
+  }
+
+  List<(AiIcons, String, VoidCallback)> _welcomeItems(
+    String? next,
+    String? exam,
+  ) {
     return external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),
             if (aiBuiltinEnabled) (AiIcons.book, '复习', reviewInChat),
             if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
-            (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
+            if (!aiBuiltinEnabled) (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
           ]
         : [
             (
@@ -103,25 +115,27 @@ extension _ChatWelcome on _AssistantState {
               },
             ),
             if (aiBuiltinEnabled) (AiIcons.book, '复习', reviewInChat),
-            (
-              AiIcons.clock,
-              '找出下周的空闲时间',
-              () {
-                input.text = '下周有哪些至少连续两小时的空闲时间？';
-                _selectSuggestion(AiSkill.freeTime);
-                beginTyping();
-              },
-            ),
-            (
-              AiIcons.swap,
-              '按通知调整课程',
-              () {
-                input.text = '我收到一条调课通知：';
-                _selectSuggestion(AiSkill.adjust);
-                beginTyping();
-              },
-            ),
-            if (term.exams.isNotEmpty)
+            if (next == null && exam == null)
+              (
+                AiIcons.clock,
+                '找出下周的空闲时间',
+                () {
+                  input.text = '下周有哪些至少连续两小时的空闲时间？';
+                  _selectSuggestion(AiSkill.freeTime);
+                  beginTyping();
+                },
+              ),
+            if (next != null)
+              (
+                AiIcons.swap,
+                '按通知调整课程',
+                () {
+                  input.text = '我收到一条调课通知：';
+                  _selectSuggestion(AiSkill.adjust);
+                  beginTyping();
+                },
+              ),
+            if (exam != null)
               (
                 AiIcons.exam,
                 '按考试安排复习计划',
@@ -170,7 +184,7 @@ extension _ChatWelcome on _AssistantState {
     }
     final next = nextClass();
     final exam = next == null ? examLine() : null;
-    final suggestions = _suggestions();
+    final suggestions = _welcomeItems(next, exam);
     // 让视口在布局阶段分配空白，避免随键盘高度逐帧重建问候语和建议项。
     return CustomScrollView(
       slivers: [
@@ -231,8 +245,11 @@ extension _ChatWelcome on _AssistantState {
                 // 打字时问候语留在原处，建议项随输入卡展开淡出，
                 // 不会在输入卡上沿被切掉一半。只重建这一段的透明度和位移。
                 AnimatedBuilder(
-                  animation: _composerMotion,
+                  animation: Listenable.merge([_composerMotion, input]),
                   builder: (context, child) {
+                    if (!_welcomeIdle) {
+                      return const SizedBox.shrink();
+                    }
                     final t = docked ? _shape.value : 0.0;
                     final fade = 1 - const Interval(0, .5).transform(t);
                     return IgnorePointer(

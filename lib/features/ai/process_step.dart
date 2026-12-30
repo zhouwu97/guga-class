@@ -8,6 +8,11 @@ enum StepStatus { running, done, waiting, failed, skipped }
 
 enum TaskStatus { todo, doing, done, skipped }
 
+// 工具回调只给进度行留下文件编号、页码。回答完成切换到回放控件时，
+// 通过同一个过程行对象取回，序列化后不包含这些临时显示数据。
+typedef AttachmentProgress = ({int file, List<int> pages, bool overview});
+final _pages = Expando<AttachmentProgress>();
+
 /// 模型列给用户看的任务清单，只用于显示，不参与授权和执行。
 class TaskStep {
   const TaskStep(this.title, this.status);
@@ -40,12 +45,14 @@ class ProcessStep {
     this.refs = const [],
     this.start,
     this.end,
+    this.pageInfo,
   });
 
   final String name, verb, summary, count, reason;
   final StepStatus status;
   final List<int> refs;
   final int? start, end;
+  final AttachmentProgress? pageInfo;
   bool get thought => start != null;
 
   /// 改动用户数据的步骤。没做成时直接写出本机给的原因。
@@ -83,6 +90,7 @@ class ProcessStep {
     String? reason,
     List<int>? refs,
     int? end,
+    AttachmentProgress? pageInfo,
   }) => ProcessStep(
     name,
     verb,
@@ -93,19 +101,24 @@ class ProcessStep {
     refs: refs ?? this.refs,
     start: start,
     end: end ?? this.end,
+    pageInfo: pageInfo ?? this.pageInfo,
   );
 
-  Data toJson() => {
-    'name': name,
-    'verb': verb,
-    'status': status.name,
-    if (summary.isNotEmpty) 'summary': summary,
-    if (count.isNotEmpty) 'count': count,
-    if (reason.isNotEmpty) 'reason': reason,
-    if (refs.isNotEmpty) 'refs': refs,
-    if (start != null) 'start': start,
-    if (end != null) 'end': end,
-  };
+  Data toJson() {
+    final row = <String, dynamic>{
+      'name': name,
+      'verb': verb,
+      'status': status.name,
+      if (summary.isNotEmpty) 'summary': summary,
+      if (count.isNotEmpty) 'count': count,
+      if (reason.isNotEmpty) 'reason': reason,
+      if (refs.isNotEmpty) 'refs': refs,
+      if (start != null) 'start': start,
+      if (end != null) 'end': end,
+    };
+    if (pageInfo != null) _pages[row] = pageInfo;
+    return row;
+  }
 
   static List<ProcessStep> read(Data message) {
     final steps = <ProcessStep>[];
@@ -121,6 +134,7 @@ class ProcessStep {
               name,
               verb,
               status: status,
+              pageInfo: _pages[row],
               summary: _string(row['summary']),
               count: _string(row['count']),
               reason: _string(row['reason']),
@@ -300,6 +314,14 @@ class ProcessStep {
       verb,
       summary: _short(summary),
       status: StepStatus.running,
+      pageInfo:
+          (name == 'read_file' || name == 'search_file') && args['file'] is int
+          ? (
+              file: args['file'] as int,
+              pages: const <int>[],
+              overview: args['view'] == 'overview',
+            )
+          : null,
       refs: [if (ref != null && verb == '读网页') ref],
     );
   }
@@ -350,6 +372,22 @@ class ProcessStep {
       );
     }
     final ids = data['sources'];
+    AttachmentProgress? location;
+    if ((name == 'read_file' || name == 'search_file') &&
+        data['unit'] == '页' &&
+        data['file'] is int) {
+      final rows = data[name == 'read_file' ? 'items' : 'matches'];
+      final overview = data['view'] == 'overview';
+      location = (
+        file: data['file'] as int,
+        overview: overview,
+        pages: [
+          if (!overview && rows is List)
+            for (final item in rows)
+              if (item case {'source': final int page} when page > 0) page,
+        ],
+      );
+    }
     final records = value is List
         ? value
         : data['results'] ?? data['items'] ?? data['hits'];
@@ -383,6 +421,7 @@ class ProcessStep {
     return withResult(
       status: StepStatus.done,
       count: total,
+      pageInfo: location,
       refs: numbers,
       summary: label != null && label.isNotEmpty ? _short(label) : summary,
     );

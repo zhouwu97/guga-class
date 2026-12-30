@@ -161,6 +161,7 @@ AgentRunView _view(
 Widget _page(
   AgentRunView v, {
   bool live = false,
+  bool interrupted = false,
   bool still = false,
   double scale = 1,
   bool conversation = false,
@@ -196,6 +197,7 @@ Widget _page(
                     ),
                   RunProgress(
                     v,
+                    interrupted: interrupted,
                     details: live ? null : (_) => const Text('测试面板内容'),
                   ),
                   if (conversation) Answer(v.body),
@@ -700,7 +702,8 @@ void main() {
     );
     expect(find.text('等待你确认 · 3 秒'), findsOneWidget);
     expect(find.text('等待确认'), findsOneWidget);
-    expect(find.text('网络超时'), findsOneWidget);
+    expect(find.text('网络超时'), findsNothing);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
     final semantics = t.getSemantics(
       find.bySemanticsLabel(RegExp('记住，.*等待确认')),
     );
@@ -741,12 +744,259 @@ void main() {
     expect(find.text('高频电路实验手册'), findsOneWidget);
   });
 
-  testWidgets('失败数常驻且动词去重，减少动画停转和关闭闪光', (t) async {
+  testWidgets('进度合并 · 读页与搜索穿插其他操作只更新原行，逐次记录原样保留', (t) async {
+    final run = AgentRun('group')
+      ..start()
+      ..beginTool(
+        'read_file',
+        args: {'file': 1, 'part': 3},
+        label: '图册 · 第 3 页',
+      );
+    Future<void> live() async {
+      await t.pumpWidget(_page(run.view, live: true, still: true));
+      await t.pump();
+    }
+
+    await live();
+    final first = find.textContaining('查阅附件 · 第 3 页 · ');
+    expect(first, findsOneWidget);
+    expect(find.textContaining('查阅附件'), findsOneWidget);
+    run
+      ..toolResult({
+        'file': 1,
+        'unit': '页',
+        'items': [
+          {'source': 3},
+        ],
+      })
+      ..finishTool('读取所选文件')
+      ..beginTool('calculate', args: {'expr': 32})
+      ..toolResult({'value': 32})
+      ..finishTool('计算表达式')
+      ..beginTool(
+        'search_file',
+        args: {'file': 1, 'part': 2},
+        label: '图册 · 第 2 页',
+      )
+      ..toolResult({
+        'file': 1,
+        'unit': '页',
+        'matches': [
+          {'source': 4, 'excerpt': '正文不得进入步骤'},
+          {'source': 3},
+        ],
+      })
+      ..finishTool('查找所选文件');
+    await live();
+    final top = t.getTopLeft(find.text('查阅附件 · 第 3、4 页')).dy;
+    run
+      ..beginTool('calculate', args: {'expr': 43})
+      ..toolResult({'error': '参数有误'})
+      ..finishTool()
+      ..beginTool('read_file', args: {'file': 1}, label: '图册 · 第 1 页');
+    await live();
+    final files = find.text('查阅附件 · 第 1、3、4 页');
+    expect(files, findsOneWidget);
+    expect(t.getTopLeft(files).dy, top);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    run
+      ..toolResult({
+        'file': 1,
+        'unit': '页',
+        'items': [
+          {'source': 1},
+        ],
+      })
+      ..finishTool('读取所选文件')
+      ..beginTool('calculate', args: {'expr': 54})
+      ..toolResult({'value': 54})
+      ..finishTool('计算表达式');
+    await live();
+    final maths = find.text('数值验算 · 3 次');
+    expect(maths, findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+    expect(find.byType(SelectableText), findsNothing);
+    await t.tap(maths);
+    await t.pump();
+    expect(find.textContaining('参数无效'), findsOneWidget);
+    expect(find.textContaining('32 · 32'), findsOneWidget);
+    expect(find.textContaining('54 · 54'), findsOneWidget);
+    await t.tap(maths);
+    await t.pump();
+    expect(find.byType(SelectableText), findsNothing);
+    await t.tap(files);
+    await t.pump();
+    expect(find.textContaining('读取 · 图册 · 第 3 页'), findsOneWidget);
+    expect(find.textContaining('搜索 · 第 3、4 页'), findsOneWidget);
+    expect(find.textContaining('正文不得进入步骤'), findsNothing);
+    run.finish();
+    final raw = run.state.processRecord();
+    final all = jsonEncode(raw);
+    expect(raw['processSteps'], hasLength(6));
+    expect((raw['processSteps'] as List)[2], {
+      'name': 'search_file',
+      'verb': '读文件',
+      'summary': '图册 · 第 2 页',
+      'status': 'done',
+    });
+    expect(all, isNot(contains('正文不得进入步骤')));
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(
+      _page(AgentRunView(processSteps: ProcessStep.read(raw))),
+    );
+    expect(find.text('查阅附件、数值验算'), findsOneWidget);
+    await t.tap(find.byKey(_saved));
+    await t.pump();
+    expect(files, findsOneWidget);
+    expect(maths, findsOneWidget);
+    expect(find.byType(SelectableText), findsNothing);
+    expect(jsonEncode(raw), all);
+    expect(
+      jsonEncode(
+        ProcessStep.read(jsonDecode(all)).map((s) => s.toJson()).toList(),
+      ),
+      jsonEncode(raw['processSteps']),
+    );
+  });
+
+  testWidgets('进度合并 · 写入与授权失败保留，最终未完成也显示失败', (t) async {
+    const fail = ProcessStep(
+      'change_schedule',
+      '改课表',
+      status: StepStatus.failed,
+      reason: '时间冲突',
+    );
+    const deny = ProcessStep(
+      'request_context',
+      '申请资料',
+      status: StepStatus.failed,
+      reason: '未授权',
+    );
+    await t.pumpWidget(
+      _page(
+        const AgentRunView(
+          processSteps: [fail, ProcessStep('change_schedule', '改课表'), deny],
+        ),
+        live: true,
+        still: true,
+      ),
+    );
+    expect(find.text('时间冲突'), findsOneWidget);
+    expect(find.text('未授权'), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsNWidgets(2));
+    await t.pumpWidget(
+      _page(const AgentRunView(processSteps: [_failed]), interrupted: true),
+    );
+    await t.tap(find.byKey(_saved));
+    await t.pump();
+    expect(find.textContaining('网络超时'), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+  });
+
+  testWidgets('进度合并 · 多份附件区分页码，概览、段号、搜索起点不充当已查页', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    final run = AgentRun('distinct')..start();
+    for (final id in [1, 2]) {
+      run
+        ..beginTool(
+          'read_file',
+          args: {'file': id, 'part': 7},
+          label: '文档 · 第 7 页',
+        )
+        ..toolResult({
+          'file': id,
+          'unit': '页',
+          'items': [
+            {'source': 7},
+          ],
+        })
+        ..finishTool('读取所选文件');
+    }
+    run
+      ..beginTool(
+        'read_file',
+        args: {'file': 1, 'view': 'overview'},
+        label: '文档 · 第 1 页',
+      )
+      ..toolResult({
+        'file': 1,
+        'unit': '页',
+        'view': 'overview',
+        'items': [
+          {'source': 1},
+          {'source': 2},
+        ],
+      })
+      ..finishTool('读取所选文件')
+      ..beginTool(
+        'search_file',
+        args: {'file': 1, 'part': 9},
+        label: '文档 · 第 9 页',
+      )
+      ..toolResult({'file': 1, 'unit': '页', 'matches': []})
+      ..finishTool('查找所选文件')
+      ..beginTool('read_file', args: {'file': 3}, label: '说明 · 第 6 段')
+      ..toolResult({
+        'file': 3,
+        'unit': '段',
+        'items': [
+          {'source': 6},
+        ],
+      })
+      ..finishTool('读取所选文件')
+      ..finish();
+    await t.pumpWidget(_page(run.view, scale: 1.6, mode: Brightness.dark));
+    final row = find.textContaining('查阅附件 · 文件 1 第 7 页，文件 2 第 7 页 · ');
+    expect(row, findsOneWidget);
+    expect(find.byType(SelectableText), findsNothing);
+    await t.tap(row);
+    await t.pumpAndSettle();
+    expect(find.byType(SelectableText), findsNWidgets(5));
+    expect(find.textContaining('说明 · 第 6 段'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('进度合并 · 重复思考可逐次查看，其他操作仍各有一行', (t) async {
+    await t.pumpWidget(
+      _page(
+        const AgentRunView(
+          reasoning: '前半后半',
+          processSteps: [
+            ProcessStep('thinking', '思考', start: 0, end: 2),
+            ProcessStep('calculate', '计算'),
+            ProcessStep('thinking', '思考', start: 2, end: 4),
+            ProcessStep('describe_numbers', '计算'),
+            ProcessStep('get_schedule', '查课表'),
+            ProcessStep('get_schedule', '查课表'),
+          ],
+        ),
+      ),
+    );
+    await t.tap(find.byKey(_saved));
+    await t.pumpAndSettle();
+    expect(find.text('数值验算'), findsOneWidget);
+    expect(find.text('数值统计'), findsOneWidget);
+    expect(find.text('查课表 · 2 次'), findsOneWidget);
+    expect(find.byType(SelectableText), findsNothing);
+    await t.tap(find.text('思考 · 2 次'));
+    await t.pumpAndSettle();
+    expect(find.text('前半'), findsOneWidget);
+    expect(find.text('后半'), findsOneWidget);
+  });
+
+  testWidgets('进度合并 · 已恢复的中间失败仅在明细展示，减少动画停转和关闭闪光', (t) async {
     await t.pumpWidget(
       _page(const AgentRunView(processSteps: [_failed, _failed])),
     );
-    expect(find.bySemanticsLabel('搜索 等 2 步 · 2 步失败'), findsOneWidget);
-    expect(find.text(' · 2 步失败'), findsOneWidget);
+    expect(find.bySemanticsLabel('搜索 · 2 次 · 0 秒'), findsOneWidget);
+    expect(find.textContaining('步失败'), findsNothing);
+    expect(find.byIcon(Icons.close_rounded), findsNothing);
+    expect(find.textContaining('网络超时'), findsNothing);
+    await t.tap(find.byKey(_saved));
+    await t.pump();
+    expect(find.textContaining('网络超时'), findsNWidgets(2));
     await t.pumpWidget(_page(_view('running'), live: true, still: true));
     await t.pumpAndSettle();
     expect(
@@ -760,6 +1010,65 @@ void main() {
     expect(find.byType(AiShimmerLabel), findsNothing);
     expect(t.binding.hasScheduledFrame, isFalse);
   });
+
+  for (final live in [true, false]) {
+    testWidgets('单一操作 · ${live ? "进行中" : "回放"}标题展示页码、次数和时长，点一次直达明细', (t) async {
+      for (final (title, steps) in [
+        (
+          '查阅附件 · 第 3、4 页',
+          [
+            const ProcessStep('read_file', '读文件', summary: '图册 · 第 3 页'),
+            ProcessStep(
+              'read_file',
+              '读文件',
+              summary: '图册 · 第 4 页',
+              status: live ? StepStatus.running : StepStatus.done,
+            ),
+          ],
+        ),
+        (
+          '数值验算 · 3 次',
+          [
+            for (final value in [12, 17, 23])
+              ProcessStep('calculate', '计算', summary: '$value'),
+          ],
+        ),
+        (
+          '思考 · 2 次',
+          [
+            const ProcessStep('thinking', '思考', start: 0, end: 2),
+            ProcessStep(
+              'thinking',
+              '思考',
+              start: 2,
+              end: 4,
+              status: live ? StepStatus.running : StepStatus.done,
+            ),
+          ],
+        ),
+      ]) {
+        await t.pumpWidget(const SizedBox.shrink());
+        await t.pumpWidget(
+          _page(
+            AgentRunView(processSteps: steps, seconds: 22, reasoning: '前半后半'),
+            live: live,
+            still: true,
+          ),
+        );
+        final row = find.text('$title · 22 秒');
+        expect(row, findsOneWidget);
+        expect(find.textContaining(title.split(' · ').first), findsOneWidget);
+        expect(find.byType(SelectableText), findsNothing);
+        await t.tap(row);
+        await t.pumpAndSettle();
+        expect(find.textContaining(title.split(' · ').first), findsOneWidget);
+        expect(find.byType(SelectableText), findsNWidgets(steps.length));
+        await t.tap(row);
+        await t.pumpAndSettle();
+        expect(find.byType(SelectableText), findsNothing);
+      }
+    });
+  }
 
   if (const bool.fromEnvironment('AG_UI1_SHOTS') ||
       Platform.environment['AG_UI1_SHOTS'] == 'true') {
