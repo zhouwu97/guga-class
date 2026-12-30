@@ -40,7 +40,8 @@ List<AgentTool> calculationsFor([void Function(String)? onLookup]) => [
   AgentTool(
     toolSchema(
       'calculate',
-      '计算数值表达式。expr 是 {"op":"add","args":[1,2]} 形式的对象，支持嵌套 add/sub/mul/div/pow/mod/sqrt/abs/min/max/sum/mean/median。$gugaMathOps',
+      '计算数值表达式。expr 是 {"op":"add","args":[1,2]} 形式的对象，支持嵌套 add/sub/mul/div/pow/mod/sqrt/abs/min/max/sum/mean/median。'
+          'sub、div、pow、mod 只接收两个参数。连减可将后续项先用 add 求和，再从首项扣除。$gugaMathOps',
       {
         'expr': {'type': 'object'},
       },

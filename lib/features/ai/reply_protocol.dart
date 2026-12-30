@@ -43,6 +43,7 @@ class ReplyProtocol {
     final out = StringBuffer();
     int start = 0;
     var bound = false;
+    var droppedDeclarations = false;
     String bind(Map request) {
       if (bound || decision?.schedule != true) return '';
       final card = availability?.card(request);
@@ -63,14 +64,18 @@ class ReplyProtocol {
       if (partialPatch || block.isPatch && streaming) {
         onPatch?.call();
         replacement = '';
+      } else if (block.bareDeclarations) {
+        droppedDeclarations = true;
+        replacement = '';
       } else if (language == 'guga-ui') {
         replacement = '';
       } else if (language == 'trace') {
         if (streaming) {
           replacement = '正在整理推演…';
-        } else if (block.incomplete ||
-            TraceLesson.parse(block.source) == null) {
+        } else if (block.incomplete) {
           replacement = '推演数据不完整，请重试。';
+        } else {
+          replacement = TraceLesson.read(block.source).error;
         }
       } else if (language == 'guga-study') {
         if (block.incomplete) {
@@ -95,6 +100,9 @@ class ReplyProtocol {
       }
     }
     out.write(text.substring(start));
-    return out.toString();
+    final result = out.toString();
+    return droppedDeclarations && !streaming && result.trim().isEmpty
+        ? missingFigureContent
+        : result;
   }
 }

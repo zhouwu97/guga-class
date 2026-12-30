@@ -356,6 +356,14 @@ final featureGlyphs = <IconData, FeatureGlyph>{
     [_disc],
     detail: ['s 2.4 M7.800 12h8.400'],
   ),
+  Icons.check_rounded: const FeatureGlyph(
+    [_disc],
+    detail: ['s 2.4 M7.4 12.1L10.6 15.3L16.8 8.8'],
+  ),
+  Icons.close_rounded: const FeatureGlyph(
+    [_disc],
+    detail: ['s 2.4 M8.4 8.4L15.6 15.6M15.6 8.4L8.4 15.6'],
+  ),
   Icons.auto_awesome_outlined: _aiGlyph,
   Icons.auto_awesome_rounded: _aiGlyph,
   Icons.autorenew_rounded: _refreshGlyph,

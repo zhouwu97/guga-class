@@ -14,12 +14,14 @@ class UserMessage extends StatefulWidget {
     required this.text,
     required this.sentAt,
     required this.onEdit,
+    this.pdfScope,
     this.onResend,
     this.images = const [],
     this.loadImage,
   });
 
   final String text;
+  final String? pdfScope;
   final int? sentAt;
   final VoidCallback? onEdit;
   final VoidCallback? onResend;
@@ -57,6 +59,11 @@ class _UserMessageState extends State<UserMessage> {
     final ios = IosColors.of(context);
     final time = widget.sentAt;
     final color = ios.dark ? ios.secondary : const Color(0xff73767b);
+    // 选择范围只用于确认这次发送的内容，不参与正文选择和复制。
+    final text = SelectableText(
+      widget.text,
+      style: const TextStyle(fontSize: 16, height: 1.45),
+    );
     final action = IconButton.styleFrom(
       foregroundColor: color,
       disabledForegroundColor: color.withValues(alpha: .4),
@@ -86,9 +93,24 @@ class _UserMessageState extends State<UserMessage> {
             // 早期的纯图片记录可能只有 hasImages，没有能回读的图片编号。
             child: widget.text.isEmpty
                 ? Text('图片不可用', style: TextStyle(color: color, fontSize: 14))
-                : SelectableText(
-                    widget.text,
-                    style: const TextStyle(fontSize: 16, height: 1.45),
+                : widget.pdfScope == null
+                ? text
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      text,
+                      const SizedBox(height: 5),
+                      SelectionContainer.disabled(
+                        child: Text(
+                          widget.pdfScope!,
+                          style: TextStyle(
+                            color: ios.secondary,
+                            fontSize: 13,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
           ),
         TooltipTheme(

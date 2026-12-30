@@ -103,7 +103,13 @@ class GugaFigureSummary {
         _ when _containers.contains(type) && type != 'carousel' => node.text,
         _ => null,
       };
-      final text = _short(content);
+      final text = type == 'metric' && content is num
+          ? formatGugaMetric(
+              content,
+              digits: (p['digits'] as num?)?.toInt(),
+              trimZeros: p['trimZeros'] == true,
+            )
+          : _short(content);
       if (onVisible != null) {
         if (type == 'metric' && content is num && p['digits'] is num) {
           onVisible((
@@ -160,7 +166,7 @@ class GugaFigureSummary {
         if (type == 'slider' || type == 'stepper' || type == 'lookup') {
           final (min, step, n) = node.controlRange;
           displayed = node.number('value', min);
-          rule = ' ${_short(min)}–${_short(min + n * step)}';
+          rule = ' ${_short(min)}–${_short(node.controlTick(min, step, n))}';
           if (id != null &&
               id.length <= 48 &&
               value is num &&
@@ -228,6 +234,8 @@ class GugaFigureSummary {
                 count('散点', points.length);
               }
             }
+            // 图注按实际宽度截断，历史不复述未完整显示的标签。
+            if (p['span'] is List) count('区间');
             count('标注点', (p['marks'] as List?)?.length ?? 0);
             for (final m in p['marks'] as List? ?? const []) {
               if (m.length >= 3 && m[2] != null) read(_short(m[2]));

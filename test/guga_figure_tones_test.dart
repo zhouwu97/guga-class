@@ -130,6 +130,49 @@ void main() {
     expect(network.panels[1].tone, 'green');
   });
 
+  test('通用图解手册区分单个下标和多格高亮，渲染仍严格执行', () {
+    expect(gugaHandbookWithoutExamples, contains('各用单个整数下标'));
+    expect(gugaHandbookWithoutExamples, contains('多格高亮用 highlight'));
+    for (final tag in [
+      'tiles values={[[4,8]]}',
+      'network nodes={["x","y"]} edges={[[0,1]]}',
+    ]) {
+      expect(
+        inspectGuga('<$tag highlight={[0,1]} result={1}/>').failed,
+        isFalse,
+      );
+      for (final key in ['pointer', 'result', 'focus']) {
+        expect(inspectGuga('<$tag $key={[0,1]}/>').failed, isTrue, reason: key);
+      }
+    }
+  });
+
+  testWidgets('焦点可从未选中切换到首尾格，空焦点不能当成数据引用', (t) async {
+    const src = '<tiles values={[[8,3]]}';
+    for (final pos in [-1, 0, 1, -1]) {
+      final figures = await _paint(t, '$src focus={$pos}/>');
+      expect(figures.single.panels.map((cell) => cell.tone), [
+        if (pos == 0) 'orange' else null,
+        if (pos == 1) 'orange' else null,
+      ]);
+    }
+    for (final prop in [
+      'focus={-2}',
+      'focus={2}',
+      'focus={-0.5}',
+      'result={-1}',
+      'pointer={-1}',
+      'highlight={[-1]}',
+      'from={[-1]}',
+    ]) {
+      expect(inspectGuga('$src $prop/>').failed, isTrue, reason: prop);
+    }
+    expect(
+      inspectGuga('<network nodes={["a","b"]} edges={[[-1,0]]}/>').failed,
+      isTrue,
+    );
+  });
+
   test('非标准颜色不触发修订，下标和数据结构仍须合法', () {
     for (final source in [
       '<tiles values={[[1,2]]} tones={{5:"green"}}/>',

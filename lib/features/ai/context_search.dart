@@ -58,7 +58,7 @@ class ContextSearch {
   final ChatEvidence evidence;
   final void Function(String) onFigure;
   final void Function()? onAccess;
-  // 本轮原话里的拒绝在派发前确定，发布、执行和后续复核都以它为上限。
+  // 显式技能和输入来源限定本轮可用范围。发布、执行与后续复核还要检查实时权限。
   final TurnAccess decision;
   static const search = 'search_context', read = 'read_context';
   static bool isLookup(Object? name) => name == search || name == read;

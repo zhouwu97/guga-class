@@ -77,10 +77,14 @@ class _TraceViewState extends State<TraceView> {
     final advance = StudyButton(
       player.done
           ? '重新开始'
+          : player.needsChoice
+          ? '请先选择'
           : player.guess != null
           ? '揭晓答案'
           : '下一步',
-      () => move(player.done ? player.restart : player.advance),
+      player.needsChoice
+          ? null
+          : () => move(player.done ? player.restart : player.advance),
       key: ValueKey(player.done ? 'trace-restart' : 'trace-next'),
       primary: true,
     );
@@ -153,6 +157,7 @@ class _TraceViewState extends State<TraceView> {
             _Cells(
               key: ObjectKey(data),
               data: data,
+              cols: lesson.kind == 'array' ? player.values.length : data.cols,
               values: player.values,
               active: shown?.active ?? const [],
             ),
@@ -288,10 +293,12 @@ class _Cells extends StatefulWidget {
   const _Cells({
     super.key,
     required this.data,
+    required this.cols,
     required this.values,
     required this.active,
   });
   final TraceCase data;
+  final int cols;
   final List<String> values;
   final List<int> active;
 
@@ -326,6 +333,14 @@ class _CellsState extends State<_Cells> {
   Widget build(BuildContext context) {
     final data = widget.data, values = widget.values, active = widget.active;
     final ios = IosColors.of(context);
+    if (values.isEmpty) {
+      return Text(
+        '空序列',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: ios.secondary),
+      );
+    }
+    final cols = widget.cols;
     final ink = Theme.of(context).colorScheme.onSurface;
     final accent = gugaTextColor('blue', dark: ios.dark);
     const style = TextStyle(
@@ -349,6 +364,7 @@ class _CellsState extends State<_Cells> {
     final colWidth = (width + 18).clamp(46.0, 148.0);
     Widget cell(int i) {
       final marked = active.contains(i);
+      final label = data.labelAt(i);
       return Semantics(
         key: (active.lastOrNull ?? 0) == i ? focus : null,
         selected: marked,
@@ -356,9 +372,9 @@ class _CellsState extends State<_Cells> {
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
           child: Column(
             children: [
-              if (data.labels[i].isNotEmpty) ...[
+              if (label.isNotEmpty) ...[
                 Text(
-                  data.labels[i],
+                  label,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: marked ? accent : ios.secondary,
@@ -381,7 +397,7 @@ class _CellsState extends State<_Cells> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final tableWidth = math.max(constraints.maxWidth, colWidth * data.cols);
+        final tableWidth = math.max(constraints.maxWidth, colWidth * cols);
         final grid = SingleChildScrollView(
           primary: false,
           scrollDirection: Axis.horizontal,
@@ -391,10 +407,10 @@ class _CellsState extends State<_Cells> {
               defaultVerticalAlignment:
                   TableCellVerticalAlignment.intrinsicHeight,
               children: [
-                for (var start = 0; start < values.length; start += data.cols)
+                for (var start = 0; start < values.length; start += cols)
                   TableRow(
                     children: [
-                      for (var i = start; i < start + data.cols; i++)
+                      for (var i = start; i < start + cols; i++)
                         Container(
                           margin: const EdgeInsets.all(2),
                           decoration: BoxDecoration(

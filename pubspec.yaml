@@ -31,6 +31,7 @@ dependencies:
   markdown: 7.3.1
   archive: 4.7.1
   csv: 8.1.0
+  pdf_cos: 16.4.0
   pdf_document: 16.4.0
   pdf_graphics: 16.4.0
   xml: 7.0.1

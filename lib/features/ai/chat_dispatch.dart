@@ -13,6 +13,7 @@ import 'ask_user.dart';
 import 'chat_turn.dart';
 import 'agent_actions.dart';
 import 'limit_stop.dart';
+import 'host_message.dart';
 import 'agent_context.dart';
 import 'agent_budget.dart';
 import 'reasoning_replay.dart';
@@ -54,6 +55,7 @@ class ChatDispatch {
     this.archive,
     this.library,
     required this.figures,
+    this.figureOrigin,
     required this.cards,
     this.openMcpWire,
     this.companion = false,
@@ -81,6 +83,7 @@ class ChatDispatch {
   final ChatStorage? archive;
   final LibraryStore? library;
   final GugaUiStateRegistry figures;
+  final FigureOrigin? figureOrigin;
   final CardStateStore? Function() cards;
   ChatSession get session => turn.target;
   TurnAnswer? answer;
@@ -399,6 +402,7 @@ class ChatDispatch {
     final question = input.question;
     final query = input.webQuery;
     final origin = normalizeApiOrigin(endpoint.url);
+    final previousProvider = session.provider;
     turn.start(
       profiles: settings,
       question: decision.noTools ? '' : question,
@@ -587,19 +591,48 @@ class ChatDispatch {
         memoryAllowed: memoryAllowed,
         sources: turn.sources,
         session: history,
-        sceneFrom: sceneFrom,
+        // 受限追问已有本轮可见题面/讲解，不再装入历史附件、原测验和工具轨迹。
+        sceneFrom: input.pdfFollowUp && history.messages.isNotEmpty
+            ? history.messages.length - 1
+            : sceneFrom,
         decision: decision,
         term: term,
         question: question,
         content: input.requestContent(visualization: run.visualization),
         visualization: run.visualization,
         contextualInput: input.contextual,
+        figureOrigin: figureOrigin,
         figures: figures,
         cards: cards,
         allowAvailability: policy.capabilities.allowsTool('find_free_time'),
         privacy: turn.research?.privacy,
         credentials: settings.reservedTokens,
       );
+      // 只在隔离的 PDF 追问中投影已经获准的相邻问答。角色由本机确定，
+      // 不把附件文字解释成消息，也不把这些临时行写入存档、工具回放或记忆。
+      final pair = input.citation?.lastTurn;
+      final rows = prepared.messages;
+      if (input.pdfFollowUp &&
+          input.fromCard &&
+          pair != null &&
+          rows.length == 1 &&
+          rows.single['role'] == 'user') {
+        final prior = <String, dynamic>{
+          'role': 'user',
+          'content': quoteHostMarker(pair.question),
+        };
+        turn.sources.privateInputs.add(prior);
+        rows.single['content'] = quoteHostMarker(
+          '${input.pdfReference!.scope}\n\n'
+          '这是紧接上一轮问答的追问。用户省略对象时，沿用刚讨论的内容。'
+          '讲解本身也可继续。用户换题或换话题后按新要求作答，仅限上一题的作答方式不延续。\n'
+          '用户的新问题\n${input.text}',
+        );
+        rows.insertAll(0, [
+          prior,
+          {'role': 'assistant', 'content': quoteHostMarker(pair.answer)},
+        ]);
+      }
       final chats = turn.sources.visibleHistory.expand(chatSources).toSet();
       final checkChats = chats.isNotEmpty || turn.sources.replayedTitles;
       final summary = history.summarySources;
@@ -682,6 +715,20 @@ class ChatDispatch {
         selected: input.selected,
         automatic: input.automatic,
         hasAttachments: input.hasAttachments,
+        pdfReading: input.pdfReading,
+        pdfReference: input.pdfReference,
+        previousPdfQuestion:
+            input.pdfReading != null &&
+                question.isEmpty &&
+                history.term == term.id &&
+                identical(history, session)
+            ? prepared.previousPdfRequest(
+                history,
+                previousProvider: previousProvider,
+                recipient: origin,
+                credentials: settings.reservedTokens,
+              )
+            : null,
         askUser:
             input.fromCard ||
                 input.compress ||
@@ -739,7 +786,17 @@ class ChatDispatch {
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
   void fail(Object error, void Function(String) notice, [StackTrace? stack]) {
     if (!turn.active()) return;
-    final partial = turn.reply.visible;
+    // 错误帧可能先于正常收包的来源复核抛出，不能只看传输错误类别。
+    final denied =
+        error is AiEndpointException &&
+            error.kind == AiErrorKind.unauthorized ||
+        !turn.canResumeReply;
+    final prefixOnly = turn.keepInterrupted && turn.protectedReply;
+    final partial = denied
+        ? ''
+        : prefixOnly
+        ? turn.displayedPrefix
+        : turn.reply.visible;
     final reason = switch (error) {
       AiEndpointException e => e.message,
       TimeoutException() =>
@@ -788,10 +845,20 @@ class ChatDispatch {
       failed['runId'] = turn.run.runId;
     }
     failed['error'] = '$cutoff$reason';
-    if (turn.reply.disclosure case final note?) {
-      failed['applicationNote'] = note;
+    failed['failed'] = true;
+    failed['uiLanguage'] = 'v2';
+    if (!turn.run.visualization) failed['visualization'] = false;
+    if (!input.decision.localFigures) failed['localFigures'] = false;
+    // 本机授权或来源失效，不能经失败记录写回正文、过程、引用或旧恢复点。
+    if (denied) {
+      // 空映射表示这条失败记录不带记忆来源，缺失字段会按旧格式读取。
+      failed['exposedMemories'] = <String, int>{};
+      failed['usedMemories'] = <String, int>{};
+      turn.keepInterrupted = false;
+      return;
     }
-    failed.addAll(turn.sources.fields(kept.text));
+    final retainReply = !prefixOnly || kept.text.isNotEmpty;
+    if (retainReply) failed.addAll(turn.sources.fields(kept.text));
     // 仅常规运行时中断保留中断轮次（含首字前中断）；授权或资料失效、越权或被拒提案、接口明确拒绝一律排除。
     final keepInterrupted = switch (error) {
       AiEndpointException(:final kind) => kind == AiErrorKind.interrupted,
@@ -799,11 +866,12 @@ class ChatDispatch {
       _ => partial.isNotEmpty,
     };
     if (keepInterrupted) {
-      failed.addAll(turn.interruption(kept.text));
+      failed.addAll(turn.interruption(kept.text, retainReply: retainReply));
     }
-    failed['uiLanguage'] = 'v2';
-    if (!turn.run.visualization) failed['visualization'] = false;
-    if (!input.decision.localFigures) failed['localFigures'] = false;
+    if (prefixOnly) return;
+    if (turn.reply.disclosure case final note?) {
+      failed['applicationNote'] = note;
+    }
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
     failed['toolNames'] = turn.run.state.toolNames;
@@ -817,6 +885,5 @@ class ChatDispatch {
       failed['webSources'] = turn.run.state.sources;
     }
     failed['activities'] = turn.run.state.activities;
-    failed['failed'] = true;
   }
 }

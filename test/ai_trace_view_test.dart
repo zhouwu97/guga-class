@@ -2,10 +2,13 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/features/ai/study/quiz.dart' show StudyButton;
 import 'package:guga_schedule/features/ai/study/trace_graph.dart';
 import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/study/trace_view.dart';
 import 'package:guga_schedule/ui.dart' show IosDisclosure;
+
+import 'trace_samples_v1.dart';
 
 Future<void> _open(
   WidgetTester t,
@@ -54,6 +57,117 @@ Future<void> _tap(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  for (final graph in [traceSolo, traceNetwork]) {
+    testWidgets('${graph['title']} 的曲线、端点和高亮保持原始边序', (t) async {
+      await _open(t, graph, narrow: true);
+      final edges = graph['edges'] as List;
+      Semantics edge(int i) =>
+          t.widget<Semantics>(find.byKey(ValueKey('trace-edge-$i')));
+      for (var i = 0; i < edges.length; i++) {
+        expect(edge(i).properties.selected, isFalse);
+      }
+      final paints = find.descendant(
+        of: find.byType(TraceGraph),
+        matching: find.byType(CustomPaint),
+      );
+      final canvas = TestRecordingCanvas();
+      for (final element in paints.evaluate()) {
+        final widget = element.widget as CustomPaint;
+        widget.painter?.paint(canvas, t.getSize(find.byWidget(widget)));
+      }
+      final heights = <double>{};
+      final lines = <(Offset, Offset)>{};
+      for (final call in canvas.invocations) {
+        final args = call.invocation.positionalArguments;
+        if (call.invocation.memberName == #drawPath) {
+          final box = (args.first as Path).getBounds();
+          expect(box.isFinite, isTrue);
+          if (box.height > 20) heights.add(box.height.roundToDouble());
+        }
+        if (call.invocation.memberName == #drawLine) {
+          final a = args[0] as Offset, b = args[1] as Offset;
+          expect(a.isFinite && b.isFinite, isTrue);
+          lines.add((a, b));
+        }
+      }
+      expect(heights, hasLength(graph == traceSolo ? 1 : 2));
+      expect(lines, hasLength(graph == traceSolo ? 0 : 3));
+      await _tap(t, _key('next'));
+      final selected = graph == traceSolo ? [0] : [2, 3, 4];
+      for (var i = 0; i < edges.length; i++) {
+        expect(edge(i).properties.selected, selected.contains(i));
+      }
+      if (graph == traceNetwork) {
+        expect(edge(0).properties.label, contains('甲 → 甲'));
+        expect(edge(2).properties.label, contains('休息'));
+        expect(edge(3).properties.label, contains('乙 → 甲'));
+        expect(edge(4).properties.label, contains('骑行'));
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('预测须先选，取消、推进、回退和重来均重新锁定揭晓', (t) async {
+    await _open(t, traceConsecutive);
+    Future<void> press(String name) => _tap(t, _key(name));
+    VoidCallback? action() => t.widget<StudyButton>(_key('next')).action;
+    void expectPending() {
+      expect(action(), isNull);
+      expect(find.text('请先选择'), findsOneWidget);
+      expect(find.text('三翻倍得到六。'), findsNothing);
+    }
+
+    expectPending();
+    await press('guess-0');
+    expect(action(), isNotNull);
+    expect(find.text('加一得到三。'), findsNothing);
+    await press('guess-0');
+    expectPending();
+    await press('guess-0');
+    await press('next');
+    expectPending();
+    expect(find.text('加一得到三。'), findsOneWidget);
+    expect(find.text('再翻倍呢？'), findsOneWidget);
+    await press('guess-1');
+    await press('back');
+    expectPending();
+    expect(find.text('加一得到三。'), findsNothing);
+    await press('guess-1');
+    await press('next');
+    await press('guess-0');
+    await press('next');
+    expect(find.text('三翻倍得到六。'), findsOneWidget);
+    await press('restart');
+    expectPending();
+  });
+
+  testWidgets('窄屏序列从空开始，预测、回退、清空和重新加入按帧显示', (t) async {
+    await _open(t, traceResized, narrow: true);
+    Future<void> press(String name) => _tap(t, _key(name));
+    expect(find.text('空序列'), findsOneWidget);
+    expect(find.text('乙'), findsNothing);
+    await press('next');
+    expect(find.text('乙'), findsOneWidget);
+    await press('guess-1');
+    expect(find.text('乙'), findsOneWidget);
+    expect(find.text('移走末项后保留首项。'), findsNothing);
+    await press('next');
+    expect(find.text('乙'), findsNothing);
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsOneWidget);
+    await press('next');
+    expect(find.text('空序列'), findsOneWidget);
+    await press('back');
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsOneWidget);
+    await press('next');
+    await press('next');
+    expect(find.text('丙'), findsOneWidget);
+    await press('restart');
+    expect(find.text('空序列'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsNothing);
+  });
+
   testWidgets('宽序列随步骤滚到高亮项，回退可见初始位置', (t) async {
     final row = List.generate(20, (i) => '格$i');
     await _open(t, {
@@ -228,7 +342,7 @@ void main() {
           'initial': initial,
           'edges': [
             [0, 1, '3'],
-            [1, 0, '返程'],
+            [1, 0, '乙→甲'],
             [0, 1, '风浪较大时启用的备用线路'],
             for (var i = 1; i < 9; i++) [i, i + 1],
           ],
@@ -273,7 +387,8 @@ void main() {
       find.descendant(of: graph, matching: find.byType(IosDisclosure)),
     );
     expect(_text('甲 → 乙'), findsWidgets);
-    expect(_text('乙 → 甲'), findsWidgets);
+    expect(find.text('乙 → 甲'), findsWidgets);
+    expect(_text('甲 → 乙   3'), findsWidgets);
     expect(_text('风浪较大时启用的备用线路'), findsWidgets);
     await _tap(t, _key('restart'));
     expect(frame().values, initial);

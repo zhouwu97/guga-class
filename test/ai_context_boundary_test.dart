@@ -9,6 +9,7 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart' show parseAiReply;
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_actions.dart';
+import 'package:guga_schedule/features/ai/ask_user.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/components/card_model.dart'
@@ -53,6 +54,8 @@ import 'fixtures/ai_c1_reader.dart' as c1;
 import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
+
+part 'ai_material_calendar.dart';
 
 const _pendingNote = '用户原话是用户本人说的，可以作为依据；尚未确认的只是助手当时提议的操作（如保存记忆），助手回答未纳入。';
 const _lookupNote = '用户原话是用户本人说的，可以作为依据；助手当时参考了其他资料，助手回答未纳入。';
@@ -373,6 +376,7 @@ class _Fixture {
     Data? retry,
     Data? continueFrom,
     AgentActions? actions,
+    AskUser? askUser,
     CardStateStore? cards,
     DateTime? at,
   }) async {
@@ -477,6 +481,7 @@ class _Fixture {
     try {
       ok = await request.execute(
         actions: actions,
+        askUser: askUser,
         allowTavily: false,
         autoCompact: autoCompact || measurePressure,
         // 原有用例显式模拟上一次已达到 40K。测量触发点时只看真实请求。
@@ -717,7 +722,7 @@ void main() {
     expect(marker['userSkills'].single['id'], skill.id);
     expect(f.session.messages.last['taskSteps'].single['title'], '新步骤');
   }, skip: !aiBuiltinEnabled);
-  for (final mode in ['去重', '超长', '写出前改动', '凭据']) {
+  for (final mode in ['去重', '超长', '写出前改动', '凭据', '编号含连续数字组']) {
     test('限额继续按整条保护课表和计划：$mode', () async {
       final plans = <StudyPlan>[];
       final actions = AgentActions(
@@ -743,7 +748,13 @@ void main() {
           ? f.model.endpoint.key
           : '';
       plans.add(
-        StudyPlan.create(
+        // 随机 UUID 有时会命中隐私过滤。固定相差一位的两种编号，保留安全和被拦截的分支。
+        StudyPlan(
+          id: mode == '编号含连续数字组'
+              ? 'abcdefab-abcd-4567-8910-12345abcdef0'
+              : 'abcdefab-abcd-4567-8910-1234aabcdef0',
+          createdAt: 0,
+          updatedAt: 0,
           workspaceId: f.term.id,
           title: '期末安排$extra',
           startDate: '2030-01-01',
@@ -1060,6 +1071,8 @@ void main() {
   });
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
+  _materialCalendarTests(() => f);
+
   group('正式聊天入口', () {
     group('CTX2a', () {
       const field = 'reasoning_content';
@@ -8540,6 +8553,46 @@ void main() {
         expect(state(), before);
       });
 
+      for (final legacy in [false, true]) {
+        test('CTX1b 提问卡进入摘要后删除记忆，重开撤下摘要与题干 legacy=$legacy', () async {
+          allow();
+          const value = '我喜欢收藏印章';
+          final m = await f.remember(value);
+          final refs = {m.id: m.revision};
+          final row = pair(0)
+            ..['runId'] = 'ask'
+            ..['exposedMemories'] = refs
+            ..['usedMemories'] = <String, int>{};
+          f.session.recordQuestion(
+            'ask',
+            AskRequest.parse({
+              'questions': [
+                {'id': 'q', 'question': '你说过「$value」，介绍这个吗？'},
+              ],
+            }).end(AskStatus.expired),
+          );
+          pair(1);
+          pair(2);
+          if (legacy) {
+            // 旧版压缩仅记录了普通正文的依据，缺少题干的记忆关联。
+            f.session.compact(2, value, sources: summaryDependencies([row]));
+            await f.storage.save(f.session);
+          } else {
+            row['questionMemories'] = refs;
+            await compact(value);
+            expect(raw(), contains(value));
+            expect(f.session.summarySources['usedMemories'], refs);
+          }
+          await f.store.remove(m.id);
+          f.session = await f.disk(f.session);
+          expect(f.session.summary, value);
+          f.model.reply('好。');
+          await f.send(question: '再看');
+          expect(raw(), isNot(contains(value)));
+          expect(raw(), contains('陶盘编号0号'));
+        });
+      }
+
       test('仅接触的记忆被删除后摘要仍可发出', () async {
         final m = await seed(used: false);
         await f.store.remove(m.id);
@@ -10057,6 +10110,269 @@ void main() {
         timed(2, correction),
         '已收到。',
       ]);
+    });
+
+    for (final responses in [false, true]) {
+      for (final mode in [
+        '保留',
+        '过期',
+        '跳过',
+        '选择',
+        '手填',
+        '手填同文',
+        '换接口',
+        '撤权',
+        '写前删除',
+      ]) {
+        test('CTX1b 提问卡记忆来源 $mode responses=$responses', () async {
+          allow();
+          f.model.responses = responses;
+          final item = await f.remember(fact);
+          const original = '介绍一种爱好吧';
+          const custom = '想看盆栽入门指南';
+          const next = '继续讲讲';
+          final stem = mode == '选择' ? '选哪个方向？' : '你说过「$fact」，讲这个吗？';
+          f.model.tool('ask_user', {
+            'questions': [
+              {
+                'id': 'q',
+                'question': stem,
+                if (mode == '选择') 'options': [fact, '另一种爱好'],
+              },
+            ],
+          });
+          f.model.reply(line);
+          await f.send(
+            question: original,
+            askUser: (_, request) async {
+              final result = switch (mode) {
+                '手填' => request.submit([const AskAnswer('q', custom: custom)]),
+                '手填同文' => request.submit([const AskAnswer('q', custom: fact)]),
+                '选择' => request.submit([
+                  const AskAnswer('q', selected: [fact]),
+                ]),
+                '跳过' => request.submit([const AskAnswer.skip('q')]),
+                _ => request.end(AskStatus.expired),
+              };
+              f.session.recordQuestion(f.turn.run.runId, result);
+              return result;
+            },
+          );
+          expect(f.model.bytes, hasLength(2));
+          expect(utf8.decode(f.model.bytes.first), contains(fact));
+          if (mode == '写前删除') {
+            f.model.reply('不能写出');
+            await expectLater(
+              f.send(
+                question: next,
+                files: const [
+                  (
+                    name: 'a.txt',
+                    content: '说明',
+                    mime: null,
+                    image: null,
+                    view: null,
+                  ),
+                ],
+                beforeWrite: () async {
+                  await f.store.remove(item.id);
+                },
+              ),
+              throwsA(isA<AiEndpointException>()),
+            );
+            expect((await f.store.loadDetailed()).items, isEmpty);
+            expect(f.model.bytes, hasLength(2));
+            return;
+          }
+          if (mode == '撤权') {
+            f.consents.revokeOrigin(origin());
+          } else if (mode != '保留') {
+            await f.store.remove(item.id);
+            expect((await f.store.loadDetailed()).items, isEmpty);
+          }
+          f.session = await f.disk(f.session);
+          final row = f.session.messages.last;
+          expect(row['content'], line);
+          expect(row['exposedMemories'], contains(item.id));
+          expect(
+            f.session.questionOf(row['runId'])!.historyLine,
+            contains(fact),
+          );
+          final peer = mode == '换接口' ? await ModelLoopback.start() : f.model;
+          if (mode == '换接口') {
+            peer.responses = responses;
+            f.consents.record(
+              peer.endpoint.url,
+              ProviderConsentDecision.allowAlways,
+            );
+          }
+          final start = peer.bytes.length;
+          peer.reply('好。');
+          await f.send(provider: peer, question: next);
+          expect(peer.bytes, hasLength(start + 1));
+          final raw = utf8.decode(peer.bytes.last);
+          expect(raw, contains(original));
+          expect(raw, contains(next));
+          if (mode == '保留') {
+            expect(raw, contains(stem));
+          } else if (mode == '手填同文') {
+            expect(raw, isNot(contains(stem)));
+            expect(fact.allMatches(raw), hasLength(1));
+          } else {
+            expect(raw.contains(fact), isFalse);
+          }
+          if (mode == '手填') expect(raw, contains(custom));
+          if (mode != '撤权') expect(raw, contains(line));
+          if (mode == '过期') {
+            // 已经删除的旧曝光不应永久影响后来只依赖普通文字的新提问。
+            const follow = '你想先看第一章吗？';
+            peer.tool('ask_user', {
+              'questions': [
+                {'id': 'q', 'question': follow},
+              ],
+            });
+            peer.reply('介绍基本概念。');
+            await f.send(
+              question: '这本书讲什么',
+              askUser: (_, request) async {
+                final result = request.end(AskStatus.expired);
+                f.session.recordQuestion(f.turn.run.runId, result);
+                return result;
+              },
+            );
+            f.session = await f.disk(f.session);
+            peer.reply('好的。');
+            await f.send(question: '再说一次');
+            expect(utf8.decode(peer.bytes.last), contains(follow));
+            for (final bytes in peer.bytes.skip(start)) {
+              expect(utf8.decode(bytes), isNot(contains(fact)));
+            }
+          }
+        });
+      }
+    }
+
+    group('CTX1b 提问卡学习接续', () {
+      const stem = '你想先了解哪一类建筑的结构？';
+      const option = '从古代宫殿的屋顶结构开始';
+      const custom = '请再讲讲石桥的拱形结构';
+      Future<MemoryItem> ask(String body) async {
+        allow();
+        final item = await f.remember(fact);
+        f.model.tool('ask_user', {
+          'questions': [
+            {
+              'id': 'q',
+              'question': stem,
+              'options': [option, '其他'],
+              'multiple': true,
+            },
+          ],
+        });
+        f.model.reply(body);
+        await f.send(
+          question: '介绍一下建筑',
+          appendState: false,
+          askUser: (_, request) async {
+            final result = request.submit([
+              const AskAnswer('q', selected: [option], custom: custom),
+            ]);
+            f.session.recordQuestion(f.turn.run.runId, result);
+            return result;
+          },
+        );
+        expect(f.session.messages.last['questionMemories'], {
+          item.id: item.revision,
+        });
+        return item;
+      }
+
+      for (final responses in [false, true]) {
+        test('正文依据删除后只保留多选中的手填 responses=$responses', () async {
+          f.model.responses = responses;
+          final item = await ask('你说过「$fact」。');
+          checkSources({item.id: item.revision});
+          await f.store.remove(item.id);
+          f.session = await f.disk(f.session);
+          f.model.reply('好。');
+          await f.send(question: '继续');
+          final raw = utf8.decode(f.model.bytes.last);
+          expect(raw, contains(unavailable));
+          expect(custom.allMatches(raw), hasLength(1));
+          for (final text in [stem, option, fact]) {
+            expect(raw, isNot(contains(text)));
+          }
+          expect(
+            f.session.questionOf(f.session.messages[1]['runId'])!.historyLine,
+            contains(option),
+          );
+        });
+      }
+
+      for (final quote in [line, custom, stem, option]) {
+        test('复述「$quote」只继承所引部分的来源', () async {
+          final item = await ask(line);
+          final refs = {item.id: item.revision};
+          checkSources(refs, {});
+          const addition = '下面分三步说明。';
+          f.model.reply('$quote。$addition');
+          await f.send(question: '复述一下', appendState: false);
+          final fromCard = quote == stem || quote == option;
+          checkSources(refs, fromCard ? refs : {});
+          await f.store.remove(item.id);
+          f.session = await f.disk(f.session);
+          f.model.reply('好。');
+          await f.send(question: '继续');
+          final raw = utf8.decode(f.model.bytes.last);
+          expect(
+            raw,
+            fromCard ? isNot(contains(addition)) : contains(addition),
+          );
+          expect(raw, contains(custom));
+          expect(raw, contains(line));
+          expect(raw, isNot(contains(option)));
+          expect(raw, isNot(contains(stem)));
+        });
+      }
+
+      test('同一编号编辑和置顶保留历史，自动摘要随删除撤下', () async {
+        var item = await ask(line);
+        checkSources({item.id: item.revision}, {});
+        for (final changed in ['编辑', '置顶']) {
+          item = await f.store.updateItem(
+            changed == '编辑'
+                ? item.copyWith(text: '我喜欢观赏兰花')
+                : item.copyWith(pinned: true),
+          );
+          f.model.reply('请继续。');
+          await f.send(question: '再说一点', appendState: false);
+          final history = packet()[2]['content'];
+          for (final text in [stem, option, custom, line]) {
+            expect(history, contains(text));
+          }
+        }
+        final start = f.model.bytes.length;
+        const summary = '屋顶讲解小结';
+        f.model.reply(summary);
+        f.model.reply('好的。');
+        await f.send(question: '接着看', autoCompact: true, appendState: false);
+        expect(f.dispatch.compressed, isTrue);
+        expect(f.model.bytes, hasLength(start + 2));
+        final compact = utf8.decode(f.model.bytes[start]);
+        expect(compact, contains(stem));
+        expect(compact, contains(custom));
+        expect(f.session.summarySources['usedMemories'], contains(item.id));
+        expect(utf8.decode(f.model.bytes.last), contains(summary));
+        await f.store.remove(item.id);
+        f.session = await f.disk(f.session);
+        f.model.reply('好。');
+        await f.send(question: '继续');
+        final raw = utf8.decode(f.model.bytes.last);
+        expect(raw, isNot(contains(summary)));
+        expect(raw, isNot(contains(stem)));
+        expect(raw, contains(custom));
+        expect(raw, contains(line));
+      });
     });
 
     for (final mode in ['常驻', '话题', '工具']) {
@@ -16825,6 +17141,122 @@ void main() {
         contains('END777'),
       );
     });
+
+    ChatAttachment document(String name, String body) => (
+      name: name,
+      content: SelectedDocument.parse('txt', utf8.encode(body)),
+      image: null,
+      mime: null,
+      view: null,
+    );
+
+    test('同名文档重选不从旧摘要恢复旧答案，也不凭用户文字推断文件名', () async {
+      const old = 'CANARY-OLD-SUMMARY';
+      f.model.reply(old);
+      await f.send(files: [document('draft.txt', '初稿')]);
+      f.session.compact(2, old);
+      f.model.reply('收到。');
+      await f.send(question: '下一份 [draft.txt] 只读末段。');
+      expect(utf8.decode(f.model.bytes.last), contains(old));
+      f.model.reply(_reply);
+      await f.send(question: '', files: [document('draft.txt', '修订')]);
+      final packet = utf8.decode(f.model.bytes.last);
+      expect(packet, contains('只读末段'));
+      expect(packet, isNot(contains(old)));
+      expect(f.session.summary, old);
+    });
+
+    for (final responses in [false, true]) {
+      test('同名文档隔离旧文字推导，保留新要求、不同文件和重试 responses=$responses', () async {
+        f.model.responses = responses;
+        const old = 'CANARY-PREVIOUS-edition', analysis = '旧推导分支';
+        const other = '对照文档结论', request = '我会补一份新版，请只列两项不同点。';
+        const answer = '新的评审结论';
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply('$analysis，结论 $old。');
+        await f.send(files: [document('draft.txt', old)]);
+        expect(utf8.decode(f.model.bytes.last), contains(old));
+        f.session = await f.disk(f.session);
+        f.model.reply(other);
+        await f.send(
+          question: '加上这份作对照。',
+          files: [document('other.txt', '对照稿')],
+        );
+        expect(utf8.decode(f.model.bytes.last), contains(analysis));
+        f.model.reply('请把新版发来。');
+        await f.send(question: request);
+
+        final start = f.model.bytes.length;
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply(answer);
+        await f.send(question: '', files: [document('draft.txt', _visible)]);
+        final sent = f.model.bytes.skip(start).map(utf8.decode).toList();
+        expect(sent, hasLength(2));
+        for (final wire in sent) {
+          expect(wire, contains(request));
+          expect(wire, contains(other));
+          expect(wire, contains('draft.txt'));
+          expect(wire, isNot(contains(old)));
+          expect(wire, isNot(contains(analysis)));
+        }
+        expect(sent.first, isNot(contains(_visible)));
+        expect(sent.last, contains(_visible));
+        f.session = await f.disk(f.session);
+        expect(f.session.messages[1]['content'], contains(old));
+        f.model.replies.add((res) async {
+          res.statusCode = 400;
+        });
+        await expectLater(
+          f.send(question: '细说第二项。'),
+          throwsA(isA<AiEndpointException>()),
+        );
+        final failed = f.session.messages.last;
+        f.model.reply(_reply);
+        await f.send(retry: failed);
+        expect(utf8.decode(f.model.bytes.last), contains(answer));
+        await f.check([old, analysis], start: start, retained: true);
+      });
+
+      test('文档不能夹带上一轮原图，纯文字追问仍能沿用 responses=$responses', () async {
+        f.model.responses = responses;
+        const id = '21f6a6bb-30d1-44d5-b9f3-b988eb662212';
+        final bytes = utf8.encode('CANARY-OLD-IMAGE');
+        final encoded = base64Encode(bytes);
+        await f.storage.saveImage(id, bytes);
+        f.model.reply('看到了');
+        await f.send(
+          files: [
+            (
+              name: 'note.jpg',
+              content: null,
+              image: bytes,
+              mime: 'jpeg',
+              view: (id: id, width: 1, height: 1),
+            ),
+          ],
+        );
+        final initial = await f.disk(f.session);
+        f.model.reply(_reply);
+        await f.send(question: '再看看。', carry: true);
+        expect(utf8.decode(f.model.bytes.last), contains(encoded));
+        f.session = initial;
+        final start = f.model.bytes.length;
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply(_reply);
+        await f.send(
+          question: '只读这次的文件。',
+          files: [document('draft.txt', _visible)],
+          carry: true,
+        );
+        expect(utf8.decode(f.model.bytes.last), contains(_visible));
+        for (final wire in f.model.bytes.skip(start).map(utf8.decode)) {
+          expect(wire, isNot(contains(encoded)));
+          expect(wire, isNot(contains('image_url')));
+          expect(wire, isNot(contains('再次附上')));
+        }
+        expect(f.session.messages[2], isNot(contains('carriedImages')));
+      });
+    }
 
     test('替换附件后相同编号只读新文件，工具正文不写入会话', () async {
       const old = 'CANARY-FILE-evwu';

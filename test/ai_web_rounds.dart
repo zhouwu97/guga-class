@@ -33,6 +33,35 @@ void _webRoundTests() {
     await t.pump();
   }
 
+  // 只有一种操作时，标题本身就是可展开的分组，耗时取实际值。
+  void checkHeader(
+    WidgetTester t,
+    String action,
+    int count, {
+    bool saved = false,
+    bool stopped = false,
+  }) {
+    final header = saved
+        ? find.byKey(const ValueKey('saved-progress'))
+        : liveProcess;
+    expect(header, findsOneWidget);
+    final properties = t.widget<Semantics>(header).properties;
+    expect(properties.button, isTrue);
+    final label = properties.label!;
+    final seconds = int.parse(label.split(' · ').last.split(' ').first);
+    expect(seconds, isNonNegative);
+    expect(
+      label,
+      [
+        if (stopped) '已停止',
+        action,
+        if (count > 1) '$count 次',
+        '$seconds 秒',
+      ].join(' · '),
+    );
+    expect(find.bySemanticsLabel(label), findsOneWidget);
+  }
+
   Future<void> result(
     _ChatFlow flow,
     int index,
@@ -483,6 +512,31 @@ void _webRoundTests() {
     const queries = ['甲馆 原公告', '甲馆 延期通知', '乙馆 参观时间'];
     const sites = ['spring', 'notice', 'summer'];
     const facts = ['甲馆原定五月闭馆。', '延期至六月，原公告作废。', '乙馆六月开放。'];
+
+    // 标题打开后逐次显示查询词、状态和对应来源，不再二次点击。
+    void checkSearches(int count, {bool running = false}) {
+      var y = double.negativeInfinity;
+      for (var j = 0; j < count; j++) {
+        final pending = running && j == count - 1;
+        final query = queries[j];
+        expect(words(query), findsOneWidget);
+        final detail = find.text('$query · ${pending ? "进行中" : "1 个来源"}');
+        expect(detail, findsOneWidget);
+        final dy = t.getTopLeft(detail).dy;
+        expect(dy, greaterThan(y));
+        y = dy;
+        final source = find.text('${sites[j]} 展期说明');
+        if (pending) {
+          expect(source, findsNothing);
+        } else {
+          expect(source, findsOneWidget);
+          final sy = t.getTopLeft(source).dy;
+          expect(sy, greaterThan(y));
+          y = sy;
+        }
+      }
+    }
+
     await flow.start();
     await flow.send(question);
     for (var i = 0; i < 3; i++) {
@@ -499,14 +553,16 @@ void _webRoundTests() {
         );
       }
       expect(words(queries[i]), findsNothing);
+      checkHeader(t, '搜索', i + 1);
       await toggleProcess(t);
-      expect(find.bySemanticsLabel('搜索，${queries[i]}，进行中'), findsOneWidget);
+      checkSearches(i + 1, running: true);
       await result(flow, i * 2 + 1, sites[i], fact: facts[i]);
       expect(
         jsonEncode(flow.client.requests.last.body['messages']),
         contains(facts[i]),
       );
-      expect(words(queries[i]), findsOneWidget);
+      checkHeader(t, '搜索', i + 1);
+      checkSearches(i + 1);
       await toggleProcess(t);
       expect(words(queries[i]), findsNothing);
     }
@@ -520,9 +576,12 @@ void _webRoundTests() {
     ]);
     for (final replay in [false, true]) {
       if (replay) await openHistory(flow, saved);
-      expect(find.bySemanticsLabel('搜索 等 3 步'), findsOneWidget);
+      checkHeader(t, '搜索', 3, saved: true);
       for (final q in queries) {
         expect(words(q), findsNothing);
+      }
+      for (final site in sites) {
+        expect(find.text('$site 展期说明'), findsNothing);
       }
       double y = double.negativeInfinity;
       for (final line in visible) {
@@ -537,21 +596,14 @@ void _webRoundTests() {
       expect(find.text('spring.example.org +1'), findsOneWidget);
       expect(find.text('notice.example.org +1'), findsOneWidget);
       await tapControl(t, '查看过程');
-      y = double.negativeInfinity;
-      for (final query in queries) {
-        final dy = t.getTopLeft(words(query)).dy;
-        expect(dy, greaterThan(y));
-        y = dy;
-      }
+      checkHeader(t, '搜索', 3, saved: true);
+      checkSearches(3);
       expect(find.byType(BottomSheet), findsNothing);
-      for (final (index, site) in sites.indexed) {
-        await t.ensureVisible(words(queries[index]));
-        await t.tap(words(queries[index]));
-        await t.pumpAndSettle();
-        expect(find.text('$site 展期说明'), findsOneWidget);
-      }
       await tapControl(t, '查看过程');
-      expect(words(queries.first), findsNothing);
+      for (final (index, site) in sites.indexed) {
+        expect(words(queries[index]), findsNothing);
+        expect(find.text('$site 展期说明'), findsNothing);
+      }
       final copied = await copy(t);
       expect(copied, startsWith(parts.join('\n\n')));
       for (final (index, site) in sites.indexed) {
@@ -681,13 +733,16 @@ void _webRoundTests() {
       expect(flow.client.requests[1].body['input'], '甲馆 展期');
       expect(words(intro), findsOneWidget, reason: '检索时仍应显示先前正文');
       expect(words('甲馆 展期'), findsNothing);
+      checkHeader(t, '搜索', 1);
       await toggleProcess(t);
-      final pending = find.bySemanticsLabel('搜索，甲馆 展期，进行中');
+      final pending = find.text('甲馆 展期 · 进行中');
       expect(pending, findsOneWidget);
       expect(t.getTopLeft(pending).dy, lessThan(t.getTopLeft(words(intro)).dy));
 
       await result(flow, 1, 'spring');
       expect(pending, findsNothing);
+      expect(find.text('甲馆 展期 · 1 个来源'), findsOneWidget);
+      expect(find.text('spring 展期说明'), findsOneWidget);
       await toggleProcess(t);
       flow.client.responses[2].delta(middle);
       await flow.flush();
@@ -695,6 +750,7 @@ void _webRoundTests() {
       flow.requestTool(2, 'web_search', {'query': '乙馆 展期'});
       await flow.flush(8);
       expect(flow.client.requests, hasLength(4));
+      checkHeader(t, '搜索', 2);
       await result(flow, 3, 'summer');
       flow.client.responses[4].delta(end);
       await flow.flush();
@@ -737,14 +793,16 @@ void _webRoundTests() {
         await openHistory(flow, saved);
       }
       checkOrder();
-      expect(
-        find.bySemanticsLabel(stop ? '已停止 · 搜索 等 2 步' : '搜索 等 2 步'),
-        findsOneWidget,
-      );
+      checkHeader(t, '搜索', 2, saved: true, stopped: stop);
       await tapControl(t, '查看过程');
       expect(words('甲馆 展期'), findsOneWidget);
       expect(words('乙馆 展期'), findsOneWidget);
+      expect(find.text('甲馆 展期 · 1 个来源'), findsOneWidget);
+      expect(find.text('乙馆 展期 · 1 个来源'), findsOneWidget);
+      expect(find.text('spring 展期说明'), findsOneWidget);
+      expect(find.text('summer 展期说明'), findsOneWidget);
       await tapControl(t, '查看过程');
+      checkOrder();
       final chip = find.text('spring.example.org');
       await t.ensureVisible(chip);
       await t.tap(chip);
@@ -858,7 +916,7 @@ void _webRoundTests() {
       },
     });
     expect(words('已完成 · 计算表达式'), findsNothing);
-    expect(find.bySemanticsLabel('计算'), findsOneWidget);
+    checkHeader(t, '数值验算', 1);
     await flow.reply(1, '购买三件共 21 元。');
     await flow.until(
       () =>
@@ -885,6 +943,8 @@ void _webRoundTests() {
       lessThan(t.getTopLeft(words('购买三件')).dy),
     );
     expect(words('已完成 · 计算表达式'), findsNothing);
+    // 完成后图解修订也已入组，标题列出两种操作。
+    expect(find.bySemanticsLabel('数值验算、图解'), findsOneWidget);
     await tapControl(t, '查看过程');
     final details = find.textContaining('详细信息 ›');
     await t.ensureVisible(details);

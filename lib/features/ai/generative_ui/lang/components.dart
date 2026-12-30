@@ -20,7 +20,7 @@ const gugaAttributeGroups = {
   'svgText': _textStyle,
 };
 const _figures = {
-  'plot': 'x y curves marks guides',
+  'plot': 'x y curves marks guides span',
   'plane': 'points segments polygons circles angles lengths vectors tones',
   'tiles':
       'values matrix index arcs highlight pointer from result focus pending tones',

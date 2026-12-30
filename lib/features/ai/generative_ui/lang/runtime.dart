@@ -356,6 +356,15 @@ class _Runtime {
       scope.values.putIfAbsent(entry.key, () => entry.value);
     }
     if (out.nodes.isNotEmpty) out.flush(this, tag.at);
+    // 原生提示卡以 value 画正文。把纯文本和它的依赖一起投影，避免空缺
+    // 被数值属性的默认 0 取代。显式值仍优先，不拼入未显示的子节点。
+    if (!_inSvg &&
+        tag.type == 'callout' &&
+        props['inline'] != true &&
+        !props.containsKey('value')) {
+      props['value'] = out.text.toString();
+      deps['value'] = Set.unmodifiable(out.reads);
+    }
     if (tag.type == 'button' && props.containsKey('ask')) {
       final hasLabel = props.containsKey('label');
       if (props['ask'] != true ||
@@ -398,8 +407,12 @@ class _Runtime {
       }
     }
     return switch (expr.name) {
-      'Math' || 'Array' || 'Object' || 'Date' => _namespaces[expr.name],
-      'String' || 'Number' => _Builtin(null, expr.name),
+      'Math' ||
+      'Array' ||
+      'Object' ||
+      'Date' ||
+      'Number' => _namespaces[expr.name],
+      'String' => _Builtin(null, expr.name),
       _ => fail(expr.at, '${expr.name} 在初始化前被读取'),
     };
   }

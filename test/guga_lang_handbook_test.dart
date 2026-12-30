@@ -60,7 +60,7 @@ const samples = [
 <bar_chart labels={["甲","乙"]} series={[{label:"旧",values:[1,2]},{label:"新",values:[2,3]}]}/>
 ''',
   '''
-<plot x={[-2,2]} y={[-3,3]} curves={[x=>x*x,{points:[[-2,1],[2,1]],fill:true}]} marks={[[1,1,"P"]]} guides={{x:[0],y:[0]}}/>
+<plot x={[-2,2]} y={[-3,3]} curves={[x=>x*x,{points:[[-2,1],[2,1]],fill:true}]} marks={[[1,1,"P"]]} guides={{x:[0],y:[0]}} span={[-1,1,"范围"]}/>
 <plane points={{A:[0,0],B:[4,0],C:[4,3]}} segments={[["A","B","blue"]]} polygons={[["A","B","C"]]} circles={[["A",1]]} angles={[["A","B","C"]]} lengths={[["A","C","purple"]]} vectors={[["A","C"]]} tones={{C:"green"}}/>
 <tiles values={[[1,2]]} matrix highlight={[1]} pointer={0}/>
 <tiles values={[[1,1,2,"?"]]} index arcs from={[0,1]} result={2} focus={2} pending={[3]} tones={{1:"teal"}}/>

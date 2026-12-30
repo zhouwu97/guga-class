@@ -10,6 +10,24 @@ import 'sample.dart';
 class StudyShelf {
   final _books = Expando<Map<int, ({String source, StudyBook book})>>();
 
+  final _active = Expando<String>();
+
+  String? activeQuestion(Map<String, dynamic> message) {
+    final selected = _active[message];
+    if (selected != null) return selected;
+    final books = _books[message];
+    if (books == null) return null;
+    StudyQuestion? visible;
+    for (final item in books.values) {
+      final current = item.book.visibleQuestion?.call();
+      if (current == null) continue;
+      // 并排有多道题时，没有唯一指向，等用户明确点选。
+      if (visible != null) return null;
+      visible = current;
+    }
+    return visible?.prompt;
+  }
+
   StudyBook? book(
     Map<String, dynamic> message,
     String source,
@@ -29,6 +47,9 @@ class StudyShelf {
     final book = StudyBook(
       course,
       saved: progress is Map ? progress[key] : null,
+      onQuestion: (q) {
+        _active[message] = q?.prompt;
+      },
       onSave: (value) {
         final old = message['studyProgress'];
         message['studyProgress'] = {if (old is Map) ...old, key: value};

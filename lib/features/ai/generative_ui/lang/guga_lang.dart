@@ -5,6 +5,8 @@ import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../expression.dart' show formatGugaMetric;
+import '../protocol.dart' show GugaStateDef;
 import '../schema.dart';
 
 part 'ast.dart';
@@ -64,6 +66,44 @@ class GugaParser {
       // 流式前缀可能不完整，保留错误之前已经看到的引用。
     }
     return names;
+  }
+}
+
+/// 模型有时把省略花括号的声明单独放入图解围栏。只读语法，不求值。
+/// 必须整段都是声明，带说明、标签或其他内容时仍交给正常渲染。
+bool gugaBareDeclarations(String source, {required bool incomplete}) {
+  if (source.length > 256 * 1024 || !source.trimLeft().startsWith('@')) {
+    return false;
+  }
+  final p = _Parser(source, gugaComponentNames, unresolved: <String>{});
+  try {
+    p.spaces();
+    // 流式的 <text>42 也可能刚好能解析成两次比较，优先识别组件行。
+    if (p._headerEnd() != 0) return false;
+    while (p.pos < p.end) {
+      if (!p.eat('@')) {
+        // 一次分片可能停在多字符运算符中间。闭合后仍只认完整表达式。
+        final token = p.token;
+        return incomplete &&
+            p.pos + token.length == p.end &&
+            _precedence.keys.any((op) => op.startsWith(token));
+      }
+      if (!p.eat('state') && !p.eat('const')) {
+        final tail = source.substring(p.pos);
+        return incomplete &&
+            ('state'.startsWith(tail) || 'const'.startsWith(tail));
+      }
+      do {
+        p.identifier();
+        p.expect('=');
+        p._expression();
+      } while (p.eat(','));
+      p.eat(';');
+      p.spaces();
+    }
+    return true;
+  } on GugaLangException {
+    return incomplete && p.pos == p.end;
   }
 }
 

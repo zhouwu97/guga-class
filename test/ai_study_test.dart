@@ -4,10 +4,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_settings.dart' show AiProfiles;
+import 'package:guga_schedule/ui.dart' show IosDisclosure;
+import 'package:guga_schedule/feature_icons.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/generative_ui/renderer.dart'
+    show gugaTextColor;
 import 'package:guga_schedule/features/ai/plain_reply.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
 import 'package:guga_schedule/features/ai/session.dart' show ChatSession;
@@ -17,10 +23,16 @@ import 'package:guga_schedule/features/ai/study/quiz.dart';
 import 'package:guga_schedule/features/ai/study/sample.dart';
 import 'package:guga_schedule/features/ai/study/shelf.dart';
 import 'package:guga_schedule/features/ai/study/topic.dart';
-import 'package:guga_schedule/features/ai/turn_input.dart' show TurnInput;
+import 'package:guga_schedule/features/ai/turn_input.dart'
+    show MessageEdit, TurnInput;
 
 const _source =
     '''{"title":"叙述视角","lessons":[{"title":"叙述者","minutes":5,"summary":"先看谁在讲。","example":"我看见故乡。","questions":[["第一人称是哪句？",["他看见了","我看见了"],1,"叙述者用我自称。"],["叙述者等于作者吗？",["不一定","一定"],0,"小说允许虚构。"]]},{"title":"视野","minutes":7,"questions":[["全知视角可跨人物吗？",["可以","不可以"],0,"知道多个人的内心。"]]}]}''';
+
+const _paper = '''{"title":"纸艺分组","mode":"exam","questions":[
+["折两次的纸片放哪组？",["云组","泉组","棠组"],1,"两道折痕对应泉组。"],
+["标有星点的纸片放哪组？",["松组","雪组","镜组"],0,"星点标记对应松组。"]
+]}''';
 
 Future<void> _tap(WidgetTester t, Finder f) async {
   await t.ensureVisible(f.last);
@@ -30,6 +42,202 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  for (final exam in [false, true]) {
+    testWidgets('错题反馈 · 仅在判分后对已答错题起草同类题，不带所选项、答案或解析 $exam', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 640);
+      addTearDown(t.view.reset);
+      final source = exam ? _paper : _paper.replaceFirst('"mode":"exam",', '');
+      final book = StudyBook(StudyCourse.parse(source)!);
+      final drafts = <String>[];
+      Future<void> show(bool allow) async {
+        await t.pumpWidget(
+          MaterialApp(
+            builder: (ctx, w) => MediaQuery(
+              data: MediaQuery.of(
+                ctx,
+              ).copyWith(textScaler: const TextScaler.linear(1.4)),
+              child: w!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: StudyQuiz(
+                  book: book,
+                  index: 0,
+                  next: () {},
+                  nextLabel: '结束',
+                  draft: allow ? drafts.add : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      Future<void> tap(String text) => _tap(t, find.text(text));
+      const similar = '换一道类似题';
+      await show(true);
+      expect(find.text(similar), findsNothing);
+      if (!exam) {
+        await tap('引用原题要提示');
+        final hint = drafts.removeLast();
+        expect(hint, contains('不要泄露答案'));
+        expect(hint, isNot(contains('两道折痕对应泉组')));
+        expect(hint, isNot(contains('星点标记')));
+      }
+      await tap('棠组');
+      if (exam) {
+        await tap('松组');
+        expect(find.text(similar), findsNothing);
+        expect(find.textContaining('引用原题'), findsNothing);
+        expect(find.textContaining('两道折痕'), findsNothing);
+        await tap('交卷查看成绩');
+        await tap('第 1 题 · 选了 C，正确答案是 B');
+        expect(find.textContaining('你选了棠组'), findsOneWidget);
+      }
+      expect(find.textContaining('两道折痕对应泉组'), findsOneWidget);
+      expect(drafts, isEmpty);
+      expect(find.text(similar), findsOneWidget);
+      await tap(similar);
+      final draft = drafts.single;
+      expect(draft, contains('同一考点'));
+      expect(draft, contains('不要提前'));
+      expect(
+        draft,
+        contains(
+          jsonEncode([
+            '折两次的纸片放哪组？',
+            ['云组', '泉组', '棠组'],
+          ]),
+        ),
+      );
+      for (final hidden in ['首次答对', '两道折痕对应泉组', '星点', '我选了', '正确答案是']) {
+        expect(draft, isNot(contains(hidden)));
+      }
+      await show(false);
+      expect(find.text(similar), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+  test('引用重发不能借单次搜索取消来源', () {
+    final session = ChatSession('term');
+    const original = '首次答对 1 / 2 题';
+    final edit = MessageEdit.fromMessage(session, {
+      'role': 'user',
+      'content': original,
+      'studyIntent': 'quote',
+    });
+    final notices = <String>[];
+    final input = TurnInput.prepare(
+      session: session,
+      input: '',
+      profiles: AiProfiles([
+        {
+          'url': 'https://example.org/v1',
+          'key': 'dummy',
+          'model': 'fake',
+          'web_mode': 'auto',
+        },
+      ]),
+      files: const [],
+      disabled: {},
+      notice: notices.add,
+      edit: edit.withText('/search $original'),
+      webQuery: original,
+    );
+    expect(input, isNull);
+    expect(notices.single, contains('单次搜索'));
+    expect(session.messages, isEmpty);
+  });
+
+  test('引用只记录当前仍在的原文位置，读档和反复编辑沿用，替换后不再引用', () {
+    const result = '首次答对 1 / 2 题';
+    const question = '哪个是第一人称？';
+    const text = '🧭 $result。我想重看“$question”';
+    final s = ChatSession('term');
+    MessageEdit save({MessageEdit? edit}) {
+      final input = TurnInput.prepare(
+        session: s,
+        input: text,
+        profiles: AiProfiles([]),
+        files: const [],
+        study: edit == null ? StudyIntent.quote : null,
+        citation: edit == null ? StudyQuote(text, [question, result]) : null,
+        disabled: {},
+        edit: edit,
+        notice: fail,
+      )!;
+      input.recordQuestion(reviewOrigin: null);
+      final saved = ChatSession.read(
+        jsonDecode(jsonEncode(input.session.toJson())),
+      );
+      return MessageEdit.fromMessage(s, saved.messages.last);
+    }
+
+    final original = save();
+    final spans = s.messages.last['studySpans'] as List;
+    expect(spans, hasLength(2));
+    expect(spans.expand((s) => s as List).every((n) => n is int), isTrue);
+    expect(original.withText('解释一下 $question').quotesStudy, isTrue);
+    final retry = save(edit: original.withText('这个分数 $result 是什么意思？'));
+    expect(s.messages.last['studySpans'], hasLength(1));
+    expect(retry.withText('$result，请帮我练。').quotesStudy, isTrue);
+    expect(retry.withText('解释一下 $question').quotesStudy, isFalse);
+    final fresh = save(edit: retry.withText('分析诗句里的意象。'));
+    expect(fresh.quotesStudy, isFalse);
+    expect(s.messages.last, isNot(contains('studySpans')));
+    expect(s.messages.last, isNot(contains('studyIntent')));
+  });
+
+  test('单字标题的独立行约束读档后仍有效，旧档损坏的位置不作入口', () {
+    const title = '水';
+    const text = '看这里\n水';
+    final quote = StudyQuote('主题\n"水"', const [], const [title]);
+    final row = {
+      'role': 'user',
+      'content': text,
+      'studyIntent': 'quote',
+      'studySpans': [
+        ...quote.spans(text),
+        [-1, 1],
+        [2, 9999],
+        [0, 1, 2],
+      ],
+    };
+    final edit = MessageEdit.fromMessage(ChatSession('test'), row);
+    expect(edit.quotesStudy, isTrue);
+    expect(edit.withText('看水彩').quotesStudy, isFalse);
+    expect(edit.withText('请讲“主题”\n水\n谢谢。').quotesStudy, isTrue);
+    expect(edit.withText('请讲"水"。').quotesStudy, isTrue);
+    expect(edit.withText('').quotesStudy, isFalse);
+  });
+
+  test('重复行只记录真实单行位置，异常跨度不会产生重复或超长原文副本', () {
+    const text = '水彩练习\n水\n水';
+    final title = StudyQuote('"水"', const [], const ['水']);
+    expect(title.spans(text), [
+      [5, 6, 1],
+    ]);
+    final long = '水' * 100000;
+    final row = {
+      'studyIntent': 'quote',
+      'studySpans': [
+        [5, 6, 1],
+        [5, 6, 1],
+        [0, long.length],
+        List.filled(2000, 0),
+        ...List.filled(300, [0, long.length]),
+      ],
+    };
+    final restored = StudyQuote.restore(row, '$text\n$long')!;
+    expect(restored.retained('水'), isTrue);
+    expect(restored.retained('水彩练习'), isFalse);
+    expect(restored.spans('$text\n$long'), [
+      [5, 6, 1],
+    ]);
+  });
+
   test('普通输入不推断换科，已有学习记录后更换附件才隔离历史', () {
     final session = ChatSession('term');
     final rows = session.messages;
@@ -58,9 +266,9 @@ void main() {
     expect(prepare(explicit: StudyIntent.quote).study, StudyIntent.quote);
 
     rows.last['content'] = course;
-    expect(hasStudyContext(rows, 1), isFalse);
+    expect(studyContextStart(rows, 1), isNull);
     expect(prepare().study, isNull);
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
     expect(studyHistory(course, titles: true), contains('叙述视角'));
     expect(studyHistory(course, titles: true), isNot(contains('第一人称')));
     expect(studyHistory(course, titles: true), isNot(contains('我看见了')));
@@ -68,11 +276,67 @@ void main() {
     rows.add({'role': 'user', 'content': '另起一段', 'switchesTopic': true});
     expect(prepare(file: true).study, isNull);
     rows.last['studyIntent'] = StudyIntent.start.name;
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
     rows.last.remove('studyIntent');
     rows.add({'role': 'assistant', 'content': '~~~trace\n{}\n~~~'});
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
   });
+  test('重发已引用的题目时沿用来源，全选改为其他问题后恢复普通聊天', () {
+    final session = ChatSession('term');
+    final source = {
+      'role': 'user',
+      'content': '讲讲思路。\n原题里的重要条件。\n题目选项',
+      'studyIntent': 'quote',
+    };
+    final edit = MessageEdit.fromMessage(session, source);
+    StudyIntent? edited(MessageEdit value) => TurnInput.prepare(
+      session: session,
+      input: '',
+      profiles: AiProfiles([]),
+      files: const [],
+      disabled: {},
+      notice: fail,
+      edit: value,
+    )!.study;
+    expect(edited(edit), StudyIntent.quote);
+    expect(edited(edit.withText('提示一下。\n原题里的重要条件。\n题目选项')), StudyIntent.quote);
+    expect(edited(edit.withText('讲讲别的思路。')), isNull);
+  });
+
+  test('引用成绩后加附件不登记手输段，周期整理也排除旧版误登记的引用', () {
+    const policy = MemoryPolicy(
+      builtinEnabled: true,
+      providerUrl: 'https://example.org',
+    );
+    for (final study in [null, StudyIntent.quote]) {
+      final session = ChatSession('term');
+      const text = '这是引用的成绩与题干';
+      final input = TurnInput.prepare(
+        session: session,
+        input: text,
+        profiles: AiProfiles([]),
+        files: const [
+          (name: '附件.txt', image: null, mime: null, content: '补充', view: null),
+        ],
+        study: study,
+        disabled: {},
+        notice: fail,
+      )!;
+      input.recordQuestion(reviewOrigin: policy.providerOrigin);
+      final row = session.messages.single;
+      if (study == null) {
+        expect(PeriodicMemoryReviewer.original(row, policy), text);
+        continue;
+      }
+      expect(row, isNot(contains('typedReviewOrigin')));
+      expect(row, isNot(contains('reviewTextLength')));
+      expect(PeriodicMemoryReviewer.original(row, policy), isNull);
+      row['typedReviewOrigin'] = policy.providerOrigin;
+      row['reviewTextLength'] = text.length;
+      expect(PeriodicMemoryReviewer.original(row, policy), isNull);
+    }
+  });
+
   test('课程完整校验、禁止重复选项、超限或越界答案，不允许生成内容指定实验', () {
     final course = StudyCourse.parse(_source)!;
     expect(course.lessons, hasLength(2));
@@ -138,6 +402,425 @@ void main() {
       expect(other.chapters[0].picks, isEmpty);
     }
   });
+  test('整卷模式只接受协议值，未知模式不能提前给出正误', () {
+    final paper = jsonDecode(_paper) as Map<String, dynamic>;
+    final instant = {...paper}..remove('mode');
+    final nested = {
+      'title': '练习',
+      'lessons': [instant],
+    };
+    StudyCourse? parse(Map<String, dynamic> row) =>
+        StudyCourse.parse(jsonEncode(row));
+    expect(parse(instant)!.lessons.single.exam, isFalse);
+    expect(parse({...nested, 'mode': 'exam'})!.lessons.single.exam, isTrue);
+    for (final invalid in ['Exam', 'immediate', '', false, null, 1]) {
+      final lesson = {...paper, 'mode': invalid};
+      expect(parse(lesson), isNull, reason: '单卷 $invalid');
+      expect(
+        parse({...nested, 'mode': invalid}),
+        isNull,
+        reason: '整课 $invalid',
+      );
+      expect(
+        parse({
+          ...nested,
+          'lessons': [lesson],
+        }),
+        isNull,
+        reason: '单课 $invalid',
+      );
+      expect(
+        parse({
+          ...nested,
+          'mode': 'exam',
+          'lessons': [lesson],
+        }),
+        isNull,
+        reason: '整课不能掩盖单课的错误模式 $invalid',
+      );
+    }
+  });
+
+  test('整卷 · 暂存可改答，答满重开仍需交卷，清单和追问不提前判分', () {
+    final shelf = StudyShelf();
+    final message = <String, dynamic>{};
+    StudyBook open(Map<String, dynamic> row) =>
+        shelf.book(row, _paper, 0, () {})!;
+    final book = open(message);
+    book.choose(0, 0, 0);
+    expect(book.chapters.single.mistakes, isEmpty);
+    expect(book.outline(), isNot(contains('两道折痕')));
+    book.choose(0, 0, 1);
+    book.choose(0, 1, 2);
+    final restored = open(jsonDecode(jsonEncode(message)));
+    final chapter = restored.chapters.single;
+    expect(chapter.picks, {0: 1, 1: 2});
+    expect(chapter.finished, isFalse);
+    expect(restored.completed, 0);
+    expect(chapter.followUp('纸艺分组'), isEmpty);
+    expect(chapter.quote('纸艺分组', 1, hint: false), isEmpty);
+    expect(restored.outline(), isNot(contains('首次答对')));
+    expect(restored.outline(), isNot(contains('星点标记')));
+  });
+
+  test('整卷 · 独立课次、残缺进度、手动勾选和旧版记录不改变交卷规则', () {
+    final mixed = StudyCourse.parse(
+      _source.replaceFirst('"叙述者",', '"叙述者","mode":"exam",'),
+    )!;
+    final book = StudyBook(
+      mixed,
+      saved: [
+        {
+          'checked': true,
+          'picks': [0, 9],
+          'submitted': true,
+        },
+        {
+          'picks': [1],
+        },
+      ],
+    );
+    final paper = book.chapters.first;
+    final regular = book.chapters.last;
+    expect(paper.picks, {0: 0});
+    expect(paper.checked, isTrue);
+    expect(paper.finished, isFalse);
+    expect(paper.score, isNull);
+    expect(regular.finished, isTrue);
+    expect(regular.mistakes, [0]);
+    expect(regular.snapshot(), isNot(contains('submitted')));
+    expect(book.outline(), contains('知道多个人的内心'));
+    expect(book.outline(), isNot(contains('叙述者用我自称')));
+    book.submit(0);
+    expect(paper.graded, isFalse);
+    book.choose(0, 1, -1);
+    expect(paper.allAnswered, isFalse);
+    book.choose(0, 1, 0);
+    expect(paper.graded, isFalse);
+    book.submit(0);
+    expect(paper.score, 1);
+    expect(book.outline(), contains('叙述者用我自称'));
+    book.choose(1, 0, 0);
+    expect(regular.mistakes, [0]);
+  });
+
+  testWidgets('整卷 · 恢复长卷与回练时漏答提示直达首个空题，并避开悬浮顶栏', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    final course = StudyCourse.parse(
+      jsonEncode({
+        'title': '分类练习',
+        'mode': 'exam',
+        'questions': [
+          for (var i = 1; i <= 12; i++)
+            [
+              '样品 $i 的分组？',
+              ['青组 $i', '白组 $i'],
+              0,
+              '说明 $i',
+            ],
+        ],
+      }),
+    )!;
+    Object? saved;
+    final previous = StudyBook(course, onSave: (value) => saved = value);
+    for (var n = 2; n <= 12; n++) {
+      if (n != 6) previous.choose(0, n - 1, {3, 7, 11}.contains(n) ? 1 : 0);
+    }
+    final book = StudyBook(course, saved: saved);
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: const TextScaler.linear(1.45),
+            viewPadding: const EdgeInsets.only(top: 24),
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              SingleChildScrollView(
+                controller: scroll,
+                child: StudyQuiz(
+                  book: book,
+                  index: 0,
+                  next: () {},
+                  nextLabel: '下一课',
+                ),
+              ),
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 80,
+                child: ColoredBox(color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    Future<void> fill(int remaining, int number) async {
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await t.pumpAndSettle();
+      final link = find.text('还剩 $remaining 题未作答');
+      expect(link.hitTestable(), findsOneWidget);
+      await t.tap(link);
+      await t.pumpAndSettle();
+      final heading = find.text('$number. 样品 $number 的分组？');
+      expect(t.getTopLeft(heading).dy, greaterThanOrEqualTo(80));
+      final option = find.text('青组 $number');
+      expect(option.hitTestable(), findsOneWidget);
+      expect(find.textContaining('正确答案'), findsNothing);
+      expect(find.textContaining('说明 '), findsNothing);
+      await t.tap(option);
+      await t.pumpAndSettle();
+    }
+
+    await fill(2, 1);
+    await fill(1, 6);
+    expect(find.textContaining('题未作答'), findsNothing);
+    expect(book.chapters.single.graded, isFalse);
+    await _tap(t, find.text('交卷查看成绩'));
+    expect(book.chapters.single.mistakes, [2, 6, 10]);
+    await _tap(t, find.text('回练错题'));
+    await fill(3, 3);
+    await fill(2, 7);
+    await fill(1, 11);
+    await _tap(t, find.text('交卷查看成绩'));
+    expect(find.text('本次回练答对 3 / 3 题'), findsOneWidget);
+    expect(book.chapters.single.score, 9);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final dark in [false, true]) {
+    testWidgets('成绩续课 · 窄屏大字 $dark，首轮成绩、复盘与追问分开，仅安全可用时显示', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 650);
+      addTearDown(t.view.reset);
+      var next = 0, reviewed = 0;
+      final drafts = <String>[];
+      Future<void> show({
+        bool canAsk = true,
+        bool canDraft = true,
+        bool valid = true,
+        String title = '纸艺分组',
+      }) async {
+        final book = StudyBook(
+          StudyCourse.parse(_paper.replaceFirst('纸艺分组', title))!,
+        );
+        book.choose(0, 0, 1);
+        book.choose(0, 1, 1);
+        expect(book.chapters.single.nextLessonDraft, isEmpty);
+        book.submit(0);
+        await t.pumpWidget(
+          MaterialApp(
+            theme: (dark ? ThemeData.dark() : ThemeData.light()).copyWith(
+              extensions: const [FeatureIconTheme(FeatureIconStyle.duotone)],
+            ),
+            builder: (ctx, w) => MediaQuery(
+              data: MediaQuery.of(
+                ctx,
+              ).copyWith(textScaler: const TextScaler.linear(1.35)),
+              child: w!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: StudyReader(
+                  (book: book, origin: '讲义.pdf', canAsk: canAsk),
+                  inline: true,
+                  draft: canDraft ? drafts.add : null,
+                  outline: () => reviewed++,
+                  continueLesson: valid ? () => next++ : null,
+                  canQuoteTitle: (name) => !name.contains('讲义.pdf'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+      }
+
+      const label = '带成绩继续下一课';
+      await show();
+      Color mark(IconData icon) {
+        final glyph = find.descendant(
+          of: find.byType(IosDisclosure),
+          matching: find.byWidgetPredicate(
+            (w) => w is FeatureIcon && w.icon == icon,
+          ),
+        );
+        expect(glyph, findsOneWidget);
+        expect(
+          find.descendant(of: glyph, matching: find.byType(CustomPaint)),
+          findsOneWidget,
+        );
+        return t.widget<FeatureIcon>(glyph).color ??
+            Theme.of(t.element(glyph)).colorScheme.primary;
+      }
+
+      final right = mark(Icons.check_rounded);
+      final wrong = mark(Icons.close_rounded);
+      expect(right, gugaTextColor('green', dark: dark));
+      expect(wrong, gugaTextColor('red', dark: dark));
+      expect(right, isNot(wrong));
+      expect(
+        t
+            .widgetList<StudyButton>(find.byType(StudyButton))
+            .where((b) => b.primary)
+            .single
+            .label,
+        label,
+      );
+      await _tap(t, find.text('查看课程复盘'));
+      expect(reviewed, 1);
+      await _tap(t, find.text(label));
+      expect(next, 1);
+      expect(drafts, isEmpty);
+      await _tap(t, find.text('用成绩和题干起草追问'));
+      expect(drafts.single, contains('标有星点的纸片放哪组'));
+      for (final scenario in [
+        () => show(canAsk: false),
+        () => show(canDraft: false),
+        () => show(valid: false),
+        () => show(title: '学号1234567890'),
+        () => show(title: '讲义.pdf练习'),
+      ]) {
+        await scenario();
+        expect(find.text(label), findsNothing);
+        expect(find.text('查看课程复盘'), findsOneWidget);
+      }
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets('整卷 · 窄屏大字 $dark，改答、清单、交卷、复盘和重测', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 650);
+      addTearDown(t.view.reset);
+      final source = _paper.replaceFirst('折两次的纸片', '${"很长的题干" * 16}折两次的纸片');
+      final course = StudyCourse.parse(source)!;
+      Object? saved;
+      final book = StudyBook(course, onSave: (value) => saved = value);
+      final item = (book: book, origin: '对话生成', canAsk: true);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          builder: (ctx, w) => MediaQuery(
+            data: MediaQuery.of(
+              ctx,
+            ).copyWith(textScaler: const TextScaler.linear(1.35)),
+            child: w!,
+          ),
+          home: StudyOutline(item),
+        ),
+      );
+      Future<void> tap(String s) => _tap(t, find.text(s));
+      void concealed() {
+        for (final text in [
+          '答对',
+          '回答有误',
+          '正确答案',
+          '引用原题',
+          '星点标记',
+          '两道折痕',
+          '解析',
+        ]) {
+          expect(find.textContaining(text), findsNothing);
+        }
+        for (final option in t.widgetList<Semantics>(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.selected != null,
+          ),
+        )) {
+          expect(option.properties.label, isNot(contains('正确答案')));
+          expect(option.properties.label, isNot(contains('回答有误')));
+        }
+      }
+
+      await tap('1. 纸艺分组');
+      expect(find.text('镜组'), findsOneWidget);
+      await tap('棠组');
+      concealed();
+      await _tap(t, find.byTooltip('选择题目'));
+      expect(find.text('第 1 题 · 已选'), findsOneWidget);
+      expect(find.textContaining('答错'), findsNothing);
+      await tap('第 2 题 · 待作答');
+      await tap('交卷查看成绩');
+      expect(book.chapters.single.finished, isFalse);
+      expect(book.chapters.single.nextLessonDraft, isEmpty);
+      await tap('镜组');
+      await tap('泉组');
+      expect(book.chapters.single.picks, {0: 1, 1: 2});
+      concealed();
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      concealed();
+      expect(find.textContaining('已答 2 / 2 题'), findsOneWidget);
+      await tap('1. 纸艺分组');
+      concealed();
+      await tap('交卷查看成绩');
+      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      expect(find.text('带成绩继续下一课'), findsNothing);
+      expect(find.text('查看课程复盘'), findsOneWidget);
+      final details = t.widgetList<IosDisclosure>(find.byType(IosDisclosure));
+      expect(details.map((d) => d.icon), [
+        Icons.check_rounded,
+        Icons.close_rounded,
+      ]);
+      expect(details.first.tint, isNot(details.last.tint));
+      expect(find.text('第 1 题 · B 正确'), findsOneWidget);
+      await tap('第 2 题 · 选了 C，正确答案是 A');
+      expect(find.textContaining('星点标记对应松组'), findsOneWidget);
+      final reopened = StudyBook(course, saved: saved);
+      expect(reopened.completed, 1);
+      reopened.choose(0, 1, 0);
+      expect(reopened.chapters.single.mistakes, [1]);
+      expect(reopened.outline(), contains('星点标记'));
+      await tap('复习解析');
+      await tap('下一题');
+      expect(find.text('首次答错，正确答案是 A'), findsOneWidget);
+      expect(find.text('星点标记对应松组。'), findsOneWidget);
+      await tap('返回成绩');
+      await tap('回练错题');
+      final previous = find.textContaining('折两次的纸片放哪组？');
+      expect(previous, findsNothing);
+      await tap('查看前题题干');
+      expect(previous, findsOneWidget);
+      for (final hidden in ['云组', '泉组', '棠组']) {
+        expect(find.text(hidden), findsNothing);
+      }
+      concealed();
+      await tap('收起前题题干');
+      expect(previous, findsNothing);
+      await tap('返回成绩');
+      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      await tap('回练错题');
+      await tap('雪组');
+      await tap('放弃本轮，返回成绩');
+      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      await tap('回练错题');
+      expect(find.text('已答 0 / 1 题'), findsOneWidget);
+      expect(previous, findsNothing);
+      await tap('松组');
+      concealed();
+      await tap('交卷查看成绩');
+      expect(find.text('本次回练答对 1 / 1 题'), findsOneWidget);
+      await tap('重新测试');
+      await tap('云组');
+      await tap('松组');
+      await tap('泉组');
+      concealed();
+      await tap('交卷查看成绩');
+      expect(find.text('本次重测答对 2 / 2 题'), findsOneWidget);
+      expect(book.chapters.single.mistakes, [1]);
+      expect(t.takeException(), isNull);
+    });
+  }
   test('离线示例48道练习，六课都有可渲染的实验，临时对话不读写目录', () async {
     expect(sampleCourse.lessons.expand((e) => e.questions), hasLength(48));
     for (final lesson in sampleCourse.lessons) {
@@ -281,11 +964,12 @@ void main() {
     expect(find.text('全部答对'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
-  testWidgets('学习入口沿用 AI 顶栏，大字时操作纵排，清单和实验可逐级返回', (t) async {
+  testWidgets('大字练习记录只列当前对话，清单和原卡片可逐级返回', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 680);
     addTearDown(t.view.reset);
-    final book = StudyBook(sampleCourse);
+    final book = StudyBook(StudyCourse.parse(_source)!);
+    final item = (book: book, origin: '原对话', canAsk: true);
     await t.pumpWidget(
       MaterialApp(
         builder: (ctx, w) => MediaQuery(
@@ -294,45 +978,29 @@ void main() {
           ).copyWith(textScaler: const TextScaler.linear(1.35)),
           child: w!,
         ),
-        home: StudyHub(
-          configured: true,
-          visualization: true,
-          attached: false,
-          temporary: true,
-          items: const [],
-          sample: () async => (book: book, origin: '离线示例', canAsk: true),
-        ),
+        home: StudyRecords([item], temporary: true),
       ),
     );
-    expect(find.byType(AiGlass), findsNWidgets(3));
-    expect(
-      t.getTopLeft(find.text('只出随堂测试')).dy,
-      greaterThan(t.getBottomLeft(find.text('生成互动课程')).dy),
-    );
-    await _tap(t, find.text(sampleCourse.title));
+    expect(find.byType(AiGlass), findsNWidgets(2));
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('离线示例'), findsNothing);
+    expect(find.text('高频电路'), findsNothing);
+    expect(find.text('Dijkstra 最短路径'), findsNothing);
+    expect(find.text('只出随堂测试'), findsNothing);
+    expect(find.text('生成互动课程'), findsNothing);
+    await _tap(t, find.text(book.course.title));
     await t.tap(find.byKey(const ValueKey('check-lesson-0')));
     await t.pumpAndSettle();
     expect(book.completed, 1);
-    expect(find.text('已完成 1 / 6 课'), findsOneWidget);
-    await _tap(t, find.text('1. 高频功放与效率'));
-    for (final po in [6, 0, 10]) {
-      t.widget<Slider>(find.byType(Slider)).onChanged!(po.toDouble());
-      await t.pumpAndSettle();
-      final reading = t
-          .widgetList<RichText>(find.byType(RichText))
-          .map((r) => r.text.toPlainText())
-          .join()
-          .replaceAll(' ', '');
-      expect(reading, contains('效率=${po}W÷10W=${po * 10}%'));
-    }
-    await _tap(t, find.text('分步例题'));
-    expect(find.text('收起例题'), findsOneWidget);
+    expect(find.text('已完成 1 / 2 课'), findsOneWidget);
+    await _tap(t, find.text('1. 叙述者'));
+    expect(find.text('先看谁在讲。'), findsOneWidget);
     await _tap(t, find.byTooltip('Back'));
     await t.drag(find.byType(ListView), const Offset(0, 500));
     await t.pumpAndSettle();
-    expect(find.text('已完成 1 / 6 课'), findsOneWidget);
+    expect(find.text('已完成 1 / 2 课'), findsOneWidget);
     await _tap(t, find.byTooltip('Back'));
-    expect(find.byType(StudyHub), findsOneWidget);
+    expect(find.byType(StudyRecords), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 

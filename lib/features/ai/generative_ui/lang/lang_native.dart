@@ -55,21 +55,19 @@ class _RegisteredState extends State<_Registered> {
       case GugaStateKind.number:
         final (min, step, count) = node.controlRange;
         final value = node.number('value', min);
-        final index = ((value - min) / step).round().clamp(0, count);
-        final snapped = min + index * step;
-        if ((node.type == 'slider' || node.type == 'stepper') &&
+        final index = ((value - min) / step).clamp(0, count).round();
+        final max = node.controlTick(min, step, count);
+        final snapped = node.controlTick(min, step, index);
+        if (count > 0 &&
+            (node.type == 'slider' || node.type == 'stepper') &&
+            ((value - min) / step).isFinite &&
             (value - snapped).abs() > 1e-7 * step) {
-          return _BetweenTicks(
-            initial: value,
-            min: min,
-            max: min + count * step,
-            step: step,
-          );
+          return _BetweenTicks(initial: value, min: min, max: max, step: step);
         }
         return GugaStateDef.number(
           initial: snapped,
           min: min,
-          max: min + count * step,
+          max: max,
           step: step,
         );
       case GugaStateKind.boolean:

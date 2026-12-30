@@ -34,6 +34,316 @@ Future<void> _show(WidgetTester t, Widget figure, {double scale = 1}) async {
 }
 
 void main() {
+  for (final nested in [false, true]) {
+    testWidgets('跨图追问 · 一条答复最多三个可选问题，不裁掉普通操作或改变图来源 $nested', (t) async {
+      final sent = <(String, int)>[];
+      const first = '<button ask>为何只看方向？</button>';
+      const second = '''{@state n=2}
+{#each [1,2,3,4] as i}<button ask>第{i}种情况？</button>{/each}
+<button onClick={()=>n=n+1}>增加</button><text>现值{n}</text>''';
+      final body = nested
+          ? '${second.replaceFirst("{#each", "<column height={280}>{#each")}</column>'
+          : second;
+      await _show(
+        t,
+        Answer(
+          '```guga\n$first\n```\n\n```guga\n$body\n```',
+          uiLanguage: UiLanguage.v2,
+          onDraftPrompt: (q, i, source) {
+            sent.add((q, i));
+            return true;
+          },
+        ),
+      );
+      expect(find.text('为何只看方向？'), findsOneWidget);
+      expect(find.textContaining('种情况？'), findsNWidgets(2));
+      await t.tap(find.text('增加'));
+      await t.pumpAndSettle();
+      expect(find.text('现值3'), findsOneWidget);
+      expect(find.textContaining('种情况？'), findsNWidgets(2));
+      expect(sent, isEmpty);
+      await t.tap(find.text('第2种情况？'));
+      await t.pumpAndSettle();
+      expect(sent, [('第2种情况？', 1)]);
+      await _show(t, const Answer('只有说明。', uiLanguage: UiLanguage.v2));
+      expect(find.byType(TextButton), findsNothing);
+    });
+  }
+  for (final (size, scale, keyboard, stacked) in [
+    (const Size(386, 754), 1.0, 285.0, false),
+    (const Size(320, 640), 1.6, 255.0, false),
+    (const Size(386, 754), 1.0, 285.0, true),
+  ]) {
+    testWidgets('改数时保留键盘上方的联动读数 $size ×$scale ${stacked ? '双输入' : '单输入'}', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = size;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetViewInsets);
+      final source =
+          '''
+{@state v=34,w=4}
+<card title="测量">
+<input type="number" label="边长" bind:value={v}/>
+${stacked ? '<input type="number" label="数量" bind:value={w}/>' : ''}
+<metric label="总长度" value={v*w} unit="cm"/>
+</card>''';
+      const viewport = ValueKey('reading');
+      await t.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Column(
+              children: [
+                const SizedBox(height: 80),
+                Expanded(
+                  child: SingleChildScrollView(
+                    key: viewport,
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        const SizedBox(height: 238),
+                        GugaLangView(source),
+                        const SizedBox(height: 480),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 92),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final input = find.byType(TextField).first;
+      await t.tap(input);
+      await t.pumpAndSettle();
+      t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await t.pumpAndSettle();
+      await t.enterText(input, '78');
+      await t.pumpAndSettle();
+      final clip = t.getRect(find.byKey(viewport));
+      final value = find.textContaining('312', findRichText: true);
+      expect(value, findsOneWidget);
+      expect(t.getTopLeft(find.text('边长')).dy, greaterThanOrEqualTo(clip.top));
+      expect(t.getTopLeft(input).dy, greaterThanOrEqualTo(clip.top));
+      expect(t.getBottomLeft(input).dy, lessThanOrEqualTo(clip.bottom));
+      expect(t.getBottomLeft(value).dy, lessThanOrEqualTo(clip.bottom));
+      expect(
+        t
+            .widget<EditableText>(find.byType(EditableText).first)
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('首次点按预填数字可直接替换，之后能单独定位光标', (t) async {
+    const source = '''
+{@state a=137,b=8.25}
+<input type="number" label="长度" bind:value={a}/>
+<input type="number" label="宽度" bind:value={b}/>
+<text>合计 {a+b}</text>
+''';
+    await _show(t, const GugaLangView(source));
+    final inputs = find.byType(TextField);
+    expect(inputs, findsNWidgets(2));
+    Future<TextEditingController> focus(int i) async {
+      await t.tap(inputs.at(i));
+      await t.pumpAndSettle();
+      return t.widget<TextField>(inputs.at(i)).controller!;
+    }
+
+    final a = await focus(0);
+    expect(a.selection.textInside(a.text), '137');
+    t.testTextInput.updateEditingValue(
+      a.value
+          .replaced(a.selection, '2')
+          .copyWith(selection: const TextSelection.collapsed(offset: 1)),
+    );
+    await t.pump();
+    expect(a.text, '2');
+    expect(find.textContaining('合计 10.25', findRichText: true), findsOneWidget);
+    final b = await focus(1);
+    expect(b.selection.textInside(b.text), '8.25');
+    await t.pump(const Duration(milliseconds: 600));
+    await focus(1);
+    expect(b.selection.isCollapsed, isTrue);
+    await t.pump(const Duration(milliseconds: 650));
+    await focus(0);
+    await t.pump(const Duration(milliseconds: 650));
+    final editable = t
+        .state<EditableTextState>(find.byType(EditableText).last)
+        .renderEditable;
+    final second = editable
+        .getLocalRectForCaret(const TextPosition(offset: 2))
+        .center;
+    await t.tapAt(editable.localToGlobal(second));
+    await t.pumpAndSettle();
+    expect(b.selection.isCollapsed, isTrue);
+    expect(b.selection.extentOffset, 2);
+    t.testTextInput.updateEditingValue(
+      b.value
+          .replaced(b.selection, '6')
+          .copyWith(selection: const TextSelection.collapsed(offset: 3)),
+    );
+    await t.pump();
+    expect(b.text, '8.625');
+    expect(
+      find.textContaining('合计 10.625', findRichText: true),
+      findsOneWidget,
+    );
+    expect(a.text, '2');
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('数字输入 · 双参数计算器并排，连续改值、清空与负数可恢复', (t) async {
+    const source = '''
+{@state d=21000,f=6}
+<card title="传播损耗">
+<row><input label="距离（km）" type="number" bind:value={d}/>
+<input label="频率（GHz）" type="number" bind:value={f}/></row>
+{#if d>0 && f>0}
+<metric label="损耗" value={92.44+20*Math.log10(d)+20*Math.log10(f)} digits={3} unit="dB"/>
+{:else}<text>等待正数</text>{/if}
+</card>''';
+    await _show(t, const GugaLangView(source));
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    expect(t.getTopLeft(fields.first).dy, t.getTopLeft(fields.last).dy);
+    Future<void> check(String expected) async {
+      await t.pumpAndSettle();
+      expect(find.textContaining(expected, findRichText: true), findsOneWidget);
+    }
+
+    await check('194.447');
+    await t.enterText(fields.first, '21000.5');
+    await check('194.448');
+    await t.enterText(fields.last, '6.25');
+    await check('194.802');
+    for (final value in ['', '-', '-1.5', '0']) {
+      await t.enterText(fields.last, value);
+      await check('等待正数');
+      expect(t.widget<TextField>(fields.last).controller!.text, value);
+    }
+    await t.enterText(fields.last, '6.25');
+    await check('194.802');
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('数字输入 · 高精度初值与计算使用相同数值', (t) async {
+    const source = '''
+{@state a=0.000000125,b=-12.34567891}
+<input type="number" label="参考量" bind:value={a}/>
+<input type="number" label="偏移量" bind:value={b}/>
+<text>换算 {a*1000000000}</text>
+''';
+    await _show(t, const GugaLangView(source));
+    final inputs = t.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(find.text('换算 125'), findsOneWidget);
+    expect(num.tryParse(inputs.first.controller!.text), 0.000000125);
+    expect(num.tryParse(inputs.last.controller!.text), -12.34567891);
+  });
+
+  testWidgets('数字输入 · 连续编辑负小数和空值，计算更新并保持焦点与光标', (t) async {
+    const source = '''
+{@state a=3,b=2}
+<row><input type="number" label="位移" bind:value={a}/>
+<input type="number" label="系数" bind:value={b}/></row>
+<text>结果 {a==null||b==null?"待填写":a*b}</text>
+''';
+    await _show(t, const GugaLangView(source));
+    final fields = find.byType(TextField);
+    final first = t.widget<TextField>(fields.first);
+    expect(
+      first.keyboardType,
+      const TextInputType.numberWithOptions(signed: true, decimal: true),
+    );
+    await t.showKeyboard(fields.first);
+    Future<void> input(String raw, String output, {int? cursor}) async {
+      final edit = TextEditingValue(
+        text: raw,
+        selection: TextSelection.collapsed(offset: cursor ?? raw.length),
+      );
+      t.testTextInput.updateEditingValue(edit);
+      await t.pump();
+      expect(t.widget<TextField>(fields.first).controller!.value, edit);
+      expect(
+        t
+            .widget<EditableText>(find.byType(EditableText).first)
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      expect(find.text('结果 $output'), findsOneWidget);
+    }
+
+    await input('', '待填写');
+    await input('-', '待填写');
+    await input('-2', '-4');
+    await input('-2.', '-4');
+    await input('-2.5', '-5');
+    await input('-12.5', '-25', cursor: 2);
+    await input('0', '0');
+    await input('.75', '1.5');
+    await t.enterText(fields.last, '-4');
+    await t.pumpAndSettle();
+    expect(find.text('结果 -3'), findsOneWidget);
+    expect(t.widget<TextField>(fields.first).controller!.text, '.75');
+    expect(t.takeException(), isNull);
+  });
+
+  for (final layout in ['row', 'grid']) {
+    testWidgets('数字输入 · $layout 计算器窄屏大字断行保留输入区', (t) async {
+      final source =
+          '''
+{@state a=21000,b=6}
+<card><$layout>
+<input label="测站之间的距离" type="number" unit="千米" bind:value={a}/>
+<input label="信号频率" type="number" unit="吉赫兹" bind:value={b}/>
+</$layout>
+<text>读数 {a==null||b==null?"待填写":a*b}</text></card>
+''';
+      await _show(t, GugaLangView(source), scale: 1.8);
+      final fields = find.byType(TextField);
+      expect(fields, findsNWidgets(2));
+      expect(
+        t.getSize(find.byType(EditableText).first).width,
+        greaterThan(100),
+      );
+      expect(
+        t.getTopLeft(fields.last).dy,
+        greaterThan(t.getBottomLeft(fields.first).dy),
+      );
+      await t.enterText(fields.first, '15.25');
+      await t.pumpAndSettle();
+      expect(find.text('读数 91.5'), findsOneWidget);
+      // 正在录入小数时改变字号，单双列切换不应销毁编辑框。
+      await t.enterText(fields.last, '15.');
+      await _show(t, GugaLangView(source), scale: .9);
+      expect(t.getTopLeft(fields.first).dy, t.getTopLeft(fields.last).dy);
+      expect(t.widget<TextField>(fields.last).controller!.text, '15.');
+      expect(
+        t
+            .widget<EditableText>(find.byType(EditableText).last)
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('流式中途补入第二个工具常量，原图和获准图片不卸载也不重复请求', (t) async {
     const url = 'https://example.com/photo.png';
     const first =

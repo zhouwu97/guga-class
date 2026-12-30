@@ -1,9 +1,212 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 
+import 'trace_samples_v1.dart';
+
 void main() {
+  test('trace v1.2.0 本地源码和样例锁', () async {
+    Future<String> digest(String path) async {
+      final source = await File(path).readAsString();
+      final hash = await Sha256().hash(
+        utf8.encode(source.replaceAll('\r\n', '\n')),
+      );
+      return hash.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    }
+
+    expect(
+      await digest('lib/features/ai/study/trace_core_v1.dart'),
+      'aae0e4d0496369bce6ae1292c3f7ad91925878eafb4f77cec80aedf6b6c6c6db',
+    );
+    expect(
+      await digest('test/trace_samples_v1.dart'),
+      'cd3c5087ddc0f8c3aa94a0103f3b4297c5a80d47f137be13e1f8714147205c69',
+    );
+  });
+
+  group('trace v1', () {
+    TraceLesson? decode(Object input) => TraceLesson.parse(jsonEncode(input));
+    for (final sample in traceAccepted) {
+      for (final legacy in [true, false]) {
+        final input = {...sample.input, if (!legacy) 'version': 1};
+        test('${input['title']} ${legacy ? '旧记录' : '版本 1'}', () {
+          final player = TracePlayer(decode(input)!);
+          expect(player.revealed, isNull);
+          for (final frame in player.current.steps) {
+            if (frame.choices.isNotEmpty) {
+              player.advance();
+              expect(player.next, same(frame));
+              player.predict(0);
+            }
+            player.advance();
+          }
+          expect(player.done, isTrue);
+          expect(player.values, sample.output);
+          if (sample.input == traceNetwork) {
+            expect(player.revealed!.links, [2, 3, 4]);
+            expect(player.current.edges.map((e) => e.label), [
+              '等待',
+              '步行',
+              '休息',
+              '返程',
+              '骑行',
+            ]);
+          }
+        });
+      }
+    }
+
+    for (final entry in traceRejected.entries) {
+      test('拒绝 ${entry.key}', () => expect(decode(entry.value), isNull));
+    }
+
+    test('不支持自环时整段降级，其余历史题不受影响', () {
+      TraceLesson? legacy(Object input) =>
+          TraceLesson.parse(jsonEncode(input), supportsSelfLoops: false);
+      expect(legacy(traceSolo), isNull);
+      expect(legacy({...traceNetwork, 'version': 1}), isNull);
+      expect(legacy(traceMotion), isNotNull);
+      expect(
+        legacy({
+          ...traceNetwork,
+          'edges': List.filled(5, [0, 1]),
+        }),
+        isNotNull,
+      );
+    });
+
+    test('解析结果只读，播放进度按实例隔离', () {
+      final lesson = decode(traceNetwork)!;
+      final c = lesson.cases.single;
+      expect(() => lesson.cases.clear(), throwsUnsupportedError);
+      expect(() => c.initial.clear(), throwsUnsupportedError);
+      expect(() => c.labels.clear(), throwsUnsupportedError);
+      expect(() => c.edges.clear(), throwsUnsupportedError);
+      expect(() => c.steps.clear(), throwsUnsupportedError);
+      expect(() => c.steps.single.links.clear(), throwsUnsupportedError);
+      final demo = TracePlayer(lesson)..advance();
+      expect(demo.done, isTrue);
+      expect(TracePlayer(lesson).revealed, isNull);
+    });
+
+    test('资源边界内可读，超过文本上限拒绝', () {
+      expect(decode({...traceMotion, ...traceSequence(24, 1)}), isNotNull);
+      expect(
+        decode({
+          ...traceAverage,
+          'cols': 8,
+          'cases': [traceSequence(64, 1)],
+        }),
+        isNotNull,
+      );
+      expect(decode({...traceSolo, ...traceSequence(10, 1)}), isNotNull);
+      expect(decode(traceMany([40, 40])), isNotNull);
+      expect(decode(traceMany(List.filled(8, 1))), isNotNull);
+      expect(
+        decode({
+          ...traceSolo,
+          'edges': List.filled(24, [0, 0]),
+        }),
+        isNotNull,
+      );
+      final source = jsonEncode(traceMotion);
+      expect(TraceLesson.parse(source.padRight(32768)), isNotNull);
+      expect(TraceLesson.parse(source.padRight(32769)), isNull);
+    });
+
+    test('序列按本帧范围高亮新增和改写的格子，缩短时不保留已移除的下标', () {
+      final player = TracePlayer(
+        decode({
+          ...traceMotion,
+          'steps': [
+            {'values': List.generate(24, (i) => i), 'why': '补齐'},
+            {
+              'values': [0],
+              'why': '保留第一项',
+            },
+            {'values': [], 'why': '清空'},
+          ],
+        })!,
+      );
+      player.advance();
+      expect(player.revealed!.active, List.generate(23, (i) => i + 1));
+      player.advance();
+      expect(player.revealed!.active, isEmpty);
+      player.advance();
+      expect(player.values, isEmpty);
+      expect(player.revealed!.active, isEmpty);
+    });
+
+    test('连续预测不能空选跳步，错选后继续使用正确状态', () {
+      final player = TracePlayer(decode(traceConsecutive)!);
+      player.predict(0);
+      player.advance();
+      expect(player.correct, isFalse);
+      expect(player.values, ['3']);
+      expect(player.guess, isNull);
+      player.advance();
+      expect(player.step, 1);
+      expect(player.prediction, 0);
+      expect(player.values, ['3']);
+      player.predict(0);
+      player.back();
+      player.advance();
+      expect(player.step, 0);
+      expect(player.guess, isNull);
+      player.predict(1);
+      player.restart();
+      player.advance();
+      expect(player.step, 0);
+      expect(player.guess, isNull);
+      expect(player.revealed, isNull);
+    });
+
+    test('预测、回放、回退、重置与换题', () {
+      final player = TracePlayer(
+        decode({
+          'title': traceMotion['title'],
+          'kind': 'array',
+          'cases': [
+            {
+              'name': '运动',
+              'initial': traceMotion['initial'],
+              'steps': traceMotion['steps'],
+            },
+            {'name': '静止', ...traceSequence(1, 1)},
+          ],
+        })!,
+      );
+      for (final op in tracePlayback) {
+        switch (op.action) {
+          case 'predict':
+            player.predict(op.arg);
+          case 'advance':
+            player.advance();
+          case 'back':
+            player.back();
+          case 'restart':
+            player.restart();
+          case 'selectCase':
+            player.selectCase(op.arg);
+            expect(player.caseIndex, op.arg);
+          default:
+            fail(op.action);
+        }
+        expect(player.step, op.step);
+        expect(player.guess, op.guess);
+        expect(player.correct, op.correct);
+        if (op.step == 0) {
+          expect(player.revealed, isNull);
+          expect(player.prediction, isNull);
+          expect(player.values, player.current.initial);
+        }
+      }
+    });
+  });
+
   const task = {
     'ask': '从首格移一枚到中间，首格还剩多少？',
     'choices': [2, 1, 0],
@@ -25,6 +228,33 @@ void main() {
   TraceLesson? parse(List cases, {String kind = 'array'}) => TraceLesson.parse(
     jsonEncode({'title': '三格搬运', 'kind': kind, 'cases': cases}),
   );
+
+  test('单组推演可省略外层 cases，混用格式、越界和未知字段仍拒绝', () {
+    final single = {'title': '比较', 'kind': 'array', ...scenario()};
+    TraceLesson? read(Map spec) => TraceLesson.parse(jsonEncode(spec));
+    final only = read(single)!.cases.single;
+    expect(only.name, '石子');
+    expect(only.steps.first.answers, [1]);
+    expect(
+      read({
+        ...single,
+        'cases': [scenario()],
+      }),
+      isNull,
+    );
+    expect(read({...single, 'cases': null}), isNull);
+    expect(read({...single, 'run': 'x'}), isNull);
+    expect(read({...single, 'directed': true}), isNull);
+    expect(
+      read({
+        ...single,
+        'labels': ['甲'],
+        'initial': [1],
+      }),
+      isNull,
+    );
+    expect(read({...single, 'steps': List.filled(41, task)}), isNull);
+  });
 
   test('揭晓前只显示本轮输入。回退保留上一轮判定，切换输入清空预测', () {
     final p = TracePlayer(
@@ -121,6 +351,25 @@ void main() {
     }
   });
 
+  test('相同的短帧在无标签序列中有效，在固定标签序列中拒绝', () {
+    final shrunk = scenario(
+      step: {
+        ...task,
+        'values': [1, 2],
+      },
+    );
+    expect(parse([shrunk]), isNotNull);
+    expect(
+      parse([
+        {
+          ...shrunk,
+          'labels': ['甲', '乙', '丙'],
+        },
+      ]),
+      isNull,
+    );
+  });
+
   test('拒绝不完整题、错误下标、越界规模和混入操作的模型输出', () {
     for (final bad in [
       {...task, 'answer': 3},
@@ -131,10 +380,6 @@ void main() {
         'choices': ['同', '同'],
       },
       {...task, 'choices': null},
-      {
-        ...task,
-        'values': [1, 2],
-      },
       {
         ...task,
         'active': [3],

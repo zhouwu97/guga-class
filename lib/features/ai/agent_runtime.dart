@@ -246,6 +246,7 @@ class AgentRuntime {
     this.stepLimit,
     this.onRefused,
     this.onReminder,
+    this.onObservation,
     this.onStuck,
     this.patience,
     this.budget,
@@ -275,6 +276,9 @@ class AgentRuntime {
   /// 请求没能执行就被拦下时调用。
   final void Function(String name, String error)? onRefused;
 
+  /// 仅在真实执行且结果通过校验后通知。错误、取消、历史回放不计入。
+  final void Function(ToolSource source)? onObservation;
+
   /// 结果加提醒后仍按原结果登记外发来源。
   final void Function(String original, String sent)? onReminder;
 
@@ -288,6 +292,7 @@ class AgentRuntime {
   final void Function(bool success)? toolResult;
   final AgentRun? run;
 
+  static const maxToolsPerRound = 6;
   static const _stuck = AiEndpointException(
     '工具请求连续失败，请调整问题或检查权限',
     kind: AiErrorKind.interrupted,
@@ -312,6 +317,7 @@ class AgentRuntime {
     final refusedActions = <String, String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
+    var omitted = 0;
     var referenceRound = false, unopenedRound = false;
     var replayable = true;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
@@ -465,6 +471,7 @@ class AgentRuntime {
               if (run?.visualization == true) {
                 run?.figures.observe(tool.name, data);
               }
+              onObservation?.call(tool.source);
               onTool(label);
             }
             // 先实际查询，再与同一组参数上次的结果比较。写操作仍走前面的防重保护。
@@ -611,6 +618,13 @@ class AgentRuntime {
                   },
           );
         }
+        if (omitted > 0) {
+          final notice =
+              '本轮每批最多 $maxToolsPerRound 个工具。末尾 $omitted 项未执行（从第 ${maxToolsPerRound + 1} 项起）。'
+              '请只依据已返回的结果。仍需核对且工具可用时，可分批补查或补算。';
+          history.add(hostMessage(notice));
+          omitted = 0;
+        }
         processed = steps.length;
       }
       hasObservation = false;
@@ -627,11 +641,36 @@ class AgentRuntime {
           lc.AgentFinish(returnValues: {'output': answer}),
         ];
       }
-      if (calls.length > 6) {
-        throw const AiEndpointException(
-          '一次查询过多，请缩小范围',
-          kind: AiErrorKind.interrupted,
-        );
+      if (calls.length > maxToolsPerRound) {
+        // 纯本地验算单独分批。附件仍可与进度展示同批，混入其他工具时整批拒绝。
+        final calculation = calls.first['function']['name'] == 'calculate';
+        var hasFile = false;
+        bool localStep(Data call) {
+          final name = call['function']['name'] as String;
+          final source = _registry[name]?.source;
+          if (source == null ||
+              prohibited?.call(name) != null ||
+              offered?.call(name) == false) {
+            return false;
+          }
+          if (calculation) {
+            return name == 'calculate' && source == ToolSource.calculation;
+          }
+          hasFile |= source == ToolSource.attachment;
+          return source == ToolSource.attachment ||
+              source == ToolSource.progress;
+        }
+
+        if (calls.length > 12 ||
+            !calls.every(localStep) ||
+            !calculation && !hasFile) {
+          throw const AiEndpointException(
+            '一次查询过多，请缩小范围',
+            kind: AiErrorKind.interrupted,
+          );
+        }
+        omitted = calls.length - maxToolsPerRound;
+        replayable = false;
       }
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
       if (round >= (stepLimit?.call() ?? maxSteps)) {
@@ -694,6 +733,7 @@ class AgentRuntime {
             kind: AiErrorKind.interrupted,
           );
         }
+        if (i >= maxToolsPerRound) continue;
         final name = f['name'] as String;
         final tool = _registry[name];
         if (mixed) {
@@ -758,9 +798,15 @@ class AgentRuntime {
       final reasoning = forHistory(answer.reasoning);
       history.add({
         'role': 'assistant',
-        'content': calls.isEmpty ? answer.text : forHistory(answer.text),
-        if (calls.isNotEmpty) 'tool_calls': calls.toList(),
-        if (reasoning.isNotEmpty) 'reasoning_content': reasoning,
+        'content': omitted > 0
+            ? ''
+            : calls.isEmpty
+            ? answer.text
+            : forHistory(answer.text),
+        if (calls.isNotEmpty)
+          'tool_calls': calls.take(maxToolsPerRound).toList(),
+        if (omitted == 0 && reasoning.isNotEmpty)
+          'reasoning_content': reasoning,
       });
       return actions;
     }

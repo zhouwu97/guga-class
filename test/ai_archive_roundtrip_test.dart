@@ -54,6 +54,54 @@ void main() {
   });
   tearDown(() => support.deleteSync(recursive: true));
 
+  for (final changed in [false, true]) {
+    final event = changed ? '替换前会话已变化' : '只撤回本轮回复';
+    test('保存撤回结果与排队读取使用同一顺序 · $event', () async {
+      final disk = chats();
+      final chat = ChatSession('term')
+        ..record('user', '问题')
+        ..record('assistant', '先前的快照');
+      await disk.save(chat);
+      chat.messages.last['content'] = '待核对的正文';
+      var checks = 0;
+      final write = disk.saveWithSanitizer(
+        chat,
+        cancelBeforeCommit: () => ++checks == 1 || changed,
+        replacementOnCancel: () {
+          final copy = ChatSession.read(jsonDecode(jsonEncode(chat.toJson())));
+          copy.messages.last['content'] = '已撤回';
+          return copy;
+        },
+      );
+      final queued = disk.list('term');
+      await write;
+      expect(checks, 2);
+      final expected = changed ? '先前的快照' : '已撤回';
+      expect((await queued).single.messages.last['content'], expected);
+      expect(
+        (await chats().list('term')).single.messages.last['content'],
+        expected,
+      );
+    });
+  }
+
+  test('撤回内容不能取自其他会话', () async {
+    final disk = chats();
+    final chat = ChatSession('term')..record('user', '旧问题');
+    await disk.save(chat);
+    await expectLater(
+      disk.saveWithSanitizer(
+        chat,
+        cancelBeforeCommit: () => true,
+        replacementOnCancel: () => ChatSession('term')..record('user', '别的问题'),
+      ),
+      throwsStateError,
+    );
+    final reopened = (await chats().list('term')).single;
+    expect(reopened.id, chat.id);
+    expect(reopened.messages.single['content'], '旧问题');
+  });
+
   test('B2 旧档没有状态，坏记录、跨档、改删、重置和压缩均整体失效', () async {
     final s = ChatSession('term');
     final route = StateUpdate.digest(['local', 'route']);

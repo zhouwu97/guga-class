@@ -15,6 +15,7 @@ import 'decision_diagnostics.dart';
 import 'agent_reply.dart';
 import 'answer_sources.dart';
 import 'agent_run.dart';
+import 'agent_runtime.dart' show AgentTool, ToolSource;
 import 'generative_ui/lang/delivery_text.dart';
 import 'host_message.dart';
 import 'history_window.dart' show shortPairs;
@@ -298,6 +299,7 @@ class ChatTurn {
       }
     }
     final withheld = Set<Data>.identity();
+    final questionSources = Map<Data, QuestionSource>.identity();
     final states = Map<Data, SourceAccess>.identity();
     bool allowed(Data row) =>
         (states[row] ??= access?.call(row) ?? SourceAccess.paused) ==
@@ -306,6 +308,7 @@ class ChatTurn {
       includePairs: prefix != null,
       visualization: run.visualization,
       memoryAllowed: allowed,
+      questionSources: questionSources,
       withheld: withheld,
       start: from,
       permits: (text) => RepairPrivacy.permitsFigure(
@@ -417,7 +420,8 @@ class ChatTurn {
                 .fold<int>(0, (sum, item) => sum + wireCost(item))
           : cost;
       costs.add(actual + extra);
-      indices.add(index);
+      // 带用户手填的占位行也不能作为完整问答重新引用。
+      indices.add(withheld.contains(row) ? null : index);
       weight += actual + extra;
       if (index == null) hasSummary = true;
       if (prefix == null && weight > room * 4) {
@@ -432,7 +436,8 @@ class ChatTurn {
       toolSets.add(tools);
       if (index != null && row['role'] == 'assistant') {
         if (!withheld.contains(row)) {
-          originals.add(view.messages[index]);
+          final message = view.messages[index];
+          originals.add(questionSources[message]?.row ?? message);
           sourcePositions.add(rows.length - 1);
         }
         end = index + 1;
@@ -801,29 +806,33 @@ class ChatTurn {
   void markSent() => _questionIndex = target.messages.length - 1;
   bool get sent => _questionIndex != null;
   bool keepInterrupted = false;
+  String displayedBody = '';
 
   // 快照和断线失败共用来源标记。只记录已确认的写入数量和明细，未确认的提案不算写入。
   int committedChanges = 0, committedPlans = 0;
   final committedDetails = <String>[];
   Data Function(String)? interruptedSources;
-  Data interruption(String partial) => {
+  Data interruption(String partial, {bool retainReply = true}) => {
     'interrupted': true,
-    if (run.figures.imagesIn(partial) case final images when images.isNotEmpty)
-      'figureImages': images,
     if (committedDetails.isNotEmpty) 'committedDetails': [...committedDetails],
     'runId': run.runId,
     'excludeFromReview': true,
     if (committedChanges > 0) 'committedChanges': committedChanges,
     if (committedPlans > 0) 'committedPlans': committedPlans,
-    if (research?.attempted == true || run.state.sources.isNotEmpty)
-      'unverifiedWeb': true,
-    if (run.state.toolNames.isNotEmpty) 'toolNames': run.state.toolNames,
-    if (run.state.tools.isNotEmpty) 'tools': run.state.tools,
-    ...?interruptedSources?.call(partial),
+    if (retainReply) ...{
+      if (run.figures.imagesIn(partial) case final images
+          when images.isNotEmpty)
+        'figureImages': images,
+      if (research?.attempted == true || run.state.sources.isNotEmpty)
+        'unverifiedWeb': true,
+      if (run.state.toolNames.isNotEmpty) 'toolNames': run.state.toolNames,
+      if (run.state.tools.isNotEmpty) 'tools': run.state.tools,
+      ...?interruptedSources?.call(partial),
+    },
   };
 
   /// 本页保留重发和修改入口；历史只取本轮已保存的中断副本。
-  StoppedTurn? captureStopped() {
+  StoppedTurn? captureStopped({bool leaving = false}) {
     if (!historyCurrent) return null;
     final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
@@ -836,7 +845,9 @@ class ChatTurn {
         (text.trim().isEmpty && first['hasImages'] != true)) {
       return null;
     }
-    final partial = interruptedReply(reply.visible).text;
+    final partial = leaving
+        ? _displayedOnExit(first)
+        : interruptedReply(reply.visible).text;
     return StoppedTurn(
       runId: run.runId,
       edit: MessageEdit.fromMessage(target, first),
@@ -850,9 +861,10 @@ class ChatTurn {
       partial: partial,
       figureImages: run.figures.imagesIn(partial).toSet(),
       process:
-          reply.disclosure == null &&
-              run.state.tasks.isEmpty &&
-              run.state.processSteps.every((s) => s.thought)
+          leaving ||
+              reply.disclosure == null &&
+                  run.state.tasks.isEmpty &&
+                  run.state.processSteps.every((s) => s.thought)
           ? null
           : {
               ...run.state.processRecord(interrupted: true),
@@ -864,8 +876,8 @@ class ChatTurn {
               'activities': run.state.activities,
               'tools': run.state.tools,
             },
-      toolSteps: run.state.toolSteps,
-      sources: run.state.sources,
+      toolSteps: leaving ? const [] : run.state.toolSteps,
+      sources: leaving ? const [] : run.state.sources,
     );
   }
 
@@ -876,9 +888,60 @@ class ChatTurn {
   /// 生成仅含本轮前已提交内容的副本，供生成中保存标题或置顶状态而不落盘未完成轮次。
   ChatSession committedCopy() => _before.committedCopy();
 
+  // 生成中保存的副本会在进程重启后直接成为历史。授权失效时未必还有
+  // 机会覆盖它，故受保护的输入、回放或工具结果要等本轮通过最终复核再保存。
+  bool _canCheckpointReply(Data question, {bool displayed = false}) =>
+      !ChatSession.privateInput(question) &&
+      !sources.hasMemory &&
+      sources.allowsToolReplay &&
+      !sources.replayedWorkspace &&
+      !sources.replayedTitles &&
+      sources.listedChats.isEmpty &&
+      sources.listedFiles.isEmpty &&
+      !run.usedUserSkill &&
+      run.state.toolNames.every(
+        (name) => switch (AgentTool.sourceFor(name)) {
+          ToolSource.calculation ||
+          ToolSource.publicWeb ||
+          ToolSource.question ||
+          ToolSource.progress => true,
+          ToolSource.workspace => displayed,
+          _ => false,
+        },
+      );
+
+  bool get canResumeReply => sources.canResumeReply?.call() != false;
+
+  bool get protectedReply {
+    final index = _questionIndex;
+    return index != null &&
+        index < target.messages.length &&
+        !_canCheckpointReply(target.messages[index]);
+  }
+
+  // 后台收到的进度可能领先于最后一次绘制，替换过的正文也不能按旧长度截取。
+  String get displayedPrefix =>
+      displayedBody.isNotEmpty && reply.visible.startsWith(displayedBody)
+      ? displayedBody
+      : '';
+
+  // 页面离开时原授权已不能继续出流。仅在原会话保留已绘制的普通正文，
+  // 不携带记忆、附件、受限历史、工具过程或尚未显示的尾段。
+  String _displayedOnExit(Data first) =>
+      !sources.hasMemoryInputs &&
+          _canCheckpointReply(first, displayed: true) &&
+          reply.historyCurrent?.call() != false
+      ? interruptedReply(displayedPrefix).text
+      : '';
+
   /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
   /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
-  ChatSession? interruptedCopy({String? reason}) {
+  /// 授权失效时只保留原问题和已确认的写入，不把未交付的回答或过程带回历史。
+  ChatSession? interruptedCopy({
+    String? reason,
+    bool? retainReply,
+    bool leaving = false,
+  }) {
     if (!historyCurrent) return null;
     final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
@@ -893,7 +956,17 @@ class ChatTurn {
     if (index < copy.messages.length) copy.messages.length = index;
     // 本轮已过接收方授权，回滚暂存行时也保留实际接收方，换域名仍须重新确认。
     if (sent) copy.provider = target.provider;
-    final partial = interruptedReply(reply.visible).text;
+    // 空闲超时不代表后台的正文已经交付。显式撤销时连已显示的前缀也不保留。
+    final allowed =
+        !leaving && (retainReply ?? (reason != null || canResumeReply));
+    final keep =
+        allowed &&
+        (retainReply == true || reason != null || _canCheckpointReply(first));
+    final partial = leaving
+        ? _displayedOnExit(first)
+        : allowed
+        ? interruptedReply(keep ? reply.visible : displayedPrefix).text
+        : '';
     if (copy.title.isEmpty && !first.containsKey('continues')) {
       copy.title = text.trim().isEmpty
           ? '图片'
@@ -908,16 +981,20 @@ class ChatTurn {
           'stopped': true
         else
           'error': reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
-        if (reply.disclosure case final note?) 'applicationNote': note,
-        ...sources.fields(partial),
-        if (sent) ...interruption(partial),
-        ...run.state.processRecord(interrupted: true),
-        if (run.state.processSteps.any((s) => !s.thought)) ...{
-          'runMetrics': run.metrics,
-          if (run.state.toolSteps.isNotEmpty) 'toolSteps': run.state.toolSteps,
-          if (run.state.sources.isNotEmpty) ...{
-            'agentSearch': true,
-            'webSources': run.state.sources,
+        if (keep || partial.isNotEmpty) ...sources.fields(partial),
+        if (sent)
+          ...interruption(partial, retainReply: keep || partial.isNotEmpty),
+        if (keep) ...{
+          if (reply.disclosure case final note?) 'applicationNote': note,
+          ...run.state.processRecord(interrupted: true),
+          if (run.state.processSteps.any((s) => !s.thought)) ...{
+            'runMetrics': run.metrics,
+            if (run.state.toolSteps.isNotEmpty)
+              'toolSteps': run.state.toolSteps,
+            if (run.state.sources.isNotEmpty) ...{
+              'agentSearch': true,
+              'webSources': run.state.sources,
+            },
           },
         },
         'uiLanguage': 'v2',

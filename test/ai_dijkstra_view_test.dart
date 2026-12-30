@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guga_schedule/features/ai/study/pages.dart';
+import 'package:guga_schedule/features/ai/study/dijkstra_view.dart';
 
 void main() {
   for (final dark in [false, true]) {
@@ -18,13 +18,19 @@ void main() {
             ).copyWith(textScaler: TextScaler.linear(dark ? 1.3 : 1)),
             child: child!,
           ),
-          home: StudyHub(
-            configured: false,
-            visualization: true,
-            attached: false,
-            temporary: true,
-            items: const [],
-            sample: () async => fail('图算法实验不应打开高频电路课程'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        const Scaffold(body: SafeArea(child: DijkstraView())),
+                  ),
+                ),
+                child: const Text('Dijkstra 最短路径'),
+              ),
+            ),
           ),
         ),
       );
@@ -119,7 +125,7 @@ void main() {
       expect(text('A → B → D → F'), findsNothing);
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
-      expect(find.byType(StudyHub), findsOneWidget);
+      expect(find.byType(DijkstraView), findsNothing);
       expect(entry, findsOneWidget);
       expect(key('node-B'), findsNothing);
       expect(t.takeException(), isNull);

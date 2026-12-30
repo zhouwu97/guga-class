@@ -112,6 +112,7 @@ void main() {
       '```trace\n$_source',
       '~~~TRACE\r\n$_source\r\n~~',
       _block.replaceFirst('"answer":0', '"answer":99'),
+      _block.replaceFirst('"title"', '"version":2,"title"'),
       '```trace\n{"title":"$_title","steps":["隐藏结果"]\n```',
     ]) {
       final session = ChatSession('term')

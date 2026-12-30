@@ -51,6 +51,41 @@ class _GuardedTerm extends LocalTerm {
 }
 
 void main() {
+  testWidgets('提示卡正文和状态联动，显式读数优先，不能把说明替换成零', (t) async {
+    const source = '''
+{@state x=2}
+<stepper bind:value={x} min={1} max={6}/>
+<callout title="进度">还差 {6-x} 份</callout>
+<callout value="显式说明">未采用文字</callout>
+<callout inline>另有 {x} 份已提交</callout>
+<callout title="没有读数"/>
+''';
+    await show(
+      t,
+      const Answer('```guga\n$source\n```', uiLanguage: UiLanguage.v2),
+    );
+    expect(find.text('还差 4 份'), findsOneWidget);
+    expect(find.text('另有 2 份已提交'), findsOneWidget);
+    expect(find.text('显式说明'), findsOneWidget);
+    expect(find.text('未采用文字'), findsNothing);
+    expect(find.text('0'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('guga-step-next-x')));
+    await t.pumpAndSettle();
+    expect(find.text('还差 3 份'), findsOneWidget);
+    expect(find.text('另有 3 份已提交'), findsOneWidget);
+    expect(find.text('还差 4 份'), findsNothing);
+    final visible = <Object>[];
+    GugaFigureSummary.from(
+      GugaParser().parse(source).evaluate({'x': 3}),
+      onVisible: visible.add,
+    );
+    expect(visible, contains('还差 3 份'));
+    expect(visible, contains('显式说明'));
+    expect(visible, isNot(contains('未采用文字')));
+    expect(find.text('0'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('图解读数按会话、消息和源码隔离，重新挂载恢复，清除会话后还原', (t) async {
     final registry = GugaUiStateRegistry();
     addTearDown(registry.disposeAll);

@@ -112,7 +112,7 @@ String _answer(_Entry entry) {
       out.writeln(traceSummary(block));
       continue;
     }
-    if (block.incomplete) continue;
+    if (block.incomplete || block.bareDeclarations) continue;
     if (block.language == 'svg') {
       parseSafeSvg(block.source)?.labels.forEach(out.writeln);
       continue;

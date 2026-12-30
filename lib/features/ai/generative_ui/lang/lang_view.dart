@@ -19,6 +19,7 @@ import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
 import '../actions.dart';
 import '../expression.dart' show formatGugaNumber;
+import '../../answer_math.dart';
 import '../formula.dart';
 import '../line_style.dart';
 import '../parser.dart' show GugaUiStreamParser;
@@ -42,10 +43,14 @@ part 'figure_plane.dart';
 part 'figure_structure.dart';
 part 'lang_motion.dart';
 part 'lang_layout.dart';
+part 'layout_content.dart';
+part 'layout_containers.dart';
+part 'layout_lists.dart';
 part 'lang_native.dart';
 part 'grouped_bars.dart';
 part 'sequence.dart';
 part 'chart_view.dart';
+part 'chart_painter.dart';
 part 'life_view.dart';
 part 'figure_tools.dart';
 
@@ -79,6 +84,7 @@ class GugaLangView extends StatefulWidget {
     this.initialControls = const {},
     this.formScope,
     this.onDraftPrompt,
+    this.reserveSuggestions,
     this.figureNumber,
     this.onControlsChanged,
     this.onControlFrame,
@@ -104,6 +110,7 @@ class GugaLangView extends StatefulWidget {
   final Map<String, Object?> initialControls;
   final ({GugaUiStateRegistry registry, String scope})? formScope;
   final bool Function(String)? onDraftPrompt;
+  final int Function(int count)? reserveSuggestions;
   final int? Function(String)? figureNumber;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final ValueChanged<GugaResult>? onControlFrame;
@@ -138,6 +145,9 @@ class _GugaLangViewState extends State<GugaLangView>
   GugaResult Function()? pending;
   final cache = <String, (GugaNode, Widget)>{};
   final active = <String>{};
+  Set<String> _suggestions = const {};
+  bool _visible(GugaNode node) =>
+      node.draftQuestion == null || _suggestions.contains(node.path);
   late Set<String> _images = Set.of(widget.images);
   final diagnostics = GugaLangDiagnostics();
   GugaLangDiagnostics get log => widget.diagnostics ?? diagnostics;
@@ -543,7 +553,9 @@ class _GugaLangViewState extends State<GugaLangView>
     }
     final children = <Widget>[
       if (n.type != 'svg')
-        for (final child in n.children) _node(child),
+        for (final child in n.children)
+          // 布局组件按原下标查宽度和弹性，隐藏追问时保留同一位置。
+          _visible(child) ? _node(child) : const SizedBox.shrink(),
     ];
     final entry = _motion.arrivals[path];
     Widget child = Builder(
@@ -684,6 +696,22 @@ class _GugaLangViewState extends State<GugaLangView>
   @override
   Widget build(BuildContext context) {
     if (_due) _preview();
+    // 只筛选当前帧的追问按钮，不改模板、可操作状态或普通按钮。
+    final prompts =
+        result?.allNodes
+            .where((n) => n.draftQuestion != null)
+            .take(3)
+            .map((n) => n.path)
+            .toList() ??
+        const <String>[];
+    final count =
+        widget.reserveSuggestions?.call(prompts.length) ?? prompts.length;
+    final shown = prompts.take(count).toSet();
+    if (!setEquals(shown, _suggestions)) {
+      _suggestions = shown;
+      cache.clear();
+      _tree = null;
+    }
     // 围栏可先于整条回复结束。P4 仍有机会修复时继续展示上一帧。
     if (_literal && (!widget.streaming || result == null)) {
       return Text(FigureData.withoutBindings(widget.source));
@@ -732,7 +760,10 @@ class _GugaLangViewState extends State<GugaLangView>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 12,
-        children: [for (final node in result!.nodes) _root(node)],
+        children: [
+          for (final node in result!.nodes)
+            if (_visible(node)) _root(node),
+        ],
       );
       cache.removeWhere((key, _) => !active.contains(key));
     }
@@ -784,6 +815,7 @@ class _GugaLangViewState extends State<GugaLangView>
       loadImage: widget.loadImage,
       stopped: widget.stopped,
       figureNumber: widget.figureNumber,
+      reserveSuggestions: (_) => _suggestions.length,
       onDraftPrompt: !_canDraft
           ? null
           : (question) {

@@ -1,31 +1,54 @@
 part of 'guga_lang.dart';
 
-double? gugaNumber(Object? value) {
+double? gugaNumber(Object? value, {bool dimension = true}) {
   final n = value is num
       ? value.toDouble()
       : value is String
       ? double.tryParse(value)
       : null;
-  return n != null && n.isFinite ? n.clamp(-100000.0, 100000.0) : null;
+  if (n == null || !n.isFinite) return null;
+  return dimension ? n.clamp(-100000.0, 100000.0) : n;
 }
 
 extension GugaControlProperties on GugaNode {
-  double number(String key, [double fallback = 0]) =>
-      gugaNumber(props[key]) ?? fallback;
+  double number(String key, [double fallback = 0]) {
+    // 像素上限只管布局，保留物理量的科学计数值。
+    final quantity =
+        (type == 'slider' || type == 'stepper') &&
+        const {'min', 'max', 'step', 'value'}.contains(key);
+    return gugaNumber(props[key], dimension: !quantity) ?? fallback;
+  }
 
   /// 与渲染控件共用同一离散取值范围，避免探测不可到达的小数步。
   (double, double, int) get controlRange {
     final min = number('min', type == 'lookup' ? 1 : 0);
-    final max = math.max(min + 1e-6, number('max', min + 100));
+    final max = number('max', min + 100);
+    final span = max - min;
+    if (!span.isFinite || span <= 0) return (min, 1.0, 0);
     final requested = number('step', 1);
-    final step = (requested > 0 ? requested : 1.0).clamp(
-      (max - min) / 100000,
-      max - min,
-    );
-    final count = ((max - min) / step + 1e-9).floor().clamp(1, 100000);
+    final step = (requested > 0 ? requested : 1.0).clamp(span / 100000, span);
+    final ticks = span / step;
+    final nearest = ticks.round();
+    final reachesEnd =
+        min + nearest * step == max ||
+        (nearest * step - span).abs() <= span * 1e-14;
+    final count = (reachesEnd ? nearest : ticks.floor()).clamp(1, 100000);
+    if (min + step == min ||
+        max - step == max ||
+        !(min + count * step).isFinite) {
+      return (min, 1.0, 0);
+    }
 
     return (min, step, count);
   }
+
+  double controlTick(double min, double step, int index) => index == 0
+      ? min
+      : GugaStateDef.tickValue(
+          min,
+          step,
+          index,
+        ).clamp(min, number('max', min + 100));
 }
 
 const _controls = {
@@ -135,7 +158,7 @@ Iterable<Object?> _samples(GugaNode node) sync* {
     case 'lookup':
       final (min, step, count) = node.controlRange;
       for (final i in {0, count, (count / 2).round()}) {
-        yield min + i * step;
+        yield node.controlTick(min, step, i);
       }
     case 'select':
     case 'segmented':

@@ -58,6 +58,57 @@ void _reportTests() {
     return r;
   }
 
+  group('练习重出', () {
+    const bad =
+        '```guga-study\n{"title":"练习","questions":[["选出偶数",["一","二"],1,"二可以被二整除"]}\n```';
+    const good =
+        '```guga-study\n{"title":"练习","questions":[["选出偶数",["一","二"],1,"二可以被二整除"]]}\n```';
+    test('仅重出不合格的练习，前后正文、图和已通过的题目原样保留', () async {
+      final run = AgentRun('quiz')..start();
+      addTearDown(run.finish);
+      final client = _Client([
+        measured('讲解\n$_reportFigure\n$good\n$bad\n结尾', 200, 100),
+        measured(good, 300, 90),
+      ]);
+      final answer = await _reportRun(client, run);
+      expect(client.requests, hasLength(2));
+      expect(client.requests.last.body['tool_choice'], 'none');
+      expect(answer.text, '讲解\n$_reportFigure\n$good\n$good\n结尾');
+      expect(run.metrics['modelRequests'], 2);
+    });
+
+    test('第二次仍有误或夹带指令只保留原文，不再重试或执行操作', () async {
+      for (final text in [bad, '其他正文\n$good', '$good\n{"tool":"calculate"}']) {
+        final run = AgentRun('quiz')..start();
+        addTearDown(run.finish);
+        final client = _Client([
+          measured(bad, 200, 100),
+          measured(text, 300, 90),
+        ]);
+        expect((await _reportRun(client, run)).text, bad);
+        expect(client.requests, hasLength(2));
+      }
+    });
+
+    test('仅有完成帧的流也能恢复练习', () async {
+      final run = AgentRun('quiz')..start();
+      addTearDown(run.finish);
+      final client = _Client([_reportResponse(bad), _reportResponse(good)]);
+      expect((await _reportRun(client, run)).text, good);
+      expect(client.requests, hasLength(2));
+    });
+
+    test('合格练习和普通代码中的示例都不补发', () async {
+      for (final text in [good, '````markdown\n$bad\n````']) {
+        final run = AgentRun('quiz')..start();
+        addTearDown(run.finish);
+        final client = _Client([measured(text, 200, 100)]);
+        expect((await _reportRun(client, run)).text, text);
+        expect(client.requests, hasLength(1));
+      }
+    });
+  });
+
   for (final (label, draft) in [
     ('三节无图', '## 现状\n甲耗时更短。\n## 取舍\n乙成本更低。\n## 结论\n优先甲，预算紧时用乙。'),
     (

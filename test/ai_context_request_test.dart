@@ -1286,6 +1286,66 @@ var v = <int>{4};
       await expectUserOnly(answer: {'content': '另起一句。$removed。'});
     });
 
+    test('M3B S4 全新存储实例在默认时限内冷查 18 份加密会话', () async {
+      final earliest = old('竹编图案', '斜纹');
+      await disk.save(earliest);
+      await File(
+        '${disk.root!.path}/${earliest.id}.json',
+      ).setLastModified(DateTime(2024));
+      for (var n = 0; n < 16; n++) {
+        await disk.save(old('绘画课 $n', '速写'));
+      }
+      final other = ChatSession('there')..provider = origin;
+      pair(other, '竹编图案', '错区');
+      await disk.save(other);
+
+      // 不经过目录预览或预读，也不使用测试辅助函数的 30 秒超时。
+      var opens = 0;
+      final cold = _ObservedStorage(
+        root: disk.root,
+        keyProvider: () {
+          opens++;
+          return disk.keyProvider!();
+        },
+      );
+      final active = ChatSession('here');
+      final access = MemoryPolicy(
+        builtinEnabled: true,
+        memoryEnabled: false,
+        referenceChats: true,
+        activeWorkspaceId: 'here',
+        activeSessionId: active.id,
+        providerUrl: url,
+        consents: consents,
+      );
+      final tools = ContextSearch(
+        policy: access,
+        live: () => access,
+        service: MemoryService(store: store),
+        session: active,
+        archive: cold,
+        credentials: const {},
+        evidence: const ChatEvidence(),
+        decision: decide(''),
+        onFigure: (_) => fail('意外读取图解'),
+      ).tools(SearchPrivacy(), () => true);
+      expect(opens, 0);
+      final result = jsonDecode(
+        await tools.first.execute({
+          'query': '竹编图案',
+          'sources': ['history'],
+        }),
+      );
+      expect(opens, 1);
+      expect(cold.lastScan!.timeout, const Duration(milliseconds: 1500));
+      expect(cold.lastScan!.files, 18);
+      expect(cold.lastScan!.partial, isFalse);
+      expect(result, isNot(contains('partial')));
+      expect(result, isNot(contains('note')));
+      expect(result['candidates'].single['snippet'], contains('斜纹'));
+      expect(jsonEncode(result), isNot(contains('错区')));
+    });
+
     test('R1 300 个存档只扫描最近 200 个且报告 partial', () async {
       for (var i = 0; i < 300; i++) {
         final s = old(i < 100 ? '琥珀' : '朱砂', '第 $i 份');
@@ -1476,6 +1536,9 @@ var v = <int>{4};
         ).timeout(const Duration(seconds: 3)),
       );
       expect(result['partial'], isTrue);
+      expect(result['note'], contains('一部分会话'));
+      expect(result['note'], contains('不代表不存在'));
+      expect(disk.lastScan!.partial, isTrue);
       expect(result['candidates'].single['snippet'], contains('晚霞'));
       expect(disk.lastScan!.files, 0);
     });

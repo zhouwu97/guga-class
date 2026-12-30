@@ -13,10 +13,13 @@ import 'package:guga_schedule/features/ai/figure_images.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/file_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
+
+import 'trace_samples_v1.dart';
 
 SelectedDocument _csv(String rows) =>
     SelectedDocument.parse('csv', utf8.encode(rows));
@@ -40,6 +43,115 @@ String _value(FigureData data, String expression) {
 }
 
 void main() {
+  test('图解语言 v1 的空值、数值和错误边界', () {
+    final parser = GugaParser();
+    for (final e in expressionOutputs.entries) {
+      final node = parser
+          .parse('<text>{${e.key}}</text>')
+          .evaluate()
+          .nodes
+          .single;
+      expect(node.text, e.value, reason: e.key);
+    }
+    expect(parser.parse(textDivision).evaluate().nodes.single.text, 'Infinity');
+    for (final e in expressionErrors.entries) {
+      expect(
+        () => parser.parse(e.value).evaluate(),
+        throwsA(isA<GugaLangException>().having((err) => err.line, '行号', 1)),
+        reason: e.key,
+      );
+    }
+  });
+
+  test('旧图重放只向图表节点交付选定列，错误也不回显隐藏列名', () {
+    final parser = GugaParser();
+    final input = '<chart data={[${jsonEncode(syntheticRow)}]} $chartFields/>';
+    final props = parser.parse(input).evaluate().nodes.single.props;
+    expect(props['data'], [visibleRow]);
+    expect(props.toString(), isNot(contains(hiddenValue)));
+    expect(props.toString(), isNot(contains(hiddenColumn)));
+    final chart = GugaChartData.read(props);
+    expect(chart.labels, ['实践']);
+    expect(chart.series.single.values, [2]);
+    expect(chart.series.single.label, '已修');
+    for (final field in ['类别', '已修']) {
+      expect(
+        () => parser
+            .parse(
+              input.replaceFirst(
+                chartFields,
+                chartFields.replaceFirst(field, '不存在'),
+              ),
+            )
+            .evaluate(),
+        throwsA(
+          isA<GugaLangException>().having(
+            (err) => err.message,
+            '错误反馈',
+            isNot(contains(hiddenColumn)),
+          ),
+        ),
+      );
+    }
+  });
+
+  test('图节点保留列别名与推断顺序，饼图不保留零值行和已折叠的行名', () {
+    Map<String, Object?> project(String chart) =>
+        GugaParser().parse(chart).evaluate().nodes.single.props;
+    final rows = jsonEncode([
+      syntheticRow,
+      {...syntheticRow, '已修': 0},
+    ]);
+    final renamed = project(
+      '<chart data={$rows} x="类别" '
+      'series={[{key:"已修",label:"学分",unused:"$hiddenValue"}]}/>',
+    );
+    expect(renamed.toString(), isNot(contains(hiddenValue)));
+    expect(GugaChartData.read(renamed).series.single.label, '学分');
+    final inferred = project('<chart data={$rows}/>');
+    expect(inferred.toString(), isNot(contains(hiddenValue)));
+    expect(GugaChartData.read(inferred).series.single.values, [2, 0]);
+    final slices = project(
+      '<chart type="pie" data={{a:10,b:9,c:8,d:7,e:6,'
+      'f:5,"$hiddenValue":1,"$hiddenColumn":0}}/>',
+    );
+    expect(slices.toString(), isNot(contains(hiddenValue)));
+    expect(slices.toString(), isNot(contains(hiddenColumn)));
+    final pie = GugaChartData.read(slices);
+    expect(pie.labels.last, '其他 2 项');
+    expect(pie.series.single.values.last, 6);
+  });
+
+  test('宿主选列先于工具、求值与历史绑定，撤权后旧图不可引用', () async {
+    final host = FigureData();
+    var active = true;
+    final tool = _table(host, _csv(syntheticCsv), active: () => active);
+    final result = await _read(tool, {
+      'columns': [1, 2],
+    });
+    const chart = '<chart data={file_table} $chartFields/>';
+    final source = host.bind('```guga\n$chart\n```');
+    for (final text in [jsonEncode(result), source]) {
+      expect(text, isNot(contains(hiddenColumn)));
+      expect(text, isNot(contains(hiddenValue)));
+    }
+    expect(result['sample'], [visibleRow]);
+    expect(source, contains('实践'));
+    final saved = FigureBindings.read(replyBlocks(source).single.source)!;
+    expect(saved.source, '$chart\n');
+    expect(saved.restore(chart), isNot(contains(hiddenValue)));
+    active = false;
+    expect(
+      (await _read(tool, {
+        'columns': [1, 2],
+      }))['error'],
+      isNotNull,
+    );
+    final denied = FigureData();
+    expect(denied.bind('```guga\n$chart\n```'), isNot(contains('实践')));
+    expect(FigureData.declaresTool('{@const file_table=[]}\n$chart'), isTrue);
+  });
+
   test('表头先补单位再去重，保留编号和混合文本，只对数值列的空项填 null', () {
     final rows = tableRows(
       [' 编号 ', '比率', '比率(%)', '值', '值', '值', '混合', ''],

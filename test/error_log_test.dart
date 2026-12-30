@@ -13,6 +13,40 @@ import 'package:guga_schedule/features/ai/run_progress.dart';
 import 'package:guga_schedule/platform/projection.dart';
 import 'package:guga_schedule/platform/watch_sync.dart';
 
+// Windows 下读取目标文件也会阻止替换。只观察临时文件，写入和改名仍走真实文件系统。
+class _LogTempFile extends Fake implements File {
+  _LogTempFile(this.file);
+  final File file;
+  final saved = Completer<File>();
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) async {
+    try {
+      return await file.writeAsString(
+        contents,
+        mode: mode,
+        encoding: encoding,
+        flush: flush,
+      );
+    } catch (error, stack) {
+      saved.completeError(error, stack);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<File> rename(String newPath) {
+    final result = file.rename(newPath);
+    saved.complete(result);
+    return result;
+  }
+}
+
 void main() {
   final log = ErrorLog.instance;
   setUp(log.clear);
@@ -72,22 +106,30 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('guga-log');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/error-log.json');
-      Future<void> saved(String text) async {
-        for (var i = 0; i < 100; i++) {
-          if (await file.exists() &&
-              (await file.readAsString()).contains(text)) {
-            return;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-        fail('没有写入：$text');
+      Future<void> save(String text, FutureOr<void> Function() write) async {
+        final temp = _LogTempFile(File('${file.path}.tmp'));
+        final parent = Zone.current;
+        final saved = temp.saved.future.timeout(const Duration(seconds: 2));
+        await IOOverrides.runZoned(
+          write,
+          createFile: (path) =>
+              path == temp.file.path ? temp : parent.run(() => File(path)),
+        );
+        await saved;
+        expect(await file.readAsString(), contains(text));
       }
 
       final first = ErrorLog()..add(ErrorKind.app, '启动时出错');
-      await first.open(file);
-      await saved('启动时出错');
-      first.add(ErrorKind.watch, '手表不在旁边', title: '手表同步没成功', detail: '细节');
-      await saved('手表不在旁边');
+      await save('启动时出错', () => first.open(file));
+      await save(
+        '手表不在旁边',
+        () => first.add(
+          ErrorKind.watch,
+          '手表不在旁边',
+          title: '手表同步没成功',
+          detail: '细节',
+        ),
+      );
 
       final second = ErrorLog();
       await second.open(file);
@@ -108,8 +150,7 @@ void main() {
       final third = ErrorLog();
       await third.open(file);
       expect(third.entries, isEmpty);
-      third.add(ErrorKind.app, '新的');
-      await saved('新的');
+      await save('新的', () => third.add(ErrorKind.app, '新的'));
     });
 
     test('没有处理的程序错误会记下来，原有处理照常进行', () {

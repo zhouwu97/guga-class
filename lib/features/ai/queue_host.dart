@@ -12,10 +12,7 @@ extension _QueueHost on _AssistantState {
       termId == session.term &&
       !external;
   bool get _waitingForCard =>
-      _asking ||
-      pending.isNotEmpty ||
-      _confirmations.values.any((v) => v.isNotEmpty) ||
-      _resolvingMemory > 0;
+      _asking || pending.isNotEmpty || _confirmations.blocksQueue;
 
   String? _invalidQueuedText(String text) {
     if (text.trim().isEmpty) return '请输入内容';
@@ -49,6 +46,7 @@ extension _QueueHost on _AssistantState {
 
   Future<void> _enqueue() async {
     if (!_canDispatch || _turn == null || _addingQueue) return;
+    if (_studyQuote != null) return notice('引用草稿已保留，请等回复结束再发送');
     if (_shown.isNotEmpty) return notice('带附件的消息不能排队，请等回复结束再发');
     final q = _queue;
     if (q.full) return notice('最多排三条，草稿已保留');

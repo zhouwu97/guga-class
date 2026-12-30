@@ -1,3 +1,4 @@
+import 'generative_ui/figure_context.dart' show HistoryFigure;
 import 'host_message.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_recall.dart';
@@ -8,6 +9,8 @@ import 'web_history.dart';
 /// 按实际发出的消息登记本轮依赖。
 class AnswerSources {
   final history = Map<Data, Data>.identity();
+  // 仅当题干随本次投影发出，才给原回答追加提问时的记忆依据。
+  final questionSources = Map<Data, QuestionSource>.identity();
   final withheld = Set<Data>.identity();
   Iterable<Data> get visibleHistory => history.entries
       .where((e) => !withheld.contains(e.key))
@@ -20,6 +23,10 @@ class AnswerSources {
   bool replayedWorkspace = false;
   // 步骤也可能引用原回答的资料。节选历史时仍保留这项来源依赖。
   Data? continuedSteps;
+  // 受限追问自身也会标记为私有输入。仅允许在没有装入任何旧回答时接续
+  // 本轮公开展示的文字，不给推理记录或工具轨迹重放权限。
+  bool get isolatedLesson => !hasWeb && _chats.isEmpty && _sent.isEmpty;
+
   bool get allowsToolReplay =>
       !_sentPrivateInput &&
       !hasWeb &&
@@ -32,6 +39,8 @@ class AnswerSources {
             row['webInContext'] == true ||
             row['contextRead'] == true ||
             row['privateFigures'] == true ||
+            // 旧存档可能没有标记，实际入窗的图仍可能带有本机数据。
+            HistoryFigure.inMessage(row).any((figure) => figure.bound) ||
             row['libraryRefs'] != null ||
             row['inheritedLibraryRefs'] != null ||
             row['chatReferences'] != null ||
@@ -41,6 +50,8 @@ class AnswerSources {
       });
   bool hasWeb = false;
   bool Function()? historyCurrent;
+  // 切回对话时，流式视图也要复核已用来源，不能直接重放后台缓存。
+  bool Function()? canResumeReply;
   final _exposed = <String, int>{};
   bool get hasMemory => _exposed.isNotEmpty;
   final _evidence = <String>{};
@@ -53,6 +64,19 @@ class AnswerSources {
         ({Map<String, int> revisions, Iterable<(String, int)> chats, bool read})
       >{};
   final _dependencies = <String>{};
+  Map<String, int>? _questionMemories;
+
+  // 只绑定模型提问前实际收到的依据。旧历史的单纯曝光和提问后读取的资料不算。
+  void captureQuestion() {
+    _questionMemories = {
+      for (final id in _dependencies)
+        if (_exposed[id] case final revision?) id: revision,
+    };
+  }
+
+  // 旧记录和已发送的历史也可能用到记忆，即使当前没有直接展示的条目。
+  bool get hasMemoryInputs =>
+      hasMemory || _dependencies.isNotEmpty || _oldestLegacy != null;
   final replayRevisions = Map<Data, Map<String, int>>.identity();
   final _replayed = <String, int>{};
   final _sentReplay = <String, int>{};
@@ -61,9 +85,12 @@ class AnswerSources {
     (e) => replayAllowed?.call(e.key, e.value) == true,
   );
   int? _oldestLegacy;
-  bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
+  // 加密文件提交时轮次已关闭，仍需单独核实原始记忆是否存在且可读。
+  bool memoryInputsCurrent(int reviewAfter, bool Function(String) accessible) =>
       (_oldestLegacy == null || _oldestLegacy! > reviewAfter) &&
-      _dependencies.every(accessible) &&
+      _dependencies.every(accessible);
+  bool memoriesCurrent(int reviewAfter, bool Function(String) accessible) =>
+      memoryInputsCurrent(reviewAfter, accessible) &&
       _sentReplay.entries.every(
         (e) => replayAllowed?.call(e.key, e.value) == true,
       );
@@ -258,7 +285,9 @@ class AnswerSources {
           _replayed.addAll(refs);
         }
       }
-      _dependencies.addAll(usedRevisions(original).keys);
+      _dependencies.addAll(
+        usedRevisions(questionSources[original]?.row ?? original).keys,
+      );
       final stamp = original['memoryAt'];
       if (!original.containsKey('exposedMemories') &&
           original['memoryRevisions'] != null &&
@@ -352,6 +381,11 @@ class AnswerSources {
     }
     late final copied = SearchPrivacy.passageMatcher(body);
     for (final (text, row) in _sent) {
+      // 复述普通讲解或用户手填的文字，不继承同一行中题干和选项的依据。
+      final card = questionSources[row];
+      if (card != null && card.modelText.any(copied)) {
+        used.addAll(usedRevisions(card.row).keys);
+      }
       final revisions = usedRevisions(row);
       final refs = {
         ...sourceReferences(row['libraryRefs'], 'version'),
@@ -377,6 +411,8 @@ class AnswerSources {
     return {
       if (web.isNotEmpty) 'inheritedWebSources': web.values.toList(),
       'exposedMemories': exposed,
+      if (_questionMemories != null && exposed.isNotEmpty)
+        'questionMemories': _questionMemories,
       if (exposed.isNotEmpty) 'memoryRevisions': exposed,
       'usedMemories': {
         for (final id in used)
