@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'decision_diagnostics.dart';
 import 'files/composer_attachments.dart';
+import 'files/document.dart' show SelectedDocument;
 import 'files/library_page.dart';
 import 'files/library_store.dart';
 import 'files/image_import.dart';
@@ -70,6 +71,7 @@ import 'generative_ui/lang/lang_view.dart' show FigureThumbnailScope;
 import 'generative_ui/lang/render_probe.dart';
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
 import 'study/course.dart' show StudyBook;
+import 'files/pdf_explanation.dart';
 import 'study/pages.dart';
 import 'study/shelf.dart';
 import 'study/topic.dart';
@@ -121,6 +123,7 @@ part 'library_flow.dart';
 part 'memory_confirmations.dart';
 part 'memory_host.dart';
 part 'message_actions.dart';
+part 'files/pdf_consent.dart';
 part 'message_editing.dart';
 part 'message_process.dart';
 part 'message_view.dart';
@@ -249,6 +252,15 @@ class _AssistantState extends State<AssistantPage>
   // 只关联主动引用的草稿。附件说明保留到清空，题卡按引用片段判断。
   StudyQuote? _studyQuote;
   ({String run, int epoch})? _lastDocumentFigure;
+  // 只识别本页刚生成的回答。切换会话或资料接收方后不可重新取用。
+  ({
+    int epoch,
+    String run,
+    WeakReference<ChatSession> chat,
+    WeakReference<Data> answer,
+    WeakReference<AiProfiles> recipient,
+  })?
+  _lastPdfLesson;
   _StudyTopic? _studyTopic;
   GugaUiStateRegistry? _incognitoUiRegistry;
   GugaUiStateRegistry get activeUiRegistry => incognito
@@ -1248,9 +1260,60 @@ class _AssistantState extends State<AssistantPage>
           if (!currentDraft() || busy) return false;
         }
       }
+      var citation = study == null ? null : _studyQuote;
+      if (study == null &&
+          !directReply &&
+          !fromCard &&
+          !replacing &&
+          !compress &&
+          queued == null &&
+          edit == null &&
+          retryExplanation == null &&
+          continueFrom == null &&
+          webQuery == null &&
+          !custom &&
+          skill == null &&
+          command == null &&
+          AiSkill.command(original) == null &&
+          original.trim().isNotEmpty &&
+          attachments.isEmpty &&
+          carried.isEmpty &&
+          !session.hasQueuedMessages &&
+          current != null) {
+        if (!mounted) return false;
+        final excerpt = _recentPdfExplanation();
+        if (excerpt != null) {
+          final choice = await _choosePdfFollowUp(
+            excerpt,
+            Uri.parse(current.url).authority,
+            budget,
+          );
+          if (choice == null) return false;
+          if (!currentDraft() ||
+              busy ||
+              current != endpoint ||
+              _draftSkill != null ||
+              _studyQuote != null ||
+              session.hasQueuedMessages ||
+              _recentPdfExplanation() != excerpt) {
+            if (mounted &&
+                widget.active &&
+                identical(initial, session) &&
+                epoch == _memoryEpoch &&
+                input.text == original) {
+              notice('讲解预览已失效，问题未发送。请确认草稿后重试');
+            }
+            return false;
+          }
+          if (choice == '带上讲解发送') {
+            study = StudyIntent.quote;
+            citation = StudyQuote.explanation(original, preview: excerpt);
+          }
+        }
+      }
       final prepared = TurnInput.prepare(
         study: study,
-        citation: study == null ? null : _studyQuote,
+        citation: citation,
         userSkills: skills,
         selectedSkill:
             edit == null &&

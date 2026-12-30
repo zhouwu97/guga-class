@@ -1,6 +1,76 @@
 part of 'assistant.dart';
 
 extension _MessageActions on _AssistantState {
+  // 整份 PDF 交付后只在同一页面的下一次手输提问时展示预览。
+  // 不改变历史、回查、默认发送或引用普通文档的授权规则。
+  String? _recentPdfExplanation() {
+    final recent = _lastPdfLesson;
+    if (recent == null ||
+        incognito ||
+        recent.epoch != _memoryEpoch ||
+        !identical(session, recent.chat.target) ||
+        !identical(profiles, recent.recipient.target) ||
+        endpoint == null ||
+        session.provider != normalizeApiOrigin(endpoint!.url)) {
+      return null;
+    }
+    final i = session.messages.length - 1;
+    if (i <= session.historyFrom) return null;
+    final answer = session.messages[i], question = session.messages[i - 1];
+    final contents = answer['content'], tools = answer['toolNames'];
+    const allowed = {
+      'read_file',
+      'search_file',
+      'file_stats',
+      'calculate',
+      'describe_numbers',
+      'plan_steps',
+    };
+    if (!identical(answer, recent.answer.target) ||
+        answer['runId'] != recent.run ||
+        !_messageCanAct(answer, i) ||
+        !_canStudy(answer) ||
+        !_canAskStudy(answer, i) ||
+        session.inHistory(i) ||
+        session.dataFigureAccess(i) ||
+        answer['privateFigures'] != true ||
+        answer['externalContent'] != true ||
+        answer['status'] != null ||
+        answer['error'] != null ||
+        answer['contextRead'] == true ||
+        answer['memoryOrigin'] != null ||
+        answer['readChats'] != null ||
+        answer['chatReferences'] != null ||
+        answer['attachmentProposal'] == true ||
+        answer['applicationNote'] != null ||
+        (tools != null && (tools is! List || !tools.every(allowed.contains))) ||
+        contents is! String ||
+        contents.length > 64000 ||
+        _displayReply(i, answer, contents) != contents) {
+      return null;
+    }
+    final names = question['fileNames'];
+    if (question['role'] != 'user' ||
+        question['hasAttachments'] != true ||
+        question['hasFiles'] != true ||
+        question['hasImages'] == true ||
+        question['fromCard'] == true ||
+        question['failed'] == true ||
+        names is! List ||
+        names.length != 1 ||
+        names.single is! String) {
+      return null;
+    }
+    final body = pdfExplanation(contents, HistoryFigure.inMessage(answer));
+    if (body == null ||
+        body.toLowerCase().contains((names.single as String).toLowerCase()) ||
+        containsSensitiveMemory(body) ||
+        TurnInput.containsCredential(profiles, body)) {
+      return null;
+    }
+    return body;
+  }
+
   // 只读取界面上图块外的普通段落。原图、协议、代码和富内容都不是引用来源。
   String? _documentExplanation(int i, Data answer) {
     final recent = _lastDocumentFigure;

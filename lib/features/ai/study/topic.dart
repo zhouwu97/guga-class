@@ -11,7 +11,7 @@ bool retainsStudyQuote(String source, String draft) =>
 /// 不识别用户写的句式。旧记录没有偏移，仍按原行保护。
 class StudyQuote {
   // 附件说明即使改了某一句，也不能悄悄变回普通对话。清空输入即撤销。
-  StudyQuote.explanation(this.source)
+  StudyQuote.explanation(this.source, {this.preview})
     : explanationOnly = true,
       _fields = const {},
       _lines = const {};
@@ -24,7 +24,8 @@ class StudyQuote {
     this.source, [
     Iterable<String> fields = const [],
     Iterable<String> lines = const [],
-  ]) : explanationOnly = false,
+  ]) : preview = null,
+       explanationOnly = false,
        _fields = {
          for (final field in fields)
            if (field.isNotEmpty && source.contains(field)) field,
@@ -36,6 +37,8 @@ class StudyQuote {
 
   final String source;
   final bool explanationOnly;
+  // 本次发送确认时预览过的文字，仅在内存中使用，不从存档重建。
+  final String? preview;
   final Set<String> _fields, _lines;
 
   // 标题可能只是一个字。只在保留引号或独立一行时认作标题引用。

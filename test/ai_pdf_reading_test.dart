@@ -158,6 +158,13 @@ void main() {
 
   test('整份图文单独计算时限，普通文件、请求上限及原任务不变', () {
     final original = AgentBudget();
+    expect(PdfReading.maxWholePages, 64);
+    expect(PdfReading.minimumRequests(47), 7);
+    expect(PdfReading.minimumRequests(64), original.remainingModels);
+    expect(
+      PdfReading.minimumRequests(65),
+      greaterThan(original.remainingModels),
+    );
     expect(PdfReading.wholeDeadline(0), original.deadline);
     expect(PdfReading.wholeDeadline(47), const Duration(minutes: 15));
     expect(PdfReading.wholeDeadline(200), const Duration(minutes: 19));
@@ -410,6 +417,14 @@ void main() {
         expect(finalPrompt, isNot(contains('第一周周一是 2025-01-06')));
         expect(finalPrompt, contains('按本轮目的选择讲法'));
         expect(lastText(packets.last), contains('read-5'));
+        if (native) {
+          expect(lastText(packets.last), contains('重新手选相关页'));
+          expect(lastText(packets.last), isNot(contains('read_file')));
+          expect(
+            jsonEncode(packets.last['tools']),
+            isNot(contains('read_file')),
+          );
+        }
         expect(lastText(packets.last), isNot(contains('data:image')));
         expect(input.content, isNot(contains('data:image')));
       }, skip: !fullEdition);

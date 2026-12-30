@@ -543,6 +543,7 @@ extension _AttachmentHost on _AssistantState {
           document: document,
           active: active,
           limit: limit,
+          wholePagesUsed: files.fold<int>(0, (n, f) => n + f.fullPdfPageCount),
         ),
         onFile: _addReady,
         notice: notice,

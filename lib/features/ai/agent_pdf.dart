@@ -61,7 +61,9 @@ class _PdfRequests {
             .skip(from)
             .fold<int>(0, (n, b) => n + b.estimated);
         if (!limits.canAfford(inputs + fixed + 256, output * remaining + 1)) {
-          throw const AiEndpointException('本轮预算不足以分批读取整份 PDF 并作答，请调整预算或选择按需读取');
+          throw const AiEndpointException(
+            '本轮预算不足以分批读取整份 PDF 并作答，请调整预算、拆分文件或重新手选页图',
+          );
         }
         return output;
       }
