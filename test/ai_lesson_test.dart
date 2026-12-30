@@ -53,7 +53,6 @@ import 'package:guga_schedule/features/ai/glass.dart' show AiGlass, AiPressable;
 import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart'
@@ -69,6 +68,7 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart'
     show AiCapability, AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'ai_file_tools_test.dart' show pdf;
 import 'ai_loopback.dart';
 import 'fixtures/responses.dart';
 import 'fake_photo_library.dart';
@@ -81,6 +81,7 @@ import 'fixtures/visual_samples.dart' as samples;
 part 'ai_chat_flows.dart';
 part 'ai_study_flows.dart';
 part 'ai_bound_figure_flows.dart';
+part 'ai_pdf_consent_flows.dart';
 part 'ai_visualization_flows.dart';
 part 'ai_visual_sample_flows.dart';
 part 'ai_web_rounds.dart';
@@ -433,6 +434,7 @@ void main() {
         _chatFlowTests();
         _studyFlows();
         _boundFigureFlows();
+        _pdfConsentFlows();
         _visualizationFlows();
         _visualSampleFlows();
         _webRoundTests();
@@ -934,15 +936,16 @@ void main() {
     expect(instructions, isNot(contains('课程用 {"courses":')));
     expect(instructions, isNot(contains('考试用 {"exams":')));
     expect(instructions, isNot(contains('不可泄露')));
-    // 只有固定教学示例可以带 kind，本轮说明和其余前缀仍不得混入旧图解协议。
-    final example = replyBlocks(
-      rows.first['content'],
-    ).singleWhere((block) => block.language == 'trace');
-    expect(example.incomplete, isFalse);
-    expect(TraceLesson.parse(example.source)?.kind, 'array');
+    // 线上只传字段规范，不在每次提问时附上一道已解的示例。
+    expect(instructions, contains('```trace'));
+    expect(instructions, contains('choices'));
+    expect(instructions, isNot(contains('相邻两项求和')));
+    expect(instructions, isNot(contains('成品示例')));
+    expect(instructions, isNot(contains('前缀和逐格累加')));
+    expect(instructions, isNot(contains('"kind"')));
     expect(
-      instructions.replaceRange(example.start, example.end, ''),
-      isNot(contains('"kind"')),
+      replyBlocks(rows.first['content']).where((b) => b.language == 'trace'),
+      isEmpty,
     );
     expect(instructions, startsWith('# 咕嘎图解手册'));
     // 精确核对新增信封与权限概览，原提示仍受 9600 字符上限约束。
@@ -1173,9 +1176,9 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
-  testWidgets('新对话本机体验三张图解，未配置也可操作，不发请求不存消息', (tester) async {
+  testWidgets('新对话隐藏固定图解，复习直接聚焦草稿，预览组件独立交互且不发送', (tester) async {
     _size(tester, const Size(320, 690));
-    FlutterSecureStorage.setMockInitialValues({});
+    _seed();
     final before = HttpOverrides.current;
     final client = _Client([]);
     HttpOverrides.global = _Overrides(client);
@@ -1183,13 +1186,24 @@ void main() {
     final chat = _Chat();
     await tester.pumpWidget(_app(_lessonPage(chat), scale: 1.22));
     await tester.pumpAndSettle();
-    final demo = find.text('体验互动图解');
+    expect(find.text('体验互动图解'), findsNothing);
     if (!aiBuiltinEnabled) {
-      expect(demo, findsNothing);
+      expect(find.text('复习'), findsNothing);
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('复习'), findsNothing);
+      expect(find.text('练习记录'), findsNothing);
       return;
     }
-    await tester.ensureVisible(demo);
-    await tester.tap(demo);
+    await tester.ensureVisible(find.text('复习'));
+    await tester.tap(find.text('复习'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.text, '我想复习');
+    expect(find.byType(GugaLangView), findsNothing);
+    // 独立挂载旧预览组件，仍验证三个图解的交互和本地运行。
+    unawaited(showLessonPreview(tester.element(find.byType(AssistantPage))));
     await tester.pumpAndSettle();
     expect(_reading(tester), contains('共5+3=8种走法'));
     tester.widget<Slider>(find.byType(Slider)).onChanged!(6);
@@ -2329,6 +2343,10 @@ void _lessonFlows() {
       'data: {"choices":[{"delta":{"reasoning_summary":"核对公开日期"}}]}\n\n',
     );
     await frame();
+    final progress = find.byKey(const ValueKey('agent-progress'));
+    expect(find.text('核对公开日期'), findsNothing);
+    await tester.tap(progress);
+    await frame();
     expect(find.text('核对公开日期'), findsOneWidget);
     first.chunk(
       'data: ${jsonEncode({
@@ -2416,8 +2434,12 @@ void _lessonFlows() {
     last.delta('比赛分两轮 [1]。');
     await frame();
     expect(find.textContaining('按日期安排'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('agent-progress')));
+    // 同类步骤合并。手动展开的过程仍在，已完成的思考折叠到同一组。
+    final thoughts = find.text('思考 · 2 次');
+    expect(thoughts, findsOneWidget);
+    await tester.tap(thoughts);
     await tester.pump();
+    expect(find.text('核对公开日期'), findsOneWidget);
     expect(find.textContaining('按日期安排'), findsOneWidget);
     last.delta(
       '\n\n```guga\n<card title="两轮课时"><text>甲 3，乙 4</text><text>{web_search.images[0].alt}</text><text>{find_free_time["2026-12-20"][0]}</text><button ask>哪一项先练？</button></card>\n```',
@@ -2446,8 +2468,14 @@ void _lessonFlows() {
     expect(saved['figureImages'], ['https://docs.example.org/photo.jpg']);
     expect(saved['content'], contains('{@const find_free_time='));
     expect(jsonEncode(chat.saved!.context), isNot(contains('赛场照片')));
-    // 手动展开的过程跨交付保留，单步只露首行。
-    expect(find.textContaining('思考 · 按日期安排'), findsOneWidget);
+    // 手动展开的过程跨交付保留，分组只露标题，展开后两段都可读。
+    expect(thoughts, findsOneWidget);
+    expect(find.text('按日期安排'), findsNothing);
+    await tester.ensureVisible(thoughts);
+    await tester.tap(thoughts);
+    await tester.pumpAndSettle();
+    expect(find.text('核对公开日期'), findsOneWidget);
+    expect(find.text('按日期安排'), findsOneWidget);
     expect(find.text('查看思考摘要'), findsNothing);
     final details = find.textContaining('详细信息 ›');
     await tester.ensureVisible(details);
@@ -2786,17 +2814,20 @@ void _lessonFlows() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('长思考流式自动滚到底部，手动上滑暂停，手动滑到底或点跳转后恢复自动跟随', (tester) async {
+  Future<void> streamThought(
+    WidgetTester tester, {
+    required bool single,
+  }) async {
     if (!aiBuiltinEnabled) return;
-    _size(tester, const Size(393, 640));
-    _seed();
     final reply = _Response(200);
-    final client = _Client([reply]);
-    final previous = HttpOverrides.current;
-    HttpOverrides.global = _Overrides(client);
-    addTearDown(() => HttpOverrides.global = previous);
-    final chat = _Chat();
-    await tester.pumpWidget(_app(_lessonPage(chat)));
+    final flow = _ChatFlow(tester, [
+      if (!single) _Response(200),
+      reply,
+    ], chat: _Chat());
+    await flow.start();
+    tester.view.physicalSize = const Size(393, 640);
+    // 等首次记忆提示消失，避免遮住窄屏上可点击的进度标题。
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
     void reasoningBurst(String prefix, int lines) {
@@ -2814,11 +2845,26 @@ void _lessonFlows() {
       );
     }
 
-    // 使用长提问保留可滚动的历史，实时思考本身只占三行。
+    // 使用长提问保留可滚动的历史。单步展开显示全文，多步实时窗口固定为三行。
     await tester.enterText(find.byType(TextField), '讲讲动态规划\n' * 40);
     await tester.pump();
     await tester.tap(find.byTooltip('发送'));
     await tester.pump(const Duration(milliseconds: 450));
+    if (single) {
+      reasoningBurst('起始', 1);
+      await flow.flush();
+      expect(find.textContaining('起始 第0行'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('agent-progress')));
+      await flow.flush();
+      expect(find.textContaining('起始 第0行'), findsOneWidget);
+    } else {
+      await flow.query(0, 'calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [2, 3],
+        },
+      });
+    }
 
     // 1. 大段思考一次性涌入（单次增量远超 120px）：依然自动滚到底部，不卡住。
     reasoningBurst('阶段一', 35);
@@ -2827,8 +2873,9 @@ void _lessonFlows() {
     final list = find.byType(ListView);
     final controller = tester.widget<ListView>(list).controller!;
     expect(controller.position.maxScrollExtent, greaterThan(200));
-    final fixedExtent = controller.position.maxScrollExtent;
+    final initialExtent = controller.position.maxScrollExtent;
     expect(controller.position.extentAfter, closeTo(0, 2));
+    expect(find.textContaining('阶段一 第34行'), findsOneWidget);
 
     // 2. 手动往上滑：暂停自动跟随，后续继续输出思考时不再强行拉回底部。
     await tester.drag(list, const Offset(0, 350));
@@ -2842,7 +2889,15 @@ void _lessonFlows() {
     await tester.pump(const Duration(milliseconds: 120));
     await tester.pump(const Duration(milliseconds: 120));
     expect(controller.offset, closeTo(pausedOffset, 2));
-    expect(controller.position.maxScrollExtent, fixedExtent);
+    if (single) {
+      expect(
+        controller.position.maxScrollExtent,
+        greaterThan(initialExtent + 120),
+      );
+      expect(find.textContaining('阶段二 第14行'), findsOneWidget);
+    } else {
+      expect(controller.position.maxScrollExtent, initialExtent);
+    }
 
     // 3. 手动强行一路滑到底部：恢复自动跟随，再输出新思考会继续自动往下滚。
     for (var i = 0; i < 6 && controller.position.extentAfter > 10; i++) {
@@ -2871,7 +2926,7 @@ void _lessonFlows() {
     await tester.pump(const Duration(milliseconds: 120));
     expect(controller.position.extentAfter, closeTo(0, 2));
 
-    // 5. 思考结束自动折叠并输出长正文：不会误判为手动上滑，继续自动滚到底部。
+    // 5. 输出长正文：自动折叠的多步任务和用户显式展开的单步任务都继续跟随。
     reply.delta(
       [for (var i = 0; i < 40; i++) '正文第$i行动态规划状态转移说明。'].join('\n\n'),
     );
@@ -2886,7 +2941,16 @@ void _lessonFlows() {
     }
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-  });
+  }
+
+  testWidgets(
+    '长思考流式自动滚到底部，手动上滑暂停，手动滑到底或点跳转后恢复自动跟随',
+    (tester) => streamThought(tester, single: false),
+  );
+  testWidgets(
+    '长思考流式自动滚到底部，展开单步全文后仍能手动暂停和恢复',
+    (tester) => streamThought(tester, single: true),
+  );
 }
 
 class _ListChat extends _Chat {

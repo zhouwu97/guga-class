@@ -46,6 +46,7 @@ extension _QueueHost on _AssistantState {
 
   Future<void> _enqueue() async {
     if (!_canDispatch || _turn == null || _addingQueue) return;
+    if (_studyQuote != null) return notice('引用草稿已保留，请等回复结束再发送');
     if (_shown.isNotEmpty) return notice('带附件的消息不能排队，请等回复结束再发');
     final q = _queue;
     if (q.full) return notice('最多排三条，草稿已保留');

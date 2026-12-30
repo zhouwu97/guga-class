@@ -920,6 +920,101 @@ void _draftSuggestionTests() {
     expect(prior, contains(b));
     await flow.reply(1, '```guga\n<text>甲实验</text><text>已补全</text>\n```');
   });
+  for (final mode in ['跨轮', '同轮', '后来带照片', '未调旧图', '已换题', '来源受限', '普通文字']) {
+    testWidgets('图解追问定位 · $mode', (tester) async {
+      const ask = '为什么有这种变化？';
+      final a = _block(
+        '{@state verses=3}<stepper label="诗节" bind:value={verses}/>'
+        '<button ask>$ask</button>\n',
+      );
+      final b = _block(
+        '{@state tide=6}<stepper label="潮高" bind:value={tide}/>\n',
+      );
+      final chat = _SeedChat(
+        (id) => ChatSession(id)
+          ..title = '阅读和观察'
+          ..provider = 'https://example.org'
+          ..messages = [
+            {'role': 'user', 'content': '分析诗的节奏'},
+            {
+              'role': 'assistant',
+              'content': mode == '同轮' ? '$a\n$b' : a,
+              'uiLanguage': 'v2',
+              if (mode == '来源受限') 'privateFigures': true,
+            },
+            if (mode != '同轮') ...[
+              {
+                'role': 'user',
+                'content': '观察海潮',
+                if (mode == '已换题') 'switchesTopic': true,
+                if (mode == '后来带照片') ...{
+                  'hasImages': true,
+                  'hasAttachments': true,
+                  'images': [
+                    {'id': 'sea', 'w': 1, 'h': 1},
+                  ],
+                },
+              },
+              {
+                'role': 'assistant',
+                'content': mode == '后来带照片' ? '收到海潮照片' : b,
+                'uiLanguage': 'v2',
+              },
+            ],
+          ],
+      )..images['sea'] = tinyPng;
+      final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+      await flow.start();
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      await flow.tap('阅读和观察');
+      for (final key in [
+        if (mode != '未调旧图') 'verses',
+        if (mode != '后来带照片') 'tide',
+      ]) {
+        final step = find.byKey(ValueKey('guga-step-next-$key'));
+        await tester.ensureVisible(step);
+        await tester.tap(step);
+        await flow.flush();
+      }
+      if (mode == '普通文字') {
+        await flow.send(ask);
+      } else {
+        await flow.tap(ask);
+      }
+      final messages = flow.client.requests.single.body['messages'] as List;
+      expect(jsonEncode(messages), isNot(contains('data:image/')));
+      final history = conversationRows(messages);
+      final answer = history
+          .where((m) => m['role'] == 'assistant')
+          .map((m) => m['content'])
+          .join('\n');
+      final sent = history.lastWhere(
+        (m) => m['role'] == 'user' && !_isReadingRow(m),
+      );
+      expect(clockBody(sent['content']), ask);
+      if (mode == '已换题' || mode == '来源受限') {
+        expect(messages.where(_isReadingRow), isEmpty);
+        expect(answer, isNot(contains('诗节')));
+        expect(answer, isNot(contains(b)));
+      } else if (mode == '未调旧图') {
+        expect(answer, contains(a));
+        expect(answer, isNot(contains(b)));
+        expect(messages.where(_isReadingRow), isEmpty);
+      } else {
+        final typed = mode == '普通文字';
+        final readings = _figureReadings(messages);
+        expect(jsonDecode(readings.substring(readings.lastIndexOf('{"图'))), {
+          '图1': typed ? {'tide': 7} : {'verses': 4},
+        });
+        expect(answer, contains(typed ? b : a));
+        if (mode == '跨轮') expect(answer, isNot(contains(b)));
+      }
+      await flow.reply(0, '已说明。');
+      final saved = chat.saved!.messages;
+      expect(saved[saved.length - 2]['content'], ask);
+    });
+  }
   testWidgets('图解追问按当前读数发送一次，保留草稿和附件', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(

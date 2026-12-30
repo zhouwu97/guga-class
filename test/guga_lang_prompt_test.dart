@@ -133,14 +133,23 @@ void main() {
     expect(names(long), names(full));
     expect(system(full), system(medium));
     expect(system(full), contains(gugaHandbookWithoutExamples));
+    for (final prefix in [system(full), core!]) {
+      for (final part in ['plot', 'marks', '固定坐标范围', '带着学']) {
+        expect(prefix, contains(part));
+      }
+      expect(prefix, isNot(contains('仅在用户要求时练习')));
+    }
     expect(system(full), contains('比较或趋势用 chart'));
     expect(system(full), contains('多张图文用 carousel'));
     expect(system(full), contains('data={get_statistics.课时}'));
     expect(system(full), contains('表格和网页数据沿用应用保留的原名'));
     expect(system(full), contains('课表数据须本轮重查'));
     expect(system(full), contains('src={fetch_url.images[0].url}'));
-    final examples = RegExp(r'```guga\n([\s\S]*?)\n```')
-        .allMatches(system(full))
+    final fence = RegExp(r'```guga\n([\s\S]*?)\n```');
+    expect(fence.hasMatch(system(full)), isFalse);
+    expect(fence.hasMatch(core), isFalse);
+    final examples = fence
+        .allMatches(gugaHandbook.split('## 结构示例').first)
         .map((m) => GugaParser().parse(m[1]!).evaluate())
         .toList();
     expect(examples, hasLength(2));

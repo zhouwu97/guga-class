@@ -4,27 +4,23 @@ import 'package:cryptography/cryptography.dart';
 
 import 'memory_model.dart';
 
-/// 本地敏感内容过滤：命中密码、API Key、学号、身份证号、手机号、具体住址直接丢弃。
-final List<RegExp> _forbiddenPatterns = [
+// 同一接收方、同一次 PDF 追问也不能引用明确的凭据或个人身份信息。
+final _prefixedKey = RegExp(
+  r'\b(?:sk|pk|rk|ak|ghp|gho|ghu|glpat)-[A-Za-z0-9_-]{10,}\b',
+);
+final _privateDetails = <RegExp>[
   // 密码 / 口令
   RegExp(
     r'我的?(?:密码|口令|验证码|令牌|证件号)(?!学)|\bmy (?:password|passcode|token)\b',
     caseSensitive: false,
   ),
-  RegExp(
-    r'(?:密码(?!学)|口令|解锁码|pin码|验证码|令牌|证件号|password|passwd|pwd|verification code|one[- ]time code|otp|token)\s*(?:是|为|:|：|=|\bis\b)?\s*[^\s，。；,;]{2,}',
-    caseSensitive: false,
-  ),
   // API Key / Bearer Token / 常见密钥前缀
-  RegExp(r'\b(?:sk|pk|rk|ak|ghp|gho|ghu|glpat)-[A-Za-z0-9_-]{10,}\b'),
   RegExp(r'\bAIza[A-Za-z0-9_-]{20,}\b'),
   RegExp(r'\bBearer\s+[A-Za-z0-9._-]{12,}\b', caseSensitive: false),
   RegExp(
     r'(?:api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|私钥|密钥)\s*(?:是|为|:|：|=)?\s*[A-Za-z0-9._-]{6,}',
     caseSensitive: false,
   ),
-  // 支付卡号的连续数字或分组格式。
-  RegExp(r'(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'),
   // 学号
   RegExp(
     r'(?:学号|学生证号|student[\s_-]?id)\s*(?:是|为|:|：|=)?\s*[A-Za-z0-9]{5,}',
@@ -40,9 +36,35 @@ final List<RegExp> _forbiddenPatterns = [
   RegExp(r'(?:手机号|手机号码|联系电话|电话号码)\s*(?:是|为|:|：|=)?\s*\d{7,}'),
   // 具体住址（门牌/宿舍号/省市区+路街小区楼室）
   RegExp(r'(?:家庭住址|具体住址|详细地址|居住地址|收货地址|现住址|门牌号|宿舍号)\s*(?:是|为|:|：|=)?\s*\S{2,}'),
+];
+
+// “区域”中的“区”不是行政区后缀。仅在同一对话的摘录中区分，长期记忆仍从严。
+RegExp _address(String district) => RegExp(
+  r'[\u4e00-\u9fa5]{2,}'
+  '(?:省|市|$district|县)'
+  r'[\u4e00-\u9fa50-9A-Za-z\-]{2,}(?:路|街|道|巷|弄|小区|花园|公寓|大厦|号院|栋|幢|单元|室|号楼)',
+);
+final _quoteAddress = _address('区(?!域)');
+
+bool containsPrivateDetails(String text) =>
+    _privateDetails.any((pattern) => pattern.hasMatch(text)) ||
+    _quoteAddress.hasMatch(text) ||
+    _prefixedKey
+        .allMatches(text)
+        .any((m) => !text.startsWith('sk-', m.start) || m.end - m.start >= 35);
+
+// 存入长期记忆时维持原有的保守范围。教材中的变量名或独立长数值
+// 不能单独令同一场对话刚展示的整段讲解消失。
+final _forbiddenPatterns = <RegExp>[
+  ..._privateDetails,
+  _address('区'),
+  _prefixedKey,
   RegExp(
-    r'[\u4e00-\u9fa5]{2,}(?:省|市|区|县)[\u4e00-\u9fa50-9A-Za-z\-]{2,}(?:路|街|道|巷|弄|小区|花园|公寓|大厦|号院|栋|幢|单元|室|号楼)',
+    r'(?:密码(?!学)|口令|解锁码|pin码|验证码|令牌|证件号|password|passwd|pwd|verification code|one[- ]time code|otp|token)\s*(?:是|为|:|：|=|\bis\b)?\s*[^\s，。；,;]{2,}',
+    caseSensitive: false,
   ),
+  // 支付卡号的连续数字或分组格式。
+  RegExp(r'(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)'),
 ];
 
 // 没有原话的旧式直接导入也不能写入转述或推测。对话来源统一在 personalEvidence 核对上下文。

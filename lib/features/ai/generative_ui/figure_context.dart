@@ -154,7 +154,7 @@ class HistoryFigure {
       }
       final raw = text.substring(b.start, b.end);
       GugaFigureSummary? initial;
-      if (playable && !b.incomplete) {
+      if (playable && !b.incomplete && !b.bareDeclarations) {
         if (checked.containsKey(raw)) {
           initial = checked[raw];
         } else {
@@ -287,6 +287,7 @@ String figureContext(
       final b = f.block;
       out.write(text.substring(start, b.start));
       start = b.end;
+      if (b.bareDeclarations) continue;
       if (f.bound) {
         final value = f._dataText;
         final safe =

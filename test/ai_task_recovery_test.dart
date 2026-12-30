@@ -55,6 +55,22 @@ void main() {
     session.record('user', _question);
   }
 
+  test('学习引用断点只带单次来源和本轮位置，不升级为普通输入或标题延续', () async {
+    start();
+    final question = session.messages.last;
+    question['studyIntent'] = 'quote';
+    question['startsFromTitle'] = true;
+    question['studySpans'] = [
+      [2, 6],
+    ];
+    await turn.run.beforeDispatch();
+    final restored = await read();
+    final pending = restored.pendingTask!;
+    expect(pending['studyIntent'], 'quote');
+    expect(pending['studySpans'], question['studySpans']);
+    expect(pending, isNot(contains('startsFromTitle')));
+  });
+
   test('正式检查点经加密文件重开仅还原任务、已完成步骤和剩余额度', () async {
     start();
     final run = turn.run;

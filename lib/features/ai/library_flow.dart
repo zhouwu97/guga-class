@@ -7,7 +7,7 @@ extension _LibraryFlow on _AssistantState {
       ? const []
       : [
           for (final i in _shown)
-            if (!i.stored && i.data?.content is SelectedDocument) i.data!,
+            if (!i.stored && i.data?.textDocument != null) i.data!,
         ];
 
   Future<void> libraryManager() async {
@@ -162,7 +162,9 @@ extension _LibraryFlow on _AssistantState {
             children: [
               const Text('存入资料库', style: TextStyle(fontSize: 15)),
               Text(
-                '以后直接问，不用再选文件',
+                _savable.any((f) => f.pageCount > 0 || f.wholePdf != null)
+                    ? '只保存文档文字，不保存 PDF 页图'
+                    : '以后直接问，不用再选文件',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12.5, color: ios.secondary),
@@ -187,7 +189,7 @@ extension _LibraryFlow on _AssistantState {
     var added = 0;
     try {
       for (final file in sent) {
-        final document = file.content as SelectedDocument;
+        final document = file.textDocument!.textOnly;
         if (await store.duplicate(document) != null) continue;
         await store.add(file.name, document, workspaceId: termId);
         added++;

@@ -221,7 +221,7 @@ void main() {
   testWidgets('手册成品图的数据表保留横轴列名，月份带单位', (t) async {
     final source = RegExp(
       r'```guga\n([\s\S]*?)\n```',
-    ).firstMatch(gugaHandbookWithoutExamples)![1]!;
+    ).firstMatch(gugaHandbook)![1]!;
     await _show(t, GugaLangView(source));
     await t.tap(find.bySemanticsLabel('看表格'));
     await t.pumpAndSettle();

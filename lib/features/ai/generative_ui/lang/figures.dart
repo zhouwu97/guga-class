@@ -114,7 +114,11 @@ extension _Figures on _Runtime {
       return v.toInt();
     }
 
-    for (final key in ['pointer', 'result', 'focus']) {
+    // focus 是可选的选中态，-1 与 null 都不高亮任何格子。
+    // 绘制时只和当前格子比较，不能将这个空选中值用于数据或连线下标。
+    final focus = p['focus'];
+    if (focus != null && focus != -1) index(focus);
+    for (final key in ['pointer', 'result']) {
       if (p[key] != null) index(p[key]);
     }
     for (final key in ['highlight', 'pending']) {

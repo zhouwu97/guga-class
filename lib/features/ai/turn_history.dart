@@ -22,6 +22,14 @@ import 'tools.dart' show calendarPrompt;
 import 'turn_access.dart';
 import 'web_history.dart';
 
+/// 仅在本次点击中有效。消息身份和图块都要在当前可见历史内重新核对。
+/// 旧版卡片没有普通图块，仍用消息身份隔离其他回答的状态。
+typedef FigureOrigin = ({
+  Data message,
+  int index,
+  ({int index, String source})? figure,
+});
+
 /// 对话、控件追问和记忆召回使用同一个历史起点。本轮只改请求副本。
 class TurnHistory {
   TurnHistory._(
@@ -43,6 +51,49 @@ class TurnHistory {
   final SearchPrivacy protected;
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
+
+  /// 只引用真实入窗、一般文本的上一句。不能把旧附件、卡片、回答或操作上下文带入分批请求。
+  String? previousPdfRequest(
+    ChatSession session, {
+    required String? previousProvider,
+    required String? recipient,
+    required Set<String> credentials,
+  }) {
+    if (recipient == null ||
+        recipient.isEmpty ||
+        recipient != previousProvider ||
+        recipient != session.provider) {
+      return null;
+    }
+    final old = session.messages;
+    final i = old.length - 3;
+    if (i < session.historyFrom ||
+        old.last['role'] != 'user' ||
+        !_visiblePair(old, session.historyFrom, session.inHistory, i + 1)) {
+      return null;
+    }
+    final original = old[i];
+    final text = original['content'];
+    if (text is! String ||
+        text.trim().isEmpty ||
+        original['inputVersion'] != 2 ||
+        original['userSkills'] != null ||
+        original['namedSkill'] != null ||
+        original['studyIntent'] != null ||
+        original['continues'] != null ||
+        original['originalInput'] != null ||
+        original['webQuery'] == true ||
+        original['hasFiles'] == true ||
+        original['carriedImages'] != null ||
+        credentials.any((s) => s.isNotEmpty && text.contains(s))) {
+      return null;
+    }
+    final prior = messages
+        .where((row) => positions[row] == i && row['role'] == 'user')
+        .singleOrNull;
+    if (prior == null || prior['content'] != text) return null;
+    return text;
+  }
 
   static bool _visiblePair(
     List<Data> original,
@@ -116,6 +167,7 @@ class TurnHistory {
     required Object content,
     required bool contextualInput,
     required GugaUiStateRegistry figures,
+    FigureOrigin? figureOrigin,
     required CardStateStore? Function() cards,
     required bool allowAvailability,
     bool visualization = true,
@@ -168,9 +220,31 @@ class TurnHistory {
     );
     ({HistoryFigure figure, GugaFigureSummary frame})? live;
     bool visiblePair(int i) => _visiblePair(original, from, visible, i);
-    // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
+    // 点图追问只定位原消息。失效时不以最近的图、卡片或读数替代。
     final previous = original.length - 2;
-    if (visualization && allow) {
+    final selected = figureOrigin?.index ?? previous;
+    final clicked = figureOrigin?.figure;
+    final matches =
+        figureOrigin == null ||
+        selected > from &&
+            selected <= previous &&
+            identical(original[selected], figureOrigin.message);
+    if (visualization && allow && matches && figureOrigin != null) {
+      if (clicked != null &&
+          (visiblePair(selected) ||
+              selected == previous && dataPair(selected))) {
+        final message = original[selected];
+        final blocks = HistoryFigure.inMessage(message);
+        if (blocks.elementAtOrNull(clicked.index)?.block.source ==
+            clicked.source) {
+          eligible.add((
+            index: selected,
+            text: message['content'] as String,
+            figures: blocks,
+          ));
+        }
+      }
+    } else if (visualization && allow && figureOrigin == null) {
       eligible.addAll(_figureReplies(original, previous, visiblePair, false));
       // 表格追问的答复可能只有一句话。沿可见问答找到最近的数据图，
       // 不跨新图、隐藏问答或会话边界，也不根据问题文字猜测改图意图。
@@ -193,17 +267,25 @@ class TurnHistory {
         }
       }
     }
-    final immediate = eligible.firstOrNull;
-    // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
-    if (hasFrames && immediate != null && immediate.index == previous) {
-      final event = figures.latestFrame(scope(immediate.index), [
-        for (final f in immediate.figures) f.block.source,
-      ]);
-      if (event != null) {
-        live = (figure: immediate.figures[event.index], frame: event.frame);
+    final reply = eligible.firstOrNull;
+    if (hasFrames && reply != null) {
+      if (clicked != null) {
+        final frame = figures.controlFrame(
+          '${scope(reply.index)}/${clicked.index}',
+          clicked.source,
+        );
+        if (frame != null) {
+          live = (figure: reply.figures[clicked.index], frame: frame);
+        }
+      } else if (reply.index == previous) {
+        final event = figures.latestFrame(scope(reply.index), [
+          for (final f in reply.figures) f.block.source,
+        ]);
+        if (event != null) {
+          live = (figure: reply.figures[event.index], frame: event.frame);
+        }
       }
     }
-    final reply = immediate;
     bool permits(String value) {
       return same &&
           RepairPrivacy.permitsFigure(
@@ -220,7 +302,7 @@ class TurnHistory {
           ? const <_FigureReply>[]
           : _figureReplies(
               original,
-              previous,
+              reply.index,
               (i) => _visiblePair(
                 original,
                 session.conversationStart(null) ?? session.historyFrom,
@@ -235,7 +317,10 @@ class TurnHistory {
           : 17000;
       var chars = 256 * 1024;
       for (final f in {
-        if (live != null) live.figure,
+        if (clicked != null)
+          reply.figures[clicked.index]
+        else if (live != null)
+          live.figure,
         ...reply.figures.reversed,
       }) {
         if (dataReply) {
@@ -415,6 +500,7 @@ class TurnHistory {
     }
     final htmlEligible =
         visualization &&
+        figureOrigin == null &&
         allow &&
         previousRow != null &&
         visiblePair(previous) &&
@@ -504,6 +590,9 @@ class TurnHistory {
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
     if (visualization &&
+        matches &&
+        selected == previous &&
+        clicked == null &&
         allow &&
         previousRow != null &&
         visiblePair(previous) &&

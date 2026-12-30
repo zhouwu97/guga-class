@@ -1,1 +1,2 @@
 assets/adapters/*.js linguist-vendored
+test/fixtures/pdf_access/*.pdf binary

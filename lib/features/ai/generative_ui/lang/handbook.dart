@@ -1,7 +1,7 @@
 import 'guga_lang.dart';
 
 const gugaAnswerStrategy =
-    '''可用 Markdown。只在图能帮助理解时配图，说明看什么。交互须能展示参数或操作的影响。核对首帧、极值、坐标轴、单位和读数，解释可见控件，读数只代表采样时刻。只用手册语法，不用外部库。
+    '''可用 Markdown。图能帮助理解时配图，只用手册语法。首帧画主图，交互参数联动图、标记和读数，解释可见控件的操作。固定坐标范围，核对端点、极值和单位。只补画法沿用上图对象、单位和控件，换题除外。作图有合理默认值就直接画并说明假设。
 改图按“〔图 N 原件〕”，缺失才用 search_context。用一个 guga-patch 围栏写 ["唯一原文","新片段"] 组成的 JSON 数组，片段不可重叠，禁业务操作。表格和网页数据沿用应用保留的原名，勿写声明。课表数据须本轮重查。无原件或另画图给完整源码。''';
 
 const _principles = r'''# 咕嘎图解手册
@@ -9,7 +9,7 @@ const _principles = r'''# 咕嘎图解手册
 ## 回答与用图
 标题点明一个结论，主图配1–3个 metric，解释放正文。寒暄、简单事实、只要文字时不画图。
 比较或趋势用 chart，函数用 plot，几何用 plane，数组或矩阵用 tiles，关系用 network，流程用 list，往来用 sequence，排名用 bar_chart ranked，装置示意才手画 svg。
-步进展示关键帧，滑杆联动画面与读数。用用户数据和表达式计算。
+步进展示关键帧，用用户数据和表达式计算。
 card 不嵌套。并列用 grid/row，多张图文用 carousel，注释用 caption。手机宽340，标签留边，连线避字。
 分组用 tone 浅底，标题、按钮、滑块不着色。每图至多四色（chart 自动配色），每卡至多一个图标。''';
 
@@ -32,7 +32,7 @@ const _basics =
 bind:value={x} 双向绑定 state，onChange={v=>x=v}
 onClick={()=>x=x+1} 只改 state。
 多次赋值 onClick={()=>(x=1,k=0)} 从左到右。
-<button ask>为何是{x}？</button> 点按发送问题和所示读数，保留草稿。每图限两个，单行纯文字80字，联网时禁用。
+<button ask>为何是{x}？</button> 点按发送问题和所示读数，保留草稿。每条回复至多3个相关追问，无则省略。单行纯文字80字，联网禁用。
 <plot curves={[{scatter:[[1,2],[3,4]],label:"甲",trend:true}]}/> trend 按组拟合直线。
 新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片只用工具给的 src={fetch_url.images[0].url}。''';
 
@@ -41,8 +41,8 @@ const _coreSyntax =
     r'''{@state x=2}{@const y=x*2}
 {#each items as v,i}{v}{/each}{#if x}有{:else}无{/if}
 bind:value={x} onChange={v=>x=v} onClick={()=>x=x+1} 只改 state。
-<button ask>为何是{x}？</button> 点按发送含读数的问题，保留草稿。单行80字，联网禁用。
-<plot curves={[{scatter:[[1,2],[3,4]],trend:true}]}/> 拟合直线，fn/points 可设 width,dashed。
+<button ask>为何是{x}？</button> 点按发送含读数的问题，保留草稿。相关追问每条回复至多3个，无则省略。单行80字，联网禁用。
+<plot curves={[{fn:t=>t*x,width:2,dashed:true}]} marks={[[0,0,"O"]]}/> scatter加trend:true拟合。
 <chart type="line" data={[{月:"1月",量:3},{月:"2月",量:5}]} x="月" series={["量"]}/> 可选 bar area pie donut radar，最多5组。
 新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片限工具返回地址。''';
 
@@ -71,9 +71,9 @@ sequence 限2–4人，messages 项为 [发送下标,接收下标,消息,颜色?
 progress 显示 value/max，默认100，showMax={false} 隐分母，before 双条或 target 目标。callout 用 info success warning danger。
 bar_chart 的 series 项为 {label,value,color?}，值非负。跨帧比较固定量程。
 slider 加 label 显示读数，marks 如 [{value:0,label:"起点"}]。options 用数组或 [{label,value}]。
-plot 的 x,y 递增，默认 [-5,5]。curves 还支持单参函数、{fn:函数}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。
+plot 的 x,y 递增，默认 [-5,5]。curves 支持单参函数、{fn:x=>表达式}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。横向距离或周期用 span={[a,b,"区间名"]} 自动画双向箭头，端点跟随状态且均在 x 范围内。
 plane points 如 {A:[0,0],B:[1,1]}。segments,vectors,lengths 用点名对数组，可追加颜色。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 标B角。tones 如 {A:"green"}。
-tiles values 为等长二维数组，matrix 加括号，index 标下标。network nodes 用短标签数组，edges 用下标对数组(可加颜色)，directed 加箭头，tree 按父子排树。下标从0按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 待定，tones 如 {0:"blue"}。单行 tiles 加 arcs 连来源与结果。
+tiles values 等长二维数组，matrix 括号，index 下标，单行 arcs 连来源与结果。network nodes 标签数组，edges 下标对数组(可附颜色)，directed 箭头，tree 树。下标从0按行计。result绿、focus橙(无焦点为null)、pointer橙各用单个整数下标。多格高亮用 highlight 蓝。highlight、pending 淡出、from 来源(每步最多两项)用下标数组。分组用 tones 如 {0:"green",1:"blue"}。
 数据色含义固定。blue purple 来源，green 结果，orange 焦点，red 错误，teal 第三类。当前步和结果须标色。
 SVG viewBox="0 0 340 180"，右下为正，样式 camelCase，继承 g。fill 填充，stroke 描边，可用数据色、currentColor(文字优先)、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
 上限600节点、10万步、调用深度64、字面量8000字符、生成串32000字符。''';
@@ -129,7 +129,7 @@ final _table = [
     '${entry.key} | ${_compact(entry.value)} | ${gugaComponentUses[entry.key]!}',
 ].join('\n');
 
-// 成品示例随手册发送。照着它的层次写，比逐条描述版式更可靠。
+// 固定成品只供开发预览与渲染测试，普通请求只需要语法和组件表。
 const _showcase = r'''## 成品示例
 ```guga
 {@const a=[{月份:"9月",甲:12,乙:16},{月份:"10月",甲:18,乙:19},{月份:"11月",甲:24,乙:21}]}
@@ -148,7 +148,7 @@ const _showcase = r'''## 成品示例
 <stepper min={0} max={a.length-1} bind:value={i}/>
 ```''';
 
-final _reference = '$_principles\n\n$gugaSyntax\n\n$_table\n\n$_showcase';
+final _reference = '$_principles\n\n$gugaSyntax\n\n$_table';
 
 const _examples = r'''## 结构示例
 
@@ -184,14 +184,14 @@ const _examples = r'''## 结构示例
 ```''';
 
 /// 完整手册另含三段结构示例，供开发预览和验证。
-final gugaHandbook = '$_reference\n\n$_examples';
+final gugaHandbook = '$_reference\n\n$_showcase\n\n$_examples';
 
 /// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
     '# 咕嘎图解手册\n$_coreSyntax\n'
     '组件：${handbookProperties.keys.join(" ")}。SVG 宽约340，文字留边。';
 
-/// 系统提示的常规档。沿用旧名称，仅省去结构示例，保留两段成品示例。
+/// 系统提示的常规档。图解数据和解法由模型结合本轮内容提供。
 String get gugaHandbookWithoutExamples => _reference;
 
 /// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。

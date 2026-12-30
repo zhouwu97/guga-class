@@ -11,6 +11,93 @@ Object? value(String expression) => GugaParser()
     .props['value'];
 
 void main() {
+  test('安全整数判断区分边界数、普通整数和非数字，不做隐式转换', () {
+    final template = GugaParser().parse('''
+{@state v=0}
+<metric value={Number.isSafeInteger(v)}/>
+<metric value={Number.isInteger(v)}/>
+''');
+    List<Object?> result(Object? value) => template
+        .evaluate({'v': value})
+        .nodes
+        .map((node) => node.props['value'])
+        .toList();
+    const max = 9007199254740991;
+    for (final value in [0, -2.0, max, -max]) {
+      expect(result(value), [true, true]);
+    }
+    for (final value in [max + 1, -max - 1, 1e20]) {
+      expect(result(value), [false, true]);
+    }
+    for (final value in [1.5, true, null, '12']) {
+      expect(result(value), [false, false]);
+    }
+  });
+
+  test('数值谓词直接检查输入的类型，不把空值、布尔值或文本转成数字', () {
+    final parser = GugaParser();
+    final template = parser.parse('''
+{@state v=0}
+<metric value={Number.isInteger(v)}/><metric value={Number.isFinite(v)}/>
+''');
+    Object? result(Object? v) => template
+        .evaluate({'v': v})
+        .nodes
+        .map((node) => node.props['value'])
+        .toList();
+    for (final value in [-8, 0, 9.0]) {
+      expect(result(value), [true, true]);
+    }
+    expect(result(0.5), [false, true]);
+    for (final value in [null, false, '9']) {
+      expect(result(value), [false, false]);
+    }
+    expect(
+      parser
+          .parse('<metric value={Number("9")}/>')
+          .evaluate()
+          .nodes
+          .single
+          .props['value'],
+      9,
+    );
+    expect(
+      () => parser
+          .parse('<text>{false ? Number.unknown(1) : 0}</text>')
+          .evaluate(),
+      throwsA(isA<GugaLangException>()),
+    );
+    expect(
+      () =>
+          parser.parse('<text>{Number["not"+"Allowed"](1)}</text>').evaluate(),
+      throwsA(isA<GugaLangException>()),
+    );
+  });
+
+  test('带分支的输入卡在小数、空值和整数之间切换，重新计算合法结果', () {
+    final template = GugaParser().parse('''
+{@state count=3}
+<card>
+  <input type="number" label="件数" bind:value={count}/>
+  {#if count===null}
+    <text>尚未填写</text>
+  {:else if count<0 || !Number.isInteger(count)}
+    <text>件数无效</text>
+  {:else}
+    {@const packs=Math.ceil(count/4)}
+    <metric label="箱数" value={packs}/>
+  {/if}
+</card>
+''');
+    GugaNode last(num? count) =>
+        template.evaluate({'count': count}).nodes.single.children.last;
+    expect(last(3).props['value'], 1);
+    expect(last(null).text, '尚未填写');
+    expect(last(3.5).text, '件数无效');
+    expect(last(-2).text, '件数无效');
+    expect(last(5).props['value'], 2);
+  });
+
   group('字面量和运算优先级', () {
     final cases = <String, Object?>{
       '[true, false, null, .25, 2e-2, 0b11, 0o10, 0xff]': [

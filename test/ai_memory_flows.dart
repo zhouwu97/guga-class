@@ -368,7 +368,12 @@ void _memoryFlows() {
       ];
       await t.runAsync(() => f.reopen().commitImported(items));
       for (final i in [0, 1]) {
-        if (i == 1) await f.fresh();
+        if (i == 1) {
+          await f.fresh();
+          // 新对话会触发上一轮的记忆审查。待原会话保存审查游标后再继续，
+          // 避免它在第二轮结束、临时目录清理时仍读取记忆库。
+          await f.until(() => f.chat!.saved?.reviewedMessages == 2);
+        }
         await f.ask(i, '怎样入门${scopes[i]}？');
         final profile = _sentProfile(f, i, 'budget-$byCount-$i');
         final system = f.system(i);
@@ -1911,7 +1916,9 @@ void _memoryFlows() {
     }
 
     late ChatSession hit;
+    late ChatStorage archive;
     await t.runAsync(() async {
+      archive = disk();
       final d = disk();
       await d.savePrefs({
         'memory_guide_seen': true,
@@ -1945,11 +1952,14 @@ void _memoryFlows() {
       final switched = conversation('换过服务商', '萤石项目混合标记');
       switched.messages.first['historyOrigin'] = 'https://old.org';
       await d.save(switched);
+      // 此用例验证授权、来源和删除。让真实磁盘完成冷读，再启动有时限的检索，
+      // 避免并行套件的文件争用消耗检索预算。删除仍由独立存储实例执行。
+      expect(await archive.newestEncrypted().length, 18);
     });
     final f = _ChatFlow(
       t,
       List.generate(5, (_) => _Response(200)),
-      disk: disk(),
+      disk: archive,
       memory: memory,
       workspace: workspace,
     );

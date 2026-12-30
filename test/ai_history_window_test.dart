@@ -57,6 +57,51 @@ void main() {
       });
     }
 
+    test('实际空间比理论容量少一组时，越界只换一批，不在下一轮再次改变历史起点', () async {
+      final rows = <Data>[
+        {'role': 'user', 'content': '保留这个要求'},
+        {'role': 'assistant', 'content': '收到'},
+      ];
+      List<Data> pair(int i) => [
+        {'role': 'user', 'content': i.toString().padLeft(3, '0')},
+        {'role': 'assistant', 'content': '春' * 400},
+      ];
+      final cost = pair(0).fold<int>(
+        0,
+        (sum, row) => sum + estimateTokens(jsonEncode(row['content'])) + 10,
+      );
+      // 理论档位能放 16 组，实际只够 15 组，开头的短问答另占少量空间。
+      final capacity = cost * 24;
+      final available = cost * 15;
+      expect(cost, greaterThan(256));
+      var last = <Data>[];
+      var changes = 0;
+      for (var i = 0; i < 34; i++) {
+        rows.addAll(pair(i));
+        final window = HistoryWindow('继续', rows.length);
+        final kept = await window.select(
+          rows,
+          remaining: available,
+          capacity: capacity,
+        );
+        expect(kept.take(2), rows.take(2));
+        expect(kept.last, same(rows.last));
+        expect(estimateTokens(jsonEncode(kept)), lessThanOrEqualTo(available));
+        if (last.isNotEmpty && last[2] != kept[2]) {
+          expect(
+            kept.length,
+            lessThan(last.length - 2),
+            reason: '第 ${i + 1} 组',
+          );
+          changes++;
+        } else {
+          expect(kept.take(last.length), last);
+        }
+        last = kept;
+      }
+      expect(changes, 3);
+    });
+
     test('长首轮、孤立发言、多模态消息和来源占位不进早期保留区', () async {
       final rows = <Data>[
         {'role': 'user', 'content': '开场'},

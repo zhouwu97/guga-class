@@ -23,6 +23,10 @@ class AnswerSources {
   bool replayedWorkspace = false;
   // 步骤也可能引用原回答的资料。节选历史时仍保留这项来源依赖。
   Data? continuedSteps;
+  // 受限追问自身也会标记为私有输入。仅允许在没有装入任何旧回答时接续
+  // 本轮公开展示的文字，不给推理记录或工具轨迹重放权限。
+  bool get isolatedLesson => !hasWeb && _chats.isEmpty && _sent.isEmpty;
+
   bool get allowsToolReplay =>
       !_sentPrivateInput &&
       !hasWeb &&

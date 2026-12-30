@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import '../../../ai_endpoint.dart' show aiBuiltinEnabled;
 import '../turn_input.dart' show ChatAttachment;
 import 'document.dart';
+import 'pdf_preview.dart';
 
 const _legacy = {'md', 'txt', 'csv', 'ics', 'json', 'html'};
 const _images = {'png': 'png', 'jpg': 'jpeg', 'jpeg': 'jpeg', 'webp': 'webp'};
@@ -15,8 +17,11 @@ Future<void> pickChatFiles({
   required bool external,
   required int remaining,
   required bool Function() active,
-  required void Function(ChatAttachment) onFile,
+  required FutureOr<void> Function(ChatAttachment) onFile,
   required void Function(String) notice,
+
+  /// 只有聊天草稿需要保留原件来重新选择页图。资料库只收到正文。
+  FutureOr<void> Function(ChatAttachment file, Uint8List original)? onPdf,
 
   /// 资料库只收能读出文字的文档。
   bool documentsOnly = false,
@@ -32,7 +37,8 @@ Future<void> pickChatFiles({
         : [if (!documentsOnly) ..._images.keys, ...documentFormats],
   );
   if (result == null) return;
-  for (final file in result.files.take(remaining)) {
+  final files = result.files.take(remaining);
+  for (final file in files) {
     if (!active()) return;
     try {
       final extension = file.extension?.toLowerCase() ?? '';
@@ -81,19 +87,42 @@ Future<void> pickChatFiles({
       if (mime != null && !_matches(mime, bytes)) {
         throw const DocumentException('图片格式和后缀不一致');
       }
-      final content = localOnly
-          ? utf8.decode(bytes)
-          : mime == null
-          ? await extractSelection(extension, bytes, active)
-          : null;
-      if (!active() || (content == null && mime == null)) return;
-      onFile((
+      Object? content;
+      Uint8List? original;
+      if (localOnly) {
+        content = utf8.decode(bytes);
+      } else if (mime == null) {
+        final whole =
+            !documentsOnly && extension == 'pdf' && pdfPreviewAvailable;
+        final doc = await extractSelection(
+          extension,
+          bytes,
+          active,
+          allowImageOnly: whole,
+        );
+        if (doc == null || !active()) return;
+        content = doc;
+        if (whole) {
+          // 选完文件只准备一个草稿。确认发送或手动调整范围时才渲染页图。
+          final snapshot = bytes.asUnmodifiableView();
+          original = snapshot;
+          content = doc.withPageReader(
+            (page) => renderPdfPreview(snapshot, page, maxEdge: 1440),
+          );
+        }
+      }
+      final ChatAttachment attachment = (
         name: name,
         image: mime == null ? null : bytes,
         mime: mime,
         content: content,
         view: null,
-      ));
+      );
+      if (original != null && onPdf != null) {
+        await onPdf(attachment, original);
+      } else {
+        await onFile(attachment);
+      }
     } on DocumentException catch (e) {
       if (active()) notice(e.message);
     } catch (_) {

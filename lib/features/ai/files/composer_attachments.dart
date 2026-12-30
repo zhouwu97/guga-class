@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
-import '../turn_input.dart' show ChatAttachment;
+import '../turn_input.dart' show ChatAttachment, ChatAttachmentPages;
+import 'document.dart' show SelectedDocument;
 import 'photo_library.dart';
 
 enum AttachmentState { working, ready, failed }
@@ -19,12 +20,14 @@ class ComposerItem {
     this.thumb,
     this.data,
     this.state = AttachmentState.ready,
-  }) : stored = false;
+  }) : stored = false,
+       pdf = null;
 
   ComposerItem.ready(
     ChatAttachment value, {
     required this.key,
     this.stored = false,
+    this.pdf,
   }) : photo = null,
        source = null,
        raw = null,
@@ -39,6 +42,9 @@ class ComposerItem {
 
   /// 从资料库选来的文件。
   final bool stored;
+
+  /// 仅草稿持有，随时可从手选页或仅文字切回整份图文。
+  final ({Uint8List original, SelectedDocument whole})? pdf;
   Uint8List? thumb;
   ChatAttachment? data;
   AttachmentState state;
@@ -167,9 +173,13 @@ class _Entry extends StatelessWidget {
                 ? '正在处理'
                 : item.image
                 ? '查看图片'
+                : item.pdf != null
+                ? '调整 PDF 发送范围，${item.data?.name}'
                 : item.data?.name,
             child: GestureDetector(
-              onTap: failed ? onRetry : (item.image ? onOpen : null),
+              onTap: failed
+                  ? onRetry
+                  : (item.image || item.pdf != null ? onOpen : null),
               child: Opacity(
                 key: item.anchor,
                 opacity: item.flying ? 0 : 1,
@@ -284,6 +294,8 @@ class _Entry extends StatelessWidget {
 
   Widget _document(IosColors ios, Color ink) {
     final name = item.data?.name ?? '';
+    final pages = item.data?.pageCount ?? 0;
+    final whole = item.data?.fullPdfPageCount ?? 0;
     final dot = name.lastIndexOf('.');
     final kind = dot > 0 ? name.substring(dot + 1).toUpperCase() : '文件';
     return Container(
@@ -327,12 +339,24 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  kind,
+                  whole > 0
+                      ? '整份图文 · 全 $whole 页'
+                      : pages > 0
+                      ? '$kind · $pages 张页图'
+                      : item.pdf != null
+                      ? '仅文字'
+                      : kind,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: ios.secondary),
                 ),
               ],
             ),
           ),
+          if (item.pdf != null) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.expand_more_rounded, size: 16, color: ios.secondary),
+          ],
         ],
       ),
     );

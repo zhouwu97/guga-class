@@ -100,6 +100,26 @@ String formatGugaNumber(double value, {int digits = 1}) {
   return '$sign$whole.$frac';
 }
 
+/// 同一读数在卡片和历史图解中使用相同精度。只格式化显示值，计算保留原值。
+String formatGugaMetric(num value, {int? digits, bool trimZeros = false}) {
+  final number = value.toDouble();
+  if (digits != null && !trimZeros) {
+    return formatGugaNumber(number, digits: digits);
+  }
+  if (number.abs() <= _displayLimit &&
+      (number - number.roundToDouble()).abs() < 1e-9) {
+    return '${number.round()}';
+  }
+  final text = formatGugaNumber(number, digits: digits ?? 4);
+  final point = text.indexOf('.');
+  if (point < 0 || text.contains('e')) return text;
+  var end = text.length;
+  while (end > point && text.codeUnitAt(end - 1) == 48) {
+    end--;
+  }
+  return text.substring(0, end == point + 1 ? point : end);
+}
+
 /// 静态校验受限表达式 AST 结构与深度（拒绝未知操作符、非法引用、超深嵌套）。
 void validateGugaExpr(
   Object? expr, {
