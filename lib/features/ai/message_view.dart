@@ -239,6 +239,7 @@ extension _MessageView on _AssistantState {
           UserMessage(
             key: ObjectKey(m),
             text: originalInput(m),
+            pdfScope: pdfScopeLabel(m),
             sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
             images: messageImages(m),
             loadImage: _image,

@@ -285,6 +285,7 @@ class _Entry extends StatelessWidget {
   Widget _document(IosColors ios, Color ink) {
     final name = item.data?.name ?? '';
     final pages = item.data?.pageCount ?? 0;
+    final whole = item.data?.fullPdfPageCount ?? 0;
     final dot = name.lastIndexOf('.');
     final kind = dot > 0 ? name.substring(dot + 1).toUpperCase() : '文件';
     return Container(
@@ -328,7 +329,11 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  pages > 0 ? '$kind · $pages 张页图' : kind,
+                  whole > 0
+                      ? '整份图文 · 全 $whole 页'
+                      : pages > 0
+                      ? '$kind · $pages 张页图'
+                      : kind,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: ios.secondary),

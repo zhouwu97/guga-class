@@ -68,6 +68,7 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart'
     show AiCapability, AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'ai_file_tools_test.dart' show pdf;
 import 'ai_loopback.dart';
 import 'fixtures/responses.dart';
 import 'fake_photo_library.dart';
@@ -80,6 +81,7 @@ import 'fixtures/visual_samples.dart' as samples;
 part 'ai_chat_flows.dart';
 part 'ai_study_flows.dart';
 part 'ai_bound_figure_flows.dart';
+part 'ai_pdf_consent_flows.dart';
 part 'ai_visualization_flows.dart';
 part 'ai_visual_sample_flows.dart';
 part 'ai_web_rounds.dart';
@@ -432,6 +434,7 @@ void main() {
         _chatFlowTests();
         _studyFlows();
         _boundFigureFlows();
+        _pdfConsentFlows();
         _visualizationFlows();
         _visualSampleFlows();
         _webRoundTests();

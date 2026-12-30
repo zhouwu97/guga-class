@@ -1,11 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart' show AiChange, parseAiReply;
 import '../workspaces/workspace.dart';
 import 'answer.dart' show changePayload, withoutPayload;
 import 'completion.dart';
+import 'files/pdf_reading.dart';
 import 'agent_actions.dart';
 import 'limit_stop.dart';
 import 'process_step.dart' show TaskStatus;
@@ -13,6 +15,7 @@ import 'reasoning_replay.dart';
 import 'answer_sources.dart';
 import 'agent_run.dart';
 import 'model_adapter.dart';
+import 'message_time.dart';
 import 'model_exchange.dart';
 import 'agent_budget.dart';
 import 'agent_context.dart';
@@ -56,6 +59,7 @@ export 'agent_runtime.dart' show queryFromText;
 part 'agent_access.dart';
 part 'agent_registry.dart';
 part 'agent_repair.dart';
+part 'agent_pdf.dart';
 part 'agent_sources.dart';
 part 'agent_stream.dart';
 
@@ -113,6 +117,8 @@ Future<Completion> runAgent(
   ContextSearch? contextSearch,
   AnswerSources? answerSources,
   bool hasAttachments = false,
+  PdfReading? pdfReading,
+  String? previousPdfQuestion,
   List<UserSkill> selected = const [],
   List<UserSkill> automatic = const [],
   void Function(List<UserSkill>)? onLoaded,
@@ -185,6 +191,17 @@ Future<Completion> runAgent(
 
   final noTools = access.noTools;
   if (noTools) extraTools = const [];
+  if (pdfReading != null &&
+      (!hasAttachments ||
+          !access.userAttachment ||
+          noTools ||
+          request == null ||
+          !identical(request, messages.last))) {
+    throw const AiEndpointException('PDF 本轮授权已失效，请重新选择文件');
+  }
+  final pdf = pdfReading == null
+      ? null
+      : _PdfRequests(pdfReading, question.isEmpty ? previousPdfQuestion : null);
   final local = access.schedule;
   // 记忆工具由传入的策略限定工作区。一次性资料授权还要绑定实际查询的课表。
   final matchingSession =
@@ -282,9 +299,10 @@ Future<Completion> runAgent(
       web?.preferSearch != true;
   // 文档内容不一定与本学期有关。普通附件对话只声明已授权的校历查询，
   // 不把校历当题设塞入首包，也不根据用户用词决定是否读取。
+  final hasMaterial = fileTools.isNotEmpty || image || pdfReading != null;
   final calendarOnDemand =
       native &&
-      (fileTools.isNotEmpty || image) &&
+      hasMaterial &&
       skill == AiSkill.free &&
       access.explicitSkill == null;
   final queries = {
@@ -744,7 +762,7 @@ Future<Completion> runAgent(
         final role = [
           if (persona.isNotEmpty) persona,
           // 只随本轮已选材料提供带练用法，不挤占普通长对话的公共前缀。
-          if (visualization && (fileTools.isNotEmpty || image) && !imported)
+          if (visualization && hasMaterial && !imported)
             AgentContext.materialGuide,
           if (calendarOnDemand && queries.isNotEmpty)
             '材料中的时间和安排以原文为准。仅在用户本人明确要求关联个人课表、考试或计划时才查对应数据。'
@@ -800,7 +818,10 @@ Future<Completion> runAgent(
             : null,
         directory: directory,
         control: !supplement && finalRound
-            ? '请停止调用工具，说明已完成什么、还剩什么以及下一步。'
+            ? pdf == null
+                  ? '请停止调用工具，说明已完成什么、还剩什么以及下一步。'
+                  : '请停止调用工具。用已取得的材料与结果直接回答，遵循用户指定的格式和提示深度。'
+                        '能完成的内容现在给出。遇到确实缺少依据的部分，指出具体缺口。'
             : null,
         forceControl: finalRound,
         guidance: supplement
@@ -869,6 +890,29 @@ Future<Completion> runAgent(
           (first || resized && round == 0 && size > contextLimit)) {
         final changed = await beforeHistoryFit(prefix());
         if (changed) throw const HistoryCompacted();
+      }
+      // 在历史重建和本轮发送确认后装载。只改出站副本，缩窗重算，工具往返复用。
+      if (pdf != null && (first || resized && round == 0)) {
+        await pdf.prepare(
+          context: context,
+          schemas: schemas,
+          capacity: capacity,
+          original: request!,
+          question: question,
+          endpoint: e,
+          adapter: adapter,
+          client: client,
+          limits: limits,
+          run: run,
+          active: active,
+          authorize: sources.checkSources,
+          stage: stage,
+        );
+        if (lastRequest != (limits.remainingModels <= 1)) {
+          // 预读用完可用的中间请求后，重新按最终回答组装工具权限。
+          continue;
+        }
+        size = context.fitReplay(schemas, capacity, first: first);
       }
       if (size > contextLimit) {
         size = await context.fit(
@@ -1219,6 +1263,11 @@ Future<Completion> runAgent(
                 round == 0 &&
                 (detail.contains('tool') || detail.contains('function'))) {
               if (fileTools.isNotEmpty) {
+                if (pdf != null) {
+                  throw const AiEndpointException(
+                    '接口不支持文件工具，无法继续核对。已发送的材料无法撤回',
+                  );
+                }
                 throw const AiEndpointException('接口不支持文件工具，未读取文件正文');
               }
               functions = false;

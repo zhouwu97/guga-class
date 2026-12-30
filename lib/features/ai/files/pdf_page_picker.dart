@@ -11,8 +11,8 @@ import '../glass.dart' show AiPressable;
 import 'document.dart';
 import 'pdf_preview.dart';
 
-/// null 取消导入，空集合只取文字。返回键始终是 PDF 原件中从 1 起的页码。
-Future<Map<int, Uint8List>?> pickPdfPages(
+/// null 取消导入。手选和整份图文分别授权，页码始终从原件第 1 页起算。
+Future<PdfPageSelection?> pickPdfPages(
   BuildContext context, {
   required Uint8List original,
   required SelectedDocument document,
@@ -21,7 +21,7 @@ Future<Map<int, Uint8List>?> pickPdfPages(
 }) async {
   if (!active()) return null;
   final result = await Navigator.of(context).push(
-    aiRoute<Map<int, Uint8List>>(
+    aiRoute<PdfPageSelection>(
       context,
       (_) => _Picker(original, document, active, limit),
     ),
@@ -196,7 +196,9 @@ class _PickerState extends State<_Picker> {
     setState(() {
       _notice = null;
       if (_chosen.remove(page)) return;
-      if (_chosen.length < widget.limit) {
+      if (widget.limit == 0) {
+        _notice = '手选页图需要附件名额，请先移除其他附件';
+      } else if (_chosen.length < widget.limit) {
         _chosen.add(page);
       } else {
         _notice = '最多可选 ${widget.limit} 张，请先取消一页';
@@ -204,10 +206,15 @@ class _PickerState extends State<_Picker> {
     });
   }
 
+  void _chooseWhole() {
+    if (!_active || !_route.isCurrent || _saving) return;
+    Navigator.pop(context, const PdfPageSelection.all());
+  }
+
   Future<void> _confirm() async {
     if (_saving || !_active) return;
     if (_chosen.isEmpty) {
-      if (_hasText) Navigator.pop(context, <int, Uint8List>{});
+      if (_hasText) Navigator.pop(context, const PdfPageSelection.manual({}));
       return;
     }
     if (_loading) return;
@@ -233,7 +240,7 @@ class _PickerState extends State<_Picker> {
     }
     // 渲染期间若有别的页面盖上来，不替用户关闭那个页面或继续导入。
     if (_route.isCurrent) {
-      _route.navigator?.pop(result);
+      _route.navigator?.pop(PdfPageSelection.manual(result));
     } else {
       _route.navigator?.removeRoute(_route);
     }
@@ -246,13 +253,10 @@ class _PickerState extends State<_Picker> {
     final zoom = _zoom;
     final selected = _chosen.length;
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final allLabel = '整份图文 · 全 ${_all.length} 页';
+    final wholeFirst = selected == 0 && zoom == null;
     final disabled =
-        _saving ||
-        (zoom != null
-            ? _detail == null
-            : selected == 0
-            ? !_hasText
-            : _loading);
+        _saving || (zoom != null ? _detail == null : selected > 0 && _loading);
     void back() => _show(start: _start, jump: zoom);
     final label = zoom != null
         ? '${_chosen.contains(zoom) ? "取消选择" : "选择"}第 $zoom 页'
@@ -260,10 +264,8 @@ class _PickerState extends State<_Picker> {
         ? '正在生成页图…'
         : selected > 0
         ? '加入 $selected 张页图'
-        : _hasText
-        ? '只用文字'
-        : '请先选择页图';
-    return PopScope<Map<int, Uint8List>>(
+        : allLabel;
+    return PopScope<PdfPageSelection>(
       canPop: zoom == null,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && zoom != null) back();
@@ -283,7 +285,11 @@ class _PickerState extends State<_Picker> {
                     ? '双指缩放查看细节'
                     : _filter
                     ? '每页少于 $_few 字 · 页图仅本轮使用'
-                    : '仅本轮使用 · 最多选 ${widget.limit} 张页图');
+                    : widget.limit == 0
+                    ? '附件已满，不能单独添加页图'
+                    : _hasText
+                    ? '整份逐页附图，手选最多 ${widget.limit} 张。文字范围在发送时选择。'
+                    : '没有文字层 · 可手选 ${widget.limit} 张或发送整份图文');
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Column(
@@ -322,12 +328,23 @@ class _PickerState extends State<_Picker> {
                         ),
                       ),
                     ),
+                  if (!typing && zoom == null && (_hasText || selected > 0))
+                    IosTextButton(
+                      wholeFirst ? '只用文字' : allLabel,
+                      onPressed: _saving
+                          ? null
+                          : wholeFirst
+                          ? _confirm
+                          : _chooseWhole,
+                    ),
                   if (!typing || !compact)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: AiPressable(
                         onTap: disabled
                             ? null
+                            : wholeFirst
+                            ? _chooseWhole
                             : zoom == null
                             ? _confirm
                             : () => _toggle(zoom),

@@ -3,6 +3,7 @@ import 'dart:math' show min;
 
 import '../../ai_endpoint.dart';
 import 'decision_diagnostics.dart';
+import 'files/pdf_reading.dart' show PdfBatch;
 import 'components/renderer.dart' show gugaCardProtocolPrompt;
 import 'generative_ui/lang/handbook.dart';
 import 'history_window.dart';
@@ -499,12 +500,36 @@ $_external$_restrictions
 
   int _estimate(List<Data> messages, List<Data> schemas) {
     final outgoing = _wire(messages);
-    final base = estimateTokens(
-      jsonEncode([
-        outgoing,
-        schemas,
-      ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
-    );
+    // 仅省略已知图片字段中的 base64。正文里出现 data:image/ 仍按原文计入。
+    var imageCost = 0;
+    Data imagePlaceholder(Map part) {
+      imageCost += PdfBatch.imageCost;
+      return {
+        ...part.cast<String, dynamic>(),
+        'image_url': {...(part['image_url'] as Map), 'url': '[图片]'},
+      };
+    }
+
+    Data forEstimate(Data row) {
+      final content = row['content'];
+      if (content is! List) return row;
+      return {
+        ...row,
+        'content': [
+          for (final part in content)
+            if (part case {
+              'type': 'image_url',
+              'image_url': {'url': final String url},
+            } when url.startsWith('data:image/'))
+              imagePlaceholder(part)
+            else
+              part,
+        ],
+      };
+    }
+
+    final projected = outgoing.map(forEstimate).toList();
+    final base = estimateTokens(jsonEncode([projected, schemas])) + imageCost;
     final adapter = replayAdapter;
     if (reasoning != ReasoningHistory.responses || adapter == null) return base;
     return outgoing.fold(

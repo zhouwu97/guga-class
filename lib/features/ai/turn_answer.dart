@@ -37,6 +37,7 @@ import 'model_adapter.dart';
 import 'turn_access.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
+import 'files/pdf_reading.dart';
 import 'user_skills.dart';
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
@@ -68,6 +69,8 @@ class TurnAnswer {
     this.selected = const [],
     this.automatic = const [],
     this.hasAttachments = false,
+    this.pdfReading,
+    this.previousPdfQuestion,
     this.actions,
     this.persona = '',
   });
@@ -123,6 +126,8 @@ class TurnAnswer {
   LocalTerm get _now => actions?.term ?? term;
   final List<UserSkill> selected, automatic;
   final bool hasAttachments;
+  final PdfReading? pdfReading;
+  final String? previousPdfQuestion;
   bool get usedLibrary => _search?.usedLibrary == true;
   bool get _remote =>
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
@@ -399,6 +404,8 @@ class TurnAnswer {
         actions: actions,
         persona: persona,
         hasAttachments: contextualInput,
+        pdfReading: pdfReading,
+        previousPdfQuestion: previousPdfQuestion,
         approveContext: approveContext,
         askUser: askUser,
         capabilities: policy.capabilities,

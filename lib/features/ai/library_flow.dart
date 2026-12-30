@@ -162,7 +162,7 @@ extension _LibraryFlow on _AssistantState {
             children: [
               const Text('存入资料库', style: TextStyle(fontSize: 15)),
               Text(
-                _savable.any((f) => f.pageCount > 0)
+                _savable.any((f) => f.pageCount > 0 || f.wholePdf != null)
                     ? '只保存文档文字，不保存 PDF 页图'
                     : '以后直接问，不用再选文件',
                 maxLines: 1,

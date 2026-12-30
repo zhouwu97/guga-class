@@ -136,11 +136,36 @@ class DocumentPart {
 }
 
 class SelectedDocument {
-  SelectedDocument._(this.unit, [this.pageImages = const {}]);
+  SelectedDocument._(this.unit, [this.pageImages = const {}, this.pageReader]);
   final String unit;
 
   /// 页图只属于当前附件，不进入目录、文字工具、资料库或聊天图片存储。
   final Map<int, Uint8List> pageImages;
+
+  /// 仅聊天用户选中整份图文时绑定的本地渲染入口。不得随正文副本传递。
+  final Future<Uint8List?> Function(int page)? pageReader;
+
+  SelectedDocument withPageReader(Future<Uint8List?> Function(int page) read) {
+    if (unit != '页' || length == 0 || length > 200 || pageImages.isNotEmpty) {
+      throw const DocumentException('请重新选择整份 PDF');
+    }
+    return _copyPages(const {}, read);
+  }
+
+  SelectedDocument _copyPages(
+    Map<int, Uint8List> pages, [
+    Future<Uint8List?> Function(int page)? read,
+  ]) {
+    final result = SelectedDocument._(unit, Map.unmodifiable(pages), read);
+    for (final part in _parts) {
+      if (part.source != result.length + 1) {
+        throw const DocumentException('PDF 页码不连续，请重新选择');
+      }
+      result._add(part.source, part.text);
+    }
+    return result;
+  }
+
   late final bool imageOnly =
       unit == '页' && _parts.every((p) => p.text.trim().isEmpty);
 
@@ -150,7 +175,7 @@ class SelectedDocument {
     }
     if (images.isEmpty) {
       if (imageOnly) throw const DocumentException('没有文字层，请至少选择一张页图');
-      if (pageImages.isEmpty) return this;
+      if (pageImages.isEmpty && pageReader == null) return this;
     }
     var size = 0;
     final pages = <int, Uint8List>{};
@@ -172,15 +197,12 @@ class SelectedDocument {
       }
       pages[n] = Uint8List.fromList(bytes).asUnmodifiableView();
     }
-    final result = SelectedDocument._(unit, Map.unmodifiable(pages));
-    for (final part in _parts) {
-      result._add(part.source, part.text);
-    }
-    return result;
+    return _copyPages(pages);
   }
 
-  SelectedDocument get textOnly =>
-      pageImages.isEmpty ? this : withPageImages(const {});
+  SelectedDocument get textOnly => pageImages.isEmpty && pageReader == null
+      ? this
+      : withPageImages(const {});
   final _parts = <DocumentPart>[];
   final _sheets = <String>{};
   int _characters = 0, _maxWidth = 0, _cells = 0;

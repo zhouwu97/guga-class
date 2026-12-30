@@ -12,6 +12,15 @@ const _maxOutput = 4 * 1024 * 1024;
 bool get pdfPreviewAvailable =>
     fullEdition && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+/// 整份图文在确认发送后才逐页渲染。手选为空时只取文字，不授予整份图文权限。
+final class PdfPageSelection {
+  const PdfPageSelection.all() : whole = true, images = const {};
+  const PdfPageSelection.manual(this.images) : whole = false;
+
+  final bool whole;
+  final Map<int, Uint8List> images;
+}
+
 /// 使用已获本轮授权的 PDF 原件。页码从 1 开始，成功返回白底 JPEG。
 Future<Uint8List?> renderPdfPreview(
   Uint8List original,

@@ -401,6 +401,7 @@ class ChatDispatch {
     final question = input.question;
     final query = input.webQuery;
     final origin = normalizeApiOrigin(endpoint.url);
+    final previousProvider = session.provider;
     turn.start(
       profiles: settings,
       question: decision.noTools ? '' : question,
@@ -685,6 +686,19 @@ class ChatDispatch {
         selected: input.selected,
         automatic: input.automatic,
         hasAttachments: input.hasAttachments,
+        pdfReading: input.pdfReading,
+        previousPdfQuestion:
+            input.pdfReading != null &&
+                question.isEmpty &&
+                history.term == term.id &&
+                identical(history, session)
+            ? prepared.previousPdfRequest(
+                history,
+                previousProvider: previousProvider,
+                recipient: origin,
+                credentials: settings.reservedTokens,
+              )
+            : null,
         askUser:
             input.fromCard ||
                 input.compress ||

@@ -699,10 +699,16 @@ void main() {
       expect(find.byKey(const ValueKey('library-save')), findsNothing);
       f.model.reply('全文讲三章。');
       await f.send('总结全文');
-      await f.see('继续');
-      await f.tap(find.text('继续'));
+      await f.see('发送全部正文');
+      expect(find.text('按需读取'), findsOneWidget);
+      expect(f.model.bytes, isEmpty);
+      await f.tap(find.text('发送全部正文'));
       await f.see('全文讲三章。');
       expect(f.body(0), contains('模电课件.pdf'));
+      expect(f.body(0), contains('PN 结的单向导电性'));
+      expect(f.body(0), contains('共射放大电路的静态工作点'));
+      expect(f.body(0), contains('相位条件为 2nπ'));
+      expect(f.body(0), isNot(contains('别的学期.md')));
       expect(f.library.files, hasLength(2));
       await f.flush(10);
     });

@@ -12,6 +12,7 @@ import 'files/photo_drawer.dart';
 import 'files/photo_library.dart';
 import 'files/picker.dart';
 import 'files/pdf_page_picker.dart';
+import 'files/pdf_reading.dart';
 import 'mcp/mcp.dart';
 import 'task_settings.dart';
 import 'task_recovery.dart';
@@ -1062,7 +1063,24 @@ class _AssistantState extends State<AssistantPage>
       return false;
     }
     final finished = Completer<void>();
-    var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
+    // 整份图文有独立的发送确认。非本次草稿、已有预算及普通附件沿用原时限。
+    final wholePages =
+        queued == null &&
+            !directReply &&
+            !compress &&
+            edit == null &&
+            retryExplanation == null &&
+            continueFrom == null &&
+            !external
+        ? files.fold<int>(0, (sum, f) => sum + f.fullPdfPageCount)
+        : 0;
+    AgentBudget newBudget() => wholePages == 0
+        ? AgentBudget(policy: profiles.taskLimits)
+        : AgentBudget(
+            policy: profiles.taskLimits,
+            deadline: PdfReading.wholeDeadline(wholePages),
+          );
+    var budget = continued ?? newBudget();
     final requestProfile = profiles;
     _activeBudget = budget;
     final epoch = _memoryEpoch;
@@ -1097,7 +1115,7 @@ class _AssistantState extends State<AssistantPage>
       if (!identical(requestProfile, profiles)) {
         if (continued != null || queued != null) return false;
         budget.cancel();
-        _activeBudget = budget = AgentBudget(policy: profiles.taskLimits);
+        _activeBudget = budget = newBudget();
       }
       // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
       final current = endpoint;

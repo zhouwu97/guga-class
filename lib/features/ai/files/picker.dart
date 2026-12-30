@@ -19,7 +19,7 @@ Future<void> pickChatFiles({
   required bool Function() active,
   required FutureOr<void> Function(ChatAttachment) onFile,
   required void Function(String) notice,
-  Future<Map<int, Uint8List>?> Function(
+  Future<PdfPageSelection?> Function(
     Uint8List original,
     SelectedDocument document,
     int limit,
@@ -97,10 +97,7 @@ Future<void> pickChatFiles({
         content = utf8.decode(bytes);
       } else if (mime == null) {
         final choose =
-            !documentsOnly &&
-                extension == 'pdf' &&
-                pageRoom > 0 &&
-                pdfPreviewAvailable
+            !documentsOnly && extension == 'pdf' && pdfPreviewAvailable
             ? choosePdfPages
             : null;
         final doc = await extractSelection(
@@ -112,18 +109,27 @@ Future<void> pickChatFiles({
         if (doc == null || !active()) return;
         content = doc;
         if (choose != null) {
-          final limit = pageRoom.clamp(1, maxPdfPageImages);
-          final pages = await choose(bytes, doc, limit);
+          final limit = pageRoom.clamp(0, maxPdfPageImages);
+          // 文件只读一次。预览和后续渲染绑定已解析、已验证的同一份内存快照。
+          final original = bytes.asUnmodifiableView();
+          final selection = await choose(original, doc, limit);
           if (!active()) return;
-          if (pages == null) {
+          if (selection == null) {
             pageRoom++;
             continue;
           }
-          if (pages.length > limit) {
-            throw DocumentException('当前最多可选 $limit 张页图');
+          if (selection.whole) {
+            content = doc.withPageReader(
+              (page) => renderPdfPreview(original, page, maxEdge: 1440),
+            );
+          } else {
+            final pages = selection.images;
+            if (pages.length > limit) {
+              throw DocumentException('当前最多可选 $limit 张页图');
+            }
+            content = doc.withPageImages(pages);
+            pageRoom -= pages.length;
           }
-          content = doc.withPageImages(pages);
-          pageRoom -= pages.length;
         }
       }
       await onFile((

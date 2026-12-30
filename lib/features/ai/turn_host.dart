@@ -37,7 +37,73 @@ class _PageTurn {
   final saved = <String>[];
 }
 
+enum _PdfScope { full, onDemand }
+
+String _selectedPdfPages(List<ChatAttachment> files) {
+  final descriptions = [
+    for (final f in files)
+      if (f.selectedPdfPages.isNotEmpty)
+        '${jsonEncode(f.name)} · 第 ${f.selectedPdfPages.join('、')} 页',
+  ];
+  return descriptions.join('\n');
+}
+
 extension _TurnHost on _AssistantState {
+  Future<_PdfScope?> _choosePdfScope(TurnInput input, String recipient) {
+    final files = input.attachments;
+    final pages = files.fold(0, (n, f) => n + f.pageCount);
+    final images = files.where((f) => f.image != null).length;
+    final pageTotal = files.fold(0, (n, f) => n + f.fullPdfPageCount);
+    final whole = [
+      for (final file in files)
+        if (file.fullPdfPageCount > 0)
+          '${jsonEncode(file.name)} · 全 ${file.fullPdfPageCount} 页',
+    ];
+    final shared = [
+      '文件名和目录',
+      if (images > 0) '$images 张图片',
+      if (pages > 0) '选中的 $pages 张 PDF 页图\n${_selectedPdfPages(files)}',
+    ].join('、');
+    final other = files.any(
+      (f) => f.textDocument != null && f.textDocument!.unit != '页',
+    );
+    final scope = whole.isEmpty
+        ? '全部正文包括本轮所有 PDF 可提取的文字层。长文可能分批发送，产生额外请求和费用。'
+              '按需读取由模型选取片段，短文件也可能读完。'
+        : '共 $pageTotal 张整页图\n${whole.join('\n')}\n\n'
+              '发送所有 PDF 的完整文字层。'
+              '${files.any((f) => f.wholePdf == null && f.textDocument?.unit == '页') ? '仅上列文件附全部页图，其他 PDF 仅附手选页图。' : ''}'
+              '分批会产生额外请求和费用，本轮最多等待 ${PdfReading.wholeDeadline(pageTotal).inMinutes} 分钟，可随时停止。';
+    return showIosDialog<_PdfScope>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('发送本轮附件？'),
+        content: Text(
+          '将向 $recipient 发送$shared。'
+          '${pages > 0 || whole.isNotEmpty ? '不发送原件，页图不存入聊天或资料库。' : '不发送原件或页图。'}\n\n'
+          '$scope${other ? '其他文档始终按需读取。' : ''}\n\n'
+          '文件仅本轮可读，回答中的引文可能保存在会话里。',
+        ),
+        actions: [
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, _PdfScope.full),
+            child: Text(whole.isEmpty ? '发送全部正文' : '发送整份图文'),
+          ),
+          if (whole.isEmpty)
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, _PdfScope.onDemand),
+              child: const Text('按需读取'),
+            ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _runRequest(
     AgentBudget budget,
     TurnInput prepared,
@@ -96,13 +162,20 @@ extension _TurnHost on _AssistantState {
         store.revision == revision &&
         endpoint == e;
     bool active() => budget.active && stillHere();
-    if (prepared.attachments.isNotEmpty) {
+    if (prepared.hasReadablePdf) {
+      final scope = await _choosePdfScope(prepared, Uri.parse(e.url).authority);
+      if (scope == null || !active()) return;
+      if (scope == _PdfScope.full) prepared.approveFullPdfText();
+    } else if (prepared.attachments.isNotEmpty) {
+      if (prepared.attachments.any((f) => f.wholePdf != null)) {
+        return notice('当前无法发送整份图文，请重新选择附件');
+      }
       final images = prepared.attachments.where((f) => f.image != null).length;
       final hasFiles = images < prepared.attachments.length;
       final pages = prepared.attachments.fold(0, (n, f) => n + f.pageCount);
       final contents = [
         if (images > 0) '$images 张图片',
-        if (pages > 0) '$pages 张所选 PDF 页图',
+        if (pages > 0) '$pages 张所选 PDF 页图\n${_selectedPdfPages(prepared.attachments)}',
         if (hasFiles)
           prepared.attachments.any((f) => f.textDocument != null)
               ? '文件名及回答所需的文档片段'
@@ -532,7 +605,10 @@ extension _TurnHost on _AssistantState {
                 !prepared.edited &&
                 prepared.attachments.isNotEmpty &&
                 prepared.attachments.every(
-                  (f) => f.textDocument != null && f.pageCount == 0,
+                  (f) =>
+                      f.textDocument != null &&
+                      f.pageCount == 0 &&
+                      f.fullPdfPageCount == 0,
                 ) &&
                 prepared.selected.isEmpty &&
                 !turn.run.usedUserSkill &&

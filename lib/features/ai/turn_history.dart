@@ -52,6 +52,49 @@ class TurnHistory {
   final FigureHistoryPrivacy? figurePrivacy;
   final FigureEditTarget? edit;
 
+  /// 只引用真实入窗、一般文本的上一句。不能把旧附件、卡片、回答或操作上下文带入分批请求。
+  String? previousPdfRequest(
+    ChatSession session, {
+    required String? previousProvider,
+    required String? recipient,
+    required Set<String> credentials,
+  }) {
+    if (recipient == null ||
+        recipient.isEmpty ||
+        recipient != previousProvider ||
+        recipient != session.provider) {
+      return null;
+    }
+    final old = session.messages;
+    final i = old.length - 3;
+    if (i < session.historyFrom ||
+        old.last['role'] != 'user' ||
+        !_visiblePair(old, session.historyFrom, session.inHistory, i + 1)) {
+      return null;
+    }
+    final original = old[i];
+    final text = original['content'];
+    if (text is! String ||
+        text.trim().isEmpty ||
+        original['inputVersion'] != 2 ||
+        original['userSkills'] != null ||
+        original['namedSkill'] != null ||
+        original['studyIntent'] != null ||
+        original['continues'] != null ||
+        original['originalInput'] != null ||
+        original['webQuery'] == true ||
+        original['hasFiles'] == true ||
+        original['carriedImages'] != null ||
+        credentials.any((s) => s.isNotEmpty && text.contains(s))) {
+      return null;
+    }
+    final prior = messages
+        .where((row) => positions[row] == i && row['role'] == 'user')
+        .singleOrNull;
+    if (prior == null || prior['content'] != text) return null;
+    return text;
+  }
+
   static bool _visiblePair(
     List<Data> original,
     int from,

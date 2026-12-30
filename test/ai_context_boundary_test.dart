@@ -722,7 +722,7 @@ void main() {
     expect(marker['userSkills'].single['id'], skill.id);
     expect(f.session.messages.last['taskSteps'].single['title'], '新步骤');
   }, skip: !aiBuiltinEnabled);
-  for (final mode in ['去重', '超长', '写出前改动', '凭据']) {
+  for (final mode in ['去重', '超长', '写出前改动', '凭据', '编号含连续数字组']) {
     test('限额继续按整条保护课表和计划：$mode', () async {
       final plans = <StudyPlan>[];
       final actions = AgentActions(
@@ -748,7 +748,13 @@ void main() {
           ? f.model.endpoint.key
           : '';
       plans.add(
-        StudyPlan.create(
+        // 随机 UUID 有时会命中隐私过滤。固定相差一位的两种编号，保留安全和被拦截的分支。
+        StudyPlan(
+          id: mode == '编号含连续数字组'
+              ? 'abcdefab-abcd-4567-8910-12345abcdef0'
+              : 'abcdefab-abcd-4567-8910-1234aabcdef0',
+          createdAt: 0,
+          updatedAt: 0,
           workspaceId: f.term.id,
           title: '期末安排$extra',
           startDate: '2030-01-01',

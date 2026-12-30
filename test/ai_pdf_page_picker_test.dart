@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/edition.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/pdf_page_picker.dart';
+import 'package:guga_schedule/features/ai/files/pdf_preview.dart';
 
 import 'ai_file_tools_test.dart' show pdf;
 
@@ -19,7 +20,7 @@ void main() {
   final jpeg = File('assets/branding/app-icon.jpg').readAsBytesSync();
   final batches = <List<int>>[];
   final singles = <int>[];
-  final answers = <Map<int, Uint8List>?>[];
+  final answers = <PdfPageSelection?>[];
   bool active = true;
   bool fail = false;
   bool oversized = false;
@@ -147,10 +148,27 @@ void main() {
 
   if (!fullEdition) return;
 
+  testWidgets('整份图文 · 纯扫描件一次选择全部物理页，不预生成大图', (t) async {
+    await open(t, count: 47, dark: true, empty: true);
+    expect(find.text('只用文字'), findsNothing);
+    final all = find.text('整份图文 · 全 47 页');
+    expect(all.hitTestable(), findsOneWidget);
+    await t.tap(all);
+    await settled(t);
+    expect(answers.single!.whole, isTrue);
+    expect(answers.single!.images, isEmpty);
+    expect(singles, isEmpty);
+  });
+
   testWidgets('手机深色大字，47 页跳转、筛选、跨组改选，按原页码升序确认', (t) async {
     await open(t, count: 47, dark: true);
     expect(find.text('选择 PDF 页图'), findsOneWidget);
     expect(find.text('只用文字'), findsOneWidget);
+    final whole = find.text('整份图文 · 全 47 页');
+    expect(
+      t.getCenter(whole).dy,
+      greaterThan(t.getCenter(find.text('只用文字')).dy),
+    );
     expect(batches.single.length, inInclusiveRange(6, 12));
     expect(singles, isEmpty);
     await t.enterText(find.byType(CupertinoTextField), '47');
@@ -162,6 +180,10 @@ void main() {
     expect(find.text('第 47 页').hitTestable(), findsOneWidget);
     await t.tap(find.text('第 47 页'));
     await t.pump();
+    expect(
+      t.getCenter(find.text('加入 1 张页图')).dy,
+      greaterThan(t.getCenter(whole).dy),
+    );
     await t.tap(find.text('少字页'));
     await settled(t);
     expect(batches.last, [2, 47]);
@@ -176,15 +198,37 @@ void main() {
     await t.tap(find.text('加入 2 张页图'));
     await settled(t);
     expect(singles, [2, 47]);
-    expect(answers.single!.keys, [2, 47]);
-    expect(answers.single![47]![2], 47);
+    expect(answers.single!.whole, isFalse);
+    expect(answers.single!.images.keys, [2, 47]);
+    expect(answers.single!.images[47]![2], 47);
+  });
+
+  testWidgets('整份图文 · 不沿用手选列表、少字筛选或手选附件限额', (t) async {
+    await open(t, count: 47, limit: 1, dark: true);
+    await t.tap(find.text('少字页'));
+    await settled(t);
+    await t.tap(find.text('第 2 页'));
+    await t.pump();
+    expect(find.text('加入 1 张页图'), findsOneWidget);
+    await t.tap(find.text('整份图文 · 全 47 页'));
+    await settled(t);
+    expect(answers.single!.whole, isTrue);
+    expect(singles, isEmpty);
+    await open(t, count: 2, limit: 0);
+    await t.tap(find.text('第 1 页'));
+    await t.pump();
+    expect(find.textContaining('需要附件名额'), findsOneWidget);
+    await t.tap(find.text('整份图文 · 全 2 页'));
+    await settled(t);
+    expect(answers.last!.whole, isTrue);
   });
 
   testWidgets('只用文字、取消与空文字行为不同，限制页图张数', (t) async {
     await open(t);
     await t.tap(find.text('只用文字'));
     await settled(t);
-    expect(answers.single, isEmpty);
+    expect(answers.single!.whole, isFalse);
+    expect(answers.single!.images, isEmpty);
     await open(t, empty: true, limit: 1);
     expect(find.text('只用文字'), findsNothing);
     await t.tap(find.text('第 2 页'));
@@ -247,7 +291,7 @@ void main() {
     await t.tap(find.text('加入 1 张页图'));
     await settled(t);
     expect(singles, [2, 2]);
-    expect(answers.single!.keys, [2]);
+    expect(answers.single!.images.keys, [2]);
   });
 
   testWidgets('批量失败可重试，合计超过 4 MiB 不交付，减少页数后可确认', (t) async {
@@ -269,7 +313,7 @@ void main() {
     await t.pump();
     await t.tap(find.text('加入 1 张页图'));
     await settled(t);
-    expect(answers.single!.keys, [1]);
+    expect(answers.single!.images.keys, [1]);
   });
 
   testWidgets('确认途中切到其他页面，不关闭新页面或自动加入文件', (t) async {

@@ -3,11 +3,14 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart' show AiEndpointException;
 import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/edition.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/files/picker.dart';
+import 'package:guga_schedule/features/ai/files/pdf_preview.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 
@@ -108,6 +111,339 @@ void main() {
 
   if (!fullEdition) return;
 
+  TurnInput prepareOrder(List<ChatAttachment> files) => TurnInput.prepare(
+    session: ChatSession('term'),
+    input: '比较文档 1、2',
+    profiles: AiProfiles([]),
+    files: files,
+    disabled: {},
+    notice: fail,
+  )!;
+
+  test('文档顺序 · 整份扫描排在可查正文前，预读、正文、气泡和工具各有明确对应', () async {
+    final scan = SelectedDocument.parse(
+      'pdf',
+      pdf(['', '']),
+      allowImageOnly: true,
+    ).withPageReader((n) async => _frame(n));
+    final doc = SelectedDocument.parse('pdf', pdf(['second-note']));
+    final input = prepareOrder([_file('a.pdf', scan), _file('b.pdf', doc)])
+      ..approveFullPdfText();
+    final body = input.content as String;
+    final dir = jsonDecode(body.split('\n').last) as List;
+    expect(dir.map((d) => (d['document'], d['file'], d['name'])), [
+      (1, 2, 'a.pdf'),
+      (2, 1, 'b.pdf'),
+    ]);
+    expect(dir.first['imagesOnly'], isTrue);
+    final read = input.pdfReading!;
+    final pre = read
+        .batches(capacity: 32000, maxBatches: 8, question: input.question)
+        .single;
+    final rendered = await pre.render(() {}, null);
+    final parts = rendered.messages.last['content'] as List;
+    expect(parts.first['text'], contains('[[2,1],[2,2]]'));
+    expect(parts.skip(1).map((p) => p['image_url']['url']), [
+      for (final i in [1, 2])
+        'data:image/jpeg;base64,${base64Encode(_frame(i))}',
+    ]);
+    for (final text in [read.direct(32000)!, parts.first['text'] as String]) {
+      final pages = jsonDecode(text.split('\n').last) as List;
+      expect(pages.map((p) => (p['document'], p['file'], p['page'])), [
+        (2, 1, 1),
+        (1, 2, 1),
+        (1, 2, 2),
+      ]);
+      expect(
+        text.split('\n').firstWhere((s) => s.contains('document')),
+        contains('文档序号'),
+      );
+    }
+    // 文档号来自本地映射，预读回包不能改写。缺图报错对用户显示原文档号。
+    String reply({required bool seen}) => jsonEncode({
+      'pages': [
+        for (final pair in pre.pages)
+          {
+            'file': pair.first,
+            'page': pair.last,
+            'document': 99,
+            'note': '记录',
+            'imageRead': seen && pair.first == 2,
+          },
+      ],
+    });
+    final checked = pre.checkedNotes(reply(seen: true), '预读');
+    final notes = jsonDecode(read.notes(checked).split('\n').last) as List;
+    expect(notes.map((n) => (n['document'], n['file'], n['page'])), [
+      (2, 1, 1),
+      (1, 2, 1),
+      (1, 2, 2),
+    ]);
+    final firstPage = throwsA(
+      isA<AiEndpointException>().having(
+        (e) => e.message,
+        'message',
+        contains('文件 1 第 1 页'),
+      ),
+    );
+    expect(() => pre.checkedNotes(reply(seen: false), '预读'), firstPage);
+    final unreadable = prepareOrder([
+      _file('a.pdf', scan.withPageReader((_) async => null)),
+      _file('b.pdf', doc),
+    ])..approveFullPdfText();
+    await expectLater(
+      unreadable.pdfReading!
+          .batches(
+            capacity: 32000,
+            maxBatches: 8,
+            question: unreadable.question,
+          )
+          .single
+          .render(() {}, null),
+      firstPage,
+    );
+    final tools = input.fileTools(() => true);
+    expect(
+      (await call(tools, 'read_file', {'file': 1}))['items'].single['text'],
+      contains('second-note'),
+    );
+    expect(await call(tools, 'read_file', {'file': 2}), contains('error'));
+    input.recordQuestion(reviewOrigin: null);
+    expect(
+      pdfScopeLabel(input.session.messages.single),
+      '文档 1 · 整份图文 · 全 2 页\n文档 2 · 全部正文 · 全 1 页',
+    );
+  });
+
+  test('文档顺序 · 手选纯扫描和同名 PDF 的同一页不混淆，普通图片不占文档序号', () async {
+    final scan = SelectedDocument.parse(
+      'pdf',
+      pdf(['', '', '']),
+      allowImageOnly: true,
+    ).withPageImages({2: _frame(1)});
+    final doc = SelectedDocument.parse(
+      'pdf',
+      pdf(['private-first', 'private-last']),
+    ).withPageImages({2: _frame(3)});
+    final input = prepareOrder([
+      _file('same.pdf', scan),
+      (
+        name: 'snapshot.jpg',
+        content: null,
+        image: _frame(2),
+        mime: 'jpeg',
+        view: null,
+      ),
+      _file(
+        'other.txt',
+        SelectedDocument.parse('txt', utf8.encode('private-plain')),
+      ),
+      _file('same.pdf', doc),
+    ]);
+    final content = input.content as List;
+    final text = content.first['text'] as String;
+    final rows = text
+        .split('\n')
+        .where((s) => s.startsWith('[{'))
+        .map(jsonDecode)
+        .toList();
+    final directory = rows.first as List;
+    expect(directory.map((d) => (d['document'], d['file'], d['name'])), [
+      (1, null, 'same.pdf'),
+      (2, 1, 'other.txt'),
+      (3, 2, 'same.pdf'),
+    ]);
+    expect(directory.first, {
+      'document': 1,
+      'name': 'same.pdf',
+      'imagesOnly': true,
+    });
+    expect(
+      (rows.last as List).map((d) => (d['image'], d['document'], d['page'])),
+      [(1, 1, 2), (2, null, null), (3, 3, 2)],
+    );
+    expect(text, isNot(contains('private-')));
+    expect(content.skip(1).map((p) => p['image_url']['url']), [
+      for (final n in [1, 2, 3])
+        'data:image/jpeg;base64,${base64Encode(_frame(n))}',
+    ]);
+    final tools = input.fileTools(() => true);
+    for (final (n, key) in [(1, 'private-plain'), (2, 'private-first')]) {
+      expect(
+        (await call(tools, 'read_file', {'file': n}))['items'].first['text'],
+        contains(key),
+      );
+    }
+    expect(await call(tools, 'read_file', {'file': 3}), contains('error'));
+    input.approveFullPdfText();
+    final pages =
+        jsonDecode(input.pdfReading!.direct(32000)!.split('\n').last) as List;
+    expect(pages.map((row) => (row['document'], row['file'])), [
+      (3, 2),
+      (3, 2),
+    ]);
+  });
+
+  test('文档顺序 · 两份同名可读文档选同一页，图与各自文字分别对应', () async {
+    final input = prepareOrder([
+      for (final n in [1, 2])
+        _file(
+          'same.pdf',
+          SelectedDocument.parse(
+            'pdf',
+            pdf(['text-$n']),
+          ).withPageImages({1: _frame(n)}),
+        ),
+    ]);
+    final parts = input.content as List;
+    final text = parts.first['text'] as String;
+    final sources = jsonDecode(text.split('\n').last) as List;
+    expect(sources.map((p) => (p['document'], p['image'], p['page'])), [
+      (1, 1, 1),
+      (2, 2, 1),
+    ]);
+    final tools = input.fileTools(() => true);
+    for (final n in [1, 2]) {
+      final read = await call(tools, 'read_file', {'file': n});
+      expect(read['items'].single['text'], contains('text-$n'));
+      expect(parts[n]['image_url']['url'], endsWith(base64Encode(_frame(n))));
+    }
+  });
+
+  test('文档顺序 · 仅手选扫描件无可查正文，目录不披露未选页', () {
+    final input = prepareOrder([
+      _file(
+        'scan.pdf',
+        SelectedDocument.parse(
+          'pdf',
+          pdf(['', '', '']),
+          allowImageOnly: true,
+        ).withPageImages({2: _frame(2)}),
+      ),
+    ])..approveFullPdfText();
+    expect(input.pdfReading, isNull);
+    expect(input.fileTools(() => true), isEmpty);
+    final text = (input.content as List).first['text'] as String;
+    expect(text, isNot(contains('read_file')));
+    final rows = text
+        .split('\n')
+        .where((s) => s.startsWith('[{'))
+        .map(jsonDecode);
+    expect(rows, [
+      [
+        {'document': 1, 'name': 'scan.pdf', 'imagesOnly': true},
+      ],
+      [
+        {'document': 1, 'name': 'scan.pdf', 'image': 1, 'page': 2},
+      ],
+    ]);
+  });
+
+  test('文档顺序 · 只有可查正文保持原目录与预读字段', () {
+    final input = prepareOrder([
+      _file('plain.txt', SelectedDocument.parse('txt', utf8.encode('other'))),
+      _file('book.pdf', SelectedDocument.parse('pdf', pdf(['one']))),
+    ])..approveFullPdfText();
+    for (final text in [
+      input.content as String,
+      input.pdfReading!.direct(32000)!,
+      input.pdfReading!
+          .batches(capacity: 32000, maxBatches: 8, question: input.question)
+          .single
+          .text,
+    ]) {
+      expect(text, isNot(contains('document')));
+      expect((jsonDecode(text.split('\n').last) as List).last['file'], 2);
+    }
+  });
+
+  test('PDF 气泡 · 标注只跟原消息对象，同名文件、重开和重发不继承', () {
+    final session = ChatSession('term')..provider = 'test';
+    final scan = SelectedDocument.parse(
+      'pdf',
+      pdf(List.filled(47, '')),
+      allowImageOnly: true,
+    ).withPageReader((page) async => fail('生成标注不应读取图片'));
+    const name = '资料.pdf';
+    TurnInput prepare(SelectedDocument doc) => TurnInput.prepare(
+      session: session,
+      input: '说明材料',
+      profiles: AiProfiles([]),
+      files: [_file(name, doc)],
+      disabled: {},
+      notice: fail,
+    )!;
+    const label = '整份图文 · 全 47 页';
+    prepare(scan)
+      ..approveFullPdfText()
+      ..recordQuestion(reviewOrigin: null);
+    final first = session.messages.single;
+    expect(pdfScopeLabel(first), label);
+    expect(pdfScopeLabel({...first}), isNull);
+    expect(originalInput(first), '说明材料\n[资料.pdf]');
+    session.record('assistant', '回答');
+    final text = SelectedDocument.parse('txt', utf8.encode('plain'));
+    prepare(text).recordQuestion(reviewOrigin: null);
+    expect(pdfScopeLabel(session.messages.last), isNull);
+    expect(pdfScopeLabel(first), label);
+    session.record('assistant', '新回答');
+    final encoded = jsonEncode(session.toJson());
+    expect(encoded, isNot(contains(label)));
+    final restored = ChatSession.read(jsonDecode(encoded));
+    expect(pdfScopeLabel(restored.messages.first), isNull);
+  });
+
+  test('整份图文 · 绑定原始快照，按需渲染，不挤占手选名额或写入文字副本', () async {
+    const channel = MethodChannel('guga/pdf_preview');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final bytes = pdf(List.generate(47, (n) => 'sheet-$n'));
+    final dir = await Directory.systemTemp.createTemp('guga-whole-');
+    final file = await File('${dir.path}/notes.pdf').writeAsBytes(bytes);
+    addTearDown(() async {
+      await file.delete();
+      await dir.delete();
+    });
+    final calls = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments['bytes'], bytes);
+      expect(call.arguments['maxEdge'], 1440);
+      final page = (call.arguments['pages'] as List).single as int;
+      calls.add(page);
+      return [_frame(page)];
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    FilePicker.platform = _Files([
+      PlatformFile(name: 'notes.pdf', size: bytes.length, path: file.path),
+    ]);
+    final accepted = <ChatAttachment>[];
+    await pickChatFiles(
+      external: false,
+      remaining: 1,
+      active: () => true,
+      onFile: accepted.add,
+      notice: fail,
+      choosePdfPages: (raw, doc, limit) async {
+        expect(limit, 0);
+        expect(() => raw[0] = 0, throwsUnsupportedError);
+        return const PdfPageSelection.all();
+      },
+    );
+    final picked = accepted.single;
+    expect(picked.pageCount, 0);
+    expect(picked.fullPdfPageCount, 47);
+    final doc = picked.wholePdf!;
+    expect(doc.pageImages, isEmpty);
+    expect(doc.textOnly.pageReader, isNull);
+    expect(SelectedDocument.restore(doc.encode()).pageReader, isNull);
+    expect(calls, isEmpty);
+    await file.writeAsBytes(pdf(['changed']));
+    expect(await doc.pageReader!(0), isNull);
+    expect(await doc.pageReader!(48), isNull);
+    expect(await doc.pageReader!(47), _frame(47));
+    expect(calls, [47]);
+  });
+
   test('选页随文件取消、过期或仅用文字，附件总数包含每张页图', () async {
     final dir = await Directory.systemTemp.createTemp('guga-pages-');
     addTearDown(() => dir.delete(recursive: true));
@@ -134,7 +470,7 @@ void main() {
         expect(doc[1].text, contains('two'));
         expect(limit, remaining > 3 ? 3 : remaining - 1);
         active = !expire;
-        return result;
+        return result == null ? null : PdfPageSelection.manual(result);
       },
     );
     await choose(10, null);
@@ -221,7 +557,7 @@ void main() {
     expect(parts.first['text'], contains('{"image":2,"name":"photo.jpg"}'));
     expect(
       parts.first['text'],
-      contains('{"image":3,"name":"b.pdf","page":1}'),
+      contains('{"image":3,"name":"b.pdf","page":1,"document":2}'),
     );
     valid.recordQuestion(reviewOrigin: 'test');
     expect(messageImages(session.messages.single), [photo.view]);
@@ -252,6 +588,8 @@ void main() {
           edit: edit,
         )!;
     final input = prepare(files);
+    expect(files.last.selectedPdfPages, [1, 3]);
+    expect(() => files.last.selectedPdfPages.add(2), throwsUnsupportedError);
     final content = input.requestContent(visualization: false) as List;
     expect(content.skip(1).map((part) => part['image_url']['url']), [
       for (final n in [4, 1, 3])
@@ -265,7 +603,14 @@ void main() {
     ]) {
       expect(
         text,
-        contains(jsonEncode({'image': index, 'name': name, 'page': page})),
+        contains(
+          jsonEncode({
+            'image': index,
+            'name': name,
+            'page': page,
+            'document': index == 1 ? 1 : 2,
+          }),
+        ),
       );
     }
     expect(text, isNot(contains('layer2')));
@@ -279,6 +624,10 @@ void main() {
     expect(SelectedDocument.restore(grouped.encode()).pageImages, isEmpty);
     input.recordQuestion(reviewOrigin: 'test');
     final saved = session.messages.last;
+    expect(
+      pdfScopeLabel(saved),
+      '文档 1 · 仅页图 · 第 2 页\n文档 2 · 按需读取 · 共 3 页 · 页图第 1、3 页',
+    );
     expect(saved['content'], '核对资料\n[scan.pdf]\n[book.pdf]');
     expect(saved['excludeFromReview'], isTrue);
     expect(saved['reviewTextLength'], '核对资料'.length);
@@ -298,6 +647,7 @@ void main() {
       final record = jsonEncode(item);
       for (final secret in [
         'image_url',
+        '页图第 1、3 页',
         'layer2',
         base64Encode(source),
         for (final n in [4, 1, 3]) base64Encode(_frame(n)),
@@ -305,5 +655,7 @@ void main() {
         expect(record, isNot(contains(secret)));
       }
     }
+    replay.recordQuestion(reviewOrigin: null);
+    expect(pdfScopeLabel(session.messages.last), isNull);
   });
 }
