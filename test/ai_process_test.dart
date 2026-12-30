@@ -1011,6 +1011,30 @@ void main() {
     expect(t.binding.hasScheduledFrame, isFalse);
   });
 
+  testWidgets('单步回放区分未计时、用时不足一秒和已中断，页码只显示一次', (t) async {
+    const read = ProcessStep('read_file', '读文件', summary: '图册 · 第 3 页');
+    const title = '查阅附件 · 第 3 页';
+    for (final (ms, interrupted, expected) in [
+      (null, false, title),
+      (450, false, '$title · 0 秒'),
+      (4200, false, '$title · 4 秒'),
+      (4200, true, title),
+    ]) {
+      await t.pumpWidget(
+        _page(
+          AgentRunView(
+            processSteps: const [read],
+            metrics: {if (ms != null) 'elapsedMs': ms},
+            seconds: (ms ?? 0) ~/ 1000,
+          ),
+          interrupted: interrupted,
+        ),
+      );
+      expect(find.text(expected), findsOneWidget);
+      expect(find.textContaining('查阅附件'), findsOneWidget);
+    }
+  });
+
   for (final live in [true, false]) {
     testWidgets('单一操作 · ${live ? "进行中" : "回放"}标题展示页码、次数和时长，点一次直达明细', (t) async {
       for (final (title, steps) in [

@@ -181,6 +181,16 @@ class _RunProgressState extends State<RunProgress> {
             steps.isEmpty ||
             (v.body.isEmpty && (single != null || expanded)));
     final countSteps = !active && !waiting && !asking && verbs.length > 3;
+    final seconds = v.seconds == 0 && thought
+        ? (v.thinkingMs / 1000).round()
+        : v.seconds;
+    // 合并多次操作时保留整轮耗时。单步回放只显示正常完成且有计时的记录。
+    final showDuration =
+        live ||
+        steps.length > 1 ||
+        (!widget.interrupted &&
+            single?.current.status == StepStatus.done &&
+            (seconds > 0 || v.metrics.containsKey('elapsedMs')));
     final label = asking
         ? '等你回答'
         : waiting
@@ -191,7 +201,7 @@ class _RunProgressState extends State<RunProgress> {
             _title(single.steps.first),
             if (single.summary case final summary when summary.isNotEmpty)
               summary,
-            '${v.seconds == 0 && thought ? (v.thinkingMs / 1000).round() : v.seconds} 秒',
+            if (showDuration) '$seconds 秒',
           ].join(' · ')
         : active
         ? '${v.thinking && !v.figurePending ? "正在思考" : v.stage} · ${v.seconds} 秒'
