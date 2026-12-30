@@ -648,7 +648,15 @@ class ChatSession {
         documents.addAll(files);
       }
       // 用户从学习卡片引用的题目和成绩只用于这次追问（含续写）。
-      if (row['studyIntent'] == 'quote') return nextTurn ?? i;
+      if (row['studyIntent'] == 'quote') {
+        if (row['startsFromTitle'] == true &&
+            row['switchesTopic'] == true &&
+            !privateInput(row) &&
+            inConversation(row)) {
+          return i;
+        }
+        return nextTurn ?? i;
+      }
       if (row['studyIntent'] == 'material') {
         return studyContextStart(messages, i, from: lower) ?? i;
       }

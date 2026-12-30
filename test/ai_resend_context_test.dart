@@ -6,11 +6,78 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/study/topic.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 
 import 'fake_photo_library.dart';
 
 void main() {
+  test('引用说明 · 脱离原页后不可经编辑、恢复、重试或混入附件再次发送', () {
+    final session = ChatSession('test');
+    final turn = ChatTurn(
+      target: session,
+      budget: AgentBudget(),
+      isCurrent: () => false,
+      publish: (_) {},
+      onTimeout: () {},
+    );
+    final quote = StudyQuote.explanation('图外说明');
+    TurnInput? prepare({
+      MessageEdit? edit,
+      List<ChatAttachment> files = const [],
+      String? web,
+    }) => TurnInput.prepare(
+      session: session,
+      input: '/search 我改写过的问题',
+      profiles: AiProfiles([]),
+      files: files,
+      disabled: {},
+      study: edit == null ? StudyIntent.quote : null,
+      citation: edit == null ? quote : null,
+      edit: edit,
+      webQuery: web,
+      notice: (_) {},
+    );
+    expect(prepare(web: '图外说明'), isNull);
+    expect(
+      prepare(
+        files: [
+          (
+            name: 'other.txt',
+            image: null,
+            mime: null,
+            content: '正文',
+            view: null,
+          ),
+        ],
+      ),
+      isNull,
+    );
+    final input = prepare()!;
+    expect(input.decision.memory, isFalse);
+    expect(input.decision.schedule, isFalse);
+    expect(input.canResearch, isFalse);
+    expect(input.fileTools(() => true), isEmpty);
+    expect(input.carried, isEmpty);
+    input.recordQuestion(reviewOrigin: 'test');
+    turn.markSent();
+    expect(turn.captureStopped(), isNull);
+    expect(turn.protectedReply, isTrue);
+    final saved = ChatSession.read(jsonDecode(jsonEncode(session.toJson())));
+    final row = saved.messages.single;
+    expect(StudyQuote.sentExplanation(row), isTrue);
+    expect(ChatSession.privateInput(row), isTrue);
+    expect(row['excludeFromReview'], isTrue);
+    expect(row['typedReviewOrigin'], isNull);
+    final edit = MessageEdit.fromMessage(saved, row);
+    expect(prepare(edit: edit), isNull);
+    expect(prepare(edit: edit.withText('改写内容')), isNull);
+    saved.record('assistant', '未完成');
+    saved.messages.last['failed'] = true;
+    expect(canRetryAnswer(saved, saved.messages.last), isFalse);
+    turn.finish(success: false);
+  });
+
   test('混合附件 · 停止重发的正文只交给模型，不恢复文件、沿用原图或授予记忆权限', () {
     final session = ChatSession('test');
     final turn = ChatTurn(

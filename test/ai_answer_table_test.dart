@@ -45,6 +45,22 @@ const _grades = '''
 ''';
 
 void main() {
+  testWidgets('聊天正文在生成中和完成后均保留原来的单换行', (t) async {
+    const text = '田野调查\n天文摄影\nAlpha 37';
+    for (final streaming in [true, false]) {
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Answer(text, uiLanguage: UiLanguage.v2, streaming: streaming),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text(text, findRichText: true), findsOneWidget);
+      expect(find.text('田野调查 天文摄影 Alpha 37', findRichText: true), findsNothing);
+    }
+  });
+
   testWidgets('Markdown 表格的行内公式保留绝对值和后续列，流式与回放一致', (t) async {
     const text = r'''
 | 条件 | 运算 | 结果 |

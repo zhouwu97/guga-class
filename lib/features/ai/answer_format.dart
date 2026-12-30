@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_math_fork/ast.dart' as ast;
 import 'package:flutter_math_fork/flutter_math.dart';
+// flutter_math_fork 0.7.4 公开 GreenNode.buildWidget，返回类型未从 ast.dart 导出。
+// ignore: implementation_imports
+import 'package:flutter_math_fork/src/ast/syntax_tree.dart' show BuildResult;
 import 'package:markdown/markdown.dart' as md;
 import 'package:highlight/highlight_core.dart' as hl;
 import 'package:highlight/languages/python.dart';
@@ -166,6 +170,42 @@ class FormulaSyntax extends md.InlineSyntax {
   }
 }
 
+/// KaTeX 字符不继承正文的字体回退。文本模式下的非 ASCII 字符
+/// 让系统按正文选字形，字号和颜色仍取分式、上下标所在的数学排版环境。
+class _BodyTextTree extends ast.SyntaxTree {
+  _BodyTextTree(ast.SyntaxTree tree) : super(greenRoot: tree.greenRoot);
+
+  @override
+  Widget buildWidget(MathOptions options) => _render(greenRoot, options).widget;
+
+  BuildResult _render(ast.GreenNode node, MathOptions options) {
+    if (node is ast.SymbolNode &&
+        node.mode == ast.Mode.text &&
+        node.symbol.codeUnitAt(0) > 127) {
+      return BuildResult(
+        options: options,
+        widget: Text(
+          node.symbol,
+          softWrap: false,
+          textScaler: TextScaler.noScaling,
+          style: TextStyle(
+            color: options.color,
+            fontSize: options.fontSize * options.sizeMultiplier,
+            fontWeight: options.textFontOptions?.fontWeight,
+            fontStyle: options.textFontOptions?.fontShape,
+          ),
+        ),
+      );
+    }
+    // 保留原树。分式、矩阵等节点按各自的子项样式和布局规则组合。
+    final styles = node.computeChildOptions(options);
+    return node.buildWidget(options, [
+      for (final (i, child) in node.children.indexed)
+        child == null ? null : _render(child, styles[i]),
+    ]);
+  }
+}
+
 class FormulaBuilder extends MarkdownElementBuilder {
   @override
   Widget visitElementAfterWithContext(
@@ -191,7 +231,7 @@ class FormulaBuilder extends MarkdownElementBuilder {
         plainText != source &&
         !RegExp(r'[\\{}^_]').hasMatch(plainText) &&
         RegExp(r'[\u3400-\u9fff]').hasMatch(plainText);
-    final math = Math.tex(
+    var math = Math.tex(
       source,
       mathStyle: display ? MathStyle.display : MathStyle.text,
       settings: const TexParserSettings(maxExpand: 128),
@@ -201,6 +241,14 @@ class FormulaBuilder extends MarkdownElementBuilder {
       ),
       onErrorFallback: (_) => Text(source),
     );
+    if (math.ast case final tree? when source.codeUnits.any((c) => c > 127)) {
+      math = Math(
+        ast: _BodyTextTree(tree),
+        mathStyle: math.mathStyle,
+        textStyle: math.textStyle,
+        onErrorFallback: math.onErrorFallback,
+      );
+    }
     final scroll = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: math,

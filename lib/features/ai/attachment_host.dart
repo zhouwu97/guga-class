@@ -2,7 +2,7 @@ part of 'assistant.dart';
 
 enum _AttachmentSource { camera, photos, files, library }
 
-const _attachmentLimit = 10;
+const _attachmentLimit = maxChatAttachments;
 
 extension _AttachmentHost on _AssistantState {
   void _clearAttachments() {
@@ -225,6 +225,10 @@ extension _AttachmentHost on _AssistantState {
       );
     }
     if (!current() || !_canAddAttachment()) return;
+    if (value.pageCount + 1 > _remainingAttachments) {
+      notice('附件和 PDF 页图合计最多 $_attachmentLimit 个，请减少后再选');
+      return;
+    }
     setState(
       () => _items.add(ComposerItem.ready(value, key: const Uuid().v4())),
     );
@@ -527,12 +531,20 @@ extension _AttachmentHost on _AssistantState {
 
   Future<void> attachFiles() async {
     final current = _attachmentTarget();
+    bool active() => current() && !busy && _remainingAttachments > 0;
     try {
       await pickChatFiles(
         external: external,
         remaining: _remainingAttachments,
-        active: () => current() && _canAddAttachment(),
-        onFile: (file) => unawaited(_addReady(file)),
+        active: active,
+        choosePdfPages: (original, document, limit) => pickPdfPages(
+          context,
+          original: original,
+          document: document,
+          active: active,
+          limit: limit,
+        ),
+        onFile: _addReady,
         notice: notice,
       );
     } catch (_) {

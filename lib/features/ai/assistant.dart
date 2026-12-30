@@ -1,16 +1,17 @@
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'decision_diagnostics.dart';
 import 'files/composer_attachments.dart';
-import 'files/document.dart' show SelectedDocument;
 import 'files/library_page.dart';
 import 'files/library_store.dart';
 import 'files/image_import.dart';
 import 'files/photo_drawer.dart';
 import 'files/photo_library.dart';
 import 'files/picker.dart';
+import 'files/pdf_page_picker.dart';
 import 'mcp/mcp.dart';
 import 'task_settings.dart';
 import 'task_recovery.dart';
@@ -18,6 +19,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 import 'package:uuid/uuid.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +52,7 @@ import 'chat_dispatch.dart';
 import 'run_progress.dart';
 import 'process_step.dart';
 import 'answer.dart';
+import 'answer_format.dart';
 import 'chat_timeline.dart';
 import 'conversation_search.dart';
 import 'components/availability_binding.dart' show availabilityRequest;
@@ -57,6 +60,7 @@ import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
 import 'figure_images.dart';
+import 'generative_ui/figure_context.dart' show HistoryFigure;
 import 'generative_ui/replay.dart';
 import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
@@ -64,6 +68,7 @@ import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/lang_view.dart' show FigureThumbnailScope;
 import 'generative_ui/lang/render_probe.dart';
 import 'generative_ui/lang/reply_blocks.dart' show replyBlocks;
+import 'study/course.dart' show StudyBook;
 import 'study/pages.dart';
 import 'study/shelf.dart';
 import 'study/topic.dart';
@@ -75,6 +80,7 @@ import 'live2d/stage.dart';
 import 'live2d/talk.dart';
 import 'mascot.dart';
 import 'memory/memory_card.dart';
+import 'memory/memory_filter.dart' show containsSensitiveMemory;
 import 'memory/memory_model.dart';
 import 'memory/memory_page.dart';
 import 'memory/memory_service.dart';
@@ -239,8 +245,10 @@ class _AssistantState extends State<AssistantPage>
   final GugaUiStateRegistry _uiRegistry = GugaUiStateRegistry();
   final _studyShelf = StudyShelf();
   StudyShelf? _temporaryStudies;
-  // 只关联显式引用的题卡草稿。附加说明保留引用，替换草稿解除关联。
-  String? _studyQuote;
+  // 只关联主动引用的草稿。附件说明保留到清空，题卡按引用片段判断。
+  StudyQuote? _studyQuote;
+  ({String run, int epoch})? _lastDocumentFigure;
+  _StudyTopic? _studyTopic;
   GugaUiStateRegistry? _incognitoUiRegistry;
   GugaUiStateRegistry get activeUiRegistry => incognito
       ? (_incognitoUiRegistry ??= GugaUiStateRegistry())
@@ -274,7 +282,9 @@ class _AssistantState extends State<AssistantPage>
       if (!i.leaving) i,
   ];
   bool get _attachmentsPending => _shown.any((i) => !i.ready);
-  int get _remainingAttachments => _attachmentLimit - _shown.length;
+  int get _usedAttachments =>
+      _shown.fold(0, (total, item) => total + 1 + (item.data?.pageCount ?? 0));
+  int get _remainingAttachments => _attachmentLimit - _usedAttachments;
 
   // 选图抽屉：占键盘的位置，上滑全屏。
   late final PhotoLibrary _photoLibrary =
@@ -467,8 +477,9 @@ class _AssistantState extends State<AssistantPage>
     });
     input.addListener(() {
       final quote = _studyQuote;
-      if (quote != null && !retainsStudyQuote(quote, input.text)) {
+      if (quote != null && !quote.retained(input.text)) {
         _studyQuote = null;
+        _studyTopic = null;
       }
       if (!input.text.startsWith(_suggestion)) _draftSkill = null;
       if (input.text.isEmpty) _restoredQuestion = null;
@@ -901,6 +912,8 @@ class _AssistantState extends State<AssistantPage>
       }
       final replace = target.hasInterruptedTask;
       final index = target.messages.length - 2;
+      // 仅沿用断点或同一次中断问题上已有的引用标记，不恢复标题延续权限。
+      final source = replace ? target.messages[index] : checkpoint;
       final before = ChatCheckpoint(target);
       target.pendingTask = null;
       try {
@@ -958,6 +971,8 @@ class _AssistantState extends State<AssistantPage>
             'content': recovery.question,
             'originalInput': checkpoint['originalInput'],
             'userSkills': checkpoint['userSkills'],
+            'studyIntent': source['studyIntent'],
+            'studySpans': source['studySpans'],
           },
         ),
         continued: recovery.budget,
@@ -1167,7 +1182,7 @@ class _AssistantState extends State<AssistantPage>
       }
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
-      final study =
+      var study =
           _studyQuote != null &&
               !directReply &&
               queued == null &&
@@ -1175,6 +1190,28 @@ class _AssistantState extends State<AssistantPage>
               !compress
           ? StudyIntent.quote
           : null;
+      if (_studyTopic case final topic?
+          when study != null &&
+              continueFrom == null &&
+              retryExplanation == null &&
+              !fromCard) {
+        if (!topic.valid()) {
+          notice(
+            _studyQuote?.explanationOnly == true
+                ? '引用已失效，请清空草稿后重新起草'
+                : '引用已失效，请清空草稿后回到原课程重新起草',
+          );
+          return false;
+        }
+        if (webQuery != null) {
+          notice('继续学习时请关闭单次搜索');
+          return false;
+        }
+        final line = topic.line;
+        if (line != null && attachments.isEmpty && original.contains(line)) {
+          study = StudyIntent.title;
+        }
+      }
       if (!directReply &&
           continueFrom == null &&
           !replacing &&
@@ -1195,6 +1232,7 @@ class _AssistantState extends State<AssistantPage>
       }
       final prepared = TurnInput.prepare(
         study: study,
+        citation: study == null ? null : _studyQuote,
         userSkills: skills,
         selectedSkill:
             edit == null &&

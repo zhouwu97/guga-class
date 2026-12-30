@@ -18,6 +18,7 @@ List<Data> toolsFor(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   Set<String>? queries,
   bool allExams = false,
+  bool calendarOnDemand = false,
 }) {
   final allowed = capabilities.allowedTools(skill.scope, queries);
   return [
@@ -28,10 +29,16 @@ List<Data> toolsFor(
           'function': {
             'name': entry.key,
             'description':
-                '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。${allExams && entry.key == 'get_exams' ? '不写日期返回本学期全部考试。' : '默认从今天开始 7 天，最多 31 天。'}统计默认全学期。',
+                '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。${allExams && entry.key == 'get_exams' ? '不写日期返回本学期全部考试。' : '默认从今天开始 7 天，最多 31 天。'}统计默认全学期。'
+                '${calendarOnDemand && entry.key == 'get_schedule' ? '仅在用户要结合本人校历时，单传 view=calendar 获取学期起点和作息，不读取课程。' : ''}',
             'parameters': {
               'type': 'object',
               'properties': {
+                if (calendarOnDemand && entry.key == 'get_schedule')
+                  'view': {
+                    'type': 'string',
+                    'enum': ['calendar'],
+                  },
                 'from': {'type': 'string'},
                 'to': {'type': 'string'},
               },
@@ -66,6 +73,7 @@ String agentPrompt(
   DateTime? spokenAt,
   void Function(({String calendar, String access}))? sections,
   bool visualization = true,
+  bool calendarOnDemand = false,
 ]) {
   final today = schoolToday(spokenAt);
   final allowedTools = schedule
@@ -112,7 +120,7 @@ String agentPrompt(
     if (edit) '修改/删除考试',
   ];
   final scheduled = allowedTools.contains('get_schedule');
-  final calendar = scheduled ? calendarPrompt(t) : '';
+  final calendar = scheduled && !calendarOnDemand ? calendarPrompt(t) : '';
   final web = [
     if (webProtocol.isEmpty) '本轮不能访问网页，涉及实时资料或网址核验时说明限制，不要编造检索结果或引用。',
   ];

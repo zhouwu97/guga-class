@@ -55,6 +55,8 @@ import 'fixtures/ai_clock.dart';
 import 'fixtures/ai_layers.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
+part 'ai_material_calendar.dart';
+
 const _pendingNote = '用户原话是用户本人说的，可以作为依据；尚未确认的只是助手当时提议的操作（如保存记忆），助手回答未纳入。';
 const _lookupNote = '用户原话是用户本人说的，可以作为依据；助手当时参考了其他资料，助手回答未纳入。';
 const _visible = 'CANARY-KEEP-drxw';
@@ -1063,6 +1065,8 @@ void main() {
   });
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
+  _materialCalendarTests(() => f);
+
   group('正式聊天入口', () {
     group('CTX2a', () {
       const field = 'reasoning_content';

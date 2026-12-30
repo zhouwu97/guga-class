@@ -99,13 +99,19 @@ extension _TurnHost on _AssistantState {
     if (prepared.attachments.isNotEmpty) {
       final images = prepared.attachments.where((f) => f.image != null).length;
       final hasFiles = images < prepared.attachments.length;
+      final pages = prepared.attachments.fold(0, (n, f) => n + f.pageCount);
       final contents = [
         if (images > 0) '$images 张图片',
-        if (hasFiles) '文件名及回答所需的文档片段',
+        if (pages > 0) '$pages 张所选 PDF 页图',
+        if (hasFiles)
+          prepared.attachments.any((f) => f.textDocument != null)
+              ? '文件名及回答所需的文档片段'
+              : '文件名',
       ].join('、');
       final approved = await confirm(
         '发送本轮附件？',
         '将向 ${Uri.parse(e.url).authority} 发送 $contents。'
+            '${pages > 0 ? '不发送 PDF 原件，页图不存入聊天或资料库。' : ''}'
             '${hasFiles ? '文件仅本轮可读，回答中的引文可能保存在会话里。' : ''}',
       );
       if (!approved || !active()) return;
@@ -517,6 +523,24 @@ extension _TurnHost on _AssistantState {
       if (background) _background = null;
       if (mounted && identical(turn, _turn)) {
         final last = target.messages.lastOrNull;
+        // 只给这一页刚交付的文档图留下引用入口，读档和中断恢复不会生成它。
+        _lastDocumentFigure =
+            accepted &&
+                ok &&
+                !limited &&
+                !temporary &&
+                !prepared.edited &&
+                prepared.attachments.isNotEmpty &&
+                prepared.attachments.every(
+                  (f) => f.textDocument != null && f.pageCount == 0,
+                ) &&
+                prepared.selected.isEmpty &&
+                !turn.run.usedUserSkill &&
+                prepared.study == null &&
+                !turn.sources.hasMemoryInputs &&
+                last?['privateFigures'] == true
+            ? (run: turn.run.runId, epoch: epoch)
+            : null;
         if (accepted && _runOpen != null && last?['role'] == 'assistant') {
           _processOpen[last!] = _runOpen;
         }

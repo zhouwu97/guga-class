@@ -11,6 +11,7 @@ String executeQuery(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   Set<String>? queries,
   bool allExams = false,
+  bool calendarOnDemand = false,
 }) {
   String error(String reason) => jsonEncode({
     'error': reason,
@@ -27,6 +28,19 @@ String executeQuery(
     final args = raw is String
         ? (raw.trim().isEmpty ? <String, dynamic>{} : jsonDecode(raw))
         : raw ?? <String, dynamic>{};
+    if (calendarOnDemand &&
+        name == 'get_schedule' &&
+        args is Data &&
+        args.containsKey('view')) {
+      if (args.length != 1 || args['view'] != 'calendar') {
+        return error('校历只传 view=calendar。课程按日期查询，不传 view。');
+      }
+      final calendar = calendarPrompt(term);
+      onTool(toolNames[name]!);
+      return jsonEncode([
+        {'calendar': calendar},
+      ]);
+    }
     if (args is! Data || args.keys.any((k) => k != 'from' && k != 'to')) {
       return error('参数应为仅含可选 from 和 to 的对象');
     }

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
-import '../turn_input.dart' show ChatAttachment;
+import '../turn_input.dart' show ChatAttachment, ChatAttachmentPages;
 import 'photo_library.dart';
 
 enum AttachmentState { working, ready, failed }
@@ -284,6 +284,7 @@ class _Entry extends StatelessWidget {
 
   Widget _document(IosColors ios, Color ink) {
     final name = item.data?.name ?? '';
+    final pages = item.data?.pageCount ?? 0;
     final dot = name.lastIndexOf('.');
     final kind = dot > 0 ? name.substring(dot + 1).toUpperCase() : '文件';
     return Container(
@@ -327,7 +328,9 @@ class _Entry extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  kind,
+                  pages > 0 ? '$kind · $pages 张页图' : kind,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: ios.secondary),
                 ),
               ],

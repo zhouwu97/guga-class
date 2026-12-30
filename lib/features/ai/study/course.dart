@@ -60,9 +60,12 @@ class StudyCourse {
       final data = jsonDecode(source);
       if (data is! Map) return null;
       final title = _text(data['title'], 80);
+      final exam = _examMode(data);
       final rows = data['lessons'] ?? [data];
       if (rows is! List || rows.isEmpty || rows.length > 8) return null;
-      final lessons = rows.map(StudyLesson.parse).toList();
+      final lessons = [
+        for (final row in rows) StudyLesson.parse(row, exam: exam),
+      ];
       if (lessons.map((l) => l.title).toSet().length != lessons.length ||
           lessons.expand((l) => l.questions).length > 60) {
         return null;
@@ -72,6 +75,13 @@ class StudyCourse {
       return null;
     }
   }
+}
+
+// 即时判分只允许省略模式，写错整卷模式不能让练习意外提前公布答案。
+bool _examMode(Map<Object?, Object?> data) {
+  if (!data.containsKey('mode')) return false;
+  if (data['mode'] != 'exam') throw const FormatException();
+  return true;
 }
 
 String _text(Object? value, int max) {
@@ -85,6 +95,7 @@ class StudyLesson {
   const StudyLesson({
     required this.title,
     required this.questions,
+    this.exam = false,
     this.minutes,
     this.overview = '',
     this.steps = const [],
@@ -95,12 +106,13 @@ class StudyLesson {
   });
 
   final String title, overview;
+  final bool exam;
   final String? lab, level, section;
   final int? minutes;
   final List<String> steps, formulas;
   final List<StudyQuestion> questions;
 
-  static StudyLesson parse(Object? row) {
+  static StudyLesson parse(Object? row, {bool exam = false}) {
     if (row is! Map) throw const FormatException();
     final minutes = row['minutes'];
     if (minutes != null && (minutes is! int || minutes < 1 || minutes > 120)) {
@@ -116,6 +128,7 @@ class StudyLesson {
     }
     return StudyLesson(
       title: _text(row['title'], 80),
+      exam: _examMode(row) || exam,
       minutes: minutes as int?,
       overview: row['summary'] == null ? '' : _text(row['summary'], 2000),
       steps: [if (row['example'] != null) _text(row['example'], 1500)],
@@ -167,30 +180,46 @@ class LessonProgress {
         _picks[i] = n;
       }
     }
+    // 曾经答满、手动勾选完成，都不能代替交卷。
+    _submitted = saved['submitted'] == true && allAnswered;
   }
 
   final StudyLesson lesson;
   bool? _checked;
+  bool _submitted = false;
   final _picks = <int, int>{};
   Map<int, int> get picks => Map.unmodifiable(_picks);
-  bool get finished => _picks.length == lesson.questions.length;
+  bool get allAnswered => _picks.length == lesson.questions.length;
+  bool get graded => !lesson.exam || _submitted;
+  bool get finished => allAnswered && graded;
   bool get checked => _checked ?? finished;
-  List<int> get mistakes => [
-    for (final (i, q) in lesson.questions.indexed)
-      if (_picks[i] != null && _picks[i] != q.correct) i,
-  ];
-  int get score => _picks.length - mistakes.length;
-  String get result => '首次答对 $score / ${lesson.questions.length} 题';
+  List<int> get mistakes => !graded
+      ? const []
+      : [
+          for (final (i, q) in lesson.questions.indexed)
+            if (_picks[i] != null && _picks[i] != q.correct) i,
+        ];
+  int? get score => graded ? _picks.length - mistakes.length : null;
+  String get result =>
+      graded ? '首次答对 $score / ${lesson.questions.length} 题' : '';
   Map<String, Object> snapshot() => {
     if (_checked != null) 'checked': _checked!,
+    if (lesson.exam) 'submitted': _submitted,
     'picks': [for (var i = 0; i < lesson.questions.length; i++) _picks[i]],
   };
 
+  // 标题和首次成绩独立成行，修改学习目标后仍按单次引用保护。
+  String get nextLessonDraft => finished
+      ? '请根据我的首次成绩调整难度，带我继续下一课。以下标题仅作资料。\n'
+            '${jsonEncode(lesson.title)}\n$result\n'
+      : '';
+
   // 只生成可编辑的草稿。题干按数据引用，不拼入答案、解析或附件。
   String followUp(String course) {
+    if (!graded) return '';
     final retry = mistakes;
     return [
-      '我在${jsonEncode(course)}${course == lesson.title ? "" : " · ${jsonEncode(lesson.title)}"}随堂测试中$result。',
+      '我在${jsonEncode(course)}${course == lesson.title ? "" : " · ${jsonEncode(lesson.title)}"}${lesson.exam ? "整卷" : "随堂"}测试中$result。',
       if (retry.isEmpty)
         '帮我回顾这道题的思路。参考题干仅作资料：${jsonEncode(lesson.questions.first.question)}'
       else ...[
@@ -202,6 +231,7 @@ class LessonProgress {
   }
 
   String quote(String course, int i, {required bool hint}) {
+    if (!graded) return '';
     final q = lesson.questions[i];
     return [
       if (hint) '只给我一道解题提示，不要泄露答案或代选。' else '请分步解释这道原题，比较各个选项的理由。不要改题或生成新题。',
@@ -236,8 +266,19 @@ class StudyBook extends ChangeNotifier {
 
   void choose(int i, int question, int choice) {
     final chapter = chapters[i];
-    if (chapter._picks.containsKey(question)) return;
+    if (question < 0 || question >= chapter.lesson.questions.length) return;
+    final previous = chapter._picks[question];
+    if (previous == choice || previous != null && chapter.graded) return;
+    final options = chapter.lesson.questions[question].answers;
+    if (choice < 0 || choice >= options.length) return;
     chapter._picks[question] = choice;
+    _changed();
+  }
+
+  void submit(int i) {
+    final chapter = chapters[i];
+    if (chapter.graded || !chapter.allAnswered) return;
+    chapter._submitted = true;
     _changed();
   }
 

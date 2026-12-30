@@ -194,6 +194,8 @@ void main() {
     expect(last, isNot(contains('next')));
     final detail = await call(tools, 'read_file', {'file': 2, 'part': 3});
     expect(detail['items'].first['text'], doc[2].text);
+    expect(detail['items'], hasLength(1), reason: 'PDF 只读请求的物理页，批内不要重复带出后续页');
+    expect(detail['next'], {'part': 4, 'offset': 0});
     for (final extra in [
       {'view': 'overview', 'offset': 3},
       {'view': 'unknown'},

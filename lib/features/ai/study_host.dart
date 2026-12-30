@@ -1,5 +1,8 @@
 part of 'assistant.dart';
 
+// 只有按标题另开话题才有可延续的标题行。成绩引用也要复查来源，但只用一次。
+typedef _StudyTopic = ({String? line, bool Function() valid});
+
 extension _StudyHost on _AssistantState {
   StudyShelf get _studies =>
       incognito ? (_temporaryStudies ??= StudyShelf()) : _studyShelf;
@@ -32,6 +35,16 @@ extension _StudyHost on _AssistantState {
     );
   }
 
+  bool _canAskStudy(Data message, int i) =>
+      !external &&
+      i >= session.accessFrom &&
+      message['agentSearch'] != true &&
+      message['webQuery'] != true &&
+      message['webSources'] == null &&
+      message['inheritedWebSources'] == null &&
+      message['libraryRefs'] == null &&
+      message['inheritedLibraryRefs'] == null;
+
   StudyItem? _studyItem(int i, String source, int index) {
     final message = session.messages[i];
     if (!_canStudy(message)) return null;
@@ -60,16 +73,7 @@ extension _StudyHost on _AssistantState {
       else
         '对话生成',
     ].join(' · ');
-    return (
-      book: book,
-      origin: origin,
-      canAsk:
-          !external &&
-          !web &&
-          i >= session.accessFrom &&
-          message['libraryRefs'] == null &&
-          message['inheritedLibraryRefs'] == null,
-    );
+    return (book: book, origin: origin, canAsk: _canAskStudy(message, i));
   }
 
   Iterable<StudyItem> _courses() sync* {
@@ -108,9 +112,10 @@ extension _StudyHost on _AssistantState {
     beginTyping();
   }
 
-  // 仅从原卡片主动引用的题干、成绩需要限制后续轮次的历史。
-  void _quoteStudy(String text) {
+  // 默认单次引用，只有用户在标题上确认另开话题，才允许后续沿用。
+  void _quoteStudy(String text, StudyBook book, {required _StudyTopic topic}) {
     if (!mounted || term.id != termId || !widget.active || external) return;
+    if (!topic.valid()) return;
     if (busy || _preparing || _editingQueue != null) {
       notice('请先完成当前操作');
       return;
@@ -120,7 +125,34 @@ extension _StudyHost on _AssistantState {
       return;
     }
     _draftSkill = null;
-    _studyQuote = text;
+    // 引用数据来自原卡，允许用户只留题干或成绩、改掉周围的提问。
+    Iterable<String> quotedText(String value) sync* {
+      final encoded = jsonEncode(value);
+      if (text.contains(encoded)) {
+        yield encoded.substring(1, encoded.length - 1);
+      }
+    }
+
+    final questions = book.chapters.expand((c) => c.lesson.questions);
+    _studyQuote = StudyQuote(
+      text,
+      [
+        for (final chapter in book.chapters)
+          if (chapter.finished) chapter.result,
+        for (final q in questions) ...[
+          if (q.question.runes.length > 1) ...quotedText(q.question),
+          jsonEncode(q.answers),
+        ],
+      ],
+      [
+        ...quotedText(book.course.title),
+        for (final chapter in book.chapters)
+          ...quotedText(chapter.lesson.title),
+        for (final q in questions)
+          if (q.question.runes.length == 1) ...quotedText(q.question),
+      ],
+    );
+    _studyTopic = topic;
     input.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
@@ -130,36 +162,87 @@ extension _StudyHost on _AssistantState {
 
   Future<void> practiceRecords() async {
     final target = session;
+    final epoch = _memoryEpoch;
+    final recipient = endpoint;
     final items = _courses().toList();
     if (items.isEmpty) return;
     final result = await Navigator.push(
       context,
-      aiRoute<String>(
+      aiRoute<({StudyBook book, String text})>(
         context,
         (_) => StudyRecords(items, temporary: incognito),
       ),
     );
-    if (!mounted || !identical(target, session) || term.id != termId) return;
-    if (result != null) _quoteStudy(result);
+    if (result == null) return;
+    bool valid() =>
+        mounted &&
+        identical(target, session) &&
+        term.id == termId &&
+        epoch == _memoryEpoch &&
+        recipient == endpoint &&
+        _courses().any(
+          (item) => item.canAsk && identical(item.book, result.book),
+        );
+    _quoteStudy(result.text, result.book, topic: (line: null, valid: valid));
   }
 
   Widget _studyReader(int i, String source, int index) {
     final item = _studyItem(i, source, index);
     if (item == null) return const Text('练习暂不可用，请让助手重新生成。');
     final message = session.messages[i];
+    final names = i > 0 ? session.messages[i - 1]['fileNames'] : null;
+    bool canQuote(String title) =>
+        !TurnInput.containsCredential(profiles, title) &&
+        !(names is List &&
+            names.whereType<String>().any(
+              (name) => title.toLowerCase().contains(name.toLowerCase()),
+            ));
+    final epoch = _memoryEpoch;
+    final recipient = endpoint;
+    final content = message['content'];
+    bool available() =>
+        epoch == _memoryEpoch &&
+        recipient == endpoint &&
+        _messageCanAct(message, i) &&
+        _canStudy(message) &&
+        message['content'] == content &&
+        _canAskStudy(message, i);
     void draft(String text) {
-      if (_messageCanAct(message, i) &&
-          item.canAsk &&
-          i >= session.accessFrom) {
-        _quoteStudy(text);
-      }
+      _quoteStudy(text, item.book, topic: (line: null, valid: available));
     }
 
+    void startTopic(String title) {
+      bool valid() => available() && canQuote(title);
+      if (!valid()) return;
+      final line = jsonEncode(title);
+      _quoteStudy(
+        '用以下标题开始新话题，请带我学。\n$line\n',
+        item.book,
+        topic: (line: line, valid: valid),
+      );
+    }
+
+    void continueLesson() {
+      final chapter = item.book.chapters.last;
+      bool valid() =>
+          available() && chapter.finished && canQuote(chapter.lesson.title);
+      if (!valid()) return;
+      _quoteStudy(
+        chapter.nextLessonDraft,
+        item.book,
+        topic: (line: null, valid: valid),
+      );
+    }
+
+    final active = available();
     return StudyReader(
       item,
       inline: true,
       bottomInset: _dockOverlap,
       draft: item.canAsk ? draft : null,
+      canQuoteTitle: canQuote,
+      startTopic: active ? startTopic : null,
+      continueLesson: active ? continueLesson : null,
       outline: () async {
         final result = await Navigator.push(
           context,

@@ -58,11 +58,8 @@ class TaskRecovery {
     final copy = _copy();
     final run = turn.run;
     final row = turn.target.messages.lastOrNull;
-    final hasSkills =
-        row != null &&
-        row['role'] == 'user' &&
-        row['content'] == question &&
-        namedSkillRefs(row) is List;
+    final current =
+        row != null && row['role'] == 'user' && row['content'] == question;
     copy.pendingTask = {
       'version': 1,
       'run': run.runId,
@@ -72,7 +69,11 @@ class TaskRecovery {
       'url': endpoint.url,
       'model': endpoint.model,
       'text': question,
-      if (hasSkills) ...{
+      if (current && row['studyIntent'] == 'quote') ...{
+        'studyIntent': 'quote',
+        if (row['studySpans'] is List) 'studySpans': row['studySpans'],
+      },
+      if (current && namedSkillRefs(row) is List) ...{
         'userSkills': row['userSkills'],
         'originalInput': row['originalInput'],
       },

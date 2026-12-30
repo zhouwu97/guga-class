@@ -42,7 +42,10 @@ final _openComponent = RegExp(
 );
 
 /// 复制或降级展示前隔离数据图和交互推演。普通代码围栏仍是屏障。
-String withoutDataFigures(String text) {
+String withoutDataFigures(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+}) {
   if (!FigureData.startsBinding(text) &&
       !text.contains('```') &&
       !text.contains('~~~')) {
@@ -70,6 +73,8 @@ String withoutDataFigures(String text) {
     prose(block.start);
     out.write(switch (block.language) {
       'trace' => traceSummary(block),
+      'guga' when isGugaFigure(block, uiLanguage) && block.bareDeclarations =>
+        '',
       'guga' when FigureData.startsBinding(block.source) => label,
       _ => text.substring(block.start, block.end),
     });
@@ -98,7 +103,10 @@ String _copyBody(
   UiLanguage? uiLanguage = UiLanguage.v2,
   List sources = const [],
 }) {
-  text = withoutDataFigures(text);
+  final cleaned = withoutDataFigures(text, uiLanguage: uiLanguage);
+  text = cleaned.trim().isEmpty && text.trim().isNotEmpty
+      ? missingFigureContent
+      : cleaned;
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
     caseSensitive: false,

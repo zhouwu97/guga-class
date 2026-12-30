@@ -43,6 +43,7 @@ class ReplyProtocol {
     final out = StringBuffer();
     int start = 0;
     var bound = false;
+    var droppedDeclarations = false;
     String bind(Map request) {
       if (bound || decision?.schedule != true) return '';
       final card = availability?.card(request);
@@ -62,6 +63,9 @@ class ReplyProtocol {
           'guga-patch'.startsWith(language);
       if (partialPatch || block.isPatch && streaming) {
         onPatch?.call();
+        replacement = '';
+      } else if (block.bareDeclarations) {
+        droppedDeclarations = true;
         replacement = '';
       } else if (language == 'guga-ui') {
         replacement = '';
@@ -96,6 +100,9 @@ class ReplyProtocol {
       }
     }
     out.write(text.substring(start));
-    return out.toString();
+    final result = out.toString();
+    return droppedDeclarations && !streaming && result.trim().isEmpty
+        ? missingFigureContent
+        : result;
   }
 }

@@ -290,7 +290,13 @@ extension _ChatComposer on _AssistantState {
               },
               child: _inputField(
                 maxLines: small ? 2 : 5,
-                hint: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
+                hint: external
+                    ? '粘贴 AI 回复…'
+                    : _items.isNotEmpty
+                    ? '补充问题（选填）'
+                    : session.messages.isNotEmpty
+                    ? '继续提问…'
+                    : '问问题，或添加材料…',
               ),
             ),
             FadeTransition(
@@ -335,7 +341,7 @@ extension _ChatComposer on _AssistantState {
           Padding(
             padding: const EdgeInsets.only(left: 2),
             child: Text(
-              '${_shown.length}/$_attachmentLimit',
+              '$_usedAttachments/$_attachmentLimit',
               style: TextStyle(
                 fontSize: 12.5,
                 color: ios.secondary,

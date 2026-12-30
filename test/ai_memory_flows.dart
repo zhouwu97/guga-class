@@ -368,7 +368,12 @@ void _memoryFlows() {
       ];
       await t.runAsync(() => f.reopen().commitImported(items));
       for (final i in [0, 1]) {
-        if (i == 1) await f.fresh();
+        if (i == 1) {
+          await f.fresh();
+          // 新对话会触发上一轮的记忆审查。待原会话保存审查游标后再继续，
+          // 避免它在第二轮结束、临时目录清理时仍读取记忆库。
+          await f.until(() => f.chat!.saved?.reviewedMessages == 2);
+        }
         await f.ask(i, '怎样入门${scopes[i]}？');
         final profile = _sentProfile(f, i, 'budget-$byCount-$i');
         final system = f.system(i);

@@ -99,6 +99,56 @@ const _form =
     '<input label="科目" bind:value={q}/><text>{q}</text>\n```';
 
 void main() {
+  testWidgets('跳到最新回复不遮挡图内数字输入，编辑时可见焦点和读数', (t) async {
+    const form = '''
+```guga
+{@state n=3}
+<spacer size={330}/><input type="number" label="位移" bind:value={n}/>
+<text>偏移值 {n??"—"}</text>
+<spacer size={320}/><spacer size={320}/>
+```''';
+    await _open(t, form);
+    final timeline = find.byType(ChatTimeline);
+    final controller = t.widget<ChatTimeline>(timeline).controller;
+    final field = find.descendant(
+      of: find.byType(GugaLangView),
+      matching: find.byType(TextField),
+    );
+    final arrow = find.byTooltip('跳到最新回复');
+    // 让输入框中心正好经过旧浮钮的位置。
+    final y = t.getBottomLeft(timeline).dy - 80 - 8 - 4 - 24;
+    controller.jumpTo(controller.offset + t.getCenter(field).dy - y);
+    await t.pumpAndSettle();
+    expect(t.getCenter(field).dy, closeTo(y, 3));
+    expect(arrow.hitTestable(), findsOneWidget);
+    expect(field.hitTestable(), findsOneWidget);
+    expect(t.getRect(arrow).overlaps(t.getRect(timeline)), isFalse);
+    await t.tap(field);
+    await t.pump();
+    t.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await t.pumpAndSettle();
+    expect(t.testTextInput.isVisible, isTrue);
+    expect(arrow, findsNothing);
+    expect(t.getBottomLeft(field).dy, lessThanOrEqualTo(360));
+    await t.enterText(field, '-3.5');
+    await t.pumpAndSettle();
+    expect(find.text('偏移值 -3.5'), findsOneWidget);
+    expect(
+      t
+          .widget<EditableText>(find.byType(EditableText).first)
+          .focusNode
+          .hasFocus,
+      isTrue,
+    );
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    await t.tap(arrow);
+    await t.pumpAndSettle();
+    expect(controller.position.extentAfter, 0);
+    expect(arrow, findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   for (final queued in [false, if (aiBuiltinEnabled) true]) {
     testWidgets('320 宽底栏收起${queued ? "且有待发消息" : ""}，最后一条图内输入随键盘露出', (t) async {
       await _open(t, _form, queued: queued);

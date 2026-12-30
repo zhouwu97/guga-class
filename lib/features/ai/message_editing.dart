@@ -18,7 +18,9 @@ extension _MessageEditing on _AssistantState {
   }
 
   Future<void> _restoreInput(Data source) async {
-    if (source.containsKey('continues')) return;
+    if (source.containsKey('continues') || StudyQuote.sentExplanation(source)) {
+      return;
+    }
     if (source['role'] != 'user' || busy || _requestBlocked) return;
     if (input.text.isNotEmpty || _items.isNotEmpty) {
       return notice('请先处理输入框里的草稿');
@@ -41,7 +43,20 @@ extension _MessageEditing on _AssistantState {
     } else if (images.length < refs.length) {
       notice('部分原图无法恢复，已添加 ${images.length} 张图片');
     }
-    if (source['studyIntent'] == StudyIntent.quote.name) _studyQuote = text;
+    if (StudyQuote.restore(source, text) case final quote?) {
+      final recipient = endpoint;
+      final target = session;
+      bool valid() =>
+          mounted &&
+          identical(session, target) &&
+          owner == _memoryEpoch &&
+          recipient == endpoint &&
+          session.messages
+              .skip(session.accessFrom)
+              .any((m) => identical(m, source));
+      _studyQuote = quote;
+      _studyTopic = (line: null, valid: valid);
+    }
     input.text = text;
     _restoredQuestion = source;
     _items.addAll(
@@ -127,6 +142,9 @@ extension _MessageEditing on _AssistantState {
           reply?['webQuery'] != true &&
           reply?['webSources'] is List,
     ).withImages(images);
+    if (edit.quotesStudy && index < before.accessFrom) {
+      return notice('引用已失效，请重新提问');
+    }
     if (_turn != null) _abortTurn(rebuild: true);
     await request(edit: edit);
   }

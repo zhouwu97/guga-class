@@ -93,9 +93,9 @@ List<AgentTool> selectedFileTools(
     bind(
       'read_file',
       '读取所选文件',
-      '按 part 从 1 起分段读取，长段可指定从 0 起的 UTF-16 offset。按 next 续读。引用以文件名、sheet 和 source 原始页/行/段号为准。表格每条是 JSON 数组，保留原始值，公式只读取缓存。'
+      '按 part 从 1 起分段读取，长段可指定从 0 起的 UTF-16 offset。按 next 续读。每批最多 ${AgentRuntime.maxToolsPerRound} 个工具，含进度更新。引用以文件名、sheet 和 source 原始页/行/段号为准。表格每条是 JSON 数组，保留原始值，公式只读取缓存。'
           '${canPreview ? "默认 text 读正文。了解非表格长文档整体可先用 view=overview 看各段开头和长度，再按目标选读。概览不带 offset，不代表全文。" : ""}'
-          '${docs.any((d) => d.unit == "页") ? "PDF 仅有文字层，缺图中条件请补页图，勿猜。" : ""}',
+          '${docs.any((d) => d.unit == "页") ? "PDF 正文每次只读指定页的文字层。缺图中条件且未附对应页图就请补充，勿猜。" : ""}',
       {
         'part': positive,
         'offset': {'type': 'integer', 'minimum': 0},
@@ -135,7 +135,10 @@ List<AgentTool> selectedFileTools(
           throw const DocumentException('请核对读取方式，概览不支持表格或段内偏移');
         }
         var remaining = 3000;
-        while (i < d.length && items.length < 32 && remaining > 1) {
+        // PDF 的 part 是物理页号。只读取该页，避免并行选页时重复外发相邻页，
+        // 也避免多次读取把本轮窗口挤满。超长页仍可按 next 继续。
+        final maxItems = d.unit == '页' ? 1 : 32;
+        while (i < d.length && items.length < maxItems && remaining > 1) {
           final p = d[i];
           final text = p.text;
           if (offset > text.length || _boundary(text, offset) != offset) {

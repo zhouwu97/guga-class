@@ -190,6 +190,9 @@ extension _MessageView on _AssistantState {
 
   Widget _limitProgress(int index, Data message, Data stop) {
     final rows = session.messages;
+    if (index > 0 && StudyQuote.sentExplanation(rows[index - 1])) {
+      return const SizedBox.shrink();
+    }
     final last = index == rows.length - 1;
     final followed = !last && rows[index + 1]['continues'] == message['runId'];
     final running = followed && index == rows.length - 2 && _turn != null;
@@ -239,8 +242,12 @@ extension _MessageView on _AssistantState {
             sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
             images: messageImages(m),
             loadImage: _image,
-            onEdit: saving || external ? null : () => editMessage(i),
-            onResend: saving || external ? null : () => resendMessage(i),
+            onEdit: saving || external || StudyQuote.sentExplanation(m)
+                ? null
+                : () => editMessage(i),
+            onResend: saving || external || StudyQuote.sentExplanation(m)
+                ? null
+                : () => resendMessage(i),
           )
         else ...[
           process(i, m),
@@ -431,8 +438,21 @@ extension _MessageView on _AssistantState {
                     ),
                   ),
                 ),
+              if (_documentExplanation(i, m) case final body?)
+                IconButton(
+                  tooltip: '引用说明',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.format_quote_rounded,
+                    size: 20,
+                    color: ios.secondary,
+                  ),
+                  onPressed: () => _quoteExplanation(i, m, body),
+                ),
               ..._undoButtons(m),
-              ..._retryButtons(i, m),
+              if (i == 0 ||
+                  !StudyQuote.sentExplanation(session.messages[i - 1]))
+                ..._retryButtons(i, m),
             ],
           ),
         ],

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,6 +7,7 @@ import '../../../ui.dart';
 import '../ai_theme.dart';
 import '../generative_ui/lang/lang_view.dart';
 import '../glass.dart';
+import '../memory/memory_filter.dart' show containsSensitiveMemory;
 import 'course.dart';
 import 'quiz.dart';
 import 'sample.dart';
@@ -175,7 +178,9 @@ class StudyRecords extends StatelessWidget {
       context,
       aiRoute<String>(context, (_) => StudyOutline(item, temporary: temporary)),
     );
-    if (context.mounted && draft != null) Navigator.pop(context, draft);
+    if (context.mounted && draft != null) {
+      Navigator.pop(context, (book: item.book, text: draft));
+    }
   }
 
   @override
@@ -254,7 +259,9 @@ class StudyOutline extends StatelessWidget {
           final total = book.chapters.length;
           final minutes = book.remainingMinutes;
           final wrong = book.chapters.expand((c) => c.mistakes).length;
-          final picked = book.chapters.fold(0, (n, c) => n + c.picks.length);
+          final picked = book.chapters
+              .where((c) => c.graded)
+              .fold(0, (n, c) => n + c.picks.length);
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 19, 20, 40),
             children: [
@@ -307,7 +314,11 @@ class StudyOutline extends StatelessWidget {
               ],
               const SizedBox(height: 15),
               Text(
-                temporary ? '临时对话只在本次保留进度。' : '答完一课自动勾选，手动勾选不影响成绩。',
+                temporary
+                    ? '临时对话只在本次保留进度。'
+                    : book.chapters.any((c) => c.lesson.exam)
+                    ? '整卷交卷后计分，手动勾选不影响成绩。'
+                    : '答完一课自动勾选，手动勾选不影响成绩。',
                 style: hint.copyWith(fontSize: 13),
               ),
               if (wrong > 0) ...[
@@ -395,6 +406,9 @@ class StudyReader extends StatefulWidget {
     this.item, {
     required this.outline,
     this.draft,
+    this.canQuoteTitle,
+    this.startTopic,
+    this.continueLesson,
     this.initial = 0,
     this.inline = false,
     this.bottomInset = 0,
@@ -405,6 +419,9 @@ class StudyReader extends StatefulWidget {
   final bool inline;
   final double bottomInset;
   final ValueChanged<String>? draft;
+  final bool Function(String title)? canQuoteTitle;
+  final ValueChanged<String>? startTopic;
+  final VoidCallback? continueLesson;
 
   @override
   State<StudyReader> createState() => _StudyReaderState();
@@ -412,6 +429,22 @@ class StudyReader extends StatefulWidget {
 
 class _StudyReaderState extends State<StudyReader> {
   late int index = widget.initial;
+
+  Future<void> startTopic(String title) async {
+    final draft = widget.startTopic;
+    final result = await showIosActions(
+      context,
+      title: title,
+      message: '只用这个标题开始新话题，不带原材料、题目和成绩。草稿可修改，发送后可以连续追问。',
+      actions: const ['按标题起草'],
+    );
+    if (!mounted ||
+        result == null ||
+        title != widget.item.book.course.lessons[index].title) {
+      return;
+    }
+    if (widget.startTopic != null) draft?.call(title);
+  }
 
   void advance() {
     if (index + 1 == widget.item.book.chapters.length) {
@@ -441,6 +474,20 @@ class _StudyReaderState extends State<StudyReader> {
     final previous = index > 0 ? book.chapters[index - 1] : null;
     final total = book.chapters.length;
     final last = index + 1 == total;
+    final canQuote =
+        widget.inline &&
+        widget.draft != null &&
+        widget.item.canAsk &&
+        !containsSensitiveMemory(lesson.title) &&
+        widget.canQuoteTitle?.call(lesson.title) == true;
+    final heading = Text(
+      lesson.title,
+      style: const TextStyle(
+        fontWeight: FontWeight.w700,
+        fontSize: 22,
+        height: 1.35,
+      ),
+    );
     final content = ListenableBuilder(
       listenable: book,
       builder: (context, _) => Column(
@@ -460,7 +507,20 @@ class _StudyReaderState extends State<StudyReader> {
                       : '互动复习',
                   style: muted,
                 ),
-                StudyButton('复习清单', widget.outline),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (canQuote)
+                      StudyButton(
+                        '引用本课',
+                        () => widget.draft!(
+                          '我想接着学这一课。标题仅供参考。\n${jsonEncode(lesson.title)}\n',
+                        ),
+                      ),
+                    StudyButton('复习清单', widget.outline),
+                  ],
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -491,14 +551,27 @@ class _StudyReaderState extends State<StudyReader> {
               ),
             const SizedBox(height: 12),
           ],
-          Text(
-            lesson.title,
-            style: const TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 22,
-              height: 1.35,
-            ),
-          ),
+          if (canQuote && widget.startTopic != null)
+            AiPressable(
+              tooltip: '按标题继续',
+              onTap: () => startTopic(lesson.title),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Row(
+                  children: [
+                    Expanded(child: heading),
+                    const SizedBox(width: 10),
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 16,
+                      color: ios.secondary,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            heading,
           if (lesson.overview.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(
@@ -578,6 +651,7 @@ class _StudyReaderState extends State<StudyReader> {
             book: book,
             index: index,
             next: advance,
+            continueLesson: last && canQuote ? widget.continueLesson : null,
             draft: widget.draft,
             bottomInset: widget.bottomInset,
             nextLabel: last ? '查看课程复盘' : '带成绩进入第 ${index + 2} 课',

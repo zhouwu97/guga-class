@@ -398,35 +398,6 @@ extension _ChatLayout on _AssistantState {
                         ),
                       ),
                     ),
-                  if (!empty && !typing && !menuOpen)
-                    Positioned(
-                      bottom: withComposer ? 4 : lift + 4,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: ValueListenableBuilder(
-                          valueListenable: _showLatest,
-                          builder: (context, show, _) =>
-                              !show || petRoom && !_petOpen.value
-                              ? const SizedBox.shrink()
-                              : AiGlass(
-                                  radius: 24,
-                                  menu: true,
-                                  child: Material(
-                                    type: MaterialType.transparency,
-                                    child: IconButton(
-                                      tooltip: '跳到最新回复',
-                                      icon: const Icon(
-                                        Icons.arrow_downward_rounded,
-                                        size: 20,
-                                      ),
-                                      onPressed: _toLatest,
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
                   if (empty && !petRoom)
                     Positioned(
                       top: 0,
@@ -465,9 +436,10 @@ extension _ChatLayout on _AssistantState {
                           height: 44,
                           child: AiGlass(
                             radius: 22,
-                            // 成对按钮按下只压暗，不缩放。
                             child: Row(
                               children: [
+                                if (!empty && !typing && !menuOpen)
+                                  _latestReplyButton(petRoom),
                                 AiPressable(
                                   scale: 1,
                                   radius: 22,
@@ -604,6 +576,34 @@ extension _ChatLayout on _AssistantState {
       ),
     );
   }
+
+  // 跳转与其他操作共用顶栏，正文和输入框始终能接收点击。
+  Widget _latestReplyButton(bool petRoom) => ValueListenableBuilder(
+    valueListenable: _showLatest,
+    builder: (ctx, show, _) {
+      if (!show ||
+          petRoom && !_petOpen.value ||
+          MediaQuery.viewInsetsOf(ctx).bottom > 0) {
+        return const SizedBox.shrink();
+      }
+      return AiPressable(
+        scale: 1,
+        radius: 22,
+        tooltip: '跳到最新回复',
+        onTap: _toLatest,
+        child: SizedBox.square(
+          dimension: 44,
+          child: Center(
+            child: Icon(
+              Icons.arrow_downward_rounded,
+              size: 21,
+              color: Theme.of(ctx).colorScheme.primary,
+            ),
+          ),
+        ),
+      );
+    },
+  );
 
   Widget _titleText() => Text(
     incognito ? '临时对话' : (session.title.isEmpty ? '咕嘎 AI' : session.title),

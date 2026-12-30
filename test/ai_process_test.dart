@@ -210,6 +210,21 @@ Widget _page(
 );
 
 void main() {
+  test('校历与课程的查询摘要不会把作息数作一节课', () {
+    final step = ProcessStep.tool('get_schedule', {'view': 'calendar'});
+    expect(step.summary, '校历与作息');
+    expect(
+      step.completed([
+        {'calendar': '学期与作息'},
+      ]).count,
+      '已读取',
+    );
+    expect(
+      ProcessStep.tool('get_schedule', {}).completed(['课次']).count,
+      '1 节课',
+    );
+  });
+
   test('AG-3a 回查来源、敏感查询、有结果、无结果、部分结果及失效', () {
     for (final (sources, verb) in [
       (null, '查对话'),

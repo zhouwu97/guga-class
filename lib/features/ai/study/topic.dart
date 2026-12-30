@@ -1,12 +1,103 @@
 import '../generative_ui/lang/reply_blocks.dart' show replyBlocks;
 
 /// start 兼容旧课程记录，quote 标记主动引用，material 只限定附件轮次的历史范围。
-enum StudyIntent { start, quote, material }
+/// title 只在用户确认按标题起草的请求中使用，存档仍按引用保护。
+enum StudyIntent { start, quote, material, title }
 
-/// 只对来自题卡的草稿跟踪原始行。题干、选项和成绩分行生成，修改提问
-/// 或补一句说明不能把仍保留的引用当成手输原话。全段替换后解除关联。
 bool retainsStudyQuote(String source, String draft) =>
     source.split('\n').any((line) => line.isNotEmpty && draft.contains(line));
+
+/// 只跟踪用户从卡片引用过的原文和原数据。判断的是资料是否还在，
+/// 不识别用户写的句式。旧记录没有偏移，仍按原行保护。
+class StudyQuote {
+  // 附件说明即使改了某一句，也不能悄悄变回普通对话。清空输入即撤销。
+  StudyQuote.explanation(this.source)
+    : explanationOnly = true,
+      _fields = const {},
+      _lines = const {};
+
+  // 普通题卡引用只有 studyIntent，受限说明同时走 fromCard 的工具隔离。
+  static bool sentExplanation(Map<String, dynamic> row) =>
+      row['fromCard'] == true && row['studyIntent'] == StudyIntent.quote.name;
+
+  StudyQuote(
+    this.source, [
+    Iterable<String> fields = const [],
+    Iterable<String> lines = const [],
+  ]) : explanationOnly = false,
+       _fields = {
+         for (final field in fields)
+           if (field.isNotEmpty && source.contains(field)) field,
+       },
+       _lines = {
+         for (final line in lines)
+           if (line.isNotEmpty && _lineStart(source, line) >= 0) line,
+       };
+
+  final String source;
+  final bool explanationOnly;
+  final Set<String> _fields, _lines;
+
+  // 标题可能只是一个字。只在保留引号或独立一行时认作标题引用。
+  static int _lineStart(String text, String line) {
+    final quoted = text.indexOf('"$line"');
+    if (quoted >= 0) return quoted + 1;
+    if (text == line || text.startsWith('$line\n')) return 0;
+    final middle = text.indexOf('\n$line\n');
+    if (middle >= 0) return middle + 1;
+    return text.endsWith('\n$line') ? text.length - line.length : -1;
+  }
+
+  bool retained(String draft) => explanationOnly
+      ? draft.isNotEmpty
+      : _fields.any(draft.contains) ||
+            _lines.any((line) => _lineStart(draft, line) >= 0) ||
+            (_fields.isEmpty &&
+                _lines.isEmpty &&
+                retainsStudyQuote(source, draft));
+
+  // [起点, 终点) 是本地文字中的 UTF-16 偏移。仅标题、单字加 1 标志，
+  // 重开时继续要求原引号或独立行。编辑后重算，不保存已删除的部分。
+  List<List<int>> spans(String text) => [
+    for (final field in _fields)
+      if (text.indexOf(field) case final start when start >= 0)
+        [start, start + field.length],
+    for (final line in _lines)
+      if (_lineStart(text, line) case final start when start >= 0)
+        [start, start + line.length, 1],
+  ];
+
+  static StudyQuote? restore(Map<String, dynamic> row, String text) {
+    if (row['studyIntent'] != StudyIntent.quote.name) return null;
+    if (sentExplanation(row)) return StudyQuote.explanation(text);
+    final saved = row['studySpans'];
+    final fields = <String>[], lines = <String>[];
+    if (saved is List) {
+      // 与课程上限一致：整课标题、8 个小节标题及成绩、60 道题干及选项。
+      // 原课最多 64000 个码元，另给本地生成的成绩留空间，先限额再截取。
+      const maxSpans = 1 + 8 * 2 + 60 * 2;
+      var remaining = 65536;
+      final seen = <(int, int)>{};
+      for (final span in saved.take(maxSpans)) {
+        if (span case [int start, int end] || [int start, int end, 1]
+            when start >= 0 &&
+                end > start &&
+                end <= text.length &&
+                end - start <= remaining &&
+                seen.add((start, end))) {
+          remaining -= end - start;
+          final field = text.substring(start, end);
+          if (span.length == 3 || field.runes.length == 1) {
+            lines.add(field);
+          } else {
+            fields.add(field);
+          }
+        }
+      }
+    }
+    return StudyQuote(text, fields, lines);
+  }
+}
 
 const _studyBlocks = {'guga-study', 'guga_study', 'trace'};
 

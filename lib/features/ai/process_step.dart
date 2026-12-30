@@ -242,6 +242,7 @@ class ProcessStep {
     final summary =
         label ??
         switch (name) {
+          'get_schedule' when args['view'] == 'calendar' => '校历与作息',
           'get_schedule' || 'find_free_time' => _range(args),
           'get_exams' when args['from'] == null && args['to'] == null =>
             course.isNotEmpty ? course : '本学期',
@@ -359,7 +360,11 @@ class ProcessStep {
               if (item case {'id': final int id} when id > 0 && id <= 16) id,
           ];
     final total = switch (name) {
-      'get_schedule' when value is List => '${value.length} 节课',
+      'get_schedule' => switch (value) {
+        [{'calendar': String()}] => '已读取',
+        List lessons => '${lessons.length} 节课',
+        _ => count,
+      },
       'get_exams' when value is List => '${value.length} 场',
       'get_study_plans' when data['tasks'] is List =>
         '${(data['tasks'] as List).length} 项',

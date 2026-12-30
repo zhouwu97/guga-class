@@ -399,11 +399,11 @@ void main() {
       final latest = find.byTooltip('跳到最新回复');
       scroll.jumpTo(0);
       await tester.pumpAndSettle();
-      // 跳转按钮两侧仍是可滚动的正文，列表一直铺到底栏后方。
+      // 跳转按钮移到聊天区之外，原浮钮所在的底部区域仍可滚动。
       expect(tester.getBottomLeft(list).dy, 760);
       final arrow = tester.getRect(latest);
-      expect(arrow.bottom, lessThan(760 - 80));
-      await tester.dragFrom(Offset(60, arrow.center.dy), const Offset(0, -80));
+      expect(arrow.bottom, lessThanOrEqualTo(tester.getTopLeft(list).dy));
+      await tester.dragFrom(const Offset(60, 640), const Offset(0, -80));
       await tester.pumpAndSettle();
       expect(scroll.offset, greaterThan(0));
       await tester.tap(latest);

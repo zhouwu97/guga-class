@@ -190,9 +190,13 @@ class Answer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final children = <Widget>[];
+    var droppedDeclarations = false;
     void markdownBlock(String s) {
       // 无法按存档版本回放的裸图可能落入正文，不能让选择复制绕过隔离。
-      s = prepareAnswerMath(withoutDataFigures(s), streaming: streaming);
+      s = prepareAnswerMath(
+        withoutDataFigures(s, uiLanguage: uiLanguage),
+        streaming: streaming,
+      );
       if (s.trim().isEmpty) return;
       children.add(
         Answer.markdown(
@@ -409,7 +413,11 @@ class Answer extends StatelessWidget {
           if (block.raw && !figure) continue;
           if (block.incomplete && !figure && block.language != 'trace') break;
           markdown(text.substring(start, block.start), start);
-          if (figure && !visualization) {
+          if (figure && block.bareDeclarations) {
+            // 旧记录的控件按原图序号保存，隐藏声明后仍保留下张图的序号。
+            figureIndex++;
+            droppedDeclarations = true;
+          } else if (figure && !visualization) {
             children.add(const Text('可视化已关闭，请参考文字说明。'));
           } else if (figure) {
             final controls = figureControls;
@@ -502,6 +510,9 @@ class Answer extends StatelessWidget {
         children.add(card!);
       }
     }
+    if (droppedDeclarations && !streaming && children.isEmpty) {
+      children.add(const Text(missingFigureContent));
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -540,7 +551,7 @@ class _AnswerMarkdown extends MarkdownBody {
     required super.styleSheet,
     super.sizedImageBuilder,
     super.onTapLink,
-  });
+  }) : super(softLineBreak: true);
 
   @override
   Widget build(BuildContext context, List<Widget>? children) =>
