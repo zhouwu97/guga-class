@@ -261,6 +261,123 @@ void _emitModel(_Response response, Data delta) {
 }
 
 void _transportTests() {
+  for (final (label, enabled) in [
+    ('全部授权', AiCapability.values.toSet()),
+    ('全部禁用', const <AiCapability>{}),
+    ('只允许课程', const {AiCapability.readSchedule}),
+    ('只允许考试', const {AiCapability.readExams}),
+    ('只允许课程和考试', const {AiCapability.readSchedule, AiCapability.readExams}),
+  ]) {
+    test('权限出站 · $label，逐包核对资料并拦截越权调用', () async {
+      final term = LocalTerm.create('测试')..start = DateTime(2027, 3, 1);
+      parseAiReply(
+        '{"courses":[{"name":"COURSE_MARK","date":"2027-03-02","start_section":1,"end_section":2}],'
+        '"exams":[{"name":"EXAM_MARK","date":"2027-03-03","start":"09:00","end":"11:00"}]}',
+        term,
+      ).forEach((c) => c.applyTo(term));
+      final before = jsonEncode(term.toJson());
+      final schedule = enabled.contains(AiCapability.readSchedule);
+      final exams = enabled.contains(AiCapability.readExams);
+      final write = enabled.contains(AiCapability.proposeChanges);
+      final expected = {
+        'get_schedule': schedule,
+        'get_statistics': schedule,
+        'get_exams': exams,
+        'find_free_time':
+            schedule && exams && enabled.contains(AiCapability.findFreeTime),
+        'check_conflicts': schedule && exams,
+        'change_schedule': write,
+      };
+      // 各组收到完全相同的调用，包含未发布的工具。参数中不放任何私有标记。
+      const range = '{"from":"2027-03-01","to":"2027-03-07"}';
+      const calls = {
+        'get_schedule': range,
+        'get_exams': range,
+        'change_schedule':
+            '{"exams":[{"op":"add","name":"新考试","date":"2027-03-04","start":"09:00","end":"11:00"}]}',
+      };
+      final response = _Response(200);
+      _emitModel(response, {
+        'tool_calls': [
+          for (final (i, entry) in calls.entries.indexed)
+            {
+              'index': i,
+              'id': entry.key,
+              'function': {'name': entry.key, 'arguments': entry.value},
+            },
+        ],
+      });
+      unawaited(response.finish());
+      final client = _Client([response, _ok()]);
+      final run = AgentRun('access')..start();
+      addTearDown(run.finish);
+      var confirmations = 0;
+      await runAgent(
+        client,
+        _runEndpoint(run, 'access'),
+        term,
+        [
+          {'role': 'user', 'content': '查本周安排，再加一场考试'},
+        ],
+        budget: 32000,
+        run: run,
+        capabilities: AiCapabilityPolicy(
+          disabled: AiCapability.values.toSet().difference(enabled),
+        ),
+        memorySection: 'MEMORY_MARK',
+        actions: AgentActions(
+          read: () => term,
+          confirmChanges: (_) async {
+            confirmations++;
+            return (
+              reply: ActionReply.declined,
+              applied: <AiChange>[],
+              term: term,
+            );
+          },
+        ),
+        onTool: (_) {},
+        update: (_) {},
+      );
+      expect(client.requests, hasLength(2));
+      for (final (i, request) in client.requests.indexed) {
+        final wire = utf8.decode(request.wire);
+        final names = [
+          for (final tool in jsonDecode(wire)['tools'])
+            _responses ? tool['name'] : tool['function']['name'],
+        ];
+        for (final MapEntry(key: name, value: allowed) in expected.entries) {
+          expect(names.contains(name), allowed, reason: '请求 $i · $name');
+        }
+        final markers = {
+          'COURSE_MARK': i == 1 && schedule,
+          'EXAM_MARK': i == 1 && exams,
+          'MEMORY_MARK': enabled.contains(AiCapability.readMemory),
+        };
+        for (final MapEntry(key: key, value: visible) in markers.entries) {
+          expect(wire.contains(key), visible, reason: '请求 $i · $key');
+        }
+      }
+      final rows = client.requests.last.body['messages'] as List;
+      for (final name in calls.keys) {
+        final result = rows.singleWhere((row) => row['tool_call_id'] == name);
+        final allowed = expected[name]!;
+        expect(run.budget.attempts(name), allowed ? 1 : 0, reason: name);
+        final payload = jsonDecode(result['content']);
+        if (!allowed) {
+          expect(payload['error'], isNotEmpty, reason: name);
+          expect(payload['status'], isNot('applied'));
+        } else if (name == 'change_schedule') {
+          expect(payload['status'], 'declined');
+        } else {
+          expect(payload, isA<List>().having((r) => r.length, name, 1));
+        }
+      }
+      expect(confirmations, write ? 1 : 0);
+      expect(jsonEncode(term.toJson()), before);
+    });
+  }
+
   Future<void> flushModel(WidgetTester t) async {
     for (var i = 0; i < 5; i++) {
       await t.pump();

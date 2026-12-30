@@ -30,6 +30,7 @@ import 'package:guga_schedule/features/ai/live2d/p2l.dart';
 import 'package:guga_schedule/features/ai/live2d/scene.dart';
 import 'package:guga_schedule/features/ai/live2d/stage.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_page.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
@@ -403,6 +404,18 @@ class _Flow {
     answers[index].complete(text);
     await until(() => http.clients[index].closed);
     await flush();
+  }
+
+  // 客户端已关闭、回答已显示，但这一轮的加密写入还没完成。
+  Future<Completer<Directory>> holdSave(String text) async {
+    final blocked = Completer<Directory>();
+    disk.nextDirectory = blocked;
+    addTearDown(() {
+      if (!blocked.isCompleted) blocked.complete(disk.root!);
+    });
+    await finish(0, text);
+    await until(() => disk.nextDirectory == null);
+    return blocked;
   }
 
   Future<HttpResponse> openStream(String question) async {
@@ -784,6 +797,26 @@ void main() {
       expect(saved.queueFor(incognito: false).items, isEmpty);
       expect(saved.messages.where((m) => m['queueId'] != null), hasLength(2));
     });
+    testWidgets('回答保存中，队首先发，后来点击的草稿保留在输入框', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('本周的课');
+      await enqueue(f, '明天呢');
+      final blocked = await f.holdSave('有两节课。');
+      await t.enterText(input(), '后来写的');
+      await t.pump();
+      await f.tap(find.byTooltip('发送'));
+      expect(find.text('正在保存，排队的消息会先发送'), findsOneWidget);
+      expect(f.model.bytes, hasLength(1));
+      blocked.complete(f.disk.root!);
+      await f.until(() => f.model.bytes.length == 2);
+      expect(asked(f)[1], endsWith('明天呢'));
+      await f.finish(1, '有一节课。');
+      await done(f, 2);
+      expect(f.model.bytes, hasLength(2));
+      expect(t.widget<TextField>(input()).controller!.text, '后来写的');
+    });
+
     testWidgets('立即发送第二条，保留中断片段，只发 2、1、3', (t) async {
       final f = _Flow(t);
       await f.start();
@@ -1267,13 +1300,13 @@ void main() {
     expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
     await f.finish(1, '新答复');
   });
-  Future<void> insertPhoto(_Flow f) async {
+  Future<void> insertPhoto(_Flow f, {bool failRead = false}) async {
     final t = f.t;
     const images = MethodChannel('guga/images');
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
       images,
-      (call) async => call.method == 'read'
+      (call) async => call.method == 'read' && !failRead
           ? {'bytes': tinyPng, 'width': 1, 'height': 1}
           : null,
     );
@@ -1436,6 +1469,209 @@ void main() {
     for (var i = 0; i < 6; i++) {
       await f.flush();
     }
+  });
+
+  group('回答保存中', () {
+    testWidgets('发送后又粘贴了未读出的图片，保留文字与图片并取消发送', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('原问题');
+      final blocked = await f.holdSave('原回答');
+      final field = find.byType(TextField).first;
+      await t.enterText(field, '看这张图片');
+      await t.pump();
+      await f.tap(find.byTooltip('发送'));
+      await insertPhoto(f, failRead: true);
+      expect(find.text('重试'), findsOneWidget);
+      blocked.complete(f.disk.root!);
+      await f.until(() => find.text('草稿已修改，请重新发送').evaluate().isNotEmpty);
+      await f.read();
+      expect(t.widget<TextField>(field).controller!.text, '看这张图片');
+      expect(find.text('重试'), findsOneWidget);
+      expect(f.model.bytes, hasLength(1));
+    });
+
+    for (final action in [
+      '正常完成',
+      '修改草稿',
+      '切换对话',
+      '撤销授权',
+      '短暂失焦',
+      '隐藏再返回',
+      '切后台再返回',
+      '写入失败',
+    ]) {
+      testWidgets('点击发送后$action，只有原稿仍有效才发送', (t) async {
+        final f = _Flow(t);
+        await f.start(manualOnly: action == '撤销授权');
+        late final MemoryPage memory;
+        if (action == '撤销授权') {
+          // 侧栏读取也会等写队列，先取得实际设置页的授权变更回调。
+          await f.select('记忆');
+          memory = t.widget<MemoryPage>(find.byType(MemoryPage));
+          await t.binding.handlePopRoute();
+          await f.flush();
+        }
+        await f.send('第一个问题');
+        final blocked = await f.holdSave('第一个回答');
+        final field = find.byType(TextField).first;
+        await t.enterText(field, '等待发送的草稿');
+        await t.pump();
+        await f.tap(find.byTooltip('发送'));
+        expect(find.text('正在保存，完成后继续'), findsOneWidget);
+        expect(f.model.bytes, hasLength(1));
+        switch (action) {
+          case '修改草稿':
+            await t.enterText(field, '改过的草稿');
+          case '切换对话':
+            await f.fresh();
+          case '撤销授权':
+            memory.consents!.revokeAll();
+            memory.onConsentsChanged!();
+          case '短暂失焦':
+          case '隐藏再返回':
+          case '切后台再返回':
+            for (final state in [
+              AppLifecycleState.inactive,
+              if (action != '短暂失焦') ...[
+                AppLifecycleState.hidden,
+                if (action == '切后台再返回') ...[
+                  AppLifecycleState.paused,
+                  AppLifecycleState.hidden,
+                ],
+                AppLifecycleState.inactive,
+              ],
+              AppLifecycleState.resumed,
+            ]) {
+              t.binding.handleAppLifecycleStateChanged(state);
+            }
+          case '写入失败':
+            blocked.completeError(const FileSystemException('模拟保存失败'));
+        }
+        if (!blocked.isCompleted) blocked.complete(f.disk.root!);
+        if (action == '正常完成' || action == '短暂失焦') {
+          await f.until(() => f.model.bytes.length == 2);
+          expect(utf8.decode(f.model.bytes.last), contains('等待发送的草稿'));
+        } else {
+          if (action == '写入失败') {
+            await f.until(
+              () => find.text('会话保存失败，请检查可用空间').evaluate().isNotEmpty,
+            );
+          }
+          await f.read();
+          expect(f.model.bytes, hasLength(1));
+          if (action != '切换对话') {
+            expect(
+              t.widget<TextField>(field).controller!.text,
+              action == '修改草稿' ? '改过的草稿' : '等待发送的草稿',
+            );
+          }
+          await f.send('重新确认的问题');
+          expect(utf8.decode(f.model.bytes.last), contains('重新确认的问题'));
+        }
+        await f.finish(1, '第二个回答');
+        await f.read();
+        expect(f.model.bytes, hasLength(2));
+      });
+    }
+
+    testWidgets('带图重发遇到保存失败，不继续读图发送，手动重试仍要确认', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await insertPhoto(f);
+      await f.send('看看这张图', consent: '继续');
+      await f.read();
+      final blocked = await f.holdSave('第一版回答');
+      await f.tap(find.byTooltip('重新发送'));
+      blocked.completeError(const FileSystemException('模拟保存失败'));
+      await f.until(() => find.text('会话保存失败，请检查可用空间').evaluate().isNotEmpty);
+      await f.read();
+      expect(find.text('发送本轮附件？'), findsNothing);
+      expect(f.model.bytes, hasLength(1));
+      await f.tap(find.byTooltip('重新发送'));
+      await f.until(() => find.text('发送本轮附件？').evaluate().isNotEmpty);
+      await f.tap(find.text('继续'));
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '已收到图片');
+      await f.read();
+      expect(f.model.bytes, hasLength(2));
+    });
+
+    testWidgets('重新发送等写入完成，原地替换这一轮', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      await f.send('原问题');
+      final blocked = await f.holdSave('第一版回答');
+      await f.tap(find.byTooltip('重新发送'));
+      expect(f.model.bytes, hasLength(1));
+      blocked.complete(f.disk.root!);
+      await f.until(() => f.model.bytes.length == 2);
+      await f.finish(1, '重发后的回答');
+      final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(saved.messages.map((m) => m['content']), ['原问题', '重发后的回答']);
+      expect(f.model.bytes, hasLength(2));
+    });
+
+    testWidgets('立绘重试连点只发一次，沿用原问题并保留新草稿', (t) async {
+      LivePetController.debugLoad = () async => _StillRig();
+      addTearDown(() => LivePetController.debugLoad = null);
+      final f = _Flow(t);
+      await f.start(pet: 'live');
+      await f.send('讲一个故事');
+      await f.tap(find.byKey(const ValueKey('guga-pet-grip')));
+      final blocked = await f.holdSave('');
+      final bubble = find.byKey(const ValueKey('guga-pet-status'));
+      await f.until(() => find.text('点我重试').evaluate().isNotEmpty);
+      expect(t.widget<GestureDetector>(bubble).onTap, isNotNull);
+      await t.tap(bubble);
+      await t.tap(bubble);
+      await f.flush();
+      await t.enterText(find.byType(TextField).first, '下一条草稿');
+      expect(f.model.bytes, hasLength(1));
+      blocked.complete(f.disk.root!);
+      await f.until(() => f.model.bytes.length == 2);
+      final request = utf8.decode(f.model.bytes.last);
+      expect(request, contains('讲一个故事'));
+      expect(request, isNot(contains('下一条草稿')));
+      await f.finish(1, '这是重试后的故事。');
+      final saved = (await f.read()).singleWhere((s) => s.id != f.history.id);
+      expect(saved.messages.last['content'], '这是重试后的故事。');
+      expect(find.text('下一条草稿'), findsOneWidget);
+      expect(f.model.bytes, hasLength(2));
+    });
+
+    testWidgets('手动压缩等写入完成，压缩一次且原文不变', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      // 首轮足够长，压缩后确实能节省空间。
+      f.history.messages.last['content'] = '这是第一轮的详细回答。' * 12;
+      f.history
+        ..record('user', '第二个问题')
+        ..record('assistant', '第二个答案');
+      var ready = false;
+      unawaited(f.disk.save(f.history).then((_) => ready = true));
+      await f.until(() => ready);
+      await f.select('已有对话');
+      await f.send('第三个问题');
+      final blocked = await f.holdSave('第三个答案');
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('上下文'));
+      await f.tap(find.text('压缩上下文'));
+      expect(find.text('正在保存，完成后继续'), findsOneWidget);
+      expect(f.model.bytes, hasLength(1));
+      blocked.complete(f.disk.root!);
+      await f.until(() => f.model.bytes.length == 2);
+      final request = utf8.decode(f.model.bytes.last);
+      expect(request, contains('按时间顺序压缩'));
+      expect(request, contains('历史问题'));
+      expect(request, isNot(contains('第三个问题')));
+      await f.finish(1, '首轮摘要');
+      final saved = (await f.read()).singleWhere((s) => s.id == f.history.id);
+      expect(saved.compactedTo, 2);
+      expect(saved.messages, hasLength(6));
+      expect(saved.messages.last['content'], '第三个答案');
+      expect(f.model.bytes, hasLength(2));
+    });
   });
 
   group('act 在回答里动手', () {

@@ -123,6 +123,9 @@ class _PageTurn {
     this.queued,
   );
   final Completer<void> finished;
+  // 回答失败仍可重试，保存失败则不能自动发送下一轮。
+  bool persisted = false;
+  Object? waitingAction;
   final bool queued;
   bool get keepRow =>
       queued ||
@@ -634,6 +637,10 @@ class _AssistantState extends State<AssistantPage>
   int _memoryEpoch = 0;
   AgentBudget? _activeBudget;
   bool get _preparing => _activeBudget != null;
+  // 只有前台回答收尾时可以等待上一轮，准备请求时不能等自己。
+  _PageTurn? _savingTurn;
+  bool get _requestBlocked =>
+      _preparing && (_savingTurn == null || _savingTurn!.waitingAction != null);
   bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
   final _approvalRows = Expando<int>();
@@ -650,6 +657,8 @@ class _AssistantState extends State<AssistantPage>
     if (cancelBudget) {
       _activeBudget?.cancel();
       _activeBudget = null;
+      _savingTurn?.waitingAction = null;
+      _savingTurn = null;
     }
     final running = _foreground;
     if (running == null) return;
@@ -736,6 +745,7 @@ class _AssistantState extends State<AssistantPage>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _savingTurn?.waitingAction = null;
       _pauseQueue();
     } else if (state == AppLifecycleState.resumed && _turn == null) {
       unawaited(_sendNext());
@@ -2803,7 +2813,7 @@ class _AssistantState extends State<AssistantPage>
 
   Future<void> _restoreInput(Data source) async {
     if (source.containsKey('continues')) return;
-    if (source['role'] != 'user' || busy || _preparing) return;
+    if (source['role'] != 'user' || busy || _requestBlocked) return;
     if (input.text.isNotEmpty || _items.isNotEmpty) {
       return notice('请先处理输入框里的草稿');
     }
@@ -2814,7 +2824,7 @@ class _AssistantState extends State<AssistantPage>
         !widget.active ||
         owner != _memoryEpoch ||
         busy ||
-        _preparing ||
+        _requestBlocked ||
         input.text.isNotEmpty ||
         _items.isNotEmpty) {
       return;
@@ -2840,12 +2850,16 @@ class _AssistantState extends State<AssistantPage>
 
   Future<void> _rewriteMessage(int index, {required bool ask}) async {
     final owner = _memoryEpoch;
+    // 读图也会等写队列。先核对本次保存，再读取原图和复制最新的待发队列。
+    if (_savingTurn case final save?) {
+      if (!await _waitForTurnSave(save)) return;
+    }
     await Future.wait([_preferencesReady, _profilesReady]);
     if (!mounted ||
         !widget.active ||
         owner != _memoryEpoch ||
         saving ||
-        (_preparing && _turn == null) ||
+        (_requestBlocked && _turn == null) ||
         external ||
         index < 0 ||
         index >= session.messages.length) {
@@ -2892,7 +2906,7 @@ class _AssistantState extends State<AssistantPage>
         owner != _memoryEpoch ||
         text == null ||
         saving ||
-        (_preparing && _turn == null) ||
+        (_requestBlocked && _turn == null) ||
         session != before ||
         current != endpoint ||
         session.messages.elementAtOrNull(index) != source) {
@@ -2951,6 +2965,9 @@ class _AssistantState extends State<AssistantPage>
 
   Future<void> _editStopped(StoppedTurn stopped) async {
     final owner = _memoryEpoch;
+    if (_savingTurn case final save?) {
+      if (!await _waitForTurnSave(save)) return;
+    }
     await Future.wait([_preferencesReady, _profilesReady]);
     if (!mounted ||
         !widget.active ||
@@ -3119,6 +3136,50 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
+  Future<bool> _waitForTurnSave(
+    _PageTurn previous, {
+    bool draft = false,
+  }) async {
+    if (previous.waitingAction != null) {
+      notice('正在保存，请勿重复操作');
+      return false;
+    }
+    if (session.hasQueuedMessages && !_queue.paused) {
+      notice('正在保存，排队的消息会先发送');
+      return false;
+    }
+    final action = Object();
+    previous.waitingAction = action;
+    final target = session, route = endpoint, settings = profiles;
+    final visit = _memoryEpoch, revision = store.revision;
+    final text = input.text, skill = _draftSkill;
+    final attachments = files;
+    notice('正在保存，完成后继续');
+    // 等 request 清理本次授权和预算，切会话、撤权或进入后台都会取消等待。
+    await previous.finished.future;
+    if (!previous.persisted ||
+        previous.waitingAction != action ||
+        !mounted ||
+        !widget.active ||
+        term.id != termId ||
+        visit != _memoryEpoch ||
+        revision != store.revision ||
+        !identical(target, session) ||
+        !identical(settings, profiles) ||
+        route != endpoint) {
+      return false;
+    }
+    if (draft &&
+        (text != input.text ||
+            skill != _draftSkill ||
+            _attachmentsPending ||
+            !listEquals(attachments, files))) {
+      notice('草稿已修改，请重新发送');
+      return false;
+    }
+    return true;
+  }
+
   Future<bool> request({
     AgentBudget? continued,
     bool compress = false,
@@ -3130,8 +3191,22 @@ class _AssistantState extends State<AssistantPage>
     QueuedMessage? queued,
     String? followUp,
   }) async {
-    if (busy || _preparing || !widget.active) return false;
+    if (!mounted || busy || !widget.active) return false;
     final directReply = followUp != null;
+    if (_savingTurn case final save?) {
+      final draft =
+          !compress &&
+          !directReply &&
+          retryExplanation == null &&
+          continueFrom == null &&
+          edit == null &&
+          queued == null;
+      if (!await _waitForTurnSave(save, draft: draft)) return false;
+    }
+    if (_preparing || busy) {
+      notice('上一个操作正在处理中，请稍候');
+      return false;
+    }
     if (directReply && (external || session.hasQueuedMessages)) return false;
     if (queued == null &&
         session.hasQueuedMessages &&
@@ -3321,6 +3396,8 @@ class _AssistantState extends State<AssistantPage>
       if (identical(_activeBudget, budget)) {
         providerConsents.clearOnce();
         _activeBudget = null;
+        _savingTurn = null;
+        if (mounted && _stopped != null) setState(() {});
         if (mounted && identical(session, initial) && _queue.items.isNotEmpty) {
           if (completed) {
             unawaited(_sendNext());
@@ -3832,6 +3909,12 @@ class _AssistantState extends State<AssistantPage>
           }
         }
       }
+      Future<bool> saveResult(ChatSession result) async {
+        if (identical(_activeBudget, budget)) _savingTurn = owner;
+        owner.persisted = await _persistSession(result);
+        return owner.persisted;
+      }
+
       if (interrupted != null) {
         interrupted.pendingTask = limited ? null : owner.recovery?.pending;
         if (limited ||
@@ -3844,7 +3927,7 @@ class _AssistantState extends State<AssistantPage>
             ..title = interrupted.title
             ..pendingTask = interrupted.pendingTask;
         }
-        if (!temporary) await _persistSession(interrupted);
+        if (!temporary) await saveResult(interrupted);
       } else if (accepted &&
           !temporary &&
           (dispatch.sent || (compress && ok))) {
@@ -3869,7 +3952,7 @@ class _AssistantState extends State<AssistantPage>
               'failures': previous!['failures'],
           };
         }
-        final saved = await _persistSession(target);
+        final saved = await saveResult(target);
         if (saved && ok && !limited) onSuccess();
         bool reviewing() =>
             mounted &&
