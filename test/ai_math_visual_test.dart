@@ -13,6 +13,19 @@ Map<String, dynamic> op(String name, List args) => {'op': name, 'args': args};
 void main() {
   final calc = calculationTools.singleWhere((t) => t.name == 'calculate');
   final eval = GugaExprEvaluator(stateValues: const {}, computedDefs: const {});
+  test('计算工具说明与二元运算实际行为一致', () async {
+    final info = calc.schema['function']['description'] as String;
+    expect(info, contains('sub、div、pow、mod 只接收两个参数'));
+    final nested = op('sub', [
+      op('add', [7, 4, 9]),
+      op('add', [3, 1, 2, 1]),
+    ]);
+    expect(jsonDecode(await calc.execute({'expr': nested}))['value'], 13);
+    final invalid = await calc.execute({
+      'expr': op('sub', [7, 4, 1]),
+    });
+    expect(jsonDecode(invalid)['error'], contains('sub 参数个数错误'));
+  });
   test('计算工具接受多参连加连乘，其余错误说明原因', () async {
     Future<Map> run(Object? expr) async =>
         jsonDecode(await calc.execute({'expr': expr})) as Map;
