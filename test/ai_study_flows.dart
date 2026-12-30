@@ -11,6 +11,26 @@ const _otherQuiz = '''
 {"title":"雾屿邮路的颜色约定","questions":[["题设规定蓝封走水路。蓝封选哪条？",["水路","旱路"],0,"按本题中的约定判断。"]]}
 ```''';
 
+Future<void> _selectStudyFile(_ChatFlow f, String contents) async {
+  final t = f.tester;
+  final bytes = utf8.encode(contents);
+  final file = (await t.runAsync(() async {
+    final dir = await Directory.systemTemp.createTemp('guga-study-files');
+    return File('${dir.path}/邮路.csv').writeAsBytes(bytes);
+  }))!;
+  addTearDown(() async {
+    await file.delete();
+    await file.parent.delete();
+  });
+  FilePicker.platform = _TablePicker(
+    PlatformFile(name: '邮路.csv', path: file.path, size: bytes.length),
+  );
+  await t.tap(find.byTooltip('添加附件').first);
+  await t.pumpAndSettle();
+  await f.tap('文件');
+  await f.until(() => find.byType(ComposerAttachments).evaluate().isNotEmpty);
+}
+
 void _studyFlows() {
   testWidgets('互动复习 · 自定义推演从流式回答进入，先猜再揭晓，换参数后转到文科', (t) async {
     const response = '''
@@ -67,27 +87,33 @@ void _studyFlows() {
     expect(find.textContaining('回答正确'), findsWidgets);
   });
 
-  testWidgets('互动复习 · 交互推演先出草稿，残缺或无效数据不展示原文', (t) async {
-    final f = _ChatFlow(t, [_Response(200), _Response(200)], chat: _Chat());
+  testWidgets('互动复习 · 欢迎页只聚焦当前草稿，改问推演时原文发送，残缺数据不泄露', (t) async {
+    final chat = _Chat();
+    final f = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
     await f.start();
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
-    await f.tap('互动复习');
-    await t.pumpAndSettle();
-    await t.enterText(find.byType(TextField).last, '染格');
-    await f.tap('交互推演');
+    await f.tap('复习');
     await t.pumpAndSettle();
     expect(f.client.requests, isEmpty);
-    final text = t
-        .widget<TextField>(find.byType(TextField).first)
-        .controller!
-        .text;
-    expect(text, contains('染格'));
-    expect(text, contains('交互推演'));
+    expect(find.text('离线示例'), findsNothing);
+    expect(find.text('生成互动课程'), findsNothing);
+    expect(find.text('只出随堂测试'), findsNothing);
+    final editor = find.byType(TextField);
+    expect(editor, findsOneWidget);
+    final field = t.widget<TextField>(editor);
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.text, '我想复习');
+    const custom = '左格吸收右格的颜色，帮我推演一次。';
+    await t.enterText(editor, custom);
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.isNotEmpty);
     const invalid = '```trace\n{"why":"隐藏步骤"}';
     await f.complete(0, invalid);
+    expect(chat.saved!.messages.first['content'], custom);
+    expect(chat.saved!.messages.first, isNot(contains('studyIntent')));
+    expect(chat.saved!.messages.first, isNot(contains('namedSkill')));
+    expect(f.system(0), isNot(contains('相邻两项求和')));
     expect(find.textContaining('隐藏步骤'), findsNothing);
     expect(find.textContaining('推演数据不完整', findRichText: true), findsWidgets);
     await f.ask(1, '重试');
@@ -97,37 +123,260 @@ void _studyFlows() {
     expect(find.byKey(const ValueKey('trace-next')), findsNothing);
   });
 
-  testWidgets('互动复习 · 资料入口先授权再读取，换同名文件不使用旧题或成绩', (t) async {
+  testWidgets('互动复习 · 欢迎页原样发送，下一轮可单独发文件，不指定题型、主题和技能', (t) async {
+    final chat = _Chat();
+    final f = _ChatFlow(t, List.generate(3, (_) => _Response(200)), chat: chat);
+    await f.start();
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    await f.tap('复习');
+    await t.pumpAndSettle();
+    expect(f.client.requests, isEmpty);
+    await t.tap(find.byTooltip('发送'));
+    await f.until(() => f.client.requests.length == 1);
+    final messages = f.client.requests.first.body['messages'] as List;
+    expect(messages.last['content'], sentText('我想复习'));
+    await f.complete(0, '想复习哪些内容？可以直接发材料。');
+    final row = chat.saved!.messages.first;
+    expect(row, isNot(contains('switchesTopic')));
+    expect(row, isNot(contains('studyIntent')));
+    expect(row, isNot(contains('namedSkill')));
+    await _selectStudyFile(f, '区域,记录\n南窗,结霜');
+    await t.tap(find.byTooltip('发送'));
+    await f.flush();
+    expect(f.client.requests, hasLength(1));
+    await f.tap('继续');
+    await f.until(() => f.client.requests.length == 2);
+    final request = utf8.decode(f.client.requests.last.wire);
+    expect(request, contains('我想复习'));
+    expect(request, isNot(contains('结霜')));
+    expect(request, isNot(contains('分成 3 课')));
+    expect(request, isNot(contains('前缀和逐格累加')));
+    await f.query(1, 'read_file', {'file': 1});
+    expect(utf8.decode(f.client.requests.last.wire), contains('结霜'));
+    await f.complete(2, '已读到观察记录。');
+    expect(chat.saved!.messages[2]['content'], '[邮路.csv]');
+    expect(find.text('已答 0 / 1 题'), findsNothing);
+  });
+
+  testWidgets('互动复习 · 关闭可视化后仍可先说需求，再单独发照片', (t) async {
+    final chat = _MemoryChat({'visualization': false, 'memory_enabled': false});
+    final f = _ChatFlow(
+      t,
+      [_Response(200), _Response(200)],
+      chat: chat,
+      photos: FakePhotoLibrary(),
+    );
+    await f.start();
+    await f.tap('复习');
+    await t.pumpAndSettle();
+    const goal = '只解释我接下来发的笔记，不用出题。';
+    await f.ask(0, goal);
+    await f.complete(0, '把笔记发来吧。');
+    await t.tap(find.byTooltip('添加附件').first);
+    await t.pumpAndSettle();
+    await f.tap('照片');
+    await t.pumpAndSettle();
+    await t.tap(find.byType(PhotoTile).first);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('发送'));
+    await f.flush();
+    expect(f.client.requests, hasLength(1));
+    await f.tap('继续');
+    await f.until(() => f.client.requests.length == 2);
+    final request = f.client.requests.last;
+    final wire = utf8.decode(request.wire);
+    expect(wire, contains(goal));
+    expect(wire, isNot(contains('guga-study')));
+    expect(wire, isNot(contains('相邻两项求和')));
+    expect(wire, isNot(contains('web_search')));
+    final content = request.body['messages'].last['content'] as List;
+    expect(content.where((p) => p['type'] == 'image_url'), hasLength(1));
+    await f.complete(1, '这是笔记的说明。');
+    expect(chat.saved!.messages[2]['content'], isEmpty);
+    expect(chat.saved!.messages[2]['images'], hasLength(1));
+    expect(chat.saved!.messages.last['visualization'], isFalse);
+  });
+
+  testWidgets('混合附件 · 编辑与停止重发都保留新文字，只重发重新确认的图片', (t) async {
+    final chat = _Chat();
+    final f = _ChatFlow(
+      t,
+      List.generate(3, (_) => _Response(200)),
+      chat: chat,
+      photos: FakePhotoLibrary(),
+    );
+    await f.start();
+    await _selectStudyFile(f, '位置,数据\n西侧,未公开的旧资料');
+    await t.tap(find.byTooltip('添加附件').first);
+    await t.pumpAndSettle();
+    await f.tap('照片');
+    await t.pumpAndSettle();
+    await t.tap(find.byType(PhotoTile).first);
+    await t.pumpAndSettle();
+    await f.send('先核对两份材料');
+    expect(f.client.requests, isEmpty);
+    await f.tap('继续');
+    await f.until(() => f.client.requests.isNotEmpty);
+    final original =
+        f.client.requests.first.body['messages'].last['content'] as List;
+    expect(original.first['text'], contains('邮路.csv'));
+    expect(original.last['type'], 'image_url');
+    await f.complete(0, '初次核对完成。');
+    expect(chat.saved!.messages.first['hasFiles'], isTrue);
+
+    const revised = '只说明图片左侧的记录。';
+    await t.tap(find.byTooltip('编辑消息').first);
+    await t.pumpAndSettle();
+    await t.enterText(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      ),
+      revised,
+    );
+    await t.pump();
+    for (final i in [1, 2]) {
+      await f.tap('重新发送');
+      expect(f.client.requests, hasLength(i));
+      expect(find.textContaining('发送 1 张图片'), findsOneWidget);
+      await f.tap('继续');
+      await f.until(() => f.client.requests.length == i + 1);
+      final request = f.client.requests.last.body;
+      final parts = request['messages'].last['content'] as List;
+      expect(parts.first['text'], contains(revised));
+      final image = parts.where((p) => p['type'] == 'image_url').single;
+      expect(
+        UriData.parse(image['image_url']['url']).contentAsBytes(),
+        tinyPng,
+      );
+      expect(jsonEncode(parts), isNot(contains('邮路.csv')));
+      expect(jsonEncode(request['tools']), isNot(contains('read_file')));
+      if (i == 1) {
+        await t.tap(find.byTooltip('停止'));
+        await f.flush();
+        await f.reply(1, '迟到的回复。');
+      }
+    }
+    await f.complete(2, '只说明图片。');
+    expect(chat.saved!.messages.first['content'], revised);
+    expect(chat.saved!.messages.first['excludeFromReview'], isTrue);
+  });
+
+  for (final score in [false, true]) {
+    testWidgets('互动复习 · 改写引用要求后保留题干或成绩的来源，下一轮不重放 score=$score', (t) async {
+      final chat = _Chat();
+      final f = _ChatFlow(
+        t,
+        List.generate(3, (_) => _Response(200)),
+        chat: chat,
+      );
+      await f.start();
+      await f.ask(0, '出一题。');
+      await f.complete(0, _otherQuiz);
+      if (score) {
+        await f.tap('旱路');
+        await f.tap('查看成绩');
+        await f.tap('用成绩和题干起草追问');
+      } else {
+        await f.tap('引用原题要提示');
+      }
+      final editor = find.byType(TextField).first;
+      final quote = t.widget<TextField>(editor).controller!.text;
+      final revised = score
+          ? quote.replaceFirst('这些题我错在哪里？', '请结合文件解释。')
+          : quote.replaceFirst('解题提示', '简短的解释');
+      expect(revised, isNot(quote));
+      await t.enterText(editor, revised);
+      if (score) await _selectStudyFile(f, '编号,描述\n甲,补充');
+      await t.tap(find.byTooltip('发送'));
+      if (score) {
+        await f.flush();
+        await f.tap('继续');
+      }
+      await f.until(() => f.client.requests.length == 2);
+      expect(utf8.decode(f.client.requests.last.wire), contains('蓝封选哪条'));
+      await f.complete(1, '这是旧题解析。');
+      final saved = chat.saved!.messages[2];
+      expect(saved['studyIntent'], 'quote');
+      expect(saved['excludeFromReview'], isTrue);
+      expect(saved, isNot(contains('typedReviewOrigin')));
+      await f.ask(2, '讲点别的。');
+      final sent = utf8.decode(f.client.requests.last.wire);
+      for (final old in ['蓝封选哪条', '首次答对 0', '这是旧题解析']) {
+        expect(sent, isNot(contains(old)));
+      }
+      await f.complete(2, '好。');
+    });
+  }
+
+  testWidgets('互动复习 · 覆盖整段引用草稿后普通输入不继承旧题标记', (t) async {
+    final chat = _Chat();
+    final f = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
+    await f.start();
+    await f.ask(0, '讲讲叙述视角，出题让我试试。');
+    await f.complete(0, _narrativeCourse);
+    await f.tap('引用原题要提示');
+    const replacement = '有人说想复习，我想知道这句话怎么翻译。';
+    await f.ask(1, replacement);
+    final request = f.client.requests.last.body['messages'] as List;
+    expect(request.last['content'], sentText(replacement));
+    await f.complete(1, '可以换一种说法。');
+    expect(chat.saved!.messages[2], isNot(contains('studyIntent')));
+    expect(chat.saved!.messages[2], isNot(contains('switchesTopic')));
+  });
+
+  testWidgets('互动复习 · 直接说需求后只发文件，读到新内容并保留上轮要求，隔离旧课', (t) async {
+    final chat = _Chat();
+    final f = _ChatFlow(t, List.generate(4, (_) => _Response(200)), chat: chat);
+    await f.start();
+    await f.ask(0, '上一组练习的要求');
+    await f.complete(0, _narrativeCourse);
+    const goal = '复习，等我发材料，请解释里面的区别。';
+    await f.ask(1, goal);
+    await f.complete(1, '可以，把资料发来吧。');
+    final marker = '材料编号${Random().nextInt(1000000)}';
+    await _selectStudyFile(f, '主题,区别\n$marker,本次观察');
+    await t.tap(find.byTooltip('发送'));
+    await f.flush();
+    expect(f.client.requests, hasLength(2));
+    await f.tap('继续');
+    await f.until(() => f.client.requests.length == 3);
+    String wire() => utf8.decode(f.client.requests.last.wire);
+    expect(wire(), contains(goal));
+    expect(wire(), isNot(contains('上一组练习的要求')));
+    expect(wire(), isNot(contains('叙述视角')));
+    expect(wire(), isNot(contains(marker)));
+    expect(wire(), contains('read_file'));
+    await f.query(2, 'read_file', {'file': 1, 'part': 1});
+    expect(wire(), contains(marker));
+    expect(wire(), contains(goal));
+    await f.complete(3, '已读取 $marker。');
+    expect(chat.saved!.messages[4]['content'], '[邮路.csv]');
+    expect(find.textContaining(marker, findRichText: true), findsWidgets);
+    // 上一张历史卡片仍可打开，新回复是模型的普通文字。
+    expect(chat.saved!.messages.last['content'], '已读取 $marker。');
+    expect(chat.saved!.messages.last, isNot(contains('studyProgress')));
+    expect(chat.saved!.messages[1]['content'], contains('叙述视角'));
+  });
+
+  testWidgets('互动复习 · 侧栏保留草稿与附件，先授权再读取，换同名文件不使用旧题或成绩', (t) async {
     final chat = _Chat();
     final f = _ChatFlow(t, List.generate(4, (_) => _Response(200)), chat: chat);
     await f.start();
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
     for (final (i, route) in ['水路', '旱路'].indexed) {
-      final bytes = utf8.encode('封面,线路\n蓝封,$route');
-      final file = (await t.runAsync(() async {
-        final dir = await Directory.systemTemp.createTemp('guga-study-files');
-        return File('${dir.path}/邮路.csv').writeAsBytes(bytes);
-      }))!;
-      addTearDown(() async {
-        await file.delete();
-        await file.parent.delete();
-      });
-      FilePicker.platform = _TablePicker(
-        PlatformFile(name: '邮路.csv', path: file.path, size: bytes.length),
-      );
-      if (i == 1) {
-        await t.tap(find.byTooltip('对话列表'));
-        await t.pumpAndSettle();
-      }
-      await f.tap('互动复习');
+      final editor = find.byType(TextField).first;
+      final draft = '只根据附件给我一道练习题 $i';
+      await t.enterText(editor, draft);
+      await _selectStudyFile(f, '封面,线路\n蓝封,$route');
+      await t.tap(find.byTooltip('对话列表'));
       await t.pumpAndSettle();
-      await f.tap('用学习资料开始');
+      await f.tap('复习');
       await t.pumpAndSettle();
-      await f.tap('文件');
-      await f.until(
-        () => find.byType(ComposerAttachments).evaluate().isNotEmpty,
-      );
+      expect(t.widget<TextField>(editor).controller!.text, draft);
+      expect(find.byType(ComposerAttachments), findsOneWidget);
       await t.tap(find.byTooltip('发送'));
       await f.flush();
       expect(f.client.requests, hasLength(2 * i));
@@ -167,19 +416,10 @@ void _studyFlows() {
     await f.start();
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
-    await f.tap('互动复习');
+    await f.tap('复习');
     await t.pumpAndSettle();
-    expect(find.text('离线示例'), findsOneWidget);
-    await f.tap('生成互动课程');
-    expect(find.textContaining('请输入要学的主题'), findsOneWidget);
-    await t.enterText(find.byType(TextField).last, '叙述视角');
-    await f.tap('生成互动课程');
-    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).first, '带我学叙述视角，给我一组互动练习。');
     expect(f.client.requests, isEmpty);
-    expect(
-      t.widget<TextField>(find.byType(TextField).first).controller!.text,
-      contains('叙述视角'),
-    );
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.length == 1);
     expect(f.system(0), contains('guga-study'));
@@ -208,6 +448,7 @@ void _studyFlows() {
         .text;
     expect(draft, contains('视野'));
     expect(draft, contains('首次答对 1 / 1 题'));
+    expect(draft, isNot(contains('出一道')));
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.length == 2);
     expect(
@@ -241,8 +482,11 @@ void _studyFlows() {
     await t.tap(find.byTooltip('对话列表'));
     await t.pumpAndSettle();
     expect(find.text('复习计划'), findsOneWidget);
-    await f.tap('互动复习');
+    await f.tap('练习记录');
     await t.pumpAndSettle();
+    expect(find.text('高频电路'), findsNothing);
+    expect(find.text('Dijkstra 最短路径'), findsNothing);
+    expect(find.text('离线示例'), findsNothing);
     expect(find.text('叙述视角'), findsOneWidget);
     expect(find.text('雾屿邮路的颜色约定'), findsOneWidget);
     await f.tap('叙述视角');
@@ -277,8 +521,11 @@ void _studyFlows() {
     await f.complete(3, '比如蓝封邀请函要坐船。');
     await t.tap(find.byTooltip('对话列表'));
     await t.pumpAndSettle();
-    await f.tap('互动复习');
+    await f.tap('练习记录');
     await t.pumpAndSettle();
+    expect(find.text('高频电路'), findsNothing);
+    expect(find.text('Dijkstra 最短路径'), findsNothing);
+    expect(find.text('离线示例'), findsNothing);
     await f.tap('叙述视角');
     await t.pumpAndSettle();
     await f.tap('1. 叙述者');
@@ -324,15 +571,24 @@ void _studyFlows() {
     expect(find.text('水路'), findsOneWidget);
   });
 
-  testWidgets('互动复习 · 无接口时只提供设置与主动离线体验', (t) async {
+  testWidgets('互动复习 · 无接口时转到设置，空对话不提供练习记录或旧课程', (t) async {
     final f = _ChatFlow(t, [], chat: _Chat());
     await f.start(configured: false);
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
-    await f.tap('互动复习');
-    await t.pumpAndSettle();
     expect(find.text('设置 AI 接口'), findsOneWidget);
-    expect(find.text('离线示例'), findsOneWidget);
+    expect(find.text('体验互动图解'), findsNothing);
+    await f.tap('复习');
+    await t.pumpAndSettle();
+    expect(find.byType(AiSettingsPage), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('我想复习'), findsNothing);
+    await t.tap(find.byTooltip('对话列表'));
+    await t.pumpAndSettle();
+    expect(find.text('练习记录'), findsNothing);
+    expect(find.text('离线示例'), findsNothing);
+    expect(find.text('练习记录与离线示例'), findsNothing);
     expect(find.text('生成互动课程'), findsNothing);
     expect(find.text('随堂测试'), findsNothing);
     expect(f.client.requests, isEmpty);

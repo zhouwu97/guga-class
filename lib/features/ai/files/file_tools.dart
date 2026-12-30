@@ -18,6 +18,7 @@ List<AgentTool> selectedFileTools(
   if (documents.isEmpty) return const [];
   final docs = List<SelectedDocument>.unmodifiable(documents);
   const positive = {'type': 'integer', 'minimum': 1};
+  final canPreview = docs.any((d) => d.width == 0 && d.length > 1);
   const cancelled = '文件授权已失效';
   AgentTool bind(
     String name,
@@ -92,15 +93,47 @@ List<AgentTool> selectedFileTools(
     bind(
       'read_file',
       '读取所选文件',
-      '按 part 从 1 起分段读取，长段可指定从 0 起的 UTF-16 offset。按 next 续读。引用以文件名、sheet 和 source 原始页/行/段号为准。表格每条是 JSON 数组，保留原始值，公式只读取缓存。',
+      '按 part 从 1 起分段读取，长段可指定从 0 起的 UTF-16 offset。按 next 续读。引用以文件名、sheet 和 source 原始页/行/段号为准。表格每条是 JSON 数组，保留原始值，公式只读取缓存。'
+          '${canPreview ? "默认 text 读正文。了解非表格长文档整体可先用 view=overview 看各段开头和长度，再按目标选读。概览不带 offset，不代表全文。" : ""}'
+          '${docs.any((d) => d.unit == "页") ? "PDF 仅有文字层，缺图中条件请补页图，勿猜。" : ""}',
       {
         'part': positive,
         'offset': {'type': 'integer', 'minimum': 0},
+        if (canPreview)
+          'view': {
+            'type': 'string',
+            'enum': ['text', 'overview'],
+          },
       },
       (d, args) async {
         var i = start(d, args);
         var offset = (args['offset'] ?? 0) as int;
         final items = <Data>[];
+        if (args['view'] == 'overview' && d.width == 0 && offset == 0) {
+          // 仍受单次读取 3000 个 UTF-16 码元的限制。只取开头，不猜主题。
+          while (i < d.length && items.length < 48) {
+            final p = d[i];
+            final text = p.text.trimLeft();
+            items.add({
+              ..._source(i, p),
+              'chars': p.text.length,
+              'excerpt': text.substring(
+                0,
+                _boundary(text, math.min(text.length, 56)),
+              ),
+            });
+            i++;
+          }
+          return {
+            'view': 'overview',
+            'unit': d.unit,
+            'items': items,
+            if (i < d.length) 'next': {'part': i + 1, 'view': 'overview'},
+          };
+        }
+        if (args.containsKey('view') && args['view'] != 'text') {
+          throw const DocumentException('请核对读取方式，概览不支持表格或段内偏移');
+        }
         var remaining = 3000;
         while (i < d.length && items.length < 32 && remaining > 1) {
           final p = d[i];

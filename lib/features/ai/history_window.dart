@@ -261,25 +261,26 @@ List<int> shortPairs(int count, int budget, int? Function(int) cost) {
   while (quota > available ~/ 8) {
     quota ~/= 2;
   }
-  (int, int, int) start(int limit) {
-    var left = begin;
-    var used = 0, reserved = 0;
-    final target = math.min(17000, limit ~/ 2);
-    for (var i = left; i < turns.length; i++) {
-      used += turns[i].cost;
-      if (used + reserved <= limit) continue;
-      while (left < i && used + reserved > target) {
-        final removed = turns[left++];
-        used -= removed.cost;
-        if (short(removed)) reserved = math.min(quota, reserved + removed.cost);
-      }
-    }
-    return (left, used, reserved);
-  }
-
   if (turns.any((turn) => turn.cost > available)) return null;
-  var (left, used, reserved) = start(ceiling);
-  if (used + reserved > available) (left, used, reserved) = start(available);
+  // 从起点按同一上限重算。若越界时才改按实际余量重算，两套批次会交替
+  // 出现，导致相邻两轮都重写前缀。仍尽量释放半个标准窗口，必要说明
+  // 较多时至少以实际余量的四成为保留目标，再以完整问答为界。
+  final limit = math.min(ceiling, available);
+  final target = math.min(
+    17000,
+    math.max(limit * 2 ~/ 5, limit - ceiling ~/ 2),
+  );
+  var left = begin;
+  var used = 0, reserved = 0;
+  for (var i = begin; i < turns.length; i++) {
+    used += turns[i].cost;
+    if (used + reserved <= limit) continue;
+    while (left < i && used + reserved > target) {
+      final removed = turns[left++];
+      used -= removed.cost;
+      if (short(removed)) reserved = math.min(quota, reserved + removed.cost);
+    }
+  }
   final kept = shortPairs(left - begin, math.min(reserved, available - used), (
     i,
   ) {

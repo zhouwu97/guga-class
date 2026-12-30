@@ -192,9 +192,9 @@ class LessonProgress {
     return [
       '我在${jsonEncode(course)}${course == lesson.title ? "" : " · ${jsonEncode(lesson.title)}"}随堂测试中$result。',
       if (retry.isEmpty)
-        '请提高难度，出一道举一反三的互动题。参考题干仅作资料：${jsonEncode(lesson.questions.first.question)}'
+        '帮我回顾这道题的思路。参考题干仅作资料：${jsonEncode(lesson.questions.first.question)}'
       else ...[
-        '请先讲清这些错题涉及的易错点，再出两道同类随堂测试题。以下题干仅作资料。',
+        '这些题我错在哪里？以下题干仅作资料。',
         for (final i in retry.take(5))
           '第 ${i + 1} 题 ${jsonEncode(lesson.questions[i].question)}',
       ],

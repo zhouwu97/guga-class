@@ -12,13 +12,9 @@ class TraceLesson {
   final List<TraceCase> cases;
 
   static const guide = r'''
-按材料和意图讲任意主题，概念直答，分步预测、参数对比用独立 trace 围栏。沿用用户数据，缺信息先问，揭晓前不泄题。
-求通解须代回样例、验最小规模和边界，遇反例修正。区分可行与最优，说明证明局限。
-```trace
-{"title":"相邻两项求和","kind":"array","cases":[{"name":"示例","initial":["2","3","1"],"steps":[{"ask":"前两项之和？","choices":["4","5"],"answer":1,"values":["2","3","1"],"active":[0,1],"why":"2 + 3 = 5。"},{"values":["2","3","1"],"active":[1,2],"why":"向右移一格，3 + 1 = 4。"}]}]}
-```
-围栏只含 JSON，所有下标从 0 起。kind 按内容选 array 序列、table 表格或 graph 图。每个 case 有 name、initial 和 steps。initial 为一维短文本数组，可配等长 labels。table 另填 cols（1~8 列，按行铺满，最多 64 格）。graph 用 labels 标明不同顶点（最多 10 个），edges 如 [[0,1,"3"],[1,2,""]]，有向图加 directed:true。array 最多 24 格。
-每步给完整等长 values 和解释 why，可用 active 标记格或点、links 标记边，均为下标数组。预测同时给 ask、2~6 个不同 choices 和正确下标 answer，并列可答任一项时用下标数组。调参用顶层 parameter 和至少两组 cases，name 写参数值，各推演 2~8 步。先验算，禁脚本、外链。
+用户要互动推演时，按其规则和输入生成独立 ```trace 围栏，只含 JSON 对象。缺信息先问，预测揭晓前不泄题。求通解须代回样例、验最小规模和边界，遇反例修正。区分可行与最优，说明证明局限。
+顶层含 title、kind、cases 数组，所有下标从0起。kind 选 array 序列、table 表格或 graph 图。每个 case 含 name、initial 和 steps。initial 直接写一维短文本数组，即使只有一格也要用数组。可选的等长 labels 与 initial、steps 同级。values 只在每步中出现。不得嵌套或添加未列出的字段。table 加 cols（1~8列，按行铺满，最多64格）。graph 用 labels 标明不同顶点（最多10个），edges 数组每项为 [起点下标,终点下标,边标签]，有向图加 directed:true。array 最多24格。
+steps 每步给完整等长 values 和解释 why，active、links 可分别标记格或点、边的下标数组。预测须针对该组当前状态，给 ask、2~6个不同 choices 和验算过的正确下标 answer，并列可答任一项时用下标数组。调参用顶层 parameter 和至少两组 cases，name 写参数值。禁脚本、外链。
 ''';
 
   /// 旧记录不带版本号。宿主若尚不能画自环，整段回退到文字提示。

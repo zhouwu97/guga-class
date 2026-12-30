@@ -968,13 +968,17 @@ void main() {
       final dynamic page = t.state(find.byType(AssistantPage));
       final budget = AgentBudget(policy: const TaskLimits(recovery: true));
       await t.enterText(find.byType(TextField).first, '核对课表');
-      final sent = page.request(continued: budget) as Future<bool>;
+      var returned = false;
+      final request = page.request(continued: budget) as Future<bool>;
+      final sent = request.whenComplete(() => returned = true);
       await f.until(() => f.model.bytes.isNotEmpty);
       await enqueue(f, '等一等');
       budget.expire();
       await f.until(() => find.text('先做到这里').evaluate().isNotEmpty);
       f.answers.first.complete('迟到的回答');
       await f.flush();
+      // 限额卡片会先于写盘完成。等待请求返回时继续 pump，让文件回调能执行。
+      await f.until(() => returned);
       expect(await sent, isFalse);
       final old = (await f.read()).singleWhere((s) => s.id != f.history.id);
       expect(old.pendingTask, isNull);
@@ -985,6 +989,7 @@ void main() {
       await f.tap(find.text('继续'));
       await f.until(() => f.model.bytes.length == 2);
       await f.finish(1, '核对完毕');
+      await done(f, 2);
       expect(f.model.bodies, hasLength(2));
     });
     testWidgets('本轮失败，待发消息暂停并保留', (t) async {

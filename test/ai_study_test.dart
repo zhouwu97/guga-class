@@ -8,6 +8,8 @@ import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/plain_reply.dart';
 import 'package:guga_schedule/features/ai/reply_protocol.dart';
 import 'package:guga_schedule/features/ai/session.dart' show ChatSession;
@@ -17,7 +19,8 @@ import 'package:guga_schedule/features/ai/study/quiz.dart';
 import 'package:guga_schedule/features/ai/study/sample.dart';
 import 'package:guga_schedule/features/ai/study/shelf.dart';
 import 'package:guga_schedule/features/ai/study/topic.dart';
-import 'package:guga_schedule/features/ai/turn_input.dart' show TurnInput;
+import 'package:guga_schedule/features/ai/turn_input.dart'
+    show MessageEdit, TurnInput;
 
 const _source =
     '''{"title":"叙述视角","lessons":[{"title":"叙述者","minutes":5,"summary":"先看谁在讲。","example":"我看见故乡。","questions":[["第一人称是哪句？",["他看见了","我看见了"],1,"叙述者用我自称。"],["叙述者等于作者吗？",["不一定","一定"],0,"小说允许虚构。"]]},{"title":"视野","minutes":7,"questions":[["全知视角可跨人物吗？",["可以","不可以"],0,"知道多个人的内心。"]]}]}''';
@@ -58,9 +61,9 @@ void main() {
     expect(prepare(explicit: StudyIntent.quote).study, StudyIntent.quote);
 
     rows.last['content'] = course;
-    expect(hasStudyContext(rows, 1), isFalse);
+    expect(studyContextStart(rows, 1), isNull);
     expect(prepare().study, isNull);
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
     expect(studyHistory(course, titles: true), contains('叙述视角'));
     expect(studyHistory(course, titles: true), isNot(contains('第一人称')));
     expect(studyHistory(course, titles: true), isNot(contains('我看见了')));
@@ -68,11 +71,67 @@ void main() {
     rows.add({'role': 'user', 'content': '另起一段', 'switchesTopic': true});
     expect(prepare(file: true).study, isNull);
     rows.last['studyIntent'] = StudyIntent.start.name;
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
     rows.last.remove('studyIntent');
     rows.add({'role': 'assistant', 'content': '~~~trace\n{}\n~~~'});
-    expect(prepare(file: true).study, StudyIntent.start);
+    expect(prepare(file: true).study, StudyIntent.material);
   });
+  test('重发已引用的题目时沿用来源，全选改为其他问题后恢复普通聊天', () {
+    final session = ChatSession('term');
+    final source = {
+      'role': 'user',
+      'content': '讲讲思路。\n原题里的重要条件。\n题目选项',
+      'studyIntent': 'quote',
+    };
+    final edit = MessageEdit.fromMessage(session, source);
+    StudyIntent? edited(MessageEdit value) => TurnInput.prepare(
+      session: session,
+      input: '',
+      profiles: AiProfiles([]),
+      files: const [],
+      disabled: {},
+      notice: fail,
+      edit: value,
+    )!.study;
+    expect(edited(edit), StudyIntent.quote);
+    expect(edited(edit.withText('提示一下。\n原题里的重要条件。\n题目选项')), StudyIntent.quote);
+    expect(edited(edit.withText('讲讲别的思路。')), isNull);
+  });
+
+  test('引用成绩后加附件不登记手输段，周期整理也排除旧版误登记的引用', () {
+    const policy = MemoryPolicy(
+      builtinEnabled: true,
+      providerUrl: 'https://example.org',
+    );
+    for (final study in [null, StudyIntent.quote]) {
+      final session = ChatSession('term');
+      const text = '这是引用的成绩与题干';
+      final input = TurnInput.prepare(
+        session: session,
+        input: text,
+        profiles: AiProfiles([]),
+        files: const [
+          (name: '附件.txt', image: null, mime: null, content: '补充', view: null),
+        ],
+        study: study,
+        disabled: {},
+        notice: fail,
+      )!;
+      input.recordQuestion(reviewOrigin: policy.providerOrigin);
+      final row = session.messages.single;
+      if (study == null) {
+        expect(PeriodicMemoryReviewer.original(row, policy), text);
+        continue;
+      }
+      expect(row, isNot(contains('typedReviewOrigin')));
+      expect(row, isNot(contains('reviewTextLength')));
+      expect(PeriodicMemoryReviewer.original(row, policy), isNull);
+      row['typedReviewOrigin'] = policy.providerOrigin;
+      row['reviewTextLength'] = text.length;
+      expect(PeriodicMemoryReviewer.original(row, policy), isNull);
+    }
+  });
+
   test('课程完整校验、禁止重复选项、超限或越界答案，不允许生成内容指定实验', () {
     final course = StudyCourse.parse(_source)!;
     expect(course.lessons, hasLength(2));
@@ -281,11 +340,12 @@ void main() {
     expect(find.text('全部答对'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
-  testWidgets('学习入口沿用 AI 顶栏，大字时操作纵排，清单和实验可逐级返回', (t) async {
+  testWidgets('大字练习记录只列当前对话，清单和原卡片可逐级返回', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 680);
     addTearDown(t.view.reset);
-    final book = StudyBook(sampleCourse);
+    final book = StudyBook(StudyCourse.parse(_source)!);
+    final item = (book: book, origin: '原对话', canAsk: true);
     await t.pumpWidget(
       MaterialApp(
         builder: (ctx, w) => MediaQuery(
@@ -294,45 +354,29 @@ void main() {
           ).copyWith(textScaler: const TextScaler.linear(1.35)),
           child: w!,
         ),
-        home: StudyHub(
-          configured: true,
-          visualization: true,
-          attached: false,
-          temporary: true,
-          items: const [],
-          sample: () async => (book: book, origin: '离线示例', canAsk: true),
-        ),
+        home: StudyRecords([item], temporary: true),
       ),
     );
-    expect(find.byType(AiGlass), findsNWidgets(3));
-    expect(
-      t.getTopLeft(find.text('只出随堂测试')).dy,
-      greaterThan(t.getBottomLeft(find.text('生成互动课程')).dy),
-    );
-    await _tap(t, find.text(sampleCourse.title));
+    expect(find.byType(AiGlass), findsNWidgets(2));
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('离线示例'), findsNothing);
+    expect(find.text('高频电路'), findsNothing);
+    expect(find.text('Dijkstra 最短路径'), findsNothing);
+    expect(find.text('只出随堂测试'), findsNothing);
+    expect(find.text('生成互动课程'), findsNothing);
+    await _tap(t, find.text(book.course.title));
     await t.tap(find.byKey(const ValueKey('check-lesson-0')));
     await t.pumpAndSettle();
     expect(book.completed, 1);
-    expect(find.text('已完成 1 / 6 课'), findsOneWidget);
-    await _tap(t, find.text('1. 高频功放与效率'));
-    for (final po in [6, 0, 10]) {
-      t.widget<Slider>(find.byType(Slider)).onChanged!(po.toDouble());
-      await t.pumpAndSettle();
-      final reading = t
-          .widgetList<RichText>(find.byType(RichText))
-          .map((r) => r.text.toPlainText())
-          .join()
-          .replaceAll(' ', '');
-      expect(reading, contains('效率=${po}W÷10W=${po * 10}%'));
-    }
-    await _tap(t, find.text('分步例题'));
-    expect(find.text('收起例题'), findsOneWidget);
+    expect(find.text('已完成 1 / 2 课'), findsOneWidget);
+    await _tap(t, find.text('1. 叙述者'));
+    expect(find.text('先看谁在讲。'), findsOneWidget);
     await _tap(t, find.byTooltip('Back'));
     await t.drag(find.byType(ListView), const Offset(0, 500));
     await t.pumpAndSettle();
-    expect(find.text('已完成 1 / 6 课'), findsOneWidget);
+    expect(find.text('已完成 1 / 2 课'), findsOneWidget);
     await _tap(t, find.byTooltip('Back'));
-    expect(find.byType(StudyHub), findsOneWidget);
+    expect(find.byType(StudyRecords), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 

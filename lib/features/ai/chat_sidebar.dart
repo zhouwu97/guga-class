@@ -21,6 +21,7 @@ extension _ChatSidebar on _AssistantState {
       items = [];
     }
     if (!mounted || saving) return;
+    late final hasPractice = _courses().isNotEmpty;
     var query = '';
     var searching = false;
     ConversationSearch? index;
@@ -189,7 +190,9 @@ extension _ChatSidebar on _AssistantState {
                           if (library != null)
                             nav(AiIcons.folder, '资料库', libraryManager),
                           nav(AiIcons.book, '复习计划', studyPlansManager),
-                          nav(AiIcons.book, '互动复习', studyHub),
+                          nav(AiIcons.edit, '复习', reviewInChat),
+                          if (hasPractice)
+                            nav(AiIcons.book, '练习记录', practiceRecords),
                         ],
                         nav(AiIcons.import, '外部 AI 导入', externalImport),
                         Container(

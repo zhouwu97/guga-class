@@ -158,6 +158,59 @@ void main() {
     );
   });
 
+  test('附件概览仅显示当前选择的有界片段和原始位置，撤权后不可访问', () async {
+    final pages = List.generate(53, (i) => 'Field ${i + 1} ${'x' * 130}');
+    pages[1] = '';
+    final doc = SelectedDocument.parse('pdf', pdf(pages));
+    final other = SelectedDocument.parse(
+      'md',
+      utf8.encode('other-not-requested'),
+    );
+    var active = true;
+    final tools = selectedFileTools([other, doc], () => active);
+    final first = await call(tools, 'read_file', {
+      'file': 2,
+      'view': 'overview',
+    });
+    expect(first['view'], 'overview');
+    expect(first['unit'], '页');
+    final items = first['items'] as List;
+    expect(items.length, inInclusiveRange(3, 52));
+    expect(items.first['source'], 1);
+    expect(items[1]['source'], 2);
+    expect(items[1]['excerpt'], '');
+    expect(items[2]['excerpt'], contains('Field 3'));
+    expect(items.first['chars'], greaterThan(items.first['excerpt'].length));
+    expect(
+      items.map((p) => p['excerpt']).join().length,
+      lessThanOrEqualTo(3000),
+    );
+    expect(jsonEncode(first), isNot(contains('other-not-requested')));
+    final last = await call(tools, 'read_file', {
+      'file': 2,
+      ...first['next'] as Data,
+    });
+    expect(last['items'].last['source'], 53);
+    expect(last, isNot(contains('next')));
+    final detail = await call(tools, 'read_file', {'file': 2, 'part': 3});
+    expect(detail['items'].first['text'], doc[2].text);
+    for (final extra in [
+      {'view': 'overview', 'offset': 3},
+      {'view': 'unknown'},
+      {'view': 42},
+    ]) {
+      expect(
+        await call(tools, 'read_file', {'file': 2, ...extra}),
+        contains('error'),
+      );
+    }
+    active = false;
+    expect(
+      await call(tools, 'read_file', {'file': 2, 'view': 'overview'}),
+      contains('error'),
+    );
+  });
+
   test('PDF 在独立 isolate 按页取真实文字，失效或无文字层时不返回内容', () async {
     final bytes = pdf(['Trip 27', 'Route 37']);
     final doc = await extractSelection('pdf', bytes, () => true);

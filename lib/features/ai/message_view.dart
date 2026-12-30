@@ -290,7 +290,12 @@ extension _MessageView on _AssistantState {
               figureNumber: (source) =>
                   TurnHistory.figureNumber(session, i, source),
               onDraftPrompt: canFollowUp
-                  ? (value) => _draftFromReplay(m, i, value)
+                  ? (value, index, source) => _draftFromReplay(
+                      m,
+                      i,
+                      value,
+                      figure: (index: index, source: source),
+                    )
                   : null,
               uiBuilder: aiBuiltinEnabled && isReadOnlyReplay(m)
                   ? (body, blockIndex, blockStreaming, fallback) =>

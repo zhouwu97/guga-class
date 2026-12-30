@@ -76,7 +76,9 @@ class PeriodicMemoryReviewer {
     final separate =
         m['typedReviewOrigin'] == policy.providerOrigin &&
         policy.providerOrigin != null;
+    // 旧版带附件的题卡引用也可能带有手输段标记。
     if (m.containsKey('continues') ||
+        m['studyIntent'] == 'quote' ||
         m['role'] != 'user' ||
         text is! String ||
         m['failed'] == true ||

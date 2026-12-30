@@ -44,12 +44,8 @@ extension _StudyHost on _AssistantState {
     });
     if (book == null) return null;
     final previous = i > 0 ? session.messages[i - 1] : null;
-    final fileNames = previous?['hasFiles'] == true
-        ? RegExp(r'^\[([^\]\r\n]{1,160})\]$', multiLine: true)
-              .allMatches(previous!['content'] as String)
-              .map((match) => match[1]!)
-              .join('、')
-        : '';
+    final fileNames =
+        (previous?['fileNames'] as List?)?.whereType<String>().join('、') ?? '';
     final web = message['agentSearch'] == true || message['webQuery'] == true;
     final origin = [
       '第 ${i ~/ 2 + 1} 轮',
@@ -93,72 +89,58 @@ extension _StudyHost on _AssistantState {
     }
   }
 
-  // 草稿走原输入框和附件授权流程，不把本地答题记录自动拼进模型请求。
-  void _studyDraft(
-    String text, {
-    bool attachFiles = false,
-    bool followUp = false,
-  }) {
+  // 就是普通聊天草稿。用户可直接改写、删除，或先发消息再补材料。
+  Future<void> reviewInChat() async {
+    if (!mounted || term.id != termId || !widget.active || !aiBuiltinEnabled) {
+      return;
+    }
+    if (external) {
+      await settings();
+      if (!mounted || external || !widget.active || term.id != termId) return;
+    }
+    if (input.text.isEmpty && _editingQueue == null) {
+      const text = '我想复习';
+      input.value = const TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    }
+    beginTyping();
+  }
+
+  // 仅从原卡片主动引用的题干、成绩需要限制后续轮次的历史。
+  void _quoteStudy(String text) {
     if (!mounted || term.id != termId || !widget.active || external) return;
     if (busy || _preparing || _editingQueue != null) {
       notice('请先完成当前操作');
       return;
     }
-    if (input.text.trim().isNotEmpty || (followUp && _shown.isNotEmpty)) {
+    if (input.text.isNotEmpty || _shown.isNotEmpty) {
       notice('请先处理输入框里的草稿或附件，再回来继续');
       return;
     }
     _draftSkill = null;
-    _pendingStudy = followUp ? StudyIntent.quote : StudyIntent.start;
+    _studyQuote = text;
     input.value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
     beginTyping();
-    if (attachFiles) attach();
   }
 
-  Future<void> studyHub() async {
+  Future<void> practiceRecords() async {
     final target = session;
-    final shelf = _studies;
-    final temporary = incognito;
+    final items = _courses().toList();
+    if (items.isEmpty) return;
     final result = await Navigator.push(
       context,
-      aiRoute<Object>(
+      aiRoute<String>(
         context,
-        (_) => StudyHub(
-          configured: !external,
-          visualization: visualization,
-          attached: _shown.isNotEmpty,
-          temporary: temporary,
-          items: _courses().toList(),
-          sample: () async => (
-            book: await shelf.demo(
-              workspace: termId,
-              temporary: temporary,
-              directory: storage.directory,
-              failed: () => notice('示例进度保存失败，请检查可用空间'),
-            ),
-            origin: '本机自编 · 离线示例',
-            canAsk: !external,
-          ),
-        ),
+        (_) => StudyRecords(items, temporary: incognito),
       ),
     );
     if (!mounted || !identical(target, session) || term.id != termId) return;
-    switch (result) {
-      case StudyAction.settings:
-        await settings();
-      case (StudyAction.attach, String topic):
-        _studyDraft(
-          '只用本次附件${topic.isEmpty ? "" : "中的「$topic」内容"}生成互动复习课程，分课讲解、举例并附随堂测试。请先读取材料并标明位置。没有附件或找不到依据时先问我，不沿用旧材料。',
-          attachFiles: true,
-        );
-      case String draft:
-        _studyDraft(draft);
-      case (StudyIntent.quote, String draft):
-        _studyDraft(draft, followUp: true);
-    }
+    if (result != null) _quoteStudy(result);
   }
 
   Widget _studyReader(int i, String source, int index) {
@@ -169,7 +151,7 @@ extension _StudyHost on _AssistantState {
       if (_messageCanAct(message, i) &&
           item.canAsk &&
           i >= session.accessFrom) {
-        _studyDraft(text, followUp: true);
+        _quoteStudy(text);
       }
     }
 

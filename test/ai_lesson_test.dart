@@ -53,7 +53,6 @@ import 'package:guga_schedule/features/ai/glass.dart' show AiGlass, AiPressable;
 import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
 import 'package:guga_schedule/features/ai/turn_access.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart'
@@ -934,15 +933,16 @@ void main() {
     expect(instructions, isNot(contains('课程用 {"courses":')));
     expect(instructions, isNot(contains('考试用 {"exams":')));
     expect(instructions, isNot(contains('不可泄露')));
-    // 只有固定教学示例可以带 kind，本轮说明和其余前缀仍不得混入旧图解协议。
-    final example = replyBlocks(
-      rows.first['content'],
-    ).singleWhere((block) => block.language == 'trace');
-    expect(example.incomplete, isFalse);
-    expect(TraceLesson.parse(example.source)?.kind, 'array');
+    // 线上只传字段规范，不在每次提问时附上一道已解的示例。
+    expect(instructions, contains('```trace'));
+    expect(instructions, contains('choices'));
+    expect(instructions, isNot(contains('相邻两项求和')));
+    expect(instructions, isNot(contains('成品示例')));
+    expect(instructions, isNot(contains('前缀和逐格累加')));
+    expect(instructions, isNot(contains('"kind"')));
     expect(
-      instructions.replaceRange(example.start, example.end, ''),
-      isNot(contains('"kind"')),
+      replyBlocks(rows.first['content']).where((b) => b.language == 'trace'),
+      isEmpty,
     );
     expect(instructions, startsWith('# 咕嘎图解手册'));
     // 精确核对新增信封与权限概览，原提示仍受 9600 字符上限约束。
@@ -1173,9 +1173,9 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
-  testWidgets('新对话本机体验三张图解，未配置也可操作，不发请求不存消息', (tester) async {
+  testWidgets('新对话隐藏固定图解，复习直接聚焦草稿，预览组件独立交互且不发送', (tester) async {
     _size(tester, const Size(320, 690));
-    FlutterSecureStorage.setMockInitialValues({});
+    _seed();
     final before = HttpOverrides.current;
     final client = _Client([]);
     HttpOverrides.global = _Overrides(client);
@@ -1183,13 +1183,24 @@ void main() {
     final chat = _Chat();
     await tester.pumpWidget(_app(_lessonPage(chat), scale: 1.22));
     await tester.pumpAndSettle();
-    final demo = find.text('体验互动图解');
+    expect(find.text('体验互动图解'), findsNothing);
     if (!aiBuiltinEnabled) {
-      expect(demo, findsNothing);
+      expect(find.text('复习'), findsNothing);
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('复习'), findsNothing);
+      expect(find.text('练习记录'), findsNothing);
       return;
     }
-    await tester.ensureVisible(demo);
-    await tester.tap(demo);
+    await tester.ensureVisible(find.text('复习'));
+    await tester.tap(find.text('复习'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.controller!.text, '我想复习');
+    expect(find.byType(GugaLangView), findsNothing);
+    // 独立挂载旧预览组件，仍验证三个图解的交互和本地运行。
+    unawaited(showLessonPreview(tester.element(find.byType(AssistantPage))));
     await tester.pumpAndSettle();
     expect(_reading(tester), contains('共5+3=8种走法'));
     tester.widget<Slider>(find.byType(Slider)).onChanged!(6);

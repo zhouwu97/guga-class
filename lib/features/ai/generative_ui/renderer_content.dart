@@ -102,7 +102,6 @@ Widget _buildMetric(
   final ios = IosColors.of(context);
   final dark = Theme.of(context).brightness == Brightness.dark;
   final label = node.props['label'] as String;
-  final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
   final unit = node.props['unit'] as String?;
   final accent = node.props['accent'] == true;
   final role = node.props['color'] as String?;
@@ -111,12 +110,14 @@ Widget _buildMetric(
       ? 'green'
       : role;
   final val = render.controller.evaluate(node.props['value']);
-  final formatted = val is! num
-      ? '$val'
-      : node.props['trimZeros'] == true &&
-            (!render.v2 || node.props.containsKey('digits'))
-      ? gugaDisplay(val, digits: digits)
-      : _numberLabel(render, node, val.toDouble(), digits);
+  final formatted = val is num
+      ? formatGugaMetric(
+          val,
+          digits:
+              (node.props['digits'] as num?)?.toInt() ?? (render.v2 ? null : 1),
+          trimZeros: node.props['trimZeros'] == true,
+        )
+      : '$val';
   // 数值是数据：可按含义着色（color），accent 等同蓝色；否则普通文字色。
   final valueColor = color != null
       ? gugaTextColor(color, dark: dark)

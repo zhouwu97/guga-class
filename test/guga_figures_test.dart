@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
@@ -190,6 +191,37 @@ void _clearMarks(GugaFigurePainter d) {
 }
 
 void main() {
+  testWidgets('图解追问只引用屏幕上的指标精度，非整除数也能保留原件', (t) async {
+    const source = '''<card title="混合比例">
+<plot curves={[x=>5*x/7]}/>
+<metric label="用量" value={5/7} digits={3} unit="克"/>
+<metric label="剩余" value={-1/6} unit="升"/>
+<metric label="单价" value={5/4} digits={3} unit="元"/>
+<metric label="长度" value={3/2} digits={3} trimZeros={true} unit="米"/>
+</card>''';
+    final row = {
+      'role': 'assistant',
+      'content': '```guga\n$source\n```',
+      'uiLanguage': 'v2',
+    };
+    final figure = HistoryFigure.inMessage(row).single;
+    await _paint(t, source, {});
+    final shown = t
+        .widgetList<Text>(find.byType(Text))
+        .map((text) => text.data ?? text.textSpan?.toPlainText() ?? '')
+        .join(' ');
+    final safe = figure.checkedSummary();
+    expect(safe, isNotNull);
+    for (final reading in ['0.714', '-0.1667', '1.250', '1.5']) {
+      expect(shown, contains(reading));
+      expect(safe, contains(reading));
+    }
+    expect(safe, contains('用量 0.714克'));
+    expect(safe, contains('长度 1.5米'));
+    expect(safe, isNot(contains('714285714')));
+    expect(figure.checkedSummary(permits: (_) => false), isNull);
+  });
+
   group('ag-keep 单图交付', () {
     const source =
         '{@state a=1}\n  <slider label="振幅" min={1} max={4} bind:value={a}/>\n'
@@ -513,6 +545,19 @@ void main() {
       );
       expect(box.inflate(5).contains(leader.points.last), isTrue);
       _clearMarks(d);
+    });
+
+    testWidgets('同侧相邻标注外置时不把引线拉到另一端', (t) async {
+      const source =
+          '<plot x={[0,1]} y={[-1.2,1.2]} '
+          'curves={[x=>Math.cos(20*Math.PI*x)]} '
+          'marks={[[0,1,"波峰"],[0.1,1,"下一波峰"]]}/>';
+      final d = (await _paint(t, source, {})).single;
+      expect(d.circles, hasLength(2));
+      final first = d.labels.singleWhere((e) => e.text == '波峰').bounds;
+      final next = d.labels.singleWhere((e) => e.text == '下一波峰').bounds;
+      expect(first.overlaps(next), isFalse);
+      expect(next.center.dx, lessThan(d.plotArea!.center.dx));
     });
 
     testWidgets('近邻多标注、参考线和填充轨迹同图，保留各点及短标签', (t) async {

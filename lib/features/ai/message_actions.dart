@@ -120,7 +120,12 @@ extension _MessageActions on _AssistantState {
     },
   );
 
-  bool _draftFromReplay(Data message, int index, String question) {
+  bool _draftFromReplay(
+    Data message,
+    int index,
+    String question, {
+    ({int index, String source})? figure,
+  }) {
     if (!_messageCanAct(message, index) ||
         busy ||
         _requestBlocked ||
@@ -131,7 +136,14 @@ extension _MessageActions on _AssistantState {
       return false;
     }
     // request 同步领取保存后的操作或占用本轮预算，重复点击不会再次发送。
-    unawaited(request(followUp: question));
+    unawaited(
+      request(
+        followUp: (
+          question: question,
+          origin: (message: message, index: index, figure: figure),
+        ),
+      ),
+    );
     return true;
   }
 }

@@ -5,6 +5,7 @@ import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../expression.dart' show formatGugaMetric;
 import '../schema.dart';
 
 part 'ast.dart';

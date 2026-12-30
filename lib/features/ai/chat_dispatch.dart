@@ -54,6 +54,7 @@ class ChatDispatch {
     this.archive,
     this.library,
     required this.figures,
+    this.figureOrigin,
     required this.cards,
     this.openMcpWire,
     this.companion = false,
@@ -81,6 +82,7 @@ class ChatDispatch {
   final ChatStorage? archive;
   final LibraryStore? library;
   final GugaUiStateRegistry figures;
+  final FigureOrigin? figureOrigin;
   final CardStateStore? Function() cards;
   ChatSession get session => turn.target;
   TurnAnswer? answer;
@@ -594,6 +596,7 @@ class ChatDispatch {
         content: input.requestContent(visualization: run.visualization),
         visualization: run.visualization,
         contextualInput: input.contextual,
+        figureOrigin: figureOrigin,
         figures: figures,
         cards: cards,
         allowAvailability: policy.capabilities.allowsTool('find_free_time'),

@@ -44,8 +44,9 @@ extension _TurnHost on _AssistantState {
     VoidCallback onSuccess,
     Completer<void> finished,
     QueuedMessage? queued,
-    bool directReply,
+    FigureOrigin? figureOrigin,
   ) async {
+    final directReply = figureOrigin != null;
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
     final readTerm = AgentRun.termReader(term, () => term);
     final target = prepared.session;
@@ -341,6 +342,7 @@ extension _TurnHost on _AssistantState {
     if (summaries == null) _summaries.cancel();
     final dispatch = ChatDispatch(
       precompute: summaries,
+      figureOrigin: figureOrigin,
       turn: turn,
       input: prepared,
       settings: requestSettings,

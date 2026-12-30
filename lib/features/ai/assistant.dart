@@ -239,8 +239,8 @@ class _AssistantState extends State<AssistantPage>
   final GugaUiStateRegistry _uiRegistry = GugaUiStateRegistry();
   final _studyShelf = StudyShelf();
   StudyShelf? _temporaryStudies;
-  // 只记录用户点选的入口。可编辑草稿，清空输入框即解除关联。
-  StudyIntent? _pendingStudy;
+  // 只关联显式引用的题卡草稿。附加说明保留引用，替换草稿解除关联。
+  String? _studyQuote;
   GugaUiStateRegistry? _incognitoUiRegistry;
   GugaUiStateRegistry get activeUiRegistry => incognito
       ? (_incognitoUiRegistry ??= GugaUiStateRegistry())
@@ -466,7 +466,10 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() {
-      if (input.text.isEmpty) _pendingStudy = null;
+      final quote = _studyQuote;
+      if (quote != null && !retainsStudyQuote(quote, input.text)) {
+        _studyQuote = null;
+      }
       if (!input.text.startsWith(_suggestion)) _draftSkill = null;
       if (input.text.isEmpty) _restoredQuestion = null;
       widget.dock?.refresh();
@@ -1019,7 +1022,7 @@ class _AssistantState extends State<AssistantPage>
     bool singleSearch = false,
     MessageEdit? edit,
     QueuedMessage? queued,
-    String? followUp,
+    ({String question, FigureOrigin origin})? followUp,
   }) async {
     if (!mounted || busy || !widget.active) return false;
     final directReply = followUp != null;
@@ -1049,7 +1052,7 @@ class _AssistantState extends State<AssistantPage>
     _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
-    final original = followUp ?? queued?.text ?? input.text;
+    final original = followUp?.question ?? queued?.text ?? input.text;
     final attachments = queued == null && !directReply
         ? [...files]
         : const <ChatAttachment>[];
@@ -1067,7 +1070,9 @@ class _AssistantState extends State<AssistantPage>
         (queued != null
             ? stillClaimed()
             : directReply
-            ? !external && !session.hasQueuedMessages
+            ? !external &&
+                  !session.hasQueuedMessages &&
+                  _messageCanAct(followUp.origin.message, followUp.origin.index)
             : original == input.text && listEquals(attachments, files));
     var completed = false;
     String? webQuery;
@@ -1163,10 +1168,15 @@ class _AssistantState extends State<AssistantPage>
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
       final study =
-          !directReply && queued == null && edit == null && !compress
-          ? _pendingStudy
+          _studyQuote != null &&
+              !directReply &&
+              queued == null &&
+              edit == null &&
+              !compress
+          ? StudyIntent.quote
           : null;
-      if (continueFrom == null &&
+      if (!directReply &&
+          continueFrom == null &&
           !replacing &&
           edit == null &&
           webQuery == null &&
@@ -1175,9 +1185,7 @@ class _AssistantState extends State<AssistantPage>
           retryExplanation == null &&
           current != null &&
           study == null &&
-          !attachments.any((f) => f.image != null) &&
-          (attachments.isEmpty ||
-              !hasStudyContext(session.messages, session.messages.length))) {
+          attachments.isEmpty) {
         final refs = carriedImages(session, normalizeApiOrigin(current.url));
         if (refs.isNotEmpty) {
           carried = await _restoreImages(refs.take(_attachmentLimit).toList());
@@ -1218,7 +1226,7 @@ class _AssistantState extends State<AssistantPage>
         () => completed = true,
         finished,
         queued,
-        directReply,
+        followUp?.origin,
       );
       return completed;
     } finally {

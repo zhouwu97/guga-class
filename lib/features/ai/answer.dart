@@ -96,7 +96,7 @@ class Answer extends StatelessWidget {
   final UiLanguage? uiLanguage;
   final bool visualization;
   final Key? firstFigureKey;
-  final bool Function(String)? onDraftPrompt;
+  final bool Function(String question, int index, String source)? onDraftPrompt;
 
   /// 本条消息获准加载的配图地址，来自应用自己的取网页记录。
   final Set<String> images;
@@ -171,6 +171,11 @@ class Answer extends StatelessWidget {
     Set<String>? verifiedLinks,
   }) => _AnswerMarkdown(
     data: s.trim(),
+    extensionSet:
+        s.contains('|') &&
+            (s.contains(r'$') || s.contains(r'\') || s.contains('`'))
+        ? answerMarkdownSet
+        : null,
     inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
     builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
     selectable: !streaming,
@@ -408,9 +413,9 @@ class Answer extends StatelessWidget {
             children.add(const Text('可视化已关闭，请参考文字说明。'));
           } else if (figure) {
             final controls = figureControls;
-            final scope = controls == null
-                ? ''
-                : '${controls.scope}/${figureIndex++}';
+            final index = figureIndex++;
+            final scope = controls == null ? '' : '${controls.scope}/$index';
+            final ask = onDraftPrompt;
             if (!streaming && !block.incomplete && gugaIsEmpty(block.source)) {
               start = block.end;
               continue;
@@ -423,7 +428,9 @@ class Answer extends StatelessWidget {
                     : controls == null
                     ? null
                     : ValueKey(scope),
-                onDraftPrompt: streaming ? null : onDraftPrompt,
+                onDraftPrompt: streaming || ask == null
+                    ? null
+                    : (value) => ask(value, index, block.source),
                 figureNumber: figureNumber,
                 formScope: controls == null
                     ? null
@@ -526,6 +533,7 @@ class _LeftAlignedTable extends MarkdownElementBuilder {
 class _AnswerMarkdown extends MarkdownBody {
   const _AnswerMarkdown({
     required super.data,
+    super.extensionSet,
     super.inlineSyntaxes,
     super.builders,
     super.selectable,

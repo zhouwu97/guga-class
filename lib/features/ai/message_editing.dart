@@ -41,6 +41,7 @@ extension _MessageEditing on _AssistantState {
     } else if (images.length < refs.length) {
       notice('部分原图无法恢复，已添加 ${images.length} 张图片');
     }
+    if (source['studyIntent'] == StudyIntent.quote.name) _studyQuote = text;
     input.text = text;
     _restoredQuestion = source;
     _items.addAll(

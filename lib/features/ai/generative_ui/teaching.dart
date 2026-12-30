@@ -60,18 +60,8 @@ Color gugaCellFill(bool dark) =>
     dark ? const Color(0xFF1E2126) : const Color(0xFFFFFFFF);
 
 /// 数字保留指定精度内的有效小数，字符串原样。
-String gugaDisplay(Object? v, {int digits = 2}) {
-  if (v is num) {
-    final d = v.toDouble();
-    if ((d - d.roundToDouble()).abs() < 1e-9) return '${d.round()}';
-    var s = formatGugaNumber(d, digits: digits);
-    if (s.contains('.')) {
-      s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
-    }
-    return s;
-  }
-  return '$v';
-}
+String gugaDisplay(Object? v, {int digits = 2}) =>
+    v is num ? formatGugaMetric(v, digits: digits, trimZeros: true) : '$v';
 
 bool _dark(BuildContext context) =>
     Theme.of(context).brightness == Brightness.dark;

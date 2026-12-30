@@ -85,14 +85,12 @@ extension _ChatWelcome on _AssistantState {
   }
 
   List<(AiIcons, String, VoidCallback)> _suggestions() {
-    final preview = (AiIcons.book, '体验互动图解', () => showLessonPreview(context));
     return external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),
-            if (aiBuiltinEnabled) (AiIcons.book, '互动复习', studyHub),
+            if (aiBuiltinEnabled) (AiIcons.book, '复习', reviewInChat),
             if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
             (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
-            if (aiBuiltinEnabled) preview,
           ]
         : [
             (
@@ -104,7 +102,7 @@ extension _ChatWelcome on _AssistantState {
                 attach();
               },
             ),
-            if (aiBuiltinEnabled) (AiIcons.book, '互动复习', studyHub),
+            if (aiBuiltinEnabled) (AiIcons.book, '复习', reviewInChat),
             (
               AiIcons.clock,
               '找出下周的空闲时间',
@@ -123,7 +121,6 @@ extension _ChatWelcome on _AssistantState {
                 beginTyping();
               },
             ),
-            if (aiBuiltinEnabled) preview,
             if (term.exams.isNotEmpty)
               (
                 AiIcons.exam,

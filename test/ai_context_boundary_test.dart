@@ -17132,6 +17132,122 @@ void main() {
       );
     });
 
+    ChatAttachment document(String name, String body) => (
+      name: name,
+      content: SelectedDocument.parse('txt', utf8.encode(body)),
+      image: null,
+      mime: null,
+      view: null,
+    );
+
+    test('同名文档重选不从旧摘要恢复旧答案，也不凭用户文字推断文件名', () async {
+      const old = 'CANARY-OLD-SUMMARY';
+      f.model.reply(old);
+      await f.send(files: [document('draft.txt', '初稿')]);
+      f.session.compact(2, old);
+      f.model.reply('收到。');
+      await f.send(question: '下一份 [draft.txt] 只读末段。');
+      expect(utf8.decode(f.model.bytes.last), contains(old));
+      f.model.reply(_reply);
+      await f.send(question: '', files: [document('draft.txt', '修订')]);
+      final packet = utf8.decode(f.model.bytes.last);
+      expect(packet, contains('只读末段'));
+      expect(packet, isNot(contains(old)));
+      expect(f.session.summary, old);
+    });
+
+    for (final responses in [false, true]) {
+      test('同名文档隔离旧文字推导，保留新要求、不同文件和重试 responses=$responses', () async {
+        f.model.responses = responses;
+        const old = 'CANARY-PREVIOUS-edition', analysis = '旧推导分支';
+        const other = '对照文档结论', request = '我会补一份新版，请只列两项不同点。';
+        const answer = '新的评审结论';
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply('$analysis，结论 $old。');
+        await f.send(files: [document('draft.txt', old)]);
+        expect(utf8.decode(f.model.bytes.last), contains(old));
+        f.session = await f.disk(f.session);
+        f.model.reply(other);
+        await f.send(
+          question: '加上这份作对照。',
+          files: [document('other.txt', '对照稿')],
+        );
+        expect(utf8.decode(f.model.bytes.last), contains(analysis));
+        f.model.reply('请把新版发来。');
+        await f.send(question: request);
+
+        final start = f.model.bytes.length;
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply(answer);
+        await f.send(question: '', files: [document('draft.txt', _visible)]);
+        final sent = f.model.bytes.skip(start).map(utf8.decode).toList();
+        expect(sent, hasLength(2));
+        for (final wire in sent) {
+          expect(wire, contains(request));
+          expect(wire, contains(other));
+          expect(wire, contains('draft.txt'));
+          expect(wire, isNot(contains(old)));
+          expect(wire, isNot(contains(analysis)));
+        }
+        expect(sent.first, isNot(contains(_visible)));
+        expect(sent.last, contains(_visible));
+        f.session = await f.disk(f.session);
+        expect(f.session.messages[1]['content'], contains(old));
+        f.model.replies.add((res) async {
+          res.statusCode = 400;
+        });
+        await expectLater(
+          f.send(question: '细说第二项。'),
+          throwsA(isA<AiEndpointException>()),
+        );
+        final failed = f.session.messages.last;
+        f.model.reply(_reply);
+        await f.send(retry: failed);
+        expect(utf8.decode(f.model.bytes.last), contains(answer));
+        await f.check([old, analysis], start: start, retained: true);
+      });
+
+      test('文档不能夹带上一轮原图，纯文字追问仍能沿用 responses=$responses', () async {
+        f.model.responses = responses;
+        const id = '21f6a6bb-30d1-44d5-b9f3-b988eb662212';
+        final bytes = utf8.encode('CANARY-OLD-IMAGE');
+        final encoded = base64Encode(bytes);
+        await f.storage.saveImage(id, bytes);
+        f.model.reply('看到了');
+        await f.send(
+          files: [
+            (
+              name: 'note.jpg',
+              content: null,
+              image: bytes,
+              mime: 'jpeg',
+              view: (id: id, width: 1, height: 1),
+            ),
+          ],
+        );
+        final initial = await f.disk(f.session);
+        f.model.reply(_reply);
+        await f.send(question: '再看看。', carry: true);
+        expect(utf8.decode(f.model.bytes.last), contains(encoded));
+        f.session = initial;
+        final start = f.model.bytes.length;
+        f.model.tool('read_file', {'file': 1});
+        f.model.reply(_reply);
+        await f.send(
+          question: '只读这次的文件。',
+          files: [document('draft.txt', _visible)],
+          carry: true,
+        );
+        expect(utf8.decode(f.model.bytes.last), contains(_visible));
+        for (final wire in f.model.bytes.skip(start).map(utf8.decode)) {
+          expect(wire, isNot(contains(encoded)));
+          expect(wire, isNot(contains('image_url')));
+          expect(wire, isNot(contains('再次附上')));
+        }
+        expect(f.session.messages[2], isNot(contains('carriedImages')));
+      });
+    }
+
     test('替换附件后相同编号只读新文件，工具正文不写入会话', () async {
       const old = 'CANARY-FILE-evwu';
       for (final value in [old, _visible]) {

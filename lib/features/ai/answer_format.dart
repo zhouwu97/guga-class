@@ -44,19 +44,85 @@ String prepareAnswerMath(String input, {required bool streaming}) {
   });
   if (!streaming) return clean;
   // 公式还没闭合时暂存这一小段，前文仍逐字显示。
-  for (final pair in const [(r'\[',r'\]'),(r'\(',r'\)')]) {
+  for (final pair in const [(r'\[', r'\]'), (r'\(', r'\)')]) {
     final i = clean.lastIndexOf(pair.$1);
-    if (i >= 0 && clean.length - i <= 770 && i > clean.lastIndexOf(pair.$2) &&
+    if (i >= 0 &&
+        clean.length - i <= 770 &&
+        i > clean.lastIndexOf(pair.$2) &&
         !clean.substring(i).contains('`') &&
         !clean.substring(i).contains('\n\n')) {
-      return clean.substring(0,i);
+      return clean.substring(0, i);
     }
   }
   if (r'$$'.allMatches(clean).length.isOdd) {
     final i = clean.lastIndexOf(r'$$');
-    if (clean.length - i <= 770 && !clean.substring(i).contains('`')) return clean.substring(0,i);
+    if (clean.length - i <= 770 && !clean.substring(i).contains('`')) {
+      return clean.substring(0, i);
+    }
   }
   return clean;
+}
+
+// 保持 GitHub Markdown 的块顺序，只替换表格分列这一层。
+final answerMarkdownSet = md.ExtensionSet([
+  for (final syntax in md.ExtensionSet.gitHubFlavored.blockSyntaxes)
+    syntax is md.TableSyntax ? const _AnswerTableSyntax() : syntax,
+], md.ExtensionSet.gitHubFlavored.inlineSyntaxes);
+
+class _AnswerTableSyntax extends md.TableSyntax {
+  const _AnswerTableSyntax();
+
+  static final _math = FormulaSyntax().pattern;
+  static final _code = md.CodeSyntax().pattern;
+
+  // 表格比行内语法先解析，裸竖线会让后续列被截掉。只在已闭合的
+  // 公式与代码片段内补表格转义，分列时由原解析器还原成单个竖线。
+  md.Line _protect(md.Line line) {
+    final text = line.content;
+    if (!text.contains('|')) return line;
+    var from = 0;
+    final out = StringBuffer();
+    for (var i = 0; i < text.length;) {
+      final ch = text[i];
+      final match = switch (ch) {
+        r'\' || r'$' => _math.matchAsPrefix(text, i),
+        '`' when i == 0 || text[i - 1] != '`' => _code.matchAsPrefix(text, i),
+        _ => null,
+      };
+      if (match == null || ch == r'$' && FormulaSyntax._literal(match)) {
+        i += ch == r'\' ? 2 : 1;
+        continue;
+      }
+      for (var j = i; j < match.end; j++) {
+        if (text[j] == r'\') {
+          j++;
+        } else if (text[j] == '|') {
+          out.write(text.substring(from, j));
+          out.write(r'\');
+          from = j;
+        }
+      }
+      i = match.end;
+    }
+    if (from == 0) return line;
+    out.write(text.substring(from));
+    return md.Line(out.toString(), tabRemaining: line.tabRemaining);
+  }
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final rows = [_protect(parser.current), parser.next!];
+    parser.advance();
+    parser.advance();
+    while (!md.BlockSyntax.isAtBlockEnd(parser)) {
+      rows.add(_protect(parser.current));
+      parser.advance();
+    }
+    final table = super.parse(md.BlockParser(rows, parser.document));
+    // 表头列数与分隔行不符时，后续语法仍从原文解析。
+    if (table == null) parser.retreatBy(rows.length);
+    return table;
+  }
 }
 
 class FormulaSyntax extends md.InlineSyntax {
@@ -64,10 +130,15 @@ class FormulaSyntax extends md.InlineSyntax {
     : super(
         r'\\\[([\s\S]{1,768}?)\\\]|\$\$([\s\S]{1,768}?)\$\$|\\\(([^\n]{1,384}?)\\\)|\$(?!\s)([^$\n\x60]{1,384}?)\$(?!\d)',
       );
+
+  static final _amount = RegExp(r'^\d+(?:\.\d+)?\s');
+  static bool _literal(Match match) =>
+      match[4] != null && _amount.hasMatch(match[4]!.trim());
+
   @override
   bool onMatch(md.InlineParser parser, Match match) {
     final value = (match[1] ?? match[2] ?? match[3] ?? match[4]!).trim();
-    if (match[4] != null && RegExp(r'^\d+(?:\.\d+)?\s').hasMatch(value)) {
+    if (_literal(match)) {
       parser.addNode(md.Text(match[0]!));
       return true;
     }
@@ -81,7 +152,8 @@ class FormulaSyntax extends md.InlineSyntax {
     if ((match[3] != null || match[4] != null) &&
         value.length <= 54 &&
         RegExp(r'^[a-zA-Z0-9 .,+*=()<>/%\[\]\-−≥≤]+$').hasMatch(value) &&
-        !value.contains('*') && !value.contains('/')) {
+        !value.contains('*') &&
+        !value.contains('/')) {
       parser.addNode(md.Text(value));
       return true;
     }
@@ -110,9 +182,15 @@ class FormulaBuilder extends MarkdownElementBuilder {
         ).hasMatch(source)) {
       return Text(source);
     }
-    final plainText = source.replaceAllMapped(RegExp(r'\\text\{([^{}]+)\}'), (m) => m[1]!);
-    final prose = display && plainText != source &&
-        !RegExp(r'[\\{}^_]').hasMatch(plainText) && RegExp(r'[\u3400-\u9fff]').hasMatch(plainText);
+    final plainText = source.replaceAllMapped(
+      RegExp(r'\\text\{([^{}]+)\}'),
+      (m) => m[1]!,
+    );
+    final prose =
+        display &&
+        plainText != source &&
+        !RegExp(r'[\\{}^_]').hasMatch(plainText) &&
+        RegExp(r'[\u3400-\u9fff]').hasMatch(plainText);
     final math = Math.tex(
       source,
       mathStyle: display ? MathStyle.display : MathStyle.text,
@@ -146,7 +224,9 @@ class FormulaBuilder extends MarkdownElementBuilder {
               plainText,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 16, height: 1.5, fontWeight: FontWeight.w500,
+                fontSize: 16,
+                height: 1.5,
+                fontWeight: FontWeight.w500,
               ),
             )
           : scroll,

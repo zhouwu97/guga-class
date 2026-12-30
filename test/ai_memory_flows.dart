@@ -1911,7 +1911,9 @@ void _memoryFlows() {
     }
 
     late ChatSession hit;
+    late ChatStorage archive;
     await t.runAsync(() async {
+      archive = disk();
       final d = disk();
       await d.savePrefs({
         'memory_guide_seen': true,
@@ -1945,11 +1947,14 @@ void _memoryFlows() {
       final switched = conversation('换过服务商', '萤石项目混合标记');
       switched.messages.first['historyOrigin'] = 'https://old.org';
       await d.save(switched);
+      // 此用例验证授权、来源和删除。让真实磁盘完成冷读，再启动有时限的检索，
+      // 避免并行套件的文件争用消耗检索预算。删除仍由独立存储实例执行。
+      expect(await archive.newestEncrypted().length, 18);
     });
     final f = _ChatFlow(
       t,
       List.generate(5, (_) => _Response(200)),
-      disk: disk(),
+      disk: archive,
       memory: memory,
       workspace: workspace,
     );

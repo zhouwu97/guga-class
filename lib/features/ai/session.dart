@@ -20,6 +20,7 @@ import 'plain_reply.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
 import 'study/course.dart' show studyHistory;
+import 'study/topic.dart' show studyContextStart;
 import 'tool_history.dart';
 import 'tools.dart' show toolNames;
 import 'web_history.dart';
@@ -634,14 +635,34 @@ class ChatSession {
   int? conversationStart(int? scene) {
     scene ??= legacySceneFrom();
     final lower = max(historyFrom, scene ?? 0);
+    // 仅比较文件选择器登记的文档名。重选同名文档后，从旧文档问答之后
+    // 开始，保留其后的用户要求和其他文档，不把本轮的多个文件互相遮掉。
+    final documents = <String>{};
     int? nextTurn;
     for (var i = messages.length - 1; i >= lower; i--) {
       final row = messages[i];
       if (row['role'] != 'user') continue;
+      if (row['fileNames'] case final List names) {
+        final files = names.whereType<String>();
+        if (files.any(documents.contains)) return nextTurn;
+        documents.addAll(files);
+      }
       // 用户从学习卡片引用的题目和成绩只用于这次追问（含续写）。
       if (row['studyIntent'] == 'quote') return nextTurn ?? i;
+      if (row['studyIntent'] == 'material') {
+        return studyContextStart(messages, i, from: lower) ?? i;
+      }
       if (row['switchesTopic'] == true) return i;
       if (row['continues'] == null) nextTurn = i;
+    }
+    // 旧版回答已进入摘要时无法逐句分离，只用摘要之后的原话。
+    if (summary.isNotEmpty && documents.isNotEmpty) {
+      for (var i = compactedTo - 1; i >= accessFrom; i--) {
+        if (messages[i]['fileNames'] case final List names
+            when names.whereType<String>().any(documents.contains)) {
+          return lower;
+        }
+      }
     }
     return scene != null && scene >= historyFrom ? scene : null;
   }

@@ -85,7 +85,7 @@ String agentPrompt(
   final writable = add || adjust || exam || edit;
   final changes = <String>[
     if (writable && acting)
-      '用户要改课表或考试时调用 change_schedule，要排复习时先查考试和空闲再调用 save_study_plan，用户会看到确认卡。'
+      '用户要改课表或考试时调用 change_schedule，仅在用户要求安排复习日程时先查考试和空闲再调用 save_study_plan，用户会看到确认卡。'
           '今天过去的时间不能再安排。一件事没办完就接着办，办完再用一两句话说明结果。做没做成以工具返回为准，没有返回 applied 或 saved 就不能说已经改好或存好。课表和考试的变更不再写成 JSON。'
     else if (writable) ...[
       '仅用户明确要求变更时，先说明，再输出一个 json 围栏块供确认，绝不能声称已经保存。仅填写变动项，信息不明先追问。',

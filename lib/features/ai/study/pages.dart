@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,18 +6,8 @@ import '../ai_theme.dart';
 import '../generative_ui/lang/lang_view.dart';
 import '../glass.dart';
 import 'course.dart';
-import 'dijkstra_view.dart';
 import 'quiz.dart';
 import 'sample.dart';
-import 'topic.dart';
-
-Future<void> openDijkstraLab(BuildContext context) => Navigator.push(
-  context,
-  aiRoute<void>(
-    context,
-    (_) => const _StudyPage('Dijkstra 最短路径', body: DijkstraView()),
-  ),
-);
 
 // 学习页沿用 AI 对话的纸面、标题胶囊与独立返回键。
 class _StudyPage extends StatelessWidget {
@@ -134,21 +123,14 @@ TextStyle _hint(BuildContext context) => TextStyle(
 );
 
 class _StudyRow extends StatelessWidget {
-  const _StudyRow(
-    this.title,
-    this.detail,
-    this.onTap, {
-    this.icon,
-    this.loading = false,
-  });
+  const _StudyRow(this.title, this.detail, this.onTap, {this.icon});
   final String title, detail;
   final VoidCallback onTap;
   final AiIcons? icon;
-  final bool loading;
 
   @override
   Widget build(BuildContext context) => AiPressable(
-    onTap: loading ? null : onTap,
+    onTap: onTap,
     scale: .985,
     child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 13),
@@ -169,264 +151,57 @@ class _StudyRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          if (loading)
-            const CupertinoActivityIndicator()
-          else
-            Icon(
-              Icons.arrow_forward_ios_rounded,
-              size: 15,
-              color: IosColors.of(context).secondary,
-            ),
+          Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 15,
+            color: IosColors.of(context).secondary,
+          ),
         ],
       ),
     ),
   );
 }
 
-/// 只有主动点按才回到输入框。设置与选附件沿用宿主入口。
-enum StudyAction { settings, attach }
-
 typedef StudyItem = ({StudyBook book, String origin, bool canAsk});
 
-class StudyHub extends StatefulWidget {
-  const StudyHub({
-    super.key,
-    required this.items,
-    required this.configured,
-    required this.visualization,
-    required this.attached,
-    required this.temporary,
-    required this.sample,
-  });
+/// 只列出当前对话已有的课程，打开时沿用原卡片权限和进度。
+class StudyRecords extends StatelessWidget {
+  const StudyRecords(this.items, {super.key, required this.temporary});
   final List<StudyItem> items;
-  final bool configured, visualization, attached, temporary;
-  final Future<StudyItem> Function() sample;
+  final bool temporary;
 
-  @override
-  State<StudyHub> createState() => _StudyHubState();
-}
-
-class _StudyHubState extends State<StudyHub> {
-  final topic = TextEditingController();
-  bool loading = false;
-  String? error;
-  @override
-  void dispose() {
-    topic.dispose();
-    super.dispose();
-  }
-
-  void create({bool quiz = false, bool trace = false}) {
-    final subject = topic.text.trim();
-    if (subject.isEmpty && !widget.attached) {
-      setState(() => error = '请输入要学的主题，或先添加学习资料。');
-      return;
-    }
-    final prompt = [
-      if (widget.attached)
-        '只根据本次附件，先读取相关内容并标明出处。读不到或材料不足就先问我，不要沿用旧资料。'
-      else
-        '请开始新的学习主题，不沿用之前的材料和题目。',
-      if (subject.isNotEmpty) '本次主题是「$subject」。',
-      if (trace)
-        '请做一个交互推演，让我逐步观察变化、先猜再揭晓，并能切换输入对比。'
-      else if (quiz)
-        '请出一组 5 道单选随堂测试题，逐题作答后再展示答案和解析。'
-      else
-        '请生成互动复习课程，分成 3 课。每课先讲要点，举一个例子，再给 2 道带解析的随堂测试题。',
-    ].join();
-    Navigator.pop(context, prompt);
-  }
-
-  Future<void> open(StudyItem item) async {
+  Future<void> open(BuildContext context, StudyItem item) async {
     final draft = await Navigator.push(
       context,
-      aiRoute<String>(
-        context,
-        (_) => StudyOutline(item, temporary: widget.temporary),
-      ),
+      aiRoute<String>(context, (_) => StudyOutline(item, temporary: temporary)),
     );
-    if (mounted && draft != null) {
-      Navigator.pop(context, (StudyIntent.quote, draft));
-    }
-  }
-
-  Future<void> sample() async {
-    setState(() => loading = true);
-    try {
-      final item = await widget.sample();
-      if (mounted) await open(item);
-    } catch (_) {
-      if (mounted) showDockToast(context, '无法读取本机进度，请重试');
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
+    if (context.mounted && draft != null) Navigator.pop(context, draft);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final ios = IosColors.of(context);
-    final hint = _hint(context);
-    final scheme = Theme.of(context).colorScheme;
-    void settings() => Navigator.pop(context, StudyAction.settings);
-    return _StudyPage(
-      '互动复习',
-      action: widget.configured
-          ? (icon: AiIcons.gear, label: 'AI 设置', onTap: settings)
-          : null,
-      body: ListView.builder(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.fromLTRB(22, 26, 22, 40),
-        itemCount: widget.items.length + 2,
-        itemBuilder: (context, i) {
-          if (i == 0) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('今天想学什么？', style: _heading),
-                const SizedBox(height: 18),
-                if (!widget.configured)
-                  _StudyRow(
-                    '设置 AI 接口',
-                    '连接模型后，可按主题或资料学习。',
-                    settings,
-                    icon: AiIcons.server,
-                  )
-                else if (!widget.visualization)
-                  _StudyRow(
-                    '开启可视化',
-                    '开启后可生成互动课程，也可以在对话中用文字学习。',
-                    settings,
-                    icon: AiIcons.gear,
-                  )
-                else ...[
-                  TextField(
-                    controller: topic,
-                    minLines: 2,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => create(),
-                    style: const TextStyle(fontSize: 16, height: 1.55),
-                    decoration: InputDecoration(
-                      hintText: widget.attached
-                          ? '想复习资料里的哪一部分？（选填）'
-                          : '输入主题，例如叙述视角',
-                      hintMaxLines: 2,
-                      hintStyle: TextStyle(color: ios.secondary),
-                      filled: true,
-                      fillColor: ios.dark
-                          ? ios.cell
-                          : scheme.onSurface.withValues(alpha: .045),
-                      contentPadding: const EdgeInsets.all(17),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                    onChanged: (_) {
-                      if (error != null) setState(() => error = null);
-                    },
-                  ),
-                  if (error case final message?)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          message,
-                          style: hint.copyWith(color: scheme.error),
-                        ),
-                      ),
-                    ),
-                  const SizedBox(height: 14),
-                  StudyActions(
-                    StudyButton('生成互动课程', create, primary: true),
-                    StudyButton(
-                      '只出随堂测试',
-                      () => create(quiz: true),
-                      muted: true,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    widget.attached ? '使用本次附件，确认草稿后再发送。' : '先生成对话草稿，确认后再发送。',
-                    style: hint.copyWith(fontSize: 13),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 18),
-                  _StudyRow(
-                    '交互推演',
-                    '逐步观察变化，先猜再揭晓',
-                    () => create(trace: true),
-                    icon: AiIcons.chart,
-                  ),
-                  if (!widget.attached) ...[
-                    _StudyRow(
-                      '用学习资料开始',
-                      '选择讲义或题库，按内容出题',
-                      () => Navigator.pop(context, (
-                        StudyAction.attach,
-                        topic.text.trim(),
-                      )),
-                      icon: AiIcons.folder,
-                    ),
-                  ],
-                ],
-              ],
-            );
-          }
-          final demo = i > widget.items.length;
-          final heading = demo ? '离线示例' : '本次对话';
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (demo || i == 1) ...[
-                Divider(height: 36, thickness: .6, color: ios.separator),
-                Text(heading, style: _section),
-                const SizedBox(height: 4),
-              ] else
-                Divider(
-                  height: 1,
-                  indent: 36,
-                  thickness: .6,
-                  color: ios.separator,
-                ),
-              if (demo) ...[
-                _StudyRow(
-                  sampleCourse.title,
-                  '6 课 · 互动实验与 48 道练习',
-                  sample,
-                  icon: AiIcons.book,
-                  loading: loading,
-                ),
-                Divider(
-                  height: 1,
-                  indent: 36,
-                  thickness: .6,
-                  color: ios.separator,
-                ),
-                _StudyRow(
-                  'Dijkstra 最短路径',
-                  '调整边权，猜下一个确定的点',
-                  () => openDijkstraLab(context),
-                  icon: AiIcons.swap,
-                ),
-              ] else
-                course(widget.items[i - 1]),
-            ],
-          );
-        },
+  Widget build(BuildContext context) => _StudyPage(
+    '练习记录',
+    body: ListView.separated(
+      padding: const EdgeInsets.fromLTRB(22, 10, 22, 40),
+      itemCount: items.length,
+      separatorBuilder: (context, _) => Divider(
+        height: 1,
+        indent: 36,
+        thickness: .6,
+        color: IosColors.of(context).separator,
       ),
-    );
-  }
-
-  Widget course(StudyItem item) => ListenableBuilder(
-    listenable: item.book,
-    builder: (context, _) => _StudyRow(
-      item.book.course.title,
-      '${item.book.completed}/${item.book.chapters.length} 课 · ${item.origin}',
-      () => open(item),
-      icon: AiIcons.book,
+      itemBuilder: (context, i) {
+        final item = items[i];
+        return ListenableBuilder(
+          listenable: item.book,
+          builder: (context, _) => _StudyRow(
+            item.book.course.title,
+            '${item.book.completed}/${item.book.chapters.length} 课 · ${item.origin}',
+            () => open(context, item),
+            icon: AiIcons.book,
+          ),
+        );
+      },
     ),
   );
 }
@@ -485,12 +260,7 @@ class StudyOutline extends StatelessWidget {
             children: [
               Text(book.course.title, style: _heading),
               const SizedBox(height: 7),
-              Text(
-                identical(book.course, sampleCourse)
-                    ? '离线实验课，每课含一个实验和 8 道练习。'
-                    : item.origin,
-                style: hint,
-              ),
+              Text(item.origin, style: hint),
               const SizedBox(height: 21),
               Wrap(
                 spacing: 10,

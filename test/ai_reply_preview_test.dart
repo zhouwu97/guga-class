@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:guga_schedule/ai_endpoint.dart' show aiBuiltinEnabled;
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -22,7 +24,6 @@ class _OfflineChat extends ChatStorage {
     saves++;
   }
 }
-
 
 /// 示例把关键数字拆成彩色片段，按阅读顺序拼接全部文字后再比对。
 String _reading(WidgetTester t) => t
@@ -68,7 +69,7 @@ void main() {
   });
 
   for (final language in UiLanguage.values) {
-    testWidgets('新对话体验页使用 $language，本机切换示例不保存对话', (tester) async {
+    testWidgets('未配置接口的新对话不显示预设图解，独立预览保持 $language 的交互', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 690);
       addTearDown(tester.view.reset);
@@ -84,13 +85,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final preview = find.text('体验互动图解');
-      if (!aiBuiltinEnabled) {
-        expect(preview, findsNothing);
-        return;
-      }
-      await tester.ensureVisible(preview);
-      await tester.tap(preview);
+      expect(find.text('体验互动图解'), findsNothing);
+      expect(find.text('复习'), aiBuiltinEnabled ? findsOneWidget : findsNothing);
+      if (!aiBuiltinEnabled) return;
+      expect(find.text('设置 AI 接口'), findsOneWidget);
+      expect(find.byType(GugaLangView), findsNothing);
+      unawaited(showLessonPreview(tester.element(find.byType(AssistantPage))));
       await tester.pumpAndSettle();
       final v2 = find.byType(GugaLangView);
       {

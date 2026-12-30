@@ -103,7 +103,13 @@ class GugaFigureSummary {
         _ when _containers.contains(type) && type != 'carousel' => node.text,
         _ => null,
       };
-      final text = _short(content);
+      final text = type == 'metric' && content is num
+          ? formatGugaMetric(
+              content,
+              digits: (p['digits'] as num?)?.toInt(),
+              trimZeros: p['trimZeros'] == true,
+            )
+          : _short(content);
       if (onVisible != null) {
         if (type == 'metric' && content is num && p['digits'] is num) {
           onVisible((
