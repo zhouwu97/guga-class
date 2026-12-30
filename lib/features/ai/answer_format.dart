@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderFittedBox;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/ast.dart' as ast;
 import 'package:flutter_math_fork/flutter_math.dart';
@@ -15,6 +16,9 @@ import 'package:highlight/languages/javascript.dart';
 import 'package:highlight/languages/typescript.dart';
 import 'package:highlight/languages/sql.dart';
 import 'package:highlight/languages/json.dart';
+
+import 'answer_math.dart';
+import 'answer_table.dart';
 
 /// 中文标点与下一个汉字之间没有空格时，通用 Markdown 分隔符规则
 /// 会把「**这里结束。**接着说」显示为星号。仅补齐这类中文边界。
@@ -234,7 +238,7 @@ class FormulaBuilder extends MarkdownElementBuilder {
     var math = Math.tex(
       source,
       mathStyle: display ? MathStyle.display : MathStyle.text,
-      settings: const TexParserSettings(maxExpand: 128),
+      settings: answerMathSettings,
       textStyle: TextStyle(
         fontSize: display ? 19 : 16,
         color: Theme.of(context).colorScheme.onSurface,
@@ -256,7 +260,15 @@ class FormulaBuilder extends MarkdownElementBuilder {
     // Markdown 合并相邻的文本 span，普通组件会让整段后文成为独立的换行单元。
     if (!display) {
       return Text.rich(
-        WidgetSpan(alignment: PlaceholderAlignment.middle, child: scroll),
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Builder(
+            builder: (context) =>
+                context.findAncestorWidgetOfExactType<AnswerTable>() == null
+                ? scroll
+                : TableFormula(child: math),
+          ),
+        ),
       );
     }
     return Container(
@@ -277,8 +289,96 @@ class FormulaBuilder extends MarkdownElementBuilder {
                 fontWeight: FontWeight.w500,
               ),
             )
-          : scroll,
+          : _DisplayFormula(math),
     );
+  }
+}
+
+class _DisplayFormula extends StatefulWidget {
+  const _DisplayFormula(this.formula);
+  final Widget formula;
+
+  @override
+  State<_DisplayFormula> createState() => _DisplayFormulaState();
+}
+
+class _DisplayFormulaState extends State<_DisplayFormula> {
+  bool overflow = false;
+
+  @override
+  Widget build(BuildContext context) {
+    // 单元格需要能预先测量整式，超宽时由外层表格统一横滑。
+    if (context.findAncestorWidgetOfExactType<Table>() != null) {
+      return widget.formula;
+    }
+    return LayoutBuilder(
+      builder: (context, box) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          NotificationListener<ScrollMetricsNotification>(
+            onNotification: (event) {
+              final scrollable = event.metrics.maxScrollExtent > 0;
+              if (overflow != scrollable) {
+                setState(() => overflow = scrollable);
+              }
+              return false;
+            },
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: _FitFormula(box.maxWidth, child: widget.formula),
+            ),
+          ),
+          if (overflow)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '左右滑动查看完整公式',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 按排版后的实际尺寸判断。最多缩小 15%，更长时保留原字号横滑。
+class _FitFormula extends SingleChildRenderObjectWidget {
+  const _FitFormula(this.width, {required super.child});
+  final double width;
+
+  @override
+  _RenderFormula createRenderObject(BuildContext context) =>
+      _RenderFormula(width);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFormula renderObject) {
+    if (renderObject.width != width) {
+      renderObject.width = width;
+      renderObject.markNeedsLayout();
+    }
+  }
+}
+
+class _RenderFormula extends RenderFittedBox {
+  _RenderFormula(this.width) : super(fit: BoxFit.scaleDown);
+  double width;
+  Size fitWidth(Size natural) =>
+      natural.width > width && natural.width * .85 <= width
+      ? Size(width, natural.height * width / natural.width)
+      : natural;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      fitWidth(super.computeDryLayout(constraints));
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    size = fitWidth(size);
   }
 }
 

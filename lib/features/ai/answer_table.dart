@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show Drag, PointerDeviceKind;
 import 'package:flutter/rendering.dart'
-    show RenderInlineChildrenContainerDefaults;
+    show RenderFittedBox, RenderInlineChildrenContainerDefaults;
 import 'package:flutter/widgets.dart';
 
 /// 用单元格实际排版宽度计入字体、缩放、行内样式和内边距。
@@ -93,6 +93,43 @@ class _TableDragState extends State<_TableDrag> {
   );
 }
 
+/// 伸缩括号、分式等可能要到真正布局时才有宽度，不能对其做固有尺寸查询。
+/// 表格先按上次实测值排版，尺寸改变才让所在列在下一帧重新取宽。
+class TableFormula extends SingleChildRenderObjectWidget {
+  const TableFormula({super.key, required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderTableFormula();
+}
+
+class _RenderTableFormula extends RenderFittedBox {
+  _RenderTableFormula() : super(fit: BoxFit.scaleDown);
+
+  Size _natural = Size.zero;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) => _natural.width;
+
+  @override
+  double computeMinIntrinsicWidth(double height) => _natural.width;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      constraints.constrain(_natural);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final measured = child!.size;
+    if (_natural == measured) return;
+    _natural = measured;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (attached) markNeedsLayout();
+    });
+  }
+}
+
 class _ContentColumn extends IntrinsicColumnWidth {
   const _ContentColumn(this.width, this.em, this.padding);
   final double width;
@@ -102,8 +139,7 @@ class _ContentColumn extends IntrinsicColumnWidth {
   double _peak(Iterable<RenderBox> cells) =>
       super.maxIntrinsicWidth(cells, double.infinity);
 
-  // 行内组件不能像正文那样折行。公式的固有宽度未计入全部运算符间距，
-  // 只对这些组件做无约束预排版，取最宽的一项，余下文字仍按原规则换行。
+  // 行内组件不能像正文那样折行。取最宽的一项，余下文字仍按原规则换行。
   double _inlineWidth(Iterable<RenderBox> cells) {
     var widest = 0.0;
     void visit(RenderObject node) {

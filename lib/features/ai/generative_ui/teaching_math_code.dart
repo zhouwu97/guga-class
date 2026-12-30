@@ -56,7 +56,7 @@ Widget buildGugaMath(
     child: Math.tex(
       tex,
       mathStyle: block ? MathStyle.display : MathStyle.text,
-      settings: const TexParserSettings(maxExpand: 128),
+      settings: answerMathSettings,
       textStyle: TextStyle(fontSize: block ? 17 : 16, color: ink),
       onErrorFallback: (_) => Text(
         tex.replaceAll(RegExp(r'\\textcolor\{[^}]*\}'), ''),

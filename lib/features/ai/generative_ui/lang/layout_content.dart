@@ -56,7 +56,7 @@ Widget _rich(String value, TextStyle style, {TextAlign? align}) {
           child: tex.Math.tex(
             formula,
             mathStyle: tex.MathStyle.text,
-            settings: const tex.TexParserSettings(maxExpand: 128),
+            settings: answerMathSettings,
             textStyle: style,
             onErrorFallback: (_) => Text(source!),
           ),

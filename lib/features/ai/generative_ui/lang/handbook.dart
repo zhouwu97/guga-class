@@ -32,7 +32,7 @@ const _basics =
 bind:value={x} 双向绑定 state，onChange={v=>x=v}
 onClick={()=>x=x+1} 只改 state。
 多次赋值 onClick={()=>(x=1,k=0)} 从左到右。
-<button ask>为何是{x}？</button> 点按发送问题和所示读数，保留草稿。每图限两个，单行纯文字80字，联网时禁用。
+<button ask>为何是{x}？</button> 点按发送问题和所示读数，保留草稿。每条回复至多3个相关追问，无则省略。单行纯文字80字，联网禁用。
 <plot curves={[{scatter:[[1,2],[3,4]],label:"甲",trend:true}]}/> trend 按组拟合直线。
 新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片只用工具给的 src={fetch_url.images[0].url}。''';
 
@@ -41,7 +41,7 @@ const _coreSyntax =
     r'''{@state x=2}{@const y=x*2}
 {#each items as v,i}{v}{/each}{#if x}有{:else}无{/if}
 bind:value={x} onChange={v=>x=v} onClick={()=>x=x+1} 只改 state。
-<button ask>为何是{x}？</button> 点按发送含读数的问题，保留草稿。单行80字，联网禁用。
+<button ask>为何是{x}？</button> 点按发送含读数的问题，保留草稿。相关追问每条回复至多3个，无则省略。单行80字，联网禁用。
 <plot curves={[{fn:t=>t*x,width:2,dashed:true}]} marks={[[0,0,"O"]]}/> scatter加trend:true拟合。
 <chart type="line" data={[{月:"1月",量:3},{月:"2月",量:5}]} x="月" series={["量"]}/> 可选 bar area pie donut radar，最多5组。
 新图引用本轮工具数据，如 data={get_statistics.课时}、{file_table}、{fetch_url.tables[0]}，第二次用工具名_2。图片限工具返回地址。''';
@@ -73,7 +73,7 @@ bar_chart 的 series 项为 {label,value,color?}，值非负。跨帧比较固�
 slider 加 label 显示读数，marks 如 [{value:0,label:"起点"}]。options 用数组或 [{label,value}]。
 plot 的 x,y 递增，默认 [-5,5]。curves 支持单参函数、{fn:x=>表达式}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。横向距离或周期用 span={[a,b,"区间名"]} 自动画双向箭头，端点跟随状态且均在 x 范围内。
 plane points 如 {A:[0,0],B:[1,1]}。segments,vectors,lengths 用点名对数组，可追加颜色。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 标B角。tones 如 {A:"green"}。
-tiles values 为等长二维数组，matrix 加括号，index 标下标。network nodes 用短标签数组，edges 用下标对数组(可加颜色)，directed 加箭头，tree 按父子排树。下标从0按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 待定，tones 如 {0:"blue"}。单行 tiles 加 arcs 连来源与结果。
+tiles values 等长二维数组，matrix 括号，index 下标，单行 arcs 连来源与结果。network nodes 标签数组，edges 下标对数组(可附颜色)，directed 箭头，tree 树。下标从0按行计。result绿、focus橙(无焦点为null)、pointer橙各用单个整数下标。多格高亮用 highlight 蓝。highlight、pending 淡出、from 来源(每步最多两项)用下标数组。分组用 tones 如 {0:"green",1:"blue"}。
 数据色含义固定。blue purple 来源，green 结果，orange 焦点，red 错误，teal 第三类。当前步和结果须标色。
 SVG viewBox="0 0 340 180"，右下为正，样式 camelCase，继承 g。fill 填充，stroke 描边，可用数据色、currentColor(文字优先)、hex、rgba()、none。arrow 的 from/to 和 label 的 at 用 [x,y]。
 上限600节点、10万步、调用深度64、字面量8000字符、生成串32000字符。''';

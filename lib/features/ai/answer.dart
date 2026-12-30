@@ -408,6 +408,16 @@ class Answer extends StatelessWidget {
       var start = 0;
       if (hasTrace || !decodeJsonFences(uiLanguage)) {
         var figureIndex = 0;
+        // 每次重新组合回答时按图序分配。单图交互只释放并重领自己的追问位置。
+        final suggestions = <int, int>{};
+        int reserve(int index, int count) {
+          suggestions.remove(index);
+          final occupied = suggestions.values.fold<int>(0, (n, v) => n + v);
+          final allowed = count.clamp(0, 3 - occupied);
+          if (allowed > 0) suggestions[index] = allowed;
+          return allowed;
+        }
+
         for (final block in blocks) {
           final figure = isGugaFigure(block, uiLanguage);
           if (block.raw && !figure) continue;
@@ -439,6 +449,7 @@ class Answer extends StatelessWidget {
                 onDraftPrompt: streaming || ask == null
                     ? null
                     : (value) => ask(value, index, block.source),
+                reserveSuggestions: (count) => reserve(index, count),
                 figureNumber: figureNumber,
                 formScope: controls == null
                     ? null

@@ -3,6 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_math_fork/flutter_math.dart' show Math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/answer_table.dart';
 import 'package:guga_schedule/features/ai/answer_format.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show UiLanguage;
@@ -13,10 +14,12 @@ Future<RenderTable> _show(
   String text, {
   double width = 393,
   bool streaming = false,
+  bool dark = false,
   double scale = 1,
 }) async {
   await t.pumpWidget(
     MaterialApp(
+      theme: dark ? ThemeData.dark() : null,
       home: Scaffold(
         body: SizedBox(
           width: width,
@@ -45,6 +48,99 @@ const _grades = '''
 ''';
 
 void main() {
+  testWidgets('同格两道行内式随正文折行，替换长式后可恢复窄列', (t) async {
+    const source = r'''
+| 项 | 说明 |
+| --- | --- |
+| 乙 | 给定 $s_1$ 以后检查全部数据的取值范围，最后求出 $r_1$。 |
+''';
+    for (final long in [false, true, false]) {
+      final table = await _show(
+        t,
+        long
+            ? source.replaceFirst(
+                r'$r_1$',
+                r'$\left(\frac{a+b}{c+d}\right)^2+\sqrt{x^2+y^2}+\frac{a^2+b^2+c^2+d^2}{x^2+y^2}=r_1$',
+              )
+            : source,
+        width: 296,
+        scale: 1.45,
+      );
+      expect(table.size.width, long ? greaterThan(296) : closeTo(296, .1));
+      final math = find.byType(Math);
+      expect(math, findsNWidgets(2));
+      expect(
+        t.getTopLeft(math.last).dy,
+        greaterThan(t.getTopLeft(math.first).dy),
+      );
+      for (var i = 0; i < 2; i++) {
+        expect(
+          t.getSize(find.byType(TableFormula).at(i)),
+          t.getSize(math.at(i)),
+        );
+      }
+    }
+  });
+
+  testWidgets('窄屏混排根式、伸缩括号和分数时，整表横滑可查看各列的完整算式', (t) async {
+    const source = r'''
+| 项 | 化简 | 比较 | 结论 | 检查 |
+| --- | --- | --- | --- | --- |
+| 甲 | 先算 $\left(\dfrac{\sqrt{a^{2}+b^{2}}+\sqrt{u^{2}+v^{2}}}{\sqrt{a^{2}+u^{2}}+\sqrt{b^{2}+v^{2}}}\right)^{2}=\dfrac{\alpha^{2}}{\beta^{2}}$ 再确认 | $P_{\text{均值}}=\frac{1}{m}\sum_{k=1}^{m}\left(x_{k}-\overline{x}\right)^{2}$ | 比较大小 | 完成甲 |
+| 乙 | 估算 \(T=\sqrt{\frac{\left(12.345+27.98\right)^2}{2}+\frac{\left(45.678+5.9\right)^2}{3}}\) | $m=\frac{12.4\times32.847+6.526\times128.62}{19.25\times22.653+28.68\times15.975}=\frac{x}{y}$ | 见正文 | 完成乙 |
+''';
+    for (final streaming in [true, false]) {
+      for (final scale in [.86, 1.55]) {
+        await t.pumpWidget(const SizedBox.shrink());
+        final table = await _show(
+          t,
+          source,
+          width: 304,
+          streaming: streaming,
+          scale: scale,
+          dark: scale > 1,
+        );
+        final math = find.byType(Math);
+        expect(math, findsNWidgets(4));
+        final horizontal = t
+            .stateList<ScrollableState>(find.byType(Scrollable))
+            .map((s) => s.position)
+            .where((p) => p.axis == Axis.horizontal && p.maxScrollExtent > .1)
+            .toList();
+        expect(horizontal, hasLength(1));
+        expect(
+          horizontal.single.maxScrollExtent,
+          closeTo(table.size.width - 304, .1),
+        );
+        for (var i = 0; i < 4; i++) {
+          final formula = math.at(i);
+          expect(t.widget<Math>(formula).parseError, isNull);
+          final cell = table.row(1 + i ~/ 2).elementAt(1 + i % 2);
+          final box = cell.localToGlobal(Offset.zero) & cell.size;
+          final frame = find.ancestor(
+            of: formula,
+            matching: find.byType(TableFormula),
+          );
+          expect(t.getSize(frame), t.getSize(formula));
+          expect(box.contains(t.getTopLeft(formula)), isTrue);
+          expect(box.contains(t.getBottomRight(formula)), isTrue);
+        }
+        await t.timedDragFrom(
+          Offset(172, t.getCenter(math.first).dy),
+          Offset(-table.size.width, 0),
+          const Duration(milliseconds: 300),
+        );
+        await t.pumpAndSettle();
+        final end = table.row(2).last;
+        expect(
+          end.localToGlobal(end.size.topRight(Offset.zero)).dx,
+          closeTo(304, .1),
+        );
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+
   testWidgets('聊天正文在生成中和完成后均保留原来的单换行', (t) async {
     const text = '田野调查\n天文摄影\nAlpha 37';
     for (final streaming in [true, false]) {
