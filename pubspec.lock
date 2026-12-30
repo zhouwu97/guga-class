@@ -646,7 +646,7 @@ packages:
     source: hosted
     version: "2.3.0"
   pdf_cos:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: pdf_cos
       sha256: cd1a6acf139852c82f15cb57c3c271f2ad820265c2b6d7785740957762d960d0

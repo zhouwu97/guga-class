@@ -65,6 +65,8 @@ android {
     // 完整版才合并应用内更新所需的安装权限、provider 与读相册权限（src/full/AndroidManifest.xml）。
     // 商店版改用 src/store/AndroidManifest.xml，剔除选图插件自带的读存储权限。
     val editionManifest = if (guGaFullEdition) "src/full/AndroidManifest.xml" else "src/store/AndroidManifest.xml"
+    // 与清单使用同一版别开关。普通版不编译系统 PDF 预览实现。
+    sourceSets.getByName("main").java.srcDir(if (guGaFullEdition) "src/full/kotlin" else "src/store/kotlin")
     for (type in listOf("debug", "profile", "release")) {
         sourceSets.maybeCreate(type).manifest.srcFile(editionManifest)
     }

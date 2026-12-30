@@ -5,6 +5,13 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:csv/csv.dart';
+import 'package:pdf_cos/pdf_cos.dart'
+    show
+        CosDictionary,
+        CosInteger,
+        CosName,
+        CosPasswordException,
+        UnsupportedEncryptionException;
 import 'package:pdf_document/pdf_document.dart';
 import 'package:pdf_graphics/pdf_graphics.dart' show PdfTextExtractor;
 import 'package:xml/xml_events.dart';
@@ -12,6 +19,8 @@ import 'package:xml/xml_events.dart';
 part 'office.dart';
 
 const maxDocumentBytes = 8 * 1024 * 1024;
+const maxPdfPageImages = 3;
+const _maxPageImageBytes = 4 * 1024 * 1024;
 const _maxChars = 2 * 1024 * 1024;
 const _maxParts = 50000;
 const _maxColumns = 1024;
@@ -64,6 +73,57 @@ class DocumentException implements Exception {
   final String message;
 }
 
+/// 只使用阅读器的普通打开入口。文本导入和页面预览都必须先通过同一权限检查。
+PdfDocument openReadablePdf(Uint8List bytes) {
+  if (bytes.isEmpty || bytes.length > maxDocumentBytes) {
+    throw const DocumentException('请选择非空且不超过 8 MB 的文件');
+  }
+  const unknown = DocumentException('无法确认 PDF 的复制权限，请使用允许复制的版本');
+  const damaged = DocumentException('PDF 文件损坏或格式不支持，请检查后重试');
+  try {
+    final pdf = PdfDocument.open(bytes);
+    final cos = pdf.cos;
+    // 修复模式可能丢失原始权限信息。声明了保护但阅读器无法确认时也拒绝。
+    if (cos.startXref <= 0) throw damaged;
+    if (cos.isEncrypted || cos.trailer.containsKey('Encrypt')) {
+      final policy = cos.resolve(cos.trailer['Encrypt']);
+      if (!cos.isEncrypted ||
+          policy is! CosDictionary ||
+          policy['Filter'] != const CosName('Standard')) {
+        throw unknown;
+      }
+      final revision = policy['R'];
+      final permissions = policy['P'];
+      if (revision is! CosInteger ||
+          revision.value < 2 ||
+          revision.value > 6 ||
+          permissions is! CosInteger) {
+        throw unknown;
+      }
+      // ISO 32000-1 表 22。权限字段的第 1、2 位保留为 0，其余保留位为 1。
+      final defined = revision.value == 2 ? 0x003c : 0x0f3c;
+      if ((permissions.value | defined) != -4) throw unknown;
+      const copy = 1 << 4; // 第 5 位控制正文复制，与打印、辅助阅读权限无关。
+      if ((permissions.value & copy) == 0) {
+        throw const DocumentException('这份 PDF 禁止复制正文，请使用允许复制的版本');
+      }
+    }
+    if (pdf.pageCount == 0) throw damaged;
+    if (pdf.pageCount > 200) {
+      throw const DocumentException('PDF 最多支持 200 页，请分拆后重试');
+    }
+    return pdf;
+  } on DocumentException {
+    rethrow;
+  } on CosPasswordException {
+    throw const DocumentException('这份 PDF 需要密码，请使用可直接打开且允许复制的版本');
+  } on UnsupportedEncryptionException {
+    throw unknown;
+  } catch (_) {
+    throw damaged;
+  }
+}
+
 class DocumentPart {
   DocumentPart(this.source, this.text, {this.cells, this.sheet});
 
@@ -76,8 +136,51 @@ class DocumentPart {
 }
 
 class SelectedDocument {
-  SelectedDocument._(this.unit);
+  SelectedDocument._(this.unit, [this.pageImages = const {}]);
   final String unit;
+
+  /// 页图只属于当前附件，不进入目录、文字工具、资料库或聊天图片存储。
+  final Map<int, Uint8List> pageImages;
+  late final bool imageOnly =
+      unit == '页' && _parts.every((p) => p.text.trim().isEmpty);
+
+  SelectedDocument withPageImages(Map<int, Uint8List> images) {
+    if (unit != '页' || images.length > maxPdfPageImages) {
+      throw const DocumentException('每份 PDF 最多附 $maxPdfPageImages 张页图');
+    }
+    if (images.isEmpty) {
+      if (imageOnly) throw const DocumentException('没有文字层，请至少选择一张页图');
+      if (pageImages.isEmpty) return this;
+    }
+    var size = 0;
+    final pages = <int, Uint8List>{};
+    for (final n in images.keys.toList()..sort()) {
+      final bytes = images[n]!;
+      if (n < 1 ||
+          n > length ||
+          this[n - 1].source != n ||
+          bytes.length < 4 ||
+          bytes[0] != 0xff ||
+          bytes[1] != 0xd8 ||
+          bytes[bytes.length - 2] != 0xff ||
+          bytes.last != 0xd9) {
+        throw const DocumentException('页码或页图格式无效，请重新选择');
+      }
+      size += bytes.length;
+      if (size > _maxPageImageBytes) {
+        throw const DocumentException('页图合计超过 4 MB，请减少页数');
+      }
+      pages[n] = Uint8List.fromList(bytes).asUnmodifiableView();
+    }
+    final result = SelectedDocument._(unit, Map.unmodifiable(pages));
+    for (final part in _parts) {
+      result._add(part.source, part.text);
+    }
+    return result;
+  }
+
+  SelectedDocument get textOnly =>
+      pageImages.isEmpty ? this : withPageImages(const {});
   final _parts = <DocumentPart>[];
   final _sheets = <String>{};
   int _characters = 0, _maxWidth = 0, _cells = 0;
@@ -140,7 +243,11 @@ class SelectedDocument {
   }
 
   /// No path or URI is accepted by the parsers.
-  static SelectedDocument parse(String extension, Uint8List bytes) {
+  static SelectedDocument parse(
+    String extension,
+    Uint8List bytes, {
+    bool allowImageOnly = false,
+  }) {
     if (bytes.isEmpty || bytes.length > maxDocumentBytes) {
       throw const DocumentException('请选择非空且不超过 8 MB 的文件');
     }
@@ -151,15 +258,12 @@ class SelectedDocument {
       final SelectedDocument result;
       switch (extension) {
         case 'pdf':
-          final pdf = PdfDocument.open(bytes);
-          if (pdf.cos.isEncrypted || pdf.pageCount > 200) {
-            throw const DocumentException('仅支持 200 页以内未加密的 PDF');
-          }
+          final pdf = openReadablePdf(bytes);
           result = SelectedDocument._('页');
           for (var i = 0; i < pdf.pageCount; i++) {
             result._add(i + 1, PdfTextExtractor.extract(pdf, i).text);
           }
-          if (result._parts.every((p) => p.text.trim().isEmpty)) {
+          if (result.imageOnly && !allowImageOnly) {
             throw const DocumentException('未找到 PDF 文字层，可改用页面截图');
           }
         case 'xlsx':
@@ -213,11 +317,20 @@ class _Rows implements Sink<List<dynamic>> {
   void close() {}
 }
 
-typedef _Job = ({SendPort port, String extension, Uint8List bytes});
+typedef _Job = ({
+  SendPort port,
+  String extension,
+  Uint8List bytes,
+  bool allowImageOnly,
+});
 
 void _decode(_Job job) {
   try {
-    final doc = SelectedDocument.parse(job.extension, job.bytes);
+    final doc = SelectedDocument.parse(
+      job.extension,
+      job.bytes,
+      allowImageOnly: job.allowImageOnly,
+    );
     Isolate.exit(job.port, doc);
   } on DocumentException catch (e) {
     job.port.send(e);
@@ -229,8 +342,9 @@ void _decode(_Job job) {
 Future<SelectedDocument?> extractSelection(
   String extension,
   Uint8List bytes,
-  bool Function() active,
-) async {
+  bool Function() active, {
+  bool allowImageOnly = false,
+}) async {
   if (!active()) return null;
   final port = ReceivePort();
   Isolate? worker;
@@ -238,7 +352,12 @@ Future<SelectedDocument?> extractSelection(
   try {
     worker = await Isolate.spawn<_Job>(
       _decode,
-      (port: port.sendPort, extension: extension, bytes: bytes),
+      (
+        port: port.sendPort,
+        extension: extension,
+        bytes: bytes,
+        allowImageOnly: allowImageOnly,
+      ),
       onError: port.sendPort,
       onExit: port.sendPort,
     );

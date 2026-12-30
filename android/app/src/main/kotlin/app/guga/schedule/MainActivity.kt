@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(engine)
         try { purgePendingProfiles() } catch (_: Exception) {}
         val messenger = engine.dartExecutor.binaryMessenger
+        registerPdfPreview(applicationContext, messenger)
         var initial = destination(intent)
         MethodChannel(messenger, "guga/navigation").setMethodCallHandler { call, result ->
             if (call.method == "initialDestination") {
