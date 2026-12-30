@@ -1,7 +1,7 @@
 import 'guga_lang.dart';
 
 const gugaAnswerStrategy =
-    '''可用 Markdown。图能帮助理解时配图，只用手册语法。首帧画主图，交互参数联动图、标记和读数，解释可见控件的操作。固定坐标范围，核对端点、极值和单位。只补画法时沿用上图对象、变量和控件，换题除外。
+    '''可用 Markdown。图能帮助理解时配图，只用手册语法。首帧画主图，交互参数联动图、标记和读数，解释可见控件的操作。固定坐标范围，核对端点、极值和单位。只补画法沿用上图对象、单位和控件，换题除外。作图有合理默认值就直接画并说明假设。
 改图按“〔图 N 原件〕”，缺失才用 search_context。用一个 guga-patch 围栏写 ["唯一原文","新片段"] 组成的 JSON 数组，片段不可重叠，禁业务操作。表格和网页数据沿用应用保留的原名，勿写声明。课表数据须本轮重查。无原件或另画图给完整源码。''';
 
 const _principles = r'''# 咕嘎图解手册
@@ -71,7 +71,7 @@ sequence 限2–4人，messages 项为 [发送下标,接收下标,消息,颜色?
 progress 显示 value/max，默认100，showMax={false} 隐分母，before 双条或 target 目标。callout 用 info success warning danger。
 bar_chart 的 series 项为 {label,value,color?}，值非负。跨帧比较固定量程。
 slider 加 label 显示读数，marks 如 [{value:0,label:"起点"}]。options 用数组或 [{label,value}]。
-plot 的 x,y 递增，默认 [-5,5]。curves 支持单参函数、{fn:x=>表达式}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。
+plot 的 x,y 递增，默认 [-5,5]。curves 支持单参函数、{fn:x=>表达式}、{points:[[x,y],…]}，null 断线。对象可加 color,label,width(1–4),dashed:true,fill:true(填至零线)。marks 如 [[1,1,"P","green"]]，guides 如 {x:[0],y:[[2,"orange"]]}。横向距离或周期用 span={[a,b,"区间名"]} 自动画双向箭头，端点跟随状态且均在 x 范围内。
 plane points 如 {A:[0,0],B:[1,1]}。segments,vectors,lengths 用点名对数组，可追加颜色。polygons 用点名二维数组，circles 用 [[圆心名,半径]]，angles 用 [["A","B","C"]] 标B角。tones 如 {A:"green"}。
 tiles values 为等长二维数组，matrix 加括号，index 标下标。network nodes 用短标签数组，edges 用下标对数组(可加颜色)，directed 加箭头，tree 按父子排树。下标从0按行计。highlight 选中，pointer 指针，from 一或两个来源，result 结果，focus 焦点，pending 待定，tones 如 {0:"blue"}。单行 tiles 加 arcs 连来源与结果。
 数据色含义固定。blue purple 来源，green 结果，orange 焦点，red 错误，teal 第三类。当前步和结果须标色。

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/features/ai/study/quiz.dart' show StudyButton;
 import 'package:guga_schedule/features/ai/study/trace_graph.dart';
 import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'package:guga_schedule/features/ai/study/trace_view.dart';
@@ -105,6 +106,67 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('预测须先选，取消、推进、回退和重来均重新锁定揭晓', (t) async {
+    await _open(t, traceConsecutive);
+    Future<void> press(String name) => _tap(t, _key(name));
+    VoidCallback? action() => t.widget<StudyButton>(_key('next')).action;
+    void expectPending() {
+      expect(action(), isNull);
+      expect(find.text('请先选择'), findsOneWidget);
+      expect(find.text('三翻倍得到六。'), findsNothing);
+    }
+
+    expectPending();
+    await press('guess-0');
+    expect(action(), isNotNull);
+    expect(find.text('加一得到三。'), findsNothing);
+    await press('guess-0');
+    expectPending();
+    await press('guess-0');
+    await press('next');
+    expectPending();
+    expect(find.text('加一得到三。'), findsOneWidget);
+    expect(find.text('再翻倍呢？'), findsOneWidget);
+    await press('guess-1');
+    await press('back');
+    expectPending();
+    expect(find.text('加一得到三。'), findsNothing);
+    await press('guess-1');
+    await press('next');
+    await press('guess-0');
+    await press('next');
+    expect(find.text('三翻倍得到六。'), findsOneWidget);
+    await press('restart');
+    expectPending();
+  });
+
+  testWidgets('窄屏序列从空开始，预测、回退、清空和重新加入按帧显示', (t) async {
+    await _open(t, traceResized, narrow: true);
+    Future<void> press(String name) => _tap(t, _key(name));
+    expect(find.text('空序列'), findsOneWidget);
+    expect(find.text('乙'), findsNothing);
+    await press('next');
+    expect(find.text('乙'), findsOneWidget);
+    await press('guess-1');
+    expect(find.text('乙'), findsOneWidget);
+    expect(find.text('移走末项后保留首项。'), findsNothing);
+    await press('next');
+    expect(find.text('乙'), findsNothing);
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsOneWidget);
+    await press('next');
+    expect(find.text('空序列'), findsOneWidget);
+    await press('back');
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsOneWidget);
+    await press('next');
+    await press('next');
+    expect(find.text('丙'), findsOneWidget);
+    await press('restart');
+    expect(find.text('空序列'), findsOneWidget);
+    expect(find.textContaining('猜对了'), findsNothing);
+  });
 
   testWidgets('宽序列随步骤滚到高亮项，回退可见初始位置', (t) async {
     final row = List.generate(20, (i) => '格$i');

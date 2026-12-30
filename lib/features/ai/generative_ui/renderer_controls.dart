@@ -39,17 +39,30 @@ Widget _buildSlider(
   final position = (current - minV) / step;
   final onTick = (position - position.round()).abs() <= 1e-7;
 
+  final plain = node.props['plainTrack'] == true;
   String displayVal(double v) {
+    if (plain) {
+      // 消除刻度相加的尾差，不能把相邻的小量值截成同一个数。
+      final display = double.parse(v.toStringAsPrecision(15));
+      final rounded = (display - v).abs() <= step * 1e-7 ? display : v;
+      final digits =
+          rounded.abs() < 1e15 && rounded == rounded.truncateToDouble()
+          ? rounded.toInt().toString()
+          : rounded.toString();
+      final suffix = unit?.trim() ?? '';
+      return suffix.isEmpty ? digits : '$digits $suffix';
+    }
     final s = gugaDisplay(v, digits: render.v2 ? 4 : 6);
     return unit != null && unit.isNotEmpty ? '$s $unit' : s;
   }
 
   void change(double raw) {
-    final snapped = (minV + ((raw - minV) / step).round() * step).clamp(
+    final snapped = GugaStateDef.tickValue(
       minV,
-      maxV,
-    );
-    if ((snapped - current).abs() > 1e-9) {
+      step,
+      ((raw - minV) / step).round(),
+    ).clamp(minV, maxV);
+    if (snapped != current) {
       HapticFeedback.selectionClick();
       try {
         render.controller.set(bind, snapped);
@@ -59,7 +72,11 @@ Widget _buildSlider(
 
   final secondary = Theme.of(context).colorScheme.onSurfaceVariant;
   // 离散参数提供无需拖动的 ± 调节（中性描边，不用主色）。
-  final plain = node.props['plainTrack'] == true;
+  final bounds = TextStyle(
+    color: secondary,
+    fontSize: 12,
+    fontFeatures: _tabularFigures,
+  );
   final discrete = !plain && divisions >= 2 && divisions <= 30;
   Widget stepButton(bool up) {
     final enabled = up ? current < maxV : current > minV;
@@ -87,9 +104,12 @@ Widget _buildSlider(
     mainAxisSize: MainAxisSize.min,
     children: [
       if (!plain || label.isNotEmpty)
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
           children: [
-            Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
+            Text(label, style: const TextStyle(fontSize: 14)),
             Text(
               displayVal(current),
               style: const TextStyle(
@@ -105,7 +125,11 @@ Widget _buildSlider(
         label: label,
         value: displayVal(current),
         child: SliderTheme(
-          data: gugaSliderTheme(context),
+          data: plain
+              ? gugaSliderTheme(context).copyWith(
+                  activeTrackColor: Theme.of(context).colorScheme.primary,
+                )
+              : gugaSliderTheme(context),
           child: Row(
             children: [
               if (discrete) stepButton(false),
@@ -114,6 +138,7 @@ Widget _buildSlider(
                   height: 34,
                   child: Slider(
                     key: ValueKey('guga-slider-$bind'),
+                    semanticFormatterCallback: plain ? displayVal : null,
                     value: current.clamp(minV, maxV),
                     min: minV,
                     max: maxV,
@@ -129,6 +154,24 @@ Widget _buildSlider(
           ),
         ),
       ),
+      // 无标题的纯滑轨由外层排版提供读数，显式刻度也由调用方绘制。
+      if (plain &&
+          label.trim().isNotEmpty &&
+          (node.props['marks'] as List?)?.isNotEmpty != true)
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: Text(displayVal(minV), style: bounds)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                displayVal(maxV),
+                style: bounds,
+                textAlign: TextAlign.end,
+              ),
+            ),
+          ],
+        ),
     ],
   );
 }

@@ -15,8 +15,14 @@ class ReplyBlock {
   final int start, end, sourceStart, roots;
   final String source, language;
   final bool raw, incomplete;
+  bool get bareDeclarations =>
+      !raw &&
+      language == 'guga' &&
+      gugaBareDeclarations(source, incomplete: incomplete);
   bool get isPatch => language == 'guga-patch' || language == 'guga_patch';
 }
+
+const missingFigureContent = '图解没有可显示的内容，请重试。';
 
 final _fence = RegExp(
   r'^ {0,3}(```+|~~~+)([^\r\n]*)\r?(?:\n|$)',

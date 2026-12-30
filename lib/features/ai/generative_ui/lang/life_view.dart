@@ -71,6 +71,41 @@ TextStyle _fieldLabel(BuildContext context) => TextStyle(
   color: IosColors.of(context).secondary,
 );
 
+// 只按可用宽度换行，保持每个输入框的父节点和顺序，避免改字号时丢光标或末尾小数点。
+Widget _numberFields(GugaNode n, List<Widget> fields, double gap) {
+  final requested = n.type == 'grid'
+      ? n.number('columns', 2).toInt().clamp(1, 24)
+      : fields.length;
+  final unit = n.children
+      .map((v) => v.str('unit').runes.length)
+      .reduce(math.max);
+  return LayoutBuilder(
+    builder: (context, bounds) {
+      final scale = MediaQuery.textScalerOf(context);
+      // 两侧内边距、约八位数字和单位。
+      final minWidth =
+          26 + scale.scale(15.5) * 4.5 + math.min(88, scale.scale(13) * unit);
+      final available = bounds.hasBoundedWidth
+          ? bounds.maxWidth
+          : (minWidth + gap) * requested - gap;
+      final columns = ((available + gap) / (minWidth + gap)).floor().clamp(
+        1,
+        requested,
+      );
+      final width = (available - gap * (columns - 1)) / columns;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        crossAxisAlignment: WrapCrossAlignment.end,
+        children: [
+          for (final field in fields)
+            SizedBox(key: field.key, width: width, child: field),
+        ],
+      );
+    },
+  );
+}
+
 class _FigureInput extends StatefulWidget {
   const _FigureInput(this.node, this.change);
   final GugaNode node;
@@ -85,16 +120,31 @@ class _FigureInputState extends State<_FigureInput> {
     ..addListener(_edit);
   bool get _numeric => widget.node.str('type') == 'number';
 
+  // 首次点击预填数字即可替换。之后点按应能移动光标，组字时也不改选区。
+  bool _initialNumber = true;
+
+  void _selectInitialNumber() {
+    if (!_initialNumber || !_text.value.composing.isCollapsed) return;
+    _initialNumber = false;
+    _text.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _text.text.length,
+    );
+  }
+
   // 组字时不要让表达式改写拼音。提交时可能只清除了 composing，
   // 文本没有变化，TextField.onChanged 收不到这一次通知。
   void _edit() {
     if (!_text.value.composing.isCollapsed || _committed == _text.text) return;
+    _initialNumber = false;
     _committed = _text.text;
     widget.change(_parse(_committed));
   }
 
   static String _shown(GugaNode n) {
     final v = n.props['value'];
+    // 可编辑数值必须能原样解析回去，不能先按读数的显示精度取整。
+    if (v is num && n.str('type') == 'number') return _short(v);
     return v is num
         ? gugaDisplay(v, digits: 6)
         : v is String
@@ -138,6 +188,18 @@ class _FigureInputState extends State<_FigureInput> {
         if (label.isNotEmpty) Text(label, style: _fieldLabel(context)),
         TextField(
           controller: _text,
+          // 数值输入时给后续参数和联动读数留出键盘上方的空间。
+          scrollPadding: _numeric
+              ? EdgeInsets.fromLTRB(
+                  20,
+                  22 + MediaQuery.textScalerOf(context).scale(20),
+                  20,
+                  96 + 6 * MediaQuery.textScalerOf(context).scale(15),
+                )
+              : const EdgeInsets.all(20),
+          onTap: _numeric && n.events.containsKey('onChange')
+              ? _selectInitialNumber
+              : null,
           maxLength: 200,
           maxLengthEnforcement:
               MaxLengthEnforcement.truncateAfterCompositionEnds,

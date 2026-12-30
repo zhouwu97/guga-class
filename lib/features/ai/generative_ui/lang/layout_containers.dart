@@ -358,7 +358,18 @@ Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
       ),
     ...children,
   ];
-  Widget child = n.type == 'grid' ? _grid(n, body, gap) : _flow(n, body, gap);
+  final numberFields =
+      (n.type == 'row' || n.type == 'grid') &&
+      n.children.length > 1 &&
+      !n.props.containsKey('height') &&
+      !n.props.containsKey('size') &&
+      !n.props.containsKey('wrap') &&
+      n.children.every((v) => v.type == 'input' && v.str('type') == 'number');
+  Widget child = numberFields
+      ? _numberFields(n, body, n.props.containsKey('gap') ? gap : 8)
+      : n.type == 'grid'
+      ? _grid(n, body, gap)
+      : _flow(n, body, gap);
   if (tone == null && bg != null && bg.a > .75) {
     final ink = bg.computeLuminance() < .35
         ? Colors.white

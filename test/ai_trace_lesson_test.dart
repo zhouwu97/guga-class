@@ -8,7 +8,7 @@ import 'package:guga_schedule/features/ai/study/trace_lesson.dart';
 import 'trace_samples_v1.dart';
 
 void main() {
-  test('trace v1.0.0 本地源码和样例锁', () async {
+  test('trace v1.2.0 本地源码和样例锁', () async {
     Future<String> digest(String path) async {
       final source = await File(path).readAsString();
       final hash = await Sha256().hash(
@@ -19,11 +19,11 @@ void main() {
 
     expect(
       await digest('lib/features/ai/study/trace_core_v1.dart'),
-      'feb9cd86deea974592e7f23f6552062417a1726a72f3d8fc022041f3cc34883b',
+      'aae0e4d0496369bce6ae1292c3f7ad91925878eafb4f77cec80aedf6b6c6c6db',
     );
     expect(
       await digest('test/trace_samples_v1.dart'),
-      '779071f599445c806f675623f85d5738897e1b3e120da7a01769c8c0a935edae',
+      'cd3c5087ddc0f8c3aa94a0103f3b4297c5a80d47f137be13e1f8714147205c69',
     );
   });
 
@@ -35,7 +35,12 @@ void main() {
         test('${input['title']} ${legacy ? '旧记录' : '版本 1'}', () {
           final player = TracePlayer(decode(input)!);
           expect(player.revealed, isNull);
-          for (final _ in player.current.steps) {
+          for (final frame in player.current.steps) {
+            if (frame.choices.isNotEmpty) {
+              player.advance();
+              expect(player.next, same(frame));
+              player.predict(0);
+            }
             player.advance();
           }
           expect(player.done, isTrue);
@@ -110,6 +115,53 @@ void main() {
       final source = jsonEncode(traceMotion);
       expect(TraceLesson.parse(source.padRight(32768)), isNotNull);
       expect(TraceLesson.parse(source.padRight(32769)), isNull);
+    });
+
+    test('序列按本帧范围高亮新增和改写的格子，缩短时不保留已移除的下标', () {
+      final player = TracePlayer(
+        decode({
+          ...traceMotion,
+          'steps': [
+            {'values': List.generate(24, (i) => i), 'why': '补齐'},
+            {
+              'values': [0],
+              'why': '保留第一项',
+            },
+            {'values': [], 'why': '清空'},
+          ],
+        })!,
+      );
+      player.advance();
+      expect(player.revealed!.active, List.generate(23, (i) => i + 1));
+      player.advance();
+      expect(player.revealed!.active, isEmpty);
+      player.advance();
+      expect(player.values, isEmpty);
+      expect(player.revealed!.active, isEmpty);
+    });
+
+    test('连续预测不能空选跳步，错选后继续使用正确状态', () {
+      final player = TracePlayer(decode(traceConsecutive)!);
+      player.predict(0);
+      player.advance();
+      expect(player.correct, isFalse);
+      expect(player.values, ['3']);
+      expect(player.guess, isNull);
+      player.advance();
+      expect(player.step, 1);
+      expect(player.prediction, 0);
+      expect(player.values, ['3']);
+      player.predict(0);
+      player.back();
+      player.advance();
+      expect(player.step, 0);
+      expect(player.guess, isNull);
+      player.predict(1);
+      player.restart();
+      player.advance();
+      expect(player.step, 0);
+      expect(player.guess, isNull);
+      expect(player.revealed, isNull);
     });
 
     test('预测、回放、回退、重置与换题', () {
@@ -196,6 +248,7 @@ void main() {
     expect(
       read({
         ...single,
+        'labels': ['甲'],
         'initial': [1],
       }),
       isNull,
@@ -298,6 +351,25 @@ void main() {
     }
   });
 
+  test('相同的短帧在无标签序列中有效，在固定标签序列中拒绝', () {
+    final shrunk = scenario(
+      step: {
+        ...task,
+        'values': [1, 2],
+      },
+    );
+    expect(parse([shrunk]), isNotNull);
+    expect(
+      parse([
+        {
+          ...shrunk,
+          'labels': ['甲', '乙', '丙'],
+        },
+      ]),
+      isNull,
+    );
+  });
+
   test('拒绝不完整题、错误下标、越界规模和混入操作的模型输出', () {
     for (final bad in [
       {...task, 'answer': 3},
@@ -308,10 +380,6 @@ void main() {
         'choices': ['同', '同'],
       },
       {...task, 'choices': null},
-      {
-        ...task,
-        'values': [1, 2],
-      },
       {
         ...task,
         'active': [3],

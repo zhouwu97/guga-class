@@ -191,6 +191,162 @@ void _clearMarks(GugaFigurePainter d) {
 }
 
 void main() {
+  for (final (start, end, step, lower, upper, count) in [
+    ('0', '1e-7', '1e-8', '0', '1e-7', 10),
+    ('-1e-12', '2.1e-12', '1e-12', '-1e-12', '2e-12', 3),
+    ('1', '1.0000000001', '1e-11', '1', '1.0000000001', 10),
+    ('0', '0.99999999995', '0.1', '0', '0.9', 9),
+    ('-0.3', '0', '0.1', '-0.3', '0', 3),
+    ('2e8', '2.14e8', '1e6', '200000000', '214000000', 14),
+  ]) {
+    testWidgets('滑杆量级 $step 保留首末档、非整除上限及联动读数', (t) async {
+      final source =
+          '{@state v=$start}'
+          '<slider label="跨度" min={$start} max={$end} step={$step} unit="m" bind:value={v}/>'
+          '<text>档位{Math.round((v-($start))/$step)}</text>';
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(width: 320, child: GugaLangView(source)),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      final track = find.byType(Slider);
+      expect(find.text('$lower m'), findsNWidgets(2));
+      expect(find.text('$upper m'), findsOneWidget);
+      expect(find.text('档位0'), findsOneWidget);
+      await t.drag(track, const Offset(260, 0));
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('$upper m'), findsNWidgets(2));
+      expect(find.text('档位$count'), findsOneWidget);
+      await t.drag(track, const Offset(-260, 0));
+      await t.pumpAndSettle();
+      expect(find.text('$lower m'), findsNWidgets(2));
+      expect(find.text('档位0'), findsOneWidget);
+    });
+  }
+
+  test('滑杆摘要与交互抽样的末档均精确落在零点', () {
+    const source =
+        '{@state v=-0.3}'
+        '<slider label="位置" min={-0.3} max={0} step={0.1} bind:value={v}/>';
+    final report = inspectGuga(source, frameLimit: 4);
+    expect(report.frames.map((s) => s['v']), contains(0.0));
+    expect(report.figure!.controls.values.single.spec, endsWith('-0.3–0'));
+  });
+
+  testWidgets('滑杆跨度超出有限数值范围时保留相邻内容，不提供虚构的档位', (t) async {
+    const source =
+        '{@state v=-1e308}'
+        '<slider label="跨度" min={-1e308} max={1e308} step={1} bind:value={v}/>'
+        '<text>其他内容</text>';
+    await t.pumpWidget(
+      const MaterialApp(home: Scaffold(body: GugaLangView(source))),
+    );
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(find.text('其他内容'), findsOneWidget);
+    final slider = t.widget<Slider>(find.byType(Slider));
+    expect(slider.min, slider.max);
+  });
+
+  testWidgets('滑杆两端标明可到达的上下限和单位，大字下保留当前值', (t) async {
+    const source =
+        '{@state amount=3.75}'
+        '<slider label="观测时间" unit="min" min={-1.25} max={10.1} step={1.25} bind:value={amount}/>';
+    for (final dark in [false, true]) {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+            child: Scaffold(
+              body: SingleChildScrollView(
+                child: SizedBox(
+                  width: 244,
+                  child: GugaLangView(source, key: UniqueKey()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.byType(Slider), findsOneWidget);
+      for (final bound in ['-1.25 min', '10 min']) {
+        final caption = find.text(bound);
+        expect(caption, findsOneWidget);
+        expect(
+          t.getCenter(caption).dy,
+          greaterThan(t.getCenter(find.byType(Slider)).dy),
+        );
+      }
+      expect(find.text('10.1 min'), findsNothing);
+      expect(find.text('3.75 min'), findsOneWidget);
+      final slider = t.widget<Slider>(find.byType(Slider));
+      slider.onChanged!(slider.max);
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('10 min'), findsNWidgets(2));
+    }
+  });
+
+  testWidgets('横向区间随端点变化，标签和箭头留在刻度外', (t) async {
+    for (final end in [-1.99, 0, 3, 6]) {
+      final source =
+          '<plot x={[-2,6]} y={[-8,8]} curves={[x=>x]} '
+          'span={[-2,$end,"观测时段","green"]} marks={[[0,0,"交点"]]}/>';
+      final d = (await _paint(t, source, {}, dark: end < 0)).single;
+      final area = d.plotArea!;
+      final title = d.labels.singleWhere((l) => l.text == '观测时段');
+      expect(title.bounds.top, greaterThan(area.bottom));
+      expect(title.bounds.left, greaterThanOrEqualTo(0));
+      expect(title.bounds.right, lessThanOrEqualTo(d.viewBox.width));
+      expect(title.bounds.bottom, lessThanOrEqualTo(d.viewBox.height));
+      final line = d.strokes.singleWhere(
+        (s) =>
+            s.points.length == 2 &&
+            s.points.first.dy > area.bottom &&
+            s.points.last.dy == s.points.first.dy,
+      );
+      expect(line.points.first.dx, closeTo(area.left, .001));
+      expect(
+        line.points.last.dx,
+        closeTo(area.left + area.width * (end + 2) / 8, .001),
+      );
+      expect(line.points.first.dy, lessThan(title.bounds.top));
+      expect(t.takeException(), isNull);
+    }
+  });
+
+  test('横向区间无效时拒绝，超出视窗或重合时不虚构距离', () {
+    final parser = GugaParser();
+    Object? span(String args) => parser
+        .parse('<plot x={[0,5]} curves={[x=>x]} span={[$args]}/>')
+        .evaluate()
+        .nodes
+        .single
+        .props['span'];
+    for (final args in [
+      '0',
+      '"甲",2',
+      '1,3,""',
+      '1,3,"两\\n行"',
+      '0,3,"标签",false',
+      '1,2,"x","blue",4',
+    ]) {
+      expect(() => span(args), throwsA(isA<GugaLangException>()), reason: args);
+    }
+    for (final args in ['-2,1', '3,3', '4,6']) {
+      expect(span(args), isNull);
+    }
+    expect(span('3,1'), [1, 3]);
+  });
+
   testWidgets('图解追问只引用屏幕上的指标精度，非整除数也能保留原件', (t) async {
     const source = '''<card title="混合比例">
 <plot curves={[x=>5*x/7]}/>
@@ -545,6 +701,103 @@ void main() {
       );
       expect(box.inflate(5).contains(leader.points.last), isTrue);
       _clearMarks(d);
+    });
+
+    for (final (rule, label) in [
+      ('x={[-5,5]} y={[-0.5,6]} curves={[x=>Math.abs(x)]}', '原点'),
+      (
+        'x={[0,10]} y={[0,10]} curves={[x=>x]} guides={{x:[3,7],y:[4]}}',
+        '线段起点',
+      ),
+      (
+        'x={[-2,5]} y={[-1,5]} curves={[x=>x>0?0:-x]} guides={{x:[0,2],y:[0]}}',
+        '变化点',
+      ),
+    ]) {
+      testWidgets('图示细节 · 靠近轴和斜线的标注使用局部空白 $label', (t) async {
+        final source = '<plot $rule marks={[[0,0,"$label"]]}/>';
+        final d = (await _paint(t, source, {})).single;
+        final box = d.labels.singleWhere((e) => e.text == label).bounds;
+        final dot = d.circles.single.center;
+        final tip = Offset(
+          dot.dx.clamp(box.left, box.right),
+          dot.dy.clamp(box.top, box.bottom),
+        );
+        expect((tip - dot).distance, lessThan(75));
+        expect(d.plotArea!.contains(box.topLeft), isTrue);
+        expect(d.plotArea!.contains(box.bottomRight), isTrue);
+        _clearMarks(d);
+      });
+    }
+
+    for (final sign in [1, -1]) {
+      testWidgets('联动图 · 贴边短标签留在参考线附近 $sign', (t) async {
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        for (final width in [320.0, 430.0]) {
+          t.view.physicalSize = Size(width, 740);
+          for (final x in [0, 4]) {
+            final domain = sign > 0 ? '[0,18]' : '[-18,0]';
+            const label = '观测位置';
+            final source =
+                '<plot x={$domain} y={[0,36]} '
+                'curves={[{points:[[0,0],[${sign * 5},15],[${sign * 9},15],[${sign * 18},24]]}]} '
+                'guides={{x:[${sign * 5},${sign * 9}],y:[15]}} '
+                'marks={[[${sign * x},${x * 3},"$label"]]}/>';
+            final d = (await _paint(t, source, {})).single;
+
+            final box = d.labels.singleWhere((e) => e.text == label).bounds;
+            final dot = d.circles.single.center;
+            final tip = Offset(
+              dot.dx.clamp(box.left, box.right),
+              dot.dy.clamp(box.top, box.bottom),
+            );
+            final area = d.plotArea!;
+
+            expect(
+              (tip - dot).distance,
+              lessThan(area.height / 2),
+              reason: 'x=$x width=$width',
+            );
+            expect(
+              area.contains(box.topLeft) && area.contains(box.bottomRight),
+              isTrue,
+            );
+            if (x == 0) {
+              for (final line in d.strokes.where(
+                (s) => !s.clipped && s.points.first == dot,
+              )) {
+                final direction = line.points.last - dot;
+                expect(direction.dx.abs(), greaterThan(2));
+                expect(direction.dy.abs(), greaterThan(2));
+              }
+            }
+            _clearMarks(d);
+          }
+        }
+      });
+    }
+
+    testWidgets('底角短标注优先使用附近空位，避免跨过整个画布', (t) async {
+      for (final line in [
+        'x=>x-10',
+        '{scatter:Array.from({length:39},(_,i)=>[i,i-10])}',
+      ]) {
+        final source =
+            '<plot x={[-1,40]} y={[-11,31]} curves={[$line]} '
+            'guides={{x:[1],y:[0]}} marks={[[1,-9,"入口"]]}/>';
+        final d = (await _paint(t, source, {})).single;
+        final box = d.labels.singleWhere((e) => e.text == '入口').bounds;
+        final dot = d.circles.single.center;
+        final tip = Offset(
+          dot.dx.clamp(box.left, box.right),
+          dot.dy.clamp(box.top, box.bottom),
+        );
+        expect((tip - dot).distance, lessThan(65), reason: line);
+        expect(d.plotArea!.contains(box.topLeft), isTrue);
+        expect(d.plotArea!.contains(box.bottomRight), isTrue);
+        _clearMarks(d);
+      }
     });
 
     testWidgets('同侧相邻标注外置时不把引线拉到另一端', (t) async {

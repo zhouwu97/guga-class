@@ -31,6 +31,22 @@ extension _Curves on _Runtime {
       if (inX && inY) marks.add(point);
     }
     if (p.containsKey('marks')) p['marks'] = List.unmodifiable(marks);
+    // 长度必须对应两个真实端点。把越界端点移到边缘会标出错误的距离。
+    if (p.containsKey('span')) {
+      final span = _list(p['span'], at, 4, 2);
+      final a = _coordinate(span[0], at), b = _coordinate(span[1], at);
+      if (span.length >= 3) _label(span[2], at);
+      if (span.length == 4) _tone(span[3], at);
+      if (inside(a, x) && inside(b, x) && a != b) {
+        p['span'] = List.unmodifiable([
+          math.min(a, b),
+          math.max(a, b),
+          ...span.skip(2),
+        ]);
+      } else {
+        p.remove('span');
+      }
+    }
     final guides = p['guides'] ?? {};
     if (guides is! Map || guides.keys.any((k) => k != 'x' && k != 'y')) {
       fail(at, 'guides 需要 x 或 y 坐标数组');
@@ -238,7 +254,7 @@ class _ClippedPath {
 
   void sample(double Function(double) f) {
     final height = y.$2 - y.$1;
-    void interval(_XY a, _XY b, int depth) {
+    void interval(_XY a, _XY b, int depth, [double parentError = 0]) {
       final mid = (a.$1 + b.$1) / 2;
       final v = f(mid);
       final left = a.$2, right = b.$2;
@@ -255,13 +271,27 @@ class _ClippedPath {
       // 对弦中点偏差大的区间细分。极点两侧即使均在视区内也会反向折返。
       final error = (v - (left / 2 + right / 2)).abs();
       final reversal = (v < lo || v > hi) && lo < 0 && hi > 0;
-      if (reversal || error > height / 800) {
+      final steep = (left - right).abs() > height / 8;
+      // 陡段可能恰好跨过周期函数的拐点，中点落在弦上也要看相邻子区间。
+      if (reversal || error > height / 800 || depth >= 3 && steep) {
         if (depth == 0) {
           gap();
           return;
         }
-        interval(a, (mid, v), depth - 1);
-        interval((mid, v), b, depth - 1);
+        // 平滑段二分后弦偏差通常降到原来的 1/4。只在偏差已明显收敛时
+        // 复用实算的中点，避免跨越阶跃连线。前三层仍细分陡段，区间
+        // 缩至初始的 1/8 后才允许稍宽的弦偏差。
+        final fine = depth <= 2;
+        if (!reversal &&
+            (!steep || fine) &&
+            error < parentError / 2 &&
+            error <= height / (fine ? 80 : 200)) {
+          line(a, (mid, v));
+          line((mid, v), b);
+          return;
+        }
+        interval(a, (mid, v), depth - 1, error);
+        interval((mid, v), b, depth - 1, error);
       } else {
         line(a, b);
       }
@@ -270,7 +300,9 @@ class _ClippedPath {
     const count = 128;
     var previous = (x.$1, f(x.$1));
     for (var i = 1; i <= count; i++) {
-      final u = i == count ? x.$2 : x.$1 + (x.$2 - x.$1) * i / count;
+      // 奇数格错开八分之一，避免等距端点和中点总在同一相位。保留首尾和中心锚点。
+      final offset = i.isOdd ? i + .125 : i;
+      final u = i == count ? x.$2 : x.$1 + (x.$2 - x.$1) * offset / count;
       final next = (u, f(u));
       interval(previous, next, 5);
       previous = next;

@@ -266,13 +266,47 @@ class _Parser extends _Lexer {
         fail('围栏未闭合');
       }
     }
-    final body = _blocks();
+    final start = pos;
+    spaces();
+    final headerEnd = _headerEnd();
+    if (headerEnd == 0) {
+      // 等首个组件到达，不将半截初值写进流式会话。
+      final pending =
+          prefix &&
+          starts('@') &&
+          gugaBareDeclarations(code.substring(pos, end), incomplete: true);
+      pos = pending ? end : start;
+    }
+    final body = _blocks(headerEnd: headerEnd);
     if (!prefix && pos < end) fail('多余的闭合标签或控制块');
     if (_issues.isNotEmpty && !_hasSibling(body, _issues)) {
       final issue = _issues.values.first;
       fail(issue.reason, issue.at);
     }
     return GugaTemplate._(source, body, Set.unmodifiable(_states), _issues);
+  }
+
+  // 兼容顶层连续的单行声明。先确认每行都有声明名和等号，且紧接组件；
+  // 普通文字、元素内容及独立的声明围栏沿用原来的处理。
+  int _headerEnd() {
+    if (!starts('@')) return 0;
+    final scan = _Lexer(code)..pos = pos;
+    do {
+      final line = code.indexOf('\n', scan.pos);
+      if (line < 0 || line >= end) return 0;
+      scan.pos++;
+      if (!scan.eat('state') && !scan.eat('const')) return 0;
+      final name = scan.token;
+      if (_id.matchAsPrefix(name) == null) return 0;
+      scan.pos += name.length;
+      if (!scan.eat('=') || scan.pos > line) return 0;
+      scan.pos = line + 1;
+      scan.spaces();
+    } while (scan.starts('@'));
+    return scan.starts('<') &&
+            _Lexer._tag.matchAsPrefix(code, scan.pos + 1) != null
+        ? scan.pos
+        : 0;
   }
 
   void _declare(
@@ -337,7 +371,25 @@ class _Parser extends _Lexer {
       starts('<') &&
       (_elementDepth == 0 || gugaTextLessThan.matchAsPrefix(code, pos) == null);
 
-  List<_Block> _blocks() {
+  void _readDeclarations(List<_Declaration> declarations) {
+    final state = eat('state');
+    if (!state) expect('const');
+    do {
+      spaces();
+      final start = pos;
+      final name = identifier();
+      _declare(name, start, state: state);
+      try {
+        expect('=');
+        declarations.add(_Declaration(start, state, name, _expression()));
+      } on GugaLangException {
+        if (state) _states.remove(name);
+        rethrow;
+      }
+    } while (eat(','));
+  }
+
+  List<_Block> _blocks({int headerEnd = 0}) {
     final body = <_Block>[];
     while (pos < end &&
         !starts('</') &&
@@ -347,7 +399,25 @@ class _Parser extends _Lexer {
       final at = pos;
       List<_Declaration>? declarations;
       try {
-        if (_startsTag) {
+        if (pos < headerEnd) {
+          // 使用原始偏移和同一声明语法。行末是表达式边界，下一行的
+          // 组件起始符不能被当成小于号，声明内的比较仍按表达式解析。
+          final limit = end;
+          final line = code.indexOf('\n', pos);
+          end = pos + code.substring(pos, line).trimRight().length;
+          try {
+            expect('@');
+            declarations = [];
+            _readDeclarations(declarations);
+            eat(';');
+            if (pos < end) fail('声明行含多余内容');
+            body.addAll(declarations);
+          } finally {
+            end = limit;
+          }
+          pos = line + 1;
+          spaces();
+        } else if (_startsTag) {
           pos++;
           final parent = _owner;
           _owner = at;
@@ -363,24 +433,8 @@ class _Parser extends _Lexer {
                 continue;
               }
             }
-            final state = eat('state');
-            if (!state) expect('const');
             declarations = [];
-            do {
-              spaces();
-              final start = pos;
-              final name = identifier();
-              _declare(name, start, state: state);
-              try {
-                expect('=');
-                declarations.add(
-                  _Declaration(start, state, name, _expression()),
-                );
-              } on GugaLangException {
-                if (state) _states.remove(name);
-                rethrow;
-              }
-            } while (eat(','));
+            _readDeclarations(declarations);
             expect('}');
             if (large &&
                 pos - at >= 1024 &&

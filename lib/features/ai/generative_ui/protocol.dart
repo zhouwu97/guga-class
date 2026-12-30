@@ -282,6 +282,12 @@ class GugaStateDef {
     throw GugaUiProtocolException('不支持的状态类型：$type');
   }
 
+  // 正负相抵时只消除起点量级的浮点尾差，保留独立的小量值。
+  static double tickValue(double min, double step, num index) {
+    final v = min + index * step;
+    return v.abs() <= min.abs() * 1e-15 ? 0.0 : v;
+  }
+
   Object validateValue(Object? value) {
     switch (kind) {
       case GugaStateKind.number:
@@ -296,10 +302,13 @@ class GugaStateDef {
           throw const GugaUiProtocolException('number 状态值超出上下限');
         }
         final steps = (v - dMin) / dStep;
-        if ((steps - steps.round()).abs() > 1e-7) {
+        // 大起点配微小步长时，相减会损失精度。直接由档位计算出的值仍精确合法。
+        final tick = steps.roundToDouble();
+        final snapped = tickValue(dMin, dStep, tick);
+        if (!steps.isFinite || (steps - tick).abs() > 1e-7 && v != snapped) {
           throw const GugaUiProtocolException('number 状态值未对齐步长');
         }
-        return (dMin + steps.round() * dStep).clamp(dMin, dMax);
+        return snapped.clamp(dMin, dMax);
       case GugaStateKind.string:
         if (value is! String || !options.contains(value)) {
           throw const GugaUiProtocolException('string 状态值不在允许选项内');
