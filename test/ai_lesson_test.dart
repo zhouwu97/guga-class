@@ -280,6 +280,8 @@ class _Client extends Fake implements HttpClient {
   final List<_Response> responses;
   final requests = <_Request>[];
   final reviews = <_Request>[];
+  final studyChecks = <_Request>[];
+  String? studyResult;
   List<Data>? reviewScript;
   void respondToReview(_Request req) {
     if (reviewScript == null || req.body['stream'] == true) return;
@@ -337,6 +339,13 @@ class _Client extends Fake implements HttpClient {
         path.startsWith('https://') ? path : 'https://example.org/v1/$path',
       ),
     );
+    // 原有练习追问用例按对话往返编号，显式预设的核对另存请求原件。
+    if (studyResult case final String result?) {
+      studyResult = null;
+      final check = _Request(_reportResponse(result)..asResponses = adapted);
+      studyChecks.add(check);
+      return check;
+    }
     final response = reviewScript != null && requests.length >= responses.length
         ? _Response(200)
         : responses[requests.length];

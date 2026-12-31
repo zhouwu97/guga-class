@@ -535,6 +535,8 @@ class _StudyReaderState extends State<StudyReader> {
             ),
             const SizedBox(height: 8),
           ],
+          if (book.unchecked)
+            Text('这组题未经核对', style: muted.copyWith(fontSize: 13)),
           if (previous != null && previous.finished) ...[
             if (previous.mistakes.isEmpty)
               Text('上一课${previous.result}', style: muted)

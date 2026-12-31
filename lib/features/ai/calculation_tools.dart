@@ -36,6 +36,18 @@ Object? _pairwise(Object? node, [int depth = 0]) {
   return join(args);
 }
 
+// 练习与计算工具共用校验和求值，避免两处允许的运算或边界不同。
+num? calculateExpression(Object? expression) {
+  final expr = _pairwise(expression);
+  if (expr is! Data) return null;
+  validateGugaExpr(expr, knownIdentifiers: const {});
+  final result = GugaExprEvaluator(
+    stateValues: const {},
+    computedDefs: const {},
+  ).evaluate(expr);
+  return isFiniteNumber(result) ? result as num : null;
+}
+
 List<AgentTool> calculationsFor([void Function(String)? onLookup]) => [
   AgentTool(
     toolSchema(
@@ -48,15 +60,12 @@ List<AgentTool> calculationsFor([void Function(String)? onLookup]) => [
     ),
     '计算表达式',
     (args) {
-      final expr = _pairwise(args['expr']);
-      if (args.length != 1 || expr is! Data) return toolError('请提供 expr 表达式');
+      if (args.length != 1 || args['expr'] is! Data) {
+        return toolError('请提供 expr 表达式');
+      }
       try {
-        validateGugaExpr(expr, knownIdentifiers: const {});
-        final result = GugaExprEvaluator(
-          stateValues: const {},
-          computedDefs: const {},
-        ).evaluate(expr);
-        if (isFiniteNumber(result)) return jsonEncode({'value': result});
+        final result = calculateExpression(args['expr']);
+        if (result != null) return jsonEncode({'value': result});
       } on GugaUiProtocolException catch (e) {
         final why = String.fromCharCodes(e.message.runes.take(80));
         return toolError('$why。请检查运算符、参数和数值范围');

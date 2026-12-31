@@ -51,10 +51,19 @@ String _joinDraft(String body, String extra, {bool streaming = false}) {
 
 /// 等待完整围栏再决定能否公开，避免逐字推送时先显示半条记忆协议。
 String publicProgress(String text) {
-  final clean = stripGugaUiDecisionMarker(
+  var clean = stripGugaUiDecisionMarker(
     beforeToolProtocol(text),
     streaming: true,
   );
+  // 有的接口把草稿也放进公开思考。即使围栏已经闭合，题目仍须等正式交付。
+  if (aiBuiltinEnabled && (clean.contains('```') || clean.contains('~~~'))) {
+    for (final block in replyBlocks(clean, streaming: true)) {
+      if (block.language.replaceAll('_', '-') == 'guga-study') {
+        clean = clean.substring(0, block.start);
+        break;
+      }
+    }
+  }
   final fences = RegExp(r'^[ \t]*```', multiLine: true).allMatches(clean);
   final visible = fences.length.isOdd
       ? clean.substring(0, fences.last.start)

@@ -820,6 +820,7 @@ class ChatTurn {
     if (committedChanges > 0) 'committedChanges': committedChanges,
     if (committedPlans > 0) 'committedPlans': committedPlans,
     if (retainReply) ...{
+      if (reply.studyCheckFor(partial) case final checks?) 'studyCheck': checks,
       if (run.figures.imagesIn(partial) case final images
           when images.isNotEmpty)
         'figureImages': images,

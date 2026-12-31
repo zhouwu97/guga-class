@@ -55,6 +55,13 @@ extension _MessageView on _AssistantState {
             temporary: incognito,
             images: stopped.figureImages,
             stopped: true,
+            studyBuilder:
+                aiBuiltinEnabled &&
+                    _replacesStopped(stopped) &&
+                    session.messages.last['content'] == stopped.partial
+                ? (body, index) =>
+                      _studyReader(session.messages.length - 1, body, index)
+                : null,
             toolSteps: stopped.toolSteps,
             sources: stopped.sources,
             verifiedLinks: stopped.sources.isEmpty

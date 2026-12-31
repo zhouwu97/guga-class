@@ -289,6 +289,7 @@ class Completion {
 
   final bool observeUsage;
   String text = '', reasoning = '';
+  List<bool>? studyCheck;
   String summary = '';
   // 公开的阶段说明与摘要按输出顺序展示，均不混入最终正文。
   String? progressText;

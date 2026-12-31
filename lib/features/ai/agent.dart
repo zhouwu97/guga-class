@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show pow;
 import 'dart:typed_data';
 
 import '../../ai_endpoint.dart';
@@ -43,7 +44,8 @@ import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
-import 'study/course.dart' show StudyCourse;
+import 'study/course.dart'
+    show StudyCourse, StudyQuestion, exerciseBlocks, isStudyBlock;
 import 'state_projection.dart';
 import 'memory/memory_model.dart' show MemoryItem;
 import 'turn_access.dart';
@@ -60,6 +62,7 @@ export 'agent_runtime.dart' show queryFromText;
 part 'agent_access.dart';
 part 'agent_registry.dart';
 part 'agent_repair.dart';
+part 'agent_study.dart';
 part 'agent_pdf.dart';
 part 'agent_sources.dart';
 part 'agent_stream.dart';
@@ -109,6 +112,7 @@ Future<Completion> runAgent(
   AgentBudget? budgetOverride,
   AgentResearch? research,
   void Function(Completion)? onToolRound,
+  String Function(String)? includeStudyPrefix,
   void Function(String?)? onDisclosure,
   Object? previousNote,
   void Function(String)? onLookup,
@@ -1086,6 +1090,7 @@ Future<Completion> runAgent(
       var bytes = utf8.encode(wireJson);
       if ((pdf != null || review != null) &&
           bytes.length > _PdfRequests.requestBytes) {
+        if (studyRepair) throw PdfReading.tooLong;
         if (pdf?.requireBatches() == true) continue;
         if (review != null && review.imageBytes > 0) {
           // 计入适配器封装和工具轨迹后，在本地缩减可选图，不发出超大请求。
@@ -1383,7 +1388,9 @@ Future<Completion> runAgent(
               }
               pendingToolCall = value.calls.isNotEmpty && !value.finished;
               final reported = value.progressText ?? value.publicReasoning;
-              if (run != null && reported.length > receivedReasoning) {
+              if (!studyRepair &&
+                  run != null &&
+                  reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
                 run.reason(publicProgress(reported));
               }
@@ -1716,6 +1723,9 @@ Future<Completion> runAgent(
         );
       }
       onToolRound?.call(answer);
+      if (aiBuiltinEnabled && visualization && answer.calls.isNotEmpty) {
+        _omitToolExercises(answer);
+      }
       return;
     }
     validatedChanges(
@@ -1808,48 +1818,31 @@ Future<Completion> runAgent(
         break;
       }
     }
-    // 使用本轮已经授权的上下文，仅补一次题块。补发不会进入工具派发或续写循环。
-    if (visualization &&
-        active() &&
-        continuable &&
-        !terminalCall &&
-        limits.remainingModels > 0 &&
-        answer.finished &&
-        (answer.finishReason == null || answer.finishReason == 'stop') &&
-        answer.calls.isEmpty) {
-      final invalid = _invalidExercises(body);
-      if (invalid.isNotEmpty) {
-        try {
-          run?.mainPending = false;
-          final replacement = await model(
-            [
-              ...chain,
-              {
-                'role': 'assistant',
-                'content': invalid
-                    .map((b) => body.substring(b.start, b.end))
-                    .join('\n'),
-              },
-              hostInstruction(
-                '刚才的练习未能通过解析。按原任务、题意和顺序仅重新输出上述 ${invalid.length} 个 '
-                'guga-study 代码块。每块是独立的严格 JSON 对象，核对数组和对象是否完整闭合、'
-                '选项互异、正确下标和解析相符。不要添加其他正文或调用工具。',
-              ),
-            ],
+    if (visualization) {
+      body = await _finishExercises(
+        body,
+        answer,
+        context: context,
+        includeStudyPrefix: includeStudyPrefix,
+        run: run,
+        update: update,
+        sources: sources,
+        current: current,
+        canRequest: () =>
+            active() &&
+            continuable &&
+            !terminalCall &&
+            limits.remainingModels > 0,
+        send: (tail) {
+          context.discardSupplements(history.length);
+          return model(
+            [...history, ...tail],
             lastRegistry,
             stepLimit,
             studyRepair: true,
           );
-          if (_replaceExercises(body, invalid, replacement) case final fixed?) {
-            body = fixed;
-            answer = replacement;
-          }
-        } on Exception {
-          if (sources.invalidated || !current()) rethrow;
-          sources.checkSources();
-          // 原讲解和合格练习仍可交付。未修复的题块由原协议显示失败提示。
-        }
-      }
+        },
+      );
     }
     if (aiBuiltinEnabled &&
         run != null &&
@@ -1942,7 +1935,7 @@ Future<Completion> runAgent(
   );
   if (run?.timeStop == true) run?.limitReason = 'time';
   run?.mainPending = false;
-  wire.archive(answer);
+  if (answer.studyCheck == null) wire.archive(answer);
   // 合并工具前的正文后，末段开头就不再是整条回答的开头了。
   answer.text = stripHostMarker(answer.text);
   if (pdf?.notice case final missing?) {

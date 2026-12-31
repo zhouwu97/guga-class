@@ -307,6 +307,7 @@ void _pdfConsentFlows() {
     WidgetTester t, {
     String extra = '',
     String quiz = _otherQuiz,
+    List<int> answers = const [0],
     bool calculated = false,
     bool repeatInvalidQuiz = false,
   }) async {
@@ -350,17 +351,18 @@ void _pdfConsentFlows() {
         },
       });
     }
-    await f.reply(
-      calculated ? 1 : 0,
-      '## 换个角度\n\n$figure\n\n1. **$explanation**\n2. 记得核对单位。\n\n'
-      '计算时用 '
-      r'\(d\)'
-      ' 表示两地距离。\n\n$extra\n$quiz',
-    );
+    final body =
+        '## 换个角度\n\n$figure\n\n1. **$explanation**\n2. 记得核对单位。\n\n'
+        '计算时用 '
+        r'\(d\)'
+        ' 表示两地距离。\n\n$extra\n$quiz';
     if (repeatInvalidQuiz) {
       // 练习补发仍格式错误。原件授权不依赖补发能否生成合格的题卡。
+      await f.reply(1, body);
       await f.until(() => f.client.responses[2].events.hasListener);
       await f.reply(2, quiz);
+    } else {
+      await f.checked(calculated ? 1 : 0, body, answers);
     }
     await f.waitForFigure();
     return f;
@@ -593,7 +595,7 @@ void _pdfConsentFlows() {
           '。"]]}',
           '。"],["未展示的后题",["隐藏项甲","隐藏项乙"],1,"后题解析"]]}',
         );
-        final f = await lesson(t, quiz: quiz);
+        final f = await lesson(t, quiz: quiz, answers: [0, 1]);
         await t.ensureVisible(find.textContaining('蓝封选哪条').last);
         await f.flush();
         await t.ensureVisible(find.text('引用原题要提示'));
@@ -652,7 +654,7 @@ void _pdfConsentFlows() {
     'PDF 讲解追问 · 键盘挤出并列题卡后也不能自动选定留在屏幕上的一道',
     (t) async {
       final other = _otherQuiz.replaceAll('蓝封', '紫封').replaceAll('水路', '山道');
-      final f = await lesson(t, quiz: '$_otherQuiz\n\n$other');
+      final f = await lesson(t, quiz: '$_otherQuiz\n\n$other', answers: [0, 0]);
       t.view.physicalSize = const Size(393, 1800);
       await f.flush();
       await t.ensureVisible(find.text('引用原题要提示').last);
@@ -765,7 +767,7 @@ void _pdfConsentFlows() {
       final earlier = jsonEncode(f.client.requests.last.body['messages']);
       expect(earlier, contains('蓝封选哪条'));
       expect(earlier, isNot(contains('按本题中的约定判断')));
-      await f.complete(
+      await f.checked(
         1,
         _otherQuiz
             .replaceAll('蓝封', '银封')
@@ -811,7 +813,7 @@ void _pdfConsentFlows() {
       await f.tap('换一道类似题');
       await t.tap(find.byTooltip('发送'));
       await f.until(() => f.client.requests.length == 3);
-      await f.complete(
+      await f.checked(
         2,
         _otherQuiz.replaceAll('蓝封', '银封').replaceAll('水路', '木桥'),
       );
@@ -950,7 +952,7 @@ void _pdfConsentFlows() {
       final quiz = _otherQuiz
           .replaceFirst('题设规定蓝封走水路。蓝封选哪条？', stem)
           .replaceFirst('旱路', address);
-      await f.complete(1, quiz);
+      await f.checked(1, quiz);
       await f.ask(2, '只给提示');
       final wire = jsonEncode(f.client.requests.last.body['messages'].last);
       expect(wire, contains(stem));
@@ -971,7 +973,7 @@ void _pdfConsentFlows() {
       final quiz = _otherQuiz
           .replaceAll('蓝封', '红签')
           .replaceFirst('旱路', hiddenChoice);
-      await f.complete(1, quiz);
+      await f.checked(1, quiz);
       await f.ask(2, '帮我想想');
       checkPdfAccess(f);
       final wire = jsonEncode(f.client.requests.last.body['messages'].last);
@@ -997,7 +999,7 @@ void _pdfConsentFlows() {
         final wire = jsonEncode(f.client.requests.last.body['messages']);
         expect(wire, contains(i == 1 ? '蓝封选哪条' : '票据1选哪条'));
         expect(wire, isNot(contains('按本题中的约定判断')));
-        await f.complete(i, _otherQuiz.replaceAll('蓝封', '票据$i'));
+        await f.checked(i, _otherQuiz.replaceAll('蓝封', '票据$i'));
       }
       await f.ask(3, '请按原件再确认一下。');
       checkPdfAccess(f);

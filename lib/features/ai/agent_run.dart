@@ -17,6 +17,7 @@ import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
 import 'plain_reply.dart';
 import 'process_step.dart';
+import 'study/course.dart' show studyChecking;
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
@@ -264,6 +265,47 @@ class AgentRun {
   final figures = FigureData();
   // 区分主任务截止、单次接口错误与交付后的辅助请求。
   bool mainPending = false, blockedByLimit = false;
+  // 停止时只能取已排除分歧的副本。临时请求、验算结果和重出指令不进事件流。
+  ({String text, List<bool> checks})? studySnapshot;
+
+  void studyStep({bool? completed}) {
+    if (state.ended) return;
+    if (completed == null) {
+      state._process.add(
+        const ProcessStep('study_check', '核对练习', status: StepStatus.running),
+      );
+    } else {
+      final index = state._process.lastIndexWhere(
+        (s) => s.name == 'study_check',
+      );
+      if (index >= 0) {
+        state._process[index] = state._process[index].withResult(
+          status: completed ? StepStatus.done : StepStatus.skipped,
+        );
+      }
+    }
+  }
+
+  // 原回答的推理也可能复述已被撤下的题，不能再从过程面板或存档读回。
+  void discardStudyReasoning() {
+    state._reasoning.clear();
+    state._thoughtIndex = null;
+    state._process.removeWhere((step) => step.thought);
+  }
+
+  // 工具位置按流式占位文字计数。交付时依次换回实际长度，包括整组撤下后的提示。
+  void alignStudySteps(int start, int length) {
+    for (final (i, step) in state._toolSteps.indexed) {
+      final at = step['at'] as int;
+      if (at >= start + studyChecking.length) {
+        state._toolSteps[i] = {
+          ...step,
+          'at': at + length - studyChecking.length,
+        };
+      }
+    }
+  }
+
   String? limitReason;
   bool recheckedLocal = false;
   Data? previousLimit;

@@ -7,6 +7,7 @@ import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'plain_reply.dart';
 import 'reply_protocol.dart';
+import 'study/course.dart' show readStudyCheck, uncheckedStudy;
 import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
@@ -98,6 +99,7 @@ class AgentReply {
   Timer? _ticker, _clock;
   Completion? _partial;
   String _prefix = '';
+  String _studyPrefix = '';
   String _join(String text) {
     if (_prefix.isEmpty || text.isEmpty) return _prefix + text;
     final left = RegExp(r'(?:\r?\n){1,2}$').firstMatch(_prefix)?[0] ?? '';
@@ -182,9 +184,33 @@ class AgentReply {
     );
   }
 
+  List<bool>? studyCheckFor(String text) {
+    if (!aiBuiltinEnabled || !run.visualization) return null;
+    final record = run.studySnapshot?.checks ?? _partial?.studyCheck;
+    return readStudyCheck(text, record) ?? uncheckedStudy(text);
+  }
+
+  // 工具前已经显示过的练习也要与末段一起核对，不能在交付时再拼回原题。
+  String includeStudyPrefix(String body) {
+    if (_prefix.isEmpty ||
+        !replyBlocks(
+          _prefix,
+        ).any((b) => b.language.replaceAll('_', '-') == 'guga-study')) {
+      return body;
+    }
+    final combined = _join(body);
+    _studyPrefix = _prefix;
+    _prefix = '';
+    _partial = Completion()..text = combined;
+    return combined;
+  }
+
   String _presentation(void Function() onPatch, {bool snapshot = false}) {
     if (historyCurrent?.call() == false) return '';
-    final tail = _tail;
+    final draft = snapshot ? run.studySnapshot : null;
+    final tail = draft == null
+        ? _tail
+        : _live(_shown(draft.text, streaming: true));
     var text = _join(project?.call(tail) ?? tail);
     if (!run.visualization) {
       final plain = plainReply(
@@ -212,7 +238,13 @@ class AgentReply {
       }
     }
     return run.figures.bind(
-      _protocol?.present(text, streaming: true, onPatch: onPatch) ?? text,
+      _protocol?.present(
+            text,
+            streaming: true,
+            snapshot: snapshot,
+            onPatch: onPatch,
+          ) ??
+          text,
       streaming: true,
       originals: _sentEdit?.bindings.values ?? const [],
     );
@@ -264,7 +296,10 @@ class AgentReply {
 
   /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
   String assemble(Completion answer) {
-    final previous = _prefix;
+    run.studySnapshot = null;
+    if (answer.studyCheck != null) _partial = answer;
+    final previous = _studyPrefix.isEmpty ? _prefix : _studyPrefix;
+    _studyPrefix = '';
     final part = _shown(answer.text, streaming: false);
     if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;
@@ -332,6 +367,7 @@ class AgentReply {
         clean,
         // 断点只交付已经写出的正文，不根据工具记录再生成空档卡。
         streaming: answer.interrupted,
+        snapshot: true,
       ),
       originals: _sentEdit?.bindings.values ?? const [],
     );

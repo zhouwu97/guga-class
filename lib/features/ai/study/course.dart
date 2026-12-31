@@ -5,13 +5,15 @@ import 'package:flutter/foundation.dart';
 import '../generative_ui/lang/reply_blocks.dart';
 import 'trace_lesson.dart';
 
-bool _isStudyBlock(ReplyBlock block) =>
+const studyChecking = '正在核对练习…';
+
+bool isStudyBlock(ReplyBlock block) =>
     const {'guga-study', 'guga_study', 'trace'}.contains(block.language);
 
 /// 只检查独立协议块。未闭合的学习内容也不能通过思考回放恢复。
 bool hasStudyBlock(String text) =>
     (text.contains('```') || text.contains('~~~')) &&
-    replyBlocks(text).any(_isStudyBlock);
+    replyBlocks(text).any(isStudyBlock);
 
 /// 复制、检索和后续对话共用。完整校验后只提取标题，永不拼接输入或步骤。
 String traceSummary(ReplyBlock block, {bool titles = true}) {
@@ -28,7 +30,7 @@ String studyHistory(String text, {required bool titles}) {
   var start = 0;
   final out = StringBuffer();
   for (final block in replyBlocks(text)) {
-    if (!_isStudyBlock(block)) continue;
+    if (!isStudyBlock(block)) continue;
     out.write(text.substring(start, block.start));
     start = block.end;
     if (block.language == 'trace') {
@@ -75,6 +77,37 @@ class StudyCourse {
       return null;
     }
   }
+}
+
+Iterable<({ReplyBlock block, StudyCourse course})> exerciseBlocks(
+  String text,
+) sync* {
+  if (!text.contains('```') && !text.contains('~~~')) return;
+  for (final block in replyBlocks(text)) {
+    if (block.incomplete ||
+        block.language.replaceAll('_', '-') != 'guga-study') {
+      continue;
+    }
+    if (StudyCourse.parse(block.source) case final course?) {
+      yield (block: block, course: course);
+    }
+  }
+}
+
+// 标记只对应最终可作答的题卡，旧消息及错位的记录都不能推断核对状态。
+List<bool>? readStudyCheck(String text, Object? raw) {
+  if (raw is! List ||
+      raw.isEmpty ||
+      raw.any((v) => v is! bool) ||
+      raw.length != exerciseBlocks(text).length) {
+    return null;
+  }
+  return List<bool>.unmodifiable(raw);
+}
+
+List<bool>? uncheckedStudy(String text) {
+  final count = exerciseBlocks(text).length;
+  return count == 0 ? null : List<bool>.filled(count, false, growable: false);
 }
 
 // 即时判分只允许省略模式，写错整卷模式不能让练习意外提前公布答案。
@@ -256,16 +289,22 @@ class LessonProgress {
 }
 
 class StudyBook extends ChangeNotifier {
-  StudyBook(this.course, {Object? saved, this.onSave, this.onQuestion})
-    : chapters = [
-        for (final (i, lesson) in course.lessons.indexed)
-          LessonProgress(
-            lesson,
-            saved is List ? saved.elementAtOrNull(i) : null,
-          ),
-      ];
+  StudyBook(
+    this.course, {
+    Object? saved,
+    this.onSave,
+    this.onQuestion,
+    this.unchecked = false,
+  }) : chapters = [
+         for (final (i, lesson) in course.lessons.indexed)
+           LessonProgress(
+             lesson,
+             saved is List ? saved.elementAtOrNull(i) : null,
+           ),
+       ];
 
   final StudyCourse course;
+  final bool unchecked;
   final List<LessonProgress> chapters;
   final ValueChanged<List<Map<String, Object>>>? onSave;
   // 只跟踪主动操作过的当前题面，不含作答、正确选项或解析，也不写入存档。

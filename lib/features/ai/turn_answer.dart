@@ -446,6 +446,7 @@ class TurnAnswer {
         onMemorySaved: (n) => _savedCount += n,
         onTool: (_) {},
         onToolRound: reply.nextRound,
+        includeStudyPrefix: reply.includeStudyPrefix,
         previousNote: _session.messages.length >= 2
             ? _session.messages[_session.messages.length - 2]['applicationNote']
             : null,
@@ -508,6 +509,8 @@ class TurnAnswer {
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
       if (turn.reply.disclosure case final note?) 'applicationNote': note,
+      if (turn.reply.studyCheckFor(content) case final checks?)
+        'studyCheck': checks,
       if (content.trim().isEmpty &&
           proposed.isEmpty &&
           _savedCount == 0 &&
@@ -801,7 +804,8 @@ class TurnAnswer {
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
     ResponsesReplay.prune(_session.messages, turn.run.adapter);
-    if (answer.interrupted ||
+    if (answer.studyCheck != null ||
+        answer.interrupted ||
         turn.run.budget.attempted('ask_user') ||
         turn.run.budget.questionErrors > 0) {
       return message;

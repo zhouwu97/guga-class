@@ -19,7 +19,7 @@ import 'message_time.dart';
 import 'plain_reply.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
-import 'study/course.dart' show studyHistory;
+import 'study/course.dart' show readStudyCheck, studyHistory;
 import 'study/topic.dart' show studyContextStart;
 import 'tool_history.dart';
 import 'tools.dart' show toolNames;
@@ -93,6 +93,14 @@ class ChatSession {
     for (final m in rows) {
       if (m is! Map) continue;
       final row = Data.from(m);
+      final check = row.remove('studyCheck');
+      if (check != null &&
+          row['role'] == 'assistant' &&
+          row['content'] is String) {
+        if (readStudyCheck(row['content'], check) case final valid?) {
+          row['studyCheck'] = valid;
+        }
+      }
       // 旧版不认识继承来源。只在读回完整登记时解除落盘的兼容限制。
       if (row['role'] == 'assistant') {
         if (row.remove('compatWebQuery') == true &&

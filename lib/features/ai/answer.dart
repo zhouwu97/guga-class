@@ -18,7 +18,8 @@ import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
 import 'answer_table.dart';
-import 'study/course.dart' show traceSummary;
+import 'study/course.dart'
+    show hasStudyBlock, isStudyBlock, studyChecking, traceSummary;
 import 'search_view.dart';
 import 'web_search.dart';
 import 'components/availability_binding.dart';
@@ -313,8 +314,10 @@ class Answer extends StatelessWidget {
         children.add(
           !visualization
               ? const Text('可视化已关闭，请参考文字说明。')
-              : streaming || blockStreaming
-              ? const Text('正在整理练习…')
+              : streaming
+              ? const Text(studyChecking)
+              : blockStreaming
+              ? const Text('练习未生成完整，请重试。')
               : studyBuilder?.call(body, studyIndex++) ??
                     const Text('互动复习暂不可用'),
         );
@@ -390,15 +393,13 @@ class Answer extends StatelessWidget {
     }
 
     final blocks = replyBlocks(text, streaming: streaming);
-    final hasTrace =
-        text.toLowerCase().contains('trace') &&
-        blocks.any((block) => block.language == 'trace');
-    final rawUi = uiBuilder == null || hasTrace
+    final hasStudy = hasStudyBlock(text);
+    final rawUi = uiBuilder == null || hasStudy
         ? null
         : _rawUi.firstMatch(text);
     if (rawUi != null) {
       code('guga-ui', rawUi[1]!, blockStreaming: streaming);
-    } else if (!hasTrace &&
+    } else if (!hasStudy &&
         RegExp(
           r'^\s*<(?:!doctype html|html)',
           caseSensitive: false,
@@ -406,7 +407,7 @@ class Answer extends StatelessWidget {
       code('html', text);
     } else {
       var start = 0;
-      if (hasTrace || !decodeJsonFences(uiLanguage)) {
+      if (hasStudy || !decodeJsonFences(uiLanguage)) {
         var figureIndex = 0;
         // 每次重新组合回答时按图序分配。单图交互只释放并重领自己的追问位置。
         final suggestions = <int, int>{};
@@ -421,7 +422,7 @@ class Answer extends StatelessWidget {
         for (final block in blocks) {
           final figure = isGugaFigure(block, uiLanguage);
           if (block.raw && !figure) continue;
-          if (block.incomplete && !figure && block.language != 'trace') break;
+          if (block.incomplete && !figure && !isStudyBlock(block)) break;
           markdown(text.substring(start, block.start), start);
           if (figure && block.bareDeclarations) {
             // 旧记录的控件按原图序号保存，隐藏声明后仍保留下张图的序号。

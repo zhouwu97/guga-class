@@ -38,6 +38,7 @@ class ReplyProtocol {
   String present(
     String text, {
     required bool streaming,
+    bool snapshot = false,
     void Function()? onPatch,
   }) {
     final out = StringBuffer();
@@ -78,9 +79,12 @@ class ReplyProtocol {
           replacement = TraceLesson.read(block.source).error;
         }
       } else if (language == 'guga-study') {
-        if (block.incomplete) {
-          replacement = streaming ? '正在整理练习…' : '练习未生成完整，请重试。';
-        } else if (!streaming && StudyCourse.parse(block.source) == null) {
+        // 预览和语音都不能提前泄题。停止快照只保留能独立作答的完整卡片。
+        if (streaming && !snapshot) {
+          replacement = studyChecking;
+        } else if (block.incomplete) {
+          replacement = '练习未生成完整，请重试。';
+        } else if (StudyCourse.parse(block.source) == null) {
           replacement = '练习格式有误，请让助手重新生成题目和解析。';
         }
       } else if (language == 'guga-card') {

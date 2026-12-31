@@ -363,7 +363,10 @@ void main() {
     const start = '```guga-study\n';
     const full = '$start$_source\n```';
     final protocol = ReplyProtocol('出题');
-    expect(protocol.present('$start$_source', streaming: true), '正在整理练习…');
+    for (final block in ['$start$_source', full]) {
+      expect(protocol.present('前文\n$block', streaming: true), '前文\n正在核对练习…');
+    }
+    expect(protocol.present(full, streaming: true, snapshot: true), full);
     expect(
       protocol.present('$start{}\n```', streaming: false),
       contains('格式有误'),

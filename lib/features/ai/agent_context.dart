@@ -495,6 +495,17 @@ $_external$_restrictions
     _hasGuidance = false;
   }
 
+  // 选窗只会裁去早期历史。续写、格式补发和上次核对的临时消息都在原任务之后。
+  void discardSupplements(int historyLength) {
+    final count = _consumed - historyLength;
+    if (count == 0) return;
+    if (count < 0 || prompt.length - count <= questionIndex) {
+      throw const FormatException('本轮历史已变化');
+    }
+    prompt.length -= count;
+    _consumed = historyLength;
+  }
+
   static int reserve(int capacity) => min(8192, capacity ~/ 4);
   static int limit(int capacity) => capacity - reserve(capacity);
 

@@ -39,6 +39,11 @@ class StudyShelf {
     if (cached != null && cached.source == source) return cached.book;
     final course = StudyCourse.parse(source);
     if (course == null) return null;
+    final body = message['content'];
+    final checked = body is String
+        ? readStudyCheck(body, message['studyCheck'])?.elementAtOrNull(index)
+        : null;
+    if (message['interrupted'] == true && checked == null) return null;
     final key = const Uuid().v5(
       Namespace.url.value,
       'study/$index/${source.trim()}',
@@ -46,6 +51,7 @@ class StudyShelf {
     final progress = message['studyProgress'];
     final book = StudyBook(
       course,
+      unchecked: checked == false,
       saved: progress is Map ? progress[key] : null,
       onQuestion: (q) {
         _active[message] = q?.prompt;

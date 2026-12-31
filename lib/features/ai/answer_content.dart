@@ -108,9 +108,10 @@ String _copyBody(
       ? missingFigureContent
       : cleaned;
   if (RegExp(
-    r'^\s*<(?:!doctype html|html)\b',
-    caseSensitive: false,
-  ).hasMatch(text)) {
+        r'^\s*<(?:!doctype html|html)\b',
+        caseSensitive: false,
+      ).hasMatch(text) &&
+      !hasStudyBlock(text)) {
     return text.trim();
   }
   if (_rawUi.hasMatch(text)) return '[互动图解]';

@@ -1,5 +1,117 @@
 part of 'agent.dart';
 
+// 工具前的题块已留在展示前缀，只能在最终汇总时参与核对，不能跟随工具历史回传。
+void _omitToolExercises(Completion answer) {
+  final filtered = _studyContext(answer.text, keepTrace: true);
+  if (filtered != answer.text) {
+    answer.text = filtered;
+    answer.reasoning = '';
+  }
+}
+
+Future<String> _finishExercises(
+  String lastPart,
+  Completion answer, {
+  required AgentContext context,
+  required String Function(String)? includeStudyPrefix,
+  required AgentRun? run,
+  required void Function(Completion) update,
+  required _AgentSources sources,
+  required bool Function() current,
+  required bool Function() canRequest,
+  required Future<Completion> Function(List<Data>) send,
+}) async {
+  Future<Completion?> request(List<Data> tail) async {
+    if (!canRequest()) return null;
+    sources.checkSources();
+    run?.mainPending = false;
+    Completion? result;
+    try {
+      result = await send(tail);
+    } on Exception {
+      if (sources.invalidated || !current()) rethrow;
+    }
+    if (!current()) {
+      throw const AiEndpointException('已停止', kind: AiErrorKind.interrupted);
+    }
+    sources.checkSources();
+    return result;
+  }
+
+  var body = aiBuiltinEnabled && includeStudyPrefix != null
+      ? includeStudyPrefix(lastPart)
+      : lastPart;
+  final combined = body != lastPart;
+  final finished =
+      answer.finished &&
+      (answer.finishReason == null || answer.finishReason == 'stop') &&
+      answer.calls.isEmpty;
+  if (finished && canRequest()) {
+    final invalid = _invalidExercises(body);
+    if (invalid.isNotEmpty) {
+      final replacement = await request([
+        {
+          'role': 'assistant',
+          'content': invalid
+              .map((b) => body.substring(b.start, b.end))
+              .join('\n'),
+        },
+        hostInstruction(
+          '刚才的练习未能通过解析。按原任务、题意和顺序仅重新输出上述 ${invalid.length} 个 '
+          'guga-study 代码块。每块是独立的严格 JSON 对象，核对数组和对象是否完整闭合、'
+          '选项互异、正确下标和解析相符。不要添加其他正文或调用工具。',
+        ),
+      ]);
+      if (replacement != null) {
+        body = _replaceExercises(body, invalid, replacement) ?? body;
+      }
+    }
+  }
+  if (!aiBuiltinEnabled) return body;
+  final blocks = exerciseBlocks(body).toList();
+  if (blocks.isEmpty) return body;
+  _Delivery delivery = (
+    text: body,
+    checks: List<bool>.filled(blocks.length, false),
+    lengths: const {},
+  );
+  void snapshot(_Delivery safe) {
+    if (delivery.text == body && safe.text != body) {
+      run?.discardStudyReasoning();
+    }
+    delivery = safe;
+    run?.studySnapshot = (text: safe.text, checks: safe.checks);
+  }
+
+  if (finished && canRequest()) {
+    _isolateStudyTools(context, combined: combined);
+    snapshot(delivery);
+    run?.studyStep();
+    update(Completion()..text = body);
+    try {
+      final checked = await _checkExercises(
+        body,
+        blocks,
+        request: request,
+        snapshot: snapshot,
+      );
+      snapshot(checked);
+    } on FormatException {
+      // 无法整批解析时保留最近一次安全副本，不能退回已经发现分歧的题。
+    }
+    run?.studyStep(completed: !delivery.checks.contains(false));
+  }
+  var shift = 0;
+  for (final (:block, course: _) in blocks) {
+    final original = block.end - block.start;
+    final length = delivery.lengths[block] ?? original;
+    run?.alignStudySteps(block.start + shift, length);
+    shift += length - original;
+  }
+  answer.studyCheck = delivery.checks;
+  return delivery.text;
+}
+
 // 复用最终渲染的围栏和课程解析器，普通代码里的示例不会触发补发。
 List<ReplyBlock> _invalidExercises(String body) => [
   for (final b in replyBlocks(body))

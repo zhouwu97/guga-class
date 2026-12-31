@@ -174,6 +174,7 @@ class PromptSkills {
           r['tool_call_id'] == _callId &&
           r['content'] == _accepted,
     );
+    if (index < 0) return;
     final data = jsonDecode(_accepted!) as Data;
     for (final item in data['loaded'] as List) {
       if (_users.containsKey(item['id'])) item.remove('text');

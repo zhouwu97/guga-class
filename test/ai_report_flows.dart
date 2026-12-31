@@ -69,12 +69,18 @@ void _reportTests() {
       final client = _Client([
         measured('讲解\n$_reportFigure\n$good\n$bad\n结尾', 200, 100),
         measured(good, 300, 90),
+        if (aiBuiltinEnabled) measured(_studyResult([1, 1]), 300, 30),
       ]);
       final answer = await _reportRun(client, run);
-      expect(client.requests, hasLength(2));
-      expect(client.requests.last.body['tool_choice'], 'none');
+      expect(client.requests, hasLength(aiBuiltinEnabled ? 3 : 2));
+      expect(client.requests[1].body['tool_choice'], 'none');
+      if (aiBuiltinEnabled) {
+        final wire = utf8.decode(client.requests.last.wire);
+        expect('选出偶数'.allMatches(wire), hasLength(2));
+        expect(wire, isNot(contains('二可以被二整除')));
+      }
       expect(answer.text, '讲解\n$_reportFigure\n$good\n$good\n结尾');
-      expect(run.metrics['modelRequests'], 2);
+      expect(run.metrics['modelRequests'], client.requests.length);
     });
 
     test('第二次仍有误或夹带指令只保留原文，不再重试或执行操作', () async {
@@ -93,18 +99,32 @@ void _reportTests() {
     test('仅有完成帧的流也能恢复练习', () async {
       final run = AgentRun('quiz')..start();
       addTearDown(run.finish);
-      final client = _Client([_reportResponse(bad), _reportResponse(good)]);
+      final client = _Client([
+        _reportResponse(bad),
+        _reportResponse(good),
+        if (aiBuiltinEnabled) _reportResponse(_studyResult([1])),
+      ]);
       expect((await _reportRun(client, run)).text, good);
-      expect(client.requests, hasLength(2));
+      expect(client.requests, hasLength(aiBuiltinEnabled ? 3 : 2));
     });
 
     test('合格练习和普通代码中的示例都不补发', () async {
       for (final text in [good, '````markdown\n$bad\n````']) {
         final run = AgentRun('quiz')..start();
         addTearDown(run.finish);
-        final client = _Client([measured(text, 200, 100)]);
+        final check = aiBuiltinEnabled && text == good;
+        final client = _Client([
+          measured(text, 200, 100),
+          if (check) measured(_studyResult([1]), 200, 20),
+        ]);
         expect((await _reportRun(client, run)).text, text);
-        expect(client.requests, hasLength(1));
+        expect(client.requests, hasLength(check ? 2 : 1));
+        if (check) {
+          expect(
+            utf8.decode(client.requests.last.wire),
+            isNot(contains('二可以被二整除')),
+          );
+        }
       }
     });
   });

@@ -13,14 +13,14 @@ extension _StudyHost on _AssistantState {
   StudyShelf get _studies =>
       incognito ? (_temporaryStudies ??= StudyShelf()) : _studyShelf;
 
-  bool _canStudy(Data message) =>
+  bool _canStudy(Data message, {bool interruptedQuiz = false}) =>
       message['role'] == 'assistant' &&
       message['visualization'] != false &&
-      message['failed'] != true &&
       message['externalTool'] != true &&
       message['insufficientEvidence'] != true &&
-      message['stopped'] != true &&
-      message['interrupted'] != true;
+      (message['interrupted'] == true
+          ? interruptedQuiz
+          : message['failed'] != true && message['stopped'] != true);
 
   static final _traces =
       Expando<Map<int, ({String source, TraceRead result})>>();
@@ -53,7 +53,7 @@ extension _StudyHost on _AssistantState {
 
   StudyItem? _studyItem(int i, String source, int index) {
     final message = session.messages[i];
-    if (!_canStudy(message)) return null;
+    if (!_canStudy(message, interruptedQuiz: true)) return null;
     final book = _studies.book(message, source, index, () {
       if (mounted &&
           termId == term.id &&
@@ -79,7 +79,11 @@ extension _StudyHost on _AssistantState {
       else
         '对话生成',
     ].join(' · ');
-    return (book: book, origin: origin, canAsk: _canAskStudy(message, i));
+    return (
+      book: book,
+      origin: origin,
+      canAsk: message['interrupted'] != true && _canAskStudy(message, i),
+    );
   }
 
   Iterable<StudyItem> _courses() sync* {
