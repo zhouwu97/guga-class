@@ -83,7 +83,9 @@ class ReplyProtocol {
         // 预览和语音都不能提前泄题。停止快照只保留能独立作答的完整卡片。
         if (streaming && !snapshot) {
           // 对话视图需要题块边界才能折叠后文，不能用模型也能写出的提示语定位。
-          replacement = preserveStudyBoundary ? studyPreview : studyChecking;
+          replacement = preserveStudyBoundary
+              ? studyPreview
+              : StudyPhase.drafting.label;
         } else if (block.incomplete) {
           replacement = '练习未生成完整，请重试。';
         } else if (StudyCourse.parse(block.source) == null) {

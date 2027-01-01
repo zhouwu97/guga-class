@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart' show Math;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart' show aiBuiltinEnabled;
 import 'package:guga_schedule/ai_settings.dart' show AiProfiles;
 import 'package:guga_schedule/ui.dart' show IosDisclosure;
 import 'package:guga_schedule/feature_icons.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
@@ -1076,12 +1078,62 @@ void main() {
     )!;
     expect(quiz.lessons.single.lab, isNull);
   });
+  for (final dark in [false, true]) {
+    testWidgets('题块等待提示 · 窄屏大字位置不变，商店版只显示出题，深色 $dark', (t) async {
+      final run = AgentRun('quiz')..start();
+      addTearDown(run.finish);
+      final text = '${"讲解内容。" * 12}\n$studyPreview';
+      Future<void> render() => t.pumpWidget(
+        MaterialApp(
+          theme: dark ? ThemeData.dark() : ThemeData.light(),
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(1.6)),
+              child: SizedBox(
+                width: 320,
+                child: SingleChildScrollView(
+                  child: Answer(
+                    text,
+                    streaming: true,
+                    studyPhase: run.view.studyPhase,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await render();
+      final position = t.getTopLeft(find.text('正在出题…'));
+      expect(find.text('正在核对练习…'), findsNothing);
+      run.studyStep();
+      await render();
+      expect(
+        find.text('正在出题…'),
+        aiBuiltinEnabled ? findsNothing : findsOneWidget,
+      );
+      expect(
+        find.text('正在核对练习…'),
+        aiBuiltinEnabled ? findsOneWidget : findsNothing,
+      );
+      expect(
+        t.getTopLeft(find.text(aiBuiltinEnabled ? '正在核对练习…' : '正在出题…')),
+        position,
+      );
+      run.finish(stopped: true);
+      await render();
+      expect(find.text('正在出题…'), findsNothing);
+      expect(find.text('正在核对练习…'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   test('流式片段、无效课程、复制与关闭可视化均不泄露答案，普通代码不触发', () {
     const start = '```guga-study\n';
     const full = '$start$_source\n```';
     final protocol = ReplyProtocol('出题');
     for (final block in ['$start$_source', full]) {
-      expect(protocol.present('前文\n$block', streaming: true), '前文\n正在核对练习…');
+      expect(protocol.present('前文\n$block', streaming: true), '前文\n正在出题…');
     }
     expect(protocol.present(full, streaming: true, snapshot: true), full);
     expect(

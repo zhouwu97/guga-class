@@ -7,7 +7,8 @@ import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'plain_reply.dart';
 import 'reply_protocol.dart';
-import 'study/course.dart' show readStudyCheck, studyChecking, uncheckedStudy;
+import 'study/course.dart'
+    show StudyPhase, readStudyCheck, studyPreview, uncheckedStudy;
 import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
@@ -72,33 +73,36 @@ class AgentReply {
   }
 
   /// 最近一段话。用过工具时前面几段已经说过，她只说最新的这段。
-  String get saying {
-    if (historyCurrent?.call() == false) return '';
+  String get saying => speech.text;
+
+  ({String text, String? studyWait}) get speech {
+    if (historyCurrent?.call() == false) return (text: '', studyWait: null);
     final tail = _tail;
     final text =
         _spokenQuiz ?? (_joined || tail.trim().isEmpty ? _round : tail);
     // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
-    if (head == _saidOf) return _said;
-    _saidOf = head;
+    final phase = run.state.studyPhase;
+    if ((head, phase) == _saidOf) return _said;
+    _saidOf = (head, phase);
     if (!run.visualization) {
-      return _said = plainReply(
-        head,
-        streaming: true,
-        allowCards: false,
-      ).trim();
+      return _said = (
+        text: plainReply(head, streaming: true, allowCards: false).trim(),
+        studyWait: null,
+      );
     }
     final quiz = Spoken.firstQuiz(head);
+    final wait = quiz == null ? null : phase?.label;
     final preview = quiz == null
         ? head
-        : '${head.substring(0, quiz.start)}$studyChecking';
+        : '${head.substring(0, quiz.start)}${wait ?? ''}';
     final body = _protocol?.present(preview, streaming: true) ?? preview;
-    return _said = body.trim();
+    return _said = (text: body.trim(), studyWait: wait);
   }
 
-  String? _saidOf;
+  (String, StudyPhase?)? _saidOf;
   String? _spokenQuiz;
-  String _said = '';
+  late ({String text, String? studyWait}) _said;
   bool _joined = false;
 
   String _stage = '正在准备';
@@ -304,7 +308,7 @@ class AgentReply {
     // 工具后的新一段也可能直接写出上一段题目的答案。
     if (companion && _spokenQuiz == null) {
       if (Spoken.firstQuiz(part) case final quiz?) {
-        _spokenQuiz = '${part.substring(0, quiz.start)}$studyChecking';
+        _spokenQuiz = '${part.substring(0, quiz.start)}$studyPreview';
       }
     }
     if (part.isNotEmpty) _round = part;
@@ -329,7 +333,8 @@ class AgentReply {
 
   void update(Completion value) {
     _partial = value;
-    if ((run.state.body.isEmpty && value.text.isNotEmpty) ||
+    if (run.state.studyPhase == StudyPhase.checking ||
+        (run.state.body.isEmpty && value.text.isNotEmpty) ||
         run.state.thinking != _thinking) {
       _ticker?.cancel();
       refresh();

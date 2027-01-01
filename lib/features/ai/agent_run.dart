@@ -17,7 +17,7 @@ import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
 import 'plain_reply.dart';
 import 'process_step.dart';
-import 'study/course.dart' show studyPreview;
+import 'study/course.dart' show StudyPhase, studyPreview;
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
@@ -31,6 +31,7 @@ class AgentRunView {
     this.tools = const [],
     this.toolSteps = const [],
     this.processSteps = const [],
+    this.studyPhase = StudyPhase.drafting,
     this.thinkingMs = 0,
     this.seconds = 0,
     this.figures = 0,
@@ -50,6 +51,7 @@ class AgentRunView {
   final List<String> tools;
   final List<Map<String, dynamic>> toolSteps;
   final List<ProcessStep> processSteps;
+  final StudyPhase? studyPhase;
   final int thinkingMs;
   final int seconds, figures;
   final List<Map<String, dynamic>> sources;
@@ -72,6 +74,11 @@ class AgentRunState {
   List<TaskStep> inheritedTasks = const [];
   List<TaskStep> get tasks => _tasks.isEmpty ? inheritedTasks : _tasks;
   List<ProcessStep> get processSteps => List.unmodifiable(_process);
+
+  // 补发仍在出题。核对结束到题卡交付之间，不再显示等待提示。
+  StudyPhase? _studyPhase = StudyPhase.drafting;
+  StudyPhase? get studyPhase => ended ? null : _studyPhase;
+
   final _thinkingTime = Stopwatch();
   int? _toolIndex, _thoughtIndex;
 
@@ -236,6 +243,7 @@ class AgentRunState {
         tools: tools,
         toolSteps: toolSteps,
         processSteps: processSteps,
+        studyPhase: studyPhase,
         thinkingMs: _thinkingTime.elapsedMilliseconds,
         figures: _figures,
         seconds: seconds,
@@ -270,7 +278,8 @@ class AgentRun {
   bool studyTailRemoved = false;
 
   void studyStep({bool? completed}) {
-    if (state.ended) return;
+    if (!aiBuiltinEnabled || state.ended) return;
+    state._studyPhase = completed == null ? StudyPhase.checking : null;
     if (completed == null) {
       state._process.add(
         const ProcessStep('study_check', '核对练习', status: StepStatus.running),

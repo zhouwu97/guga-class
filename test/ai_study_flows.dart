@@ -1661,6 +1661,7 @@ void _studyCheckFlows() {
   const stem = '题设规定蓝封走水路。蓝封选哪条？';
   const fresh = '绿签走索桥，绿签应去哪里？';
   const notice = '这组题未经核对';
+  const drafting = '正在出题…';
   const waiting = '正在核对练习…';
   const mismatch =
       '[{"id":0,"answers":[1],"checks":[{"expr":{"op":"add","args":[378123,5]},"value":378128}]}]';
@@ -1707,6 +1708,45 @@ void _studyCheckFlows() {
 
   const folded = '后面还有内容，做完再看';
   const tail = '总结中的独有结论。';
+
+  void expectWait(WidgetTester t, String? label) {
+    for (final text in [drafting, waiting]) {
+      if (text == label) {
+        expect(_reading(t), contains(text));
+        final node = t.getSemantics(find.text(text));
+        expect(node.label, text);
+        expect(node.flagsCollection.isLiveRegion, isTrue);
+      } else {
+        expect(_reading(t), isNot(contains(text)));
+        expect(find.bySemanticsLabel(text), findsNothing);
+      }
+    }
+  }
+
+  testWidgets('核对练习 · 等待文字和读屏随出题、核对切换，核对失败后清除', (t) async {
+    final f = await start(t);
+    await f.ask(0, '出一题。');
+    final draft = f.client.responses.first;
+    final split = _otherQuiz.indexOf('旱路');
+    draft.delta('$intro\n${_otherQuiz.substring(0, split)}');
+    await f.flush();
+    expectWait(t, drafting);
+    final id = t.getSemantics(find.text(drafting)).id;
+    draft.delta(_otherQuiz.substring(split));
+    await f.flush();
+    expectWait(t, drafting);
+    unawaited(draft.finish());
+    await f.until(() => f.client.requests.length == 2);
+    await f.flush();
+    expectWait(t, waiting);
+    expect(t.getSemantics(find.text(waiting)).id, id);
+    await f.complete(1, '[]');
+    expectWait(t, null);
+    expect(find.text(notice), findsOneWidget);
+    expect(find.text('水路'), findsOneWidget);
+    expect(f.chat!.saved!.messages.last['content'], '$intro\n$_otherQuiz');
+  });
+
   Future<void> reopenTail(_ChatFlow f) async {
     final t = f.tester;
     final chat = f.chat!;
@@ -1928,6 +1968,7 @@ void _studyCheckFlows() {
     await f.reply(0, nested);
     await f.until(() => f.client.requests.length == 2);
     expect(jsonEncode(f.client.requests.last.body), contains('练习未能通过解析'));
+    expectWait(t, drafting);
     await f.reply(1, fixed);
     await f.until(() => f.client.requests.length == 3);
     expect(jsonEncode(f.client.requests.last.body), contains('红封走旱路'));
@@ -1984,7 +2025,7 @@ void _studyCheckFlows() {
       }
       expect(_reading(t), contains(intro));
     }
-    expect(_reading(t), contains(waiting));
+    expectWait(t, drafting);
     unawaited(draft.finish());
     await f.until(() => f.client.requests.length == 2);
     for (final (i, text) in [mismatch, replacement].indexed) {
@@ -1993,13 +2034,14 @@ void _studyCheckFlows() {
       response.delta(text);
       await f.flush();
       hidden(t);
-      expect(_reading(t), contains(waiting));
+      expectWait(t, waiting);
       unawaited(response.finish());
       await f.until(() => f.client.requests.length == i + 3);
       hidden(t);
     }
     expect(utf8.decode(f.client.requests[2].wire), contains('378123'));
     final second = utf8.decode(f.client.requests[3].wire);
+    expectWait(t, waiting);
     expect(second, contains(fresh));
     for (final old in ['378123', stem, '绿色标记指定索桥。']) {
       expect(second, isNot(contains(old)));
@@ -2007,7 +2049,7 @@ void _studyCheckFlows() {
     await f.complete(3, _studyResult([1]));
     expect(_reading(t), contains(fresh));
     expect(find.text('索桥'), findsOneWidget);
-    expect(_reading(t), isNot(contains(waiting)));
+    expectWait(t, null);
     expect(find.text(notice), findsNothing);
     expect(find.textContaining('核对练习'), findsOneWidget);
     final session = f.chat!.saved!;
@@ -2200,6 +2242,7 @@ void _studyCheckFlows() {
       await t.tap(find.byTooltip('对话列表'));
       await t.pumpAndSettle();
       await f.tap('练习记录回放');
+      expectWait(t, null);
       expect(find.text('水路'), findsOneWidget);
       expect(
         find.text(notice),
@@ -2220,6 +2263,7 @@ void _studyCheckFlows() {
     await t.tap(find.byTooltip('停止'));
     await f.flush();
     await f.reply(1, _narrativeCourse);
+    expectWait(t, null);
     final saved = f.chat!.saved!.messages.last;
     expect(saved['content'], contains(_otherQuiz));
     expect(saved['studyCheck'], [false]);
@@ -2240,6 +2284,7 @@ void _studyCheckFlows() {
     await f.flush();
     await f.reply(2, replacement);
     hidden(t);
+    expectWait(t, null);
     expect(f.chat!.saved!.messages.last['content'], contains('没有通过核对'));
     expect(find.textContaining('没有通过核对', findRichText: true), findsOneWidget);
     expect(find.text(notice), findsNothing);
@@ -2264,7 +2309,7 @@ void _studyCheckFlows() {
       expect(pending.messages.first['content'], question);
       expect(pending.messages.last['interrupted'], isTrue);
       hidden(t);
-      expect(_reading(t), isNot(contains(waiting)));
+      expectWait(t, null);
       if (before) {
         await f.reply(1, _studyResult([0]));
       } else {
@@ -2306,6 +2351,7 @@ void _studyCheckFlows() {
       expect(find.text(before ? '水路' : '索桥'), findsOneWidget);
       expect(find.text(notice), findsNothing);
       expect(find.textContaining(waiting, findRichText: true), findsNothing);
+      expectWait(t, null);
       expect(f.client.requests, hasLength(next + 1));
     });
   }
@@ -2342,6 +2388,7 @@ void _studyCheckFlows() {
       final pending = f.chat!.saved;
       await f.reply(1, mismatch);
       await f.until(() => find.byTooltip('停止').evaluate().isEmpty);
+      expectWait(t, null);
       if (action == '切走后收回记忆权限') {
         await f.until(() => !identical(f.chat!.saved, pending));
         expect(f.chat!.saved!.id, pending!.id);

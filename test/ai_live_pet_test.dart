@@ -902,12 +902,18 @@ void main() {
       final answer = Completion()..text = '$intro\n$quiz\n$tail';
       reply.update(answer);
       expect(reply.saying, contains(intro));
+      expect(reply.saying, '$intro\n正在出题…');
       expect(reply.saying, isNot(contains(tail)));
       expect(reply.visible, contains(tail));
       answer.calls[0] = {'id': 'tool'};
       reply.nextRound(answer);
       reply.update(Completion()..text = tail);
       expect(reply.saying, isNot(contains(tail)));
+      expect(reply.saying, '$intro\n正在出题…');
+      run.studyStep();
+      expect(reply.saying, '$intro\n正在核对练习…');
+      run.studyStep(completed: false);
+      expect(reply.saying, intro);
       expect(Spoken.startIn(answer.text, tail), 0);
       final said = Spoken.of(answer.text);
       expect(said.words, intro);
@@ -917,6 +923,29 @@ void main() {
       expect(Spoken.titleOf(said.detail), isNot(contains(tail)));
       const code = '~~~dart\n```guga-study\n~~~\n$tail';
       expect(Spoken.of(code).detail, contains(tail));
+    });
+
+    testWidgets('立绘气泡 · 出题转核对时只播报等待文字', (t) async {
+      const intro = '先看封印的颜色。';
+      for (final wait in ['正在出题…', '正在核对练习…']) {
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: PetTalk(
+                grip: const SizedBox.shrink(),
+                words: '$intro\n$wait',
+                studyWait: wait,
+                doing: wait == '正在出题…' ? '' : '在核对练习',
+                onWords: () {},
+              ),
+            ),
+          ),
+        );
+        expect(find.text('$intro\n$wait'), findsOneWidget);
+        expect(find.bySemanticsLabel(intro), findsOneWidget);
+        final node = t.getSemantics(find.bySemanticsLabel(wait));
+        expect(node.flagsCollection.isLiveRegion, isTrue);
+      }
     });
   }
 

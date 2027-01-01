@@ -5,7 +5,14 @@ import 'package:flutter/foundation.dart';
 import '../generative_ui/lang/reply_blocks.dart';
 import 'trace_lesson.dart';
 
-const studyChecking = '正在核对练习…';
+enum StudyPhase {
+  drafting('正在出题…'),
+  checking('正在核对练习…');
+
+  const StudyPhase(this.label);
+  final String label;
+}
+
 const studyPreview = '```guga-study\n```';
 
 bool isStudyBlock(ReplyBlock block) =>

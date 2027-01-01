@@ -131,7 +131,9 @@ extension _PetFacing on _AssistantState {
       return ListenableBuilder(
         listenable: Listenable.merge([live, ?_foreground?.ask, store]),
         builder: (context, _) {
-          final said = _saying, ask = _foreground?.ask.value;
+          final speech = _turn?.reply.speech;
+          final said = Spoken.of(withoutPayload(speech?.text ?? ''));
+          final ask = _foreground?.ask.value;
           final running = live.value.processSteps.any(
             (s) => !s.thought && s.status == StepStatus.running,
           );
@@ -140,6 +142,7 @@ extension _PetFacing on _AssistantState {
             grip: grip,
             question: said.words.isEmpty ? _askedNow() : '',
             words: said.words,
+            studyWait: said.detail.isEmpty ? speech?.studyWait : null,
             doing: said.words.isEmpty && said.detail.isEmpty || running
                 ? _petTask
                 : '',

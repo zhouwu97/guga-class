@@ -602,6 +602,7 @@ extension _MessageView on _AssistantState {
               toolSteps: progress.toolSteps,
               sources: progress.sources,
               streaming: true,
+              studyPhase: progress.studyPhase,
               firstFigureKey: _streamFigure,
               temporary: incognito,
               images: _turn?.run.figures.images ?? const {},

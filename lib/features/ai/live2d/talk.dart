@@ -10,6 +10,7 @@ class PetTalk extends StatelessWidget {
     required this.grip,
     this.question = '',
     this.words = '',
+    this.studyWait,
     this.doing = '',
     this.cards,
     this.onWords,
@@ -19,6 +20,7 @@ class PetTalk extends StatelessWidget {
   /// 对话框顶上的横杠，由场景给出，上拉展开完整对话。
   final Widget grip;
   final String question, words;
+  final String? studyWait;
 
   /// 正在做的事，写成一行小字。
   final String doing;
@@ -32,6 +34,13 @@ class PetTalk extends StatelessWidget {
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    // 等待文字仍在原行显示，读屏只更新独立的状态标签。
+    final wait = studyWait;
+    final prose = wait == null
+        ? null
+        : words
+              .substring(0, (words.length - wait.length).clamp(0, words.length))
+              .trimRight();
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -80,6 +89,8 @@ class PetTalk extends StatelessWidget {
                     children: [
                       Semantics(
                         liveRegion: true,
+                        label: wait,
+                        explicitChildNodes: wait != null,
                         child: GestureDetector(
                           key: const ValueKey('guga-pet-words'),
                           behavior: HitTestBehavior.opaque,
@@ -100,6 +111,7 @@ class PetTalk extends StatelessWidget {
                                       reverse: true,
                                       child: Text(
                                         words,
+                                        semanticsLabel: prose,
                                         style: const TextStyle(
                                           fontSize: 17,
                                           height: 1.6,

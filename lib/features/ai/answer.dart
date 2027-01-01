@@ -22,7 +22,7 @@ import 'answer_format.dart';
 import 'answer_table.dart';
 import 'glass.dart' show AiPressable;
 import 'study/course.dart'
-    show StudyBook, hasStudyBlock, isStudyBlock, studyChecking, traceSummary;
+    show StudyBook, StudyPhase, hasStudyBlock, isStudyBlock, traceSummary;
 import 'study/pages.dart' show StudyReader;
 import 'search_view.dart';
 import 'web_search.dart';
@@ -79,6 +79,7 @@ class Answer extends StatelessWidget {
     this.temporary = false,
     this.cardBuilder,
     this.studyBuilder,
+    this.studyPhase = StudyPhase.drafting,
     this.studyTailRemoved = false,
     this.traceBuilder,
     this.uiBuilder,
@@ -119,6 +120,7 @@ class Answer extends StatelessWidget {
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
   final Widget Function(String body, int index)? studyBuilder;
+  final StudyPhase? studyPhase;
   final bool studyTailRemoved;
   final Widget Function(String body, int index)? traceBuilder;
   final Widget Function(
@@ -313,13 +315,24 @@ class Answer extends StatelessWidget {
         return;
       }
       if (lang == 'guga-study' || lang == 'guga_study') {
-        final reader = !visualization
-            ? const Text('可视化已关闭，请参考文字说明。')
-            : streaming
-            ? const Text(studyChecking)
-            : blockStreaming
-            ? const Text('练习未生成完整，请重试。')
-            : studyBuilder?.call(body, studyIndex++) ?? const Text('互动复习暂不可用');
+        final Widget reader;
+        if (!visualization) {
+          reader = const Text('可视化已关闭，请参考文字说明。');
+        } else if (streaming) {
+          reader = switch (studyPhase) {
+            null => const SizedBox.shrink(),
+            final phase => Semantics(
+              container: true,
+              liveRegion: true,
+              child: Text(phase.label),
+            ),
+          };
+        } else if (blockStreaming) {
+          reader = const Text('练习未生成完整，请重试。');
+        } else {
+          reader =
+              studyBuilder?.call(body, studyIndex++) ?? const Text('互动复习暂不可用');
+        }
         children.add(reader);
         if (aiBuiltinEnabled && visualization && !studyTailRemoved) {
           // 只认最后一个题块。失效的末块不能把前一组题和它之间的讲解也收进去。
