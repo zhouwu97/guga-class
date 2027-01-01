@@ -8,6 +8,11 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/answer_sources.dart';
+import 'package:guga_schedule/features/ai/chat_dispatch.dart';
+import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/memory/memory_service.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/message_time.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -23,6 +28,17 @@ import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 
 import 'ai_loopback.dart';
+
+class _LocalProfiles extends AiProfiles {
+  _LocalProfiles(this.endpoint)
+    : super([
+        {'model': endpoint.model, 'web_mode': 'off'},
+      ]);
+  @override
+  final AiEndpoint endpoint;
+  @override
+  Future<void> remember(AiEndpoint e, ModelAdapter adapter) async {}
+}
 
 ChatAttachment _file(String name, String unit, List<String> pages) => (
   name: name,
@@ -227,6 +243,162 @@ void main() {
         _file('book.pdf', '页', pages),
       ])..approveFullPdfText();
     });
+
+    const exercise =
+        '```guga-study\n{"title":"练习","questions":[["选一项",["甲","乙"],0,"说明",{"file":1,"page":2}]]}\n```';
+
+    Future<AnswerSources> dispatch(
+      List<ChatAttachment> files, {
+      bool compact = false,
+    }) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final term = LocalTerm.create('本地测试');
+      final chat = ChatSession(term.id);
+      final settings = _LocalProfiles(model.endpoint);
+      if (compact) {
+        for (var i = 0; i < 4; i++) {
+          chat.record('user', '问题 $i');
+          chat.record('assistant', '第 $i 轮说明' * 100);
+        }
+      }
+      input = TurnInput.prepare(
+        session: chat,
+        input: '按资料讲解',
+        profiles: settings,
+        files: files,
+        disabled: const {},
+        notice: fail,
+      )!;
+      final policy = MemoryPolicy(
+        memoryEnabled: false,
+        activeSessionId: chat.id,
+        activeWorkspaceId: term.id,
+        providerUrl: model.endpoint.url,
+      );
+      final turn = HttpOverrides.runWithHttpOverrides(
+        () => ChatTurn(
+          target: chat,
+          budget: AgentBudget(policy: settings.taskLimits),
+          isCurrent: () => true,
+          publish: (_) {},
+          onTimeout: () => fail('不应超时'),
+        ),
+        LoopbackHttp(),
+      );
+      turn.client.findProxy = (_) => 'DIRECT';
+      addTearDown(turn.stop);
+      final before = turn.sources;
+      if (compact) before.pdfPages.add((1, 3));
+      final request = ChatDispatch(
+        turn: turn,
+        input: input,
+        settings: settings,
+        endpoint: model.endpoint,
+        term: term,
+        policy: policy,
+        service: MemoryService(store: MemoryStore()),
+        figures: GugaUiStateRegistry(),
+        cards: () => null,
+      );
+      if (compact) model.reply('旧记录摘要');
+      model.tool('read_file', {'file': 1, 'part': 2});
+      model.reply(exercise);
+      model.reply('[{"id":0,"answers":[0]}]');
+      final ok = await request.execute(
+        allowTavily: false,
+        autoCompact: compact,
+        previousUsage: 40000,
+        informRecipient: () async => false,
+        approveContext: (_) async => false,
+        onSent: turn.markSent,
+        notice: fail,
+        currentPolicy: () => turn.active() ? policy : null,
+      );
+      expect(turn.finish(success: ok), isTrue);
+      expect(request.compressed, compact);
+      if (compact) expect(turn.sources, isNot(same(before)));
+      expect(
+        jsonEncode(model.bodies[compact ? 2 : 1]['messages']),
+        contains('第二页正文'),
+      );
+      expect(chat.messages.last['studyPages'], [
+        [1, 2],
+      ]);
+      return turn.sources;
+    }
+
+    ChatAttachment manualPdf(bool scan) {
+      final doc =
+          _file('同名.pdf', '页', scan ? ['', ''] : ['首页', '第二页正文', '未读']).content
+              as SelectedDocument;
+      return (
+        name: '同名.pdf',
+        content: doc.withPageImages({
+          1: Uint8List.fromList([255, 216, 1, 255, 217]),
+        }),
+        image: null,
+        mime: null,
+        view: null,
+      );
+    }
+
+    test('自动压缩重建工具后保留手选和按需页，丢弃旧出处', () async {
+      final sources = await dispatch([manualPdf(false)], compact: true);
+      expect(sources.pdfPages, {(1, 1), (1, 2)});
+      expect(sources.fields(exercise)['studyDocuments'], isNull);
+      expect(studyPageLabel(sources.fields(exercise), 1, 2), '第 2 页');
+    }, skip: !fullEdition);
+
+    test('多文档出处按气泡顺序存取，只保留被引用的编号', () async {
+      await dispatch([
+        manualPdf(true),
+        manualPdf(false),
+        _file('附录.pdf', '页', ['附录正文']),
+      ]);
+      final chat = input.session;
+      final row = chat.messages.last;
+      expect(row['studyPages'], [
+        [1, 2],
+      ]);
+      expect(row['studyDocuments'], [
+        [1, 2],
+      ]);
+      expect(studyPageLabel(row, 1, 2), '文档 2 · 第 2 页');
+      final saved = jsonEncode(chat.toJson());
+      expect(saved, isNot(contains('第二页正文')));
+      expect(saved, isNot(contains('data:image')));
+      Data reopen() =>
+          ChatSession.read(jsonDecode(jsonEncode(chat.toJson()))).messages.last;
+      expect(reopen()['studyDocuments'], [
+        [1, 2],
+      ]);
+      expect(studyPageLabel(reopen(), 1, 2), '文档 2 · 第 2 页');
+      for (final bad in [
+        null,
+        [
+          [1, 4],
+        ],
+        [
+          [2, 2],
+        ],
+        [
+          [1, '正文'],
+        ],
+        [
+          [1, 1],
+          [1, 2],
+        ],
+      ]) {
+        row['studyDocuments'] = bad;
+        final restored = reopen();
+        expect(restored['studyDocuments'], isNull);
+        expect(studyPageLabel(restored, 1, 2), '第 2 页');
+        expect(restored['studyPages'], [
+          [1, 2],
+        ]);
+      }
+    }, skip: !fullEdition);
 
     Future<Completion> send({
       int window = 32000,
@@ -953,6 +1125,32 @@ void main() {
       }
     });
 
+    test('分批 HTTP 200 仅返回工具调用的页不登记出处', () async {
+      model.tool('read_file', {'file': 2, 'part': 1});
+      notes('后续有效');
+      model.reply('答复');
+      final sources = AnswerSources();
+      await send(sources: sources);
+      expect(model.bodies, hasLength(3));
+      expect(sources.pdfPages, {
+        for (final row in pieces(model.bodies[1])) (2, row['page'] as int),
+      });
+    });
+
+    test('分批 HTTP 200 错误帧且补读失败，不登记失败批次', () async {
+      model.replies.add((r) {
+        r.headers.contentType = ContentType('text', 'event-stream');
+        r.write('data: {"error":{"message":"rejected"}}\n\n');
+      });
+      model.reply('未取得笔记');
+      notes('后续有效');
+      model.reply('答复');
+      final sources = AnswerSources();
+      await send(sources: sources);
+      expect(sources.pdfPages, isNot(contains((2, 1))));
+      expect(sources.pdfPages, contains((2, 47)));
+    });
+
     test('预读返回截断只重试该批，支持 JSON 围栏', () async {
       model.replies.add((res) {
         final partial = <String, dynamic>{
@@ -1045,10 +1243,13 @@ void main() {
       }
       notes('后续');
       model.reply('答复');
-      final result = await send();
+      final sources = AnswerSources();
+      final result = await send(sources: sources);
       final packets = model.bodies;
       expect(packets.length, 4);
       final last = pieces(packets.first).last['page'];
+      expect(sources.pdfPages, contains((2, 1)));
+      expect(sources.pdfPages, isNot(contains((2, last))));
       expect(result.text, contains('文件 2 第 $last 页'));
       final prompt = lastText(packets.last);
       expect(prompt, contains('完整前缀'));

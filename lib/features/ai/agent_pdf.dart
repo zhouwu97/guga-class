@@ -311,7 +311,6 @@ class _PdfRequests {
             adapter: adapter,
             run: run,
             messages: part.messages,
-            pages: batch.sourcePages,
             input: batch.estimated,
             output: output,
             limits: limits,
@@ -320,6 +319,13 @@ class _PdfRequests {
           );
           check();
           if (batch.collectNotes(result.text, records) || !result.retry) break;
+        }
+        // 只登记已校验的笔记。截断和补读可合并有效前缀，空白占位页不算出处。
+        final readable = batch.sourcePages.toSet();
+        for (final row in records) {
+          if (row['note'] == null) continue;
+          final key = (row['file'] as int, row['page'] as int);
+          if (readable.contains(key)) batchPages.add(key);
         }
         readings.addAll(records);
       }
@@ -405,7 +411,6 @@ class _PdfRequests {
     required ModelAdapter adapter,
     required AgentRun? run,
     required List<Data> messages,
-    required Iterable<(int, int)> pages,
     required AgentBudget limits,
     required int input,
     required int output,
@@ -462,8 +467,6 @@ class _PdfRequests {
               _ => skip,
             };
           }
-          // 分批可能漏页、跳批或被拒收，不能把整个目录当作已发送清单。
-          batchPages.addAll(pages);
           exchange.startBody();
           Completion? partial;
           final Completion note;

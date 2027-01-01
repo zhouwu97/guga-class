@@ -6,6 +6,7 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
+import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
@@ -76,8 +77,13 @@ void main() {
     authorized = true;
   });
 
-  Future<Completion> send({AgentBudget? budget}) {
+  Future<Completion> send({AgentBudget? budget, bool includeTools = false}) {
     run = AgentRun('quiz', budget: budget)..start();
+    final reply = includeTools
+        ? (AgentReply(run: run, active: () => true, publish: (_) {})
+            ..configure(question: '按刚才的规则出题'))
+        : null;
+    if (reply != null) addTearDown(reply.close);
     if (server.responses) {
       run.adapter = ModelAdapter(server.endpoint, saved: {'responses': true});
     }
@@ -93,7 +99,9 @@ void main() {
       ],
       budget: 32000,
       run: run,
-      update: (_) {},
+      update: reply?.update ?? (_) {},
+      onToolRound: reply?.nextRound,
+      includeStudyPrefix: reply?.includeStudyPrefix,
       onTool: (_) {},
       sourceCurrent: () => authorized,
     );
@@ -278,6 +286,223 @@ void main() {
     return jsonDecode(text.split('\n').last);
   }
 
+  for (final responses in [false, true]) {
+    final protocol = responses ? 'Responses' : 'Chat';
+    for (final progress in [false, true]) {
+      final channel = progress ? '进度' : '正文';
+      test('$protocol 工具前$channel中的解析提示错因不进入续写和核对原始报文', () async {
+        const markers = ['explain_5fc8', 'hint_4bb2', 'miss_9783'];
+        final quiz = _quiz({
+          'title': '独立练习',
+          'questions': [
+            [
+              ..._first.take(3),
+              markers[0],
+              {
+                'hint': markers[1],
+                'miss': ['', markers[2]],
+              },
+            ],
+          ],
+        });
+        server.responses = responses;
+        server.replies.add((r) {
+          final message = {
+            'content': !progress
+                ? '条件甲\n$quiz\n组间答案_0184'
+                : responses
+                ? quiz
+                : '',
+            if (progress && !responses) 'reasoning_content': quiz,
+            'tool_calls': [
+              {
+                'id': 'calc_9',
+                'type': 'function',
+                'function': {
+                  'name': 'calculate',
+                  'arguments': '{"expr":{"op":"add","args":[12,3]}}',
+                },
+              },
+            ],
+          };
+          final packet = jsonDecode(
+            server.encode({
+              'choices': [
+                {'message': message},
+              ],
+            }),
+          );
+          if (responses && progress) {
+            packet['output'].first['phase'] = 'commentary';
+          }
+          r.write(jsonEncode(packet));
+        });
+        server
+          ..reply(one)
+          ..reply(
+            progress
+                ? '[{"id":0,"answers":[2]}]'
+                : '[{"id":0,"answers":[0]},{"id":1,"answers":[2]}]',
+          );
+        final answer = await send(includeTools: true);
+        expect(
+          server.paths,
+          List.filled(3, responses ? '/v1/responses' : '/v1/chat/completions'),
+        );
+        expect(answer.studyCheck, progress ? [true] : [true, true]);
+        expect(answer.text, progress ? one : contains(quiz));
+        expect(answer.text, contains(one));
+        for (final bytes in server.bytes.skip(1)) {
+          final raw = utf8.decode(bytes);
+          expect(raw, contains('calc_9'));
+          expect(
+            raw,
+            contains(responses ? 'function_call_output' : 'tool_call_id'),
+          );
+          for (final marker in markers) {
+            expect(raw.contains(marker), isFalse, reason: marker);
+          }
+        }
+        expect(payload(2)['context'], progress ? null : '条件甲');
+        expect(utf8.decode(server.bytes[2]), isNot(contains('组间答案_0184')));
+      });
+    }
+  }
+
+  test('多课同题干按本课条件核对，重出和复核只发对应课次并重新编号', () async {
+    const a = {'title': '晨班', 'summary': '按蓝线走', 'example': '入口为西门'};
+    const b = {'title': '夜班', 'summary': '按红线走', 'example': '入口为东门'};
+    final quiz = _quiz({
+      'title': '路线课',
+      'lessons': [
+        for (final lesson in [a, b])
+          {
+            ...lesson,
+            'questions': [
+              [
+                ..._old,
+                {
+                  'hint': '课程提示',
+                  'topic': '课程考点',
+                  'miss': ['错因甲', '错因乙', ''],
+                },
+              ],
+            ],
+          },
+      ],
+    });
+    server
+      ..reply(quiz)
+      ..reply('[{"id":0,"answers":[2]},{"id":1,"answers":[]}]')
+      ..reply(_rewrite)
+      ..reply(_pass);
+    final answer = await send();
+    expect(answer.studyCheck, [true]);
+    for (final i in [1, 2, 3]) {
+      expect(payload(i)['lessons'], [
+        if (i == 1)
+          {
+            ...a,
+            'ids': [0],
+          },
+        {
+          ...b,
+          'ids': [i == 1 ? 1 : 0],
+        },
+      ]);
+      final raw = utf8.decode(server.bytes[i]);
+      for (final secret in [
+        _old.last,
+        _new.last,
+        '课程提示',
+        '课程考点',
+        '错因甲',
+        '错因乙',
+      ]) {
+        expect(raw, isNot(contains(secret as String)));
+      }
+    }
+  });
+
+  test('多组交叉复核逐行撤题，异常行保留未核对，正常组独立通过', () async {
+    server
+      ..reply('$one\n$two')
+      ..reply(
+        '[{"id":0,"answers":[]},{"id":1,"answers":[]},{"id":2,"answers":[]}]',
+      )
+      ..reply(
+        jsonEncode([
+          for (final (i, q) in [_new, _last, _first].indexed)
+            {'id': i, 'question': q},
+        ]),
+      )
+      ..reply(
+        '[{"id":0,"answers":[1]},{"id":1,"answers":[0]},{"id":2,"answers":[99]}]',
+      );
+    final answer = await send();
+    expect(answer.studyCheck, [true, false]);
+    final blocks = replyBlocks(answer.text).toList();
+    expect(jsonDecode(blocks.first.source)['questions'], [_new]);
+    expect(jsonDecode(blocks.last.source)['questions'], [_first]);
+    expect(run.studySnapshot!.text, answer.text);
+    expect(run.studySnapshot!.checks, [true, false]);
+  });
+
+  test('分批耗尽预算时保留后组原题，前组分歧不能回到快照', () async {
+    const gap = '前组答案_286c\n```dart\nprint(73562);\n```';
+    server
+      ..reply('$one\n$gap\n$two')
+      ..reply(_differ);
+    final answer = await send(budget: AgentBudget(requestLimit: 2));
+    expect(server.bytes, hasLength(2));
+    expect(payload(1)['questions'], hasLength(1));
+    expect(payload(1)['context'], isNull);
+    expect(answer.text, endsWith('$gap\n$two'));
+    expect(answer.text, isNot(contains(_old.first as String)));
+    expect(answer.studyCheck, [false]);
+    expect(run.studySnapshot!.text, answer.text);
+  });
+
+  test('异常行在前也不影响后续分歧题重出和合格题通过', () async {
+    server
+      ..reply('$one\n$two')
+      ..reply('[{"id":0},{"id":1,"answers":null},{"id":2,"answers":[1]}]')
+      ..reply(_rewrite)
+      ..reply(_pass);
+    final answer = await send();
+    expect(payload(2)['questions'].single['question'], _first.first);
+    expect(answer.studyCheck, [false, true]);
+    expect(answer.text, startsWith('$one\n'));
+    expect(jsonDecode(replyBlocks(answer.text).last.source)['questions'], [
+      _new,
+      _last,
+    ]);
+  });
+
+  for (final answers in ['[]', '[0,1]', 'null', '[1]', '[0]']) {
+    test('原题只改下标必须符合唯一重做答案 $answers，快照与交付一致', () async {
+      final changed = [..._old.take(2), 0, '只换下标'];
+      server
+        ..reply(one)
+        ..reply('[{"id":0,"answers":$answers}]')
+        ..reply(
+          jsonEncode([
+            {'id': 0, 'question': changed},
+          ]),
+        );
+      final answer = await send(budget: AgentBudget(requestLimit: 3));
+      expect(server.bytes, hasLength(3));
+      expect(run.studySnapshot!.text, answer.text);
+      if (answers == '[0]') {
+        expect(_delivered(answer.text)['questions'], [changed]);
+        expect(answer.studyCheck, [false]);
+      } else {
+        expect(replyBlocks(answer.text), isEmpty);
+        expect(answer.studyCheck, isEmpty);
+      }
+    });
+  }
+
   test('公开思考里复述的练习不提前显示，也不影响正文核对', () async {
     final draft = '只公开开头。\n${one.replaceAll('```', '~~~')}';
     server.replies.add((r) {
@@ -392,16 +617,24 @@ void main() {
       server
         ..responses = responses
         ..reply('$one\n$table\n$figure\n$quiz\n$summary')
-        ..reply('[{"id":0,"answers":[2]},{"id":1,"answers":null}]')
+        ..reply('[{"id":0,"answers":[2]}]')
+        ..reply('[{"id":0,"answers":null}]')
         ..reply(_rewrite)
         ..reply(_pass);
       final answer = await send();
       expect(answer.studyCheck, [true, true]);
       expect(answer.text, endsWith(summary));
-      expect(server.bytes, hasLength(4));
-      for (final index in [1, 2, 3]) {
-        expect(payload(index)['context'], '$table\n$figure');
+      expect(server.bytes, hasLength(5));
+      expect(payload(1)['context'], isNull);
+      expect(payload(1)['questions'], [
+        {'id': 0, 'question': _old.first, 'choices': _old[1]},
+      ]);
+      for (final index in [1, 2, 3, 4]) {
+        if (index > 1) expect(payload(index)['context'], '$table\n$figure');
         final wire = utf8.decode(server.bytes[index]);
+        if (index == 1) {
+          expect(wire, isNot(contains('时隙')));
+        }
         for (final hidden in ['原解析仅在首稿中', '图中给出发送方。', summary]) {
           expect(wire, isNot(contains(hidden)));
         }
@@ -429,7 +662,7 @@ void main() {
       }
       final material = payload(1);
       expect(material.keys, unorderedEquals(['questions', 'context']));
-      expect(material['context'], contains('白封按原表走'));
+      expect(material['context'], '白封按原表走。');
       expect(material['questions'], [
         for (final (i, q) in [_old, _first, _last].indexed)
           {'id': i, 'question': q[0], 'choices': q[1]},
@@ -857,10 +1090,6 @@ void main() {
   const malformed = {
     '缺题': '[{"id":0,"answers":[1]}]',
     '顺序颠倒': '[{"id":1,"answers":[1]},{"id":0,"answers":[0]}]',
-    '下标越界': '[{"id":0,"answers":[1]},{"id":1,"answers":[2]}]',
-    '额外字段': '[{"id":0,"answers":[1]},{"id":1,"answers":[1],"ok":true}]',
-    '缺少答案': '[{"id":0,"answers":[1]},{"id":1}]',
-    '重复下标': '[{"id":0,"answers":[1]},{"id":1,"answers":[0,0]}]',
     '围栏前有正文': '核对结果如下。\n$wrapped',
     '围栏后有正文': '$wrapped\n以上是答案。',
     '其他围栏语言': '```dart\n$matching\n```',
@@ -877,6 +1106,35 @@ void main() {
       final answer = await send();
       expect(server.bytes, hasLength(2));
       expect(answer.text, two);
+      expect(answer.studyCheck, [false]);
+    });
+  }
+
+  for (final entry in const {
+    '下标越界': '[{"id":0,"answers":[1]},{"id":1,"answers":[2]}]',
+    '额外字段': '[{"id":0,"answers":[1]},{"id":1,"answers":[1],"ok":true}]',
+    '缺少答案': '[{"id":0,"answers":[1]},{"id":1}]',
+    '重复下标': '[{"id":0,"answers":[1]},{"id":1,"answers":[0,0]}]',
+  }.entries) {
+    test('第二行${entry.key}且首题通过时原文不变，整卡仍标为未经核对', () async {
+      server
+        ..reply(two)
+        ..reply(entry.value.replaceFirst('"answers":[1]', '"answers":[0]'));
+      final answer = await send();
+      expect(server.bytes, hasLength(2));
+      expect(answer.text, two);
+      expect(answer.studyCheck, [false]);
+    });
+    test('第二行${entry.key}不撤销第一题分歧，额度不足时只留未核对的第二题', () async {
+      server
+        ..reply(two)
+        ..reply(entry.value);
+      final answer = await send(budget: AgentBudget(requestLimit: 2));
+      expect(server.bytes, hasLength(2));
+      expect(_delivered(answer.text), {
+        ..._two,
+        'questions': [_last],
+      });
       expect(answer.studyCheck, [false]);
     });
   }
@@ -977,6 +1235,7 @@ void main() {
       )
       ..reply(_pass);
     final answer = await send();
+    expect(server.bytes, hasLength(3));
     expect(_delivered(answer.text)['questions'], [_first]);
     expect(answer.studyCheck, [true]);
   });

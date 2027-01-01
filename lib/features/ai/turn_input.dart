@@ -330,6 +330,14 @@ class TurnInput {
         (document: i + 1, doc: doc),
   ];
 
+  // 手选扫描件不占 file，整份扫描件排在文字文档之后。界面按气泡里的文档顺序编号。
+  Map<int, int> get pdfDocuments => _documents.length < 2
+      ? const {}
+      : {
+          for (final (i, f) in _files.indexed)
+            if (f.doc.unit == '页') i + 1: f.document,
+        };
+
   void approveFullPdfText() {
     if (!hasReadablePdf) return;
     _pdfReading ??= PdfReading(

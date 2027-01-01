@@ -16,10 +16,15 @@ const _rewriteStudy =
 
 List<Data> _studyRequest(
   List<StudyQuestion> questions,
-  String context, {
+  String context,
+  Map<StudyQuestion, StudyLesson> lessons, {
   Map<StudyQuestion, Data>? disputes,
 }) {
   final rewrite = disputes != null;
+  final ids = <StudyLesson, List<int>>{};
+  for (final (i, q) in questions.indexed) {
+    if (lessons[q] case final lesson?) (ids[lesson] ??= []).add(i);
+  }
   final data = {
     'questions': [
       for (final (i, q) in questions.indexed)
@@ -30,6 +35,16 @@ List<Data> _studyRequest(
           if (rewrite) ...{'original': q.correct, ...disputes[q]!},
         },
     ],
+    if (ids.isNotEmpty)
+      'lessons': [
+        for (final lesson in ids.keys)
+          {
+            'ids': ids[lesson],
+            'title': lesson.title,
+            if (lesson.overview.isNotEmpty) 'summary': lesson.overview,
+            if (lesson.steps.isNotEmpty) 'example': lesson.steps.single,
+          },
+      ],
     if (context.isNotEmpty) 'context': context,
   };
   return [
@@ -128,7 +143,9 @@ bool? _calculationMismatch(Object? check) {
 Map<StudyQuestion, Data> _disputes(
   Completion result,
   List<StudyQuestion> questions,
+  Set<StudyQuestion> passed,
 ) {
+  // 先核完整批次的数量和编号。只有对齐后，才能把单行错误限定在本题。
   final rows = _studyRows(result, questions.length);
   final disputes = <StudyQuestion, Data>{};
   for (final (i, row) in rows.indexed) {
@@ -142,7 +159,7 @@ Map<StudyQuestion, Data> _disputes(
                   (n) => n is! int || n < 0 || n >= q.answers.length,
                 ) ||
                 answers.toSet().length != answers.length)) {
-      throw const FormatException();
+      continue;
     }
     var mismatch = false;
     final evaluated = <Data>[];
@@ -161,6 +178,8 @@ Map<StudyQuestion, Data> _disputes(
         if (evaluated.isNotEmpty) 'checks': evaluated,
         if (mismatch) 'mismatch': true,
       };
+    } else {
+      passed.add(q);
     }
   }
   return disputes;
@@ -168,19 +187,22 @@ Map<StudyQuestion, Data> _disputes(
 
 Map<StudyQuestion, StudyQuestion> _reissued(
   Completion result,
-  List<StudyQuestion> old,
+  Map<StudyQuestion, Data> disputes,
 ) {
+  final old = disputes.keys.toList();
   final rows = _studyRows(result, old.length);
   final replacements = <StudyQuestion, StudyQuestion>{};
   for (final (i, row) in rows.indexed) {
-    if (row.length != 2 || !row.containsKey('question')) {
-      throw const FormatException();
-    }
+    if (row.length != 2 || !row.containsKey('question')) continue;
     final original = old[i];
     try {
       final q = StudyQuestion.parse(row['question']);
-      // 只改解析不能让已知有分歧的原题以“未经核对”重新出现。
-      if (q.prompt != original.prompt || q.correct != original.correct) {
+      // 题面未变时，只允许把错标的下标改成独立重做得到的唯一答案。
+      final answers = disputes[original]!['answers'];
+      if (q.prompt != original.prompt ||
+          q.correct != original.correct &&
+              answers is List &&
+              answers.singleOrNull == q.correct) {
         replacements[original] = q;
       }
     } on FormatException {
@@ -198,65 +220,133 @@ typedef _Delivery = ({
   bool removedLast,
 });
 
-Future<_Delivery> _checkExercises(
+// 两组之间的普通文字可能是上一组的讲解。只取紧贴下一组的完整图、代码和表格。
+String _studyMaterials(String gap) {
+  final text = gap.trimRight();
+  var start = text.length;
+  for (final block in replyBlocks(text).toList().reversed) {
+    if (block.incomplete ||
+        isStudyBlock(block) ||
+        text.substring(block.end, start).trim().isNotEmpty) {
+      break;
+    }
+    start = block.start;
+  }
+  final lines = const LineSplitter().convert(
+    text.substring(0, start).trimRight(),
+  );
+  final first = lines.lastIndexWhere((line) => !line.contains('|')) + 1;
+  final rows = lines.sublist(first);
+  final blocks = text.substring(start).trim();
+  if (rows.length < 2) return blocks;
+  const table = md.TableSyntax();
+  final parser = md.BlockParser(
+    rows.map((line) => md.Line(line)).toList(),
+    md.Document(),
+  );
+  if (!table.canParse(parser) || table.parse(parser) == null) return blocks;
+  return [...rows, if (blocks.isNotEmpty) blocks].join('\n');
+}
+
+Future<void> _checkExercises(
   String body,
   List<_Exercise> blocks, {
   required Future<Completion?> Function(List<Data>) request,
   required void Function(_Delivery) snapshot,
 }) async {
-  final questions = [
-    for (final item in blocks)
-      for (final lesson in item.course.lessons) ...lesson.questions,
-  ];
-  // 题后的总结可能直接给出答案，题前的代码、表格和图解则可能是解题条件。
-  final context = _studyContext(
-    body.substring(0, blocks.last.block.start),
-  ).trim();
-  Future<Completion> ask(
-    List<StudyQuestion> items, {
-    Map<StudyQuestion, Data>? disputes,
-  }) async {
-    final response = await request(
-      _studyRequest(items, context, disputes: disputes),
-    );
-    if (response == null) throw const FormatException();
-    return response;
+  // 首个题块（包括无效块）之前的材料可共用。只有上下文相同的题才能合并。
+  final courses = {for (final item in blocks) item.block.start: item.course};
+  final batches = <String, List<StudyQuestion>>{};
+  final lessons = <StudyQuestion, StudyLesson>{};
+  String? common;
+  var previous = 0;
+  for (final block in replyBlocks(body)) {
+    if (block.language.replaceAll('_', '-') != 'guga-study') continue;
+    final gap = body.substring(previous, block.start);
+    final local = common == null ? '' : _studyMaterials(gap);
+    common ??= _studyContext(gap).trim();
+    previous = block.end;
+    final course = courses[block.start];
+    if (course == null) continue;
+    final questions = batches[local] ??= [];
+    final nested = jsonDecode(block.source)['lessons'] != null;
+    for (final lesson in course.lessons) {
+      questions.addAll(lesson.questions);
+      if (nested || lesson.overview.isNotEmpty || lesson.steps.isNotEmpty) {
+        for (final q in lesson.questions) {
+          lessons[q] = lesson;
+        }
+      }
+    }
   }
 
-  final disputes = _disputes(await ask(questions), questions);
-  if (disputes.isEmpty) {
-    return (
-      text: body,
-      checks: List<bool>.filled(blocks.length, true),
-      lengths: const <ReplyBlock, int>{},
-      removedLast: false,
-    );
-  }
-  final old = disputes.keys.toList();
-  final removed = old.toSet();
-  final kept = _rebuildStudy(body, blocks, removed);
-  snapshot(kept);
-  final fresh = _reissued(await ask(old, disputes: disputes), old);
-  if (fresh.isEmpty) return kept;
-  snapshot(_rebuildStudy(body, blocks, removed, replacements: fresh));
-  final retry = fresh.values.toList();
-  final failed = _disputes(await ask(retry), retry);
-  fresh.removeWhere((_, q) => failed.containsKey(q));
-  return _rebuildStudy(
+  final passed = <StudyQuestion>{};
+  final removed = <StudyQuestion>{};
+  final replacements = <StudyQuestion, StudyQuestion>{};
+  _Delivery rebuild([Set<StudyQuestion>? included]) => _rebuildStudy(
     body,
     blocks,
     removed,
-    replacements: fresh,
-    verified: true,
+    passed,
+    replacements,
+    included: included,
   );
+  for (final batch in batches.entries) {
+    final context = [if (common != null) common, batch.key].join('\n').trim();
+    Future<Completion> ask(
+      List<StudyQuestion> items, {
+      Map<StudyQuestion, Data>? disputes,
+    }) async {
+      final response = await request(
+        _studyRequest(items, context, lessons, disputes: disputes),
+      );
+      if (response == null) throw const FormatException();
+      return response;
+    }
+
+    try {
+      final questions = batch.value;
+      final disputes = _disputes(await ask(questions), questions, passed);
+      removed.addAll(disputes.keys);
+      snapshot(rebuild());
+      if (disputes.isEmpty) continue;
+      final fresh = _reissued(
+        await ask(disputes.keys.toList(), disputes: disputes),
+        disputes,
+      );
+      if (fresh.isEmpty) continue;
+      replacements.addAll(fresh);
+      final included = <StudyQuestion>{};
+      snapshot(rebuild(included));
+      // 只复核实际装入卡片的新题，避免同名题或超长替换占用额度。
+      final retry = <StudyQuestion>[];
+      for (final entry in fresh.entries) {
+        if (!included.contains(entry.value)) {
+          replacements.remove(entry.key);
+          continue;
+        }
+        retry.add(entry.value);
+        if (lessons[entry.key] case final lesson?) {
+          lessons[entry.value] = lesson;
+        }
+      }
+      if (retry.isEmpty) continue;
+      final failed = _disputes(await ask(retry), retry, passed);
+      replacements.removeWhere((_, q) => failed.containsKey(q));
+      snapshot(rebuild());
+    } on FormatException {
+      // 本批没有可采纳的结果，保留已确认的分歧和其他批次的进度。
+    }
+  }
 }
 
 _Delivery _rebuildStudy(
   String body,
   List<_Exercise> blocks,
-  Set<StudyQuestion> removed, {
-  Map<StudyQuestion, StudyQuestion> replacements = const {},
-  bool verified = false,
+  Set<StudyQuestion> removed,
+  Set<StudyQuestion> passed,
+  Map<StudyQuestion, StudyQuestion> replacements, {
+  Set<StudyQuestion>? included,
 }) {
   var start = 0;
   final out = StringBuffer();
@@ -264,13 +354,15 @@ _Delivery _rebuildStudy(
   final lengths = <ReplyBlock, int>{};
   var removedLast = false;
   for (final (:block, :course) in blocks) {
-    if (!course.lessons.expand((l) => l.questions).any(removed.contains)) {
-      checks.add(true);
+    final questions = course.lessons.expand((l) => l.questions);
+    if (!questions.any(removed.contains)) {
+      checks.add(questions.every(passed.contains));
       continue;
     }
     out.write(body.substring(start, block.start));
     start = block.end;
     var unchecked = false;
+    final added = <StudyQuestion>[];
     String? rebuild(bool useNew) {
       // 在原始数据上仅替换题目列表，保留课时、整卷模式、示例和未改题的原文。
       final data = jsonDecode(block.source) as Data;
@@ -286,12 +378,14 @@ _Delivery _rebuildStudy(
         for (final (j, q) in lesson.questions.indexed) {
           if (!removed.contains(q)) {
             keep.add(items[j]);
+            unchecked |= !passed.contains(q);
           } else if (useNew) {
             final next = replacements[q];
             if (next == null) continue;
             if (stems.add(next.question)) {
               keep.add(next.toRow());
-              unchecked |= !verified;
+              added.add(next);
+              unchecked |= !passed.contains(next);
             }
           }
         }
@@ -303,6 +397,7 @@ _Delivery _rebuildStudy(
       if (StudyCourse.parse(source) != null) return source;
       // 新题可能让整块超过长度限制，保住其余已通过的题。
       unchecked = false;
+      added.clear();
       return useNew ? rebuild(false) : null;
     }
 
@@ -312,6 +407,7 @@ _Delivery _rebuildStudy(
       if (block == blocks.last.block) removedLast = true;
       out.write('这组练习没有通过核对，可以请助手重新出题。');
     } else {
+      included?.addAll(added);
       checks.add(!unchecked);
       out
         ..write(body.substring(block.start, block.sourceStart))

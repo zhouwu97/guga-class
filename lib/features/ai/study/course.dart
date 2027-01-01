@@ -59,9 +59,7 @@ class StudyCourse {
 
   static const _maxLength = 64000;
 
-  static StudyCourse? parse(String source) => _parse(source);
-
-  static StudyCourse? _parse(String source, {bool repaired = false}) {
+  static StudyCourse? parse(String source) {
     if (source.length > _maxLength) return null;
     try {
       final data = jsonDecode(source);
@@ -73,14 +71,6 @@ class StudyCourse {
       final lessons = [
         for (final row in rows) StudyLesson.parse(row, exam: exam),
       ];
-      if (repaired) {
-        // 两题之间少了 ] 时，下一题会被当成可忽略的第五项，不能接受这种修复。
-        for (final row in rows) {
-          for (final question in row['questions'] as List) {
-            if (question case [_, _, _, _, List _]) return null;
-          }
-        }
-      }
       if (lessons.map((l) => l.title).toSet().length != lessons.length ||
           lessons.expand((l) => l.questions).length > 60) {
         return null;
@@ -146,7 +136,7 @@ class StudyCourse {
       ..writeAll(stack.reversed)
       ..write(source.substring(end));
     final fixed = out.toString();
-    return _parse(fixed, repaired: true) == null ? null : fixed;
+    return parse(fixed) == null ? null : fixed;
   }
 }
 
@@ -319,6 +309,8 @@ class StudyQuestion {
       final options = choices.map((e) => _text(e, 500)).toList();
       if (options.toSet().length == options.length) {
         final extra = rest.singleOrNull;
+        // 下一题错嵌到第五项时，即使 JSON 合法也不能静默丢题。
+        if (extra is List) throw const FormatException();
         final details = extra is Map ? extra : const {};
         return StudyQuestion(
           _text(question, 800),
@@ -351,41 +343,87 @@ class LessonProgress {
     }
     // 曾经答满、手动勾选完成，都不能代替交卷。
     _submitted = saved['submitted'] == true && allAnswered;
-    if (finished && saved['corrected'] is List) {
-      final wrong = mistakes.toSet();
+    if (!finished) return;
+    if (saved.containsKey('retryPicks')) {
+      _retry = _readAttempt(saved['retryPicks']);
+      if (_retry == null) return;
+    }
+    final wrong = practiceMistakes.toSet();
+    if (saved['corrected'] is List) {
       _corrected.addAll(
         (saved['corrected'] as List).whereType<int>().where(wrong.contains),
       );
     }
+    _practice = _readAttempt(saved['practicePicks'], allowed: wrong);
   }
 
   final StudyLesson lesson;
   bool? _checked;
   bool _submitted = false;
   final _picks = <int, int>{};
+  Map<int, int>? _retry, _practice;
   final _corrected = <int>{};
+
+  // 重测必须覆盖整课，回练只允许最近一次完整测试的错题。
+  Map<int, int>? _readAttempt(Object? raw, {Set<int>? allowed}) {
+    if (raw is! List || raw.length != lesson.questions.length) return null;
+    final picks = <int, int>{};
+    for (final (i, n) in raw.indexed) {
+      if (allowed != null) {
+        if (n == null) continue;
+        if (!allowed.contains(i)) return null;
+      }
+      if (n is! int || n < 0 || n >= lesson.questions[i].answers.length) {
+        return null;
+      }
+      if (allowed != null &&
+          _corrected.contains(i) != (n == lesson.questions[i].correct)) {
+        return null;
+      }
+      picks[i] = n;
+    }
+    return picks.isEmpty ? null : picks;
+  }
+
   Map<int, int> get picks => Map.unmodifiable(_picks);
   bool get allAnswered => _picks.length == lesson.questions.length;
   bool get graded => !lesson.exam || _submitted;
   bool get finished => allAnswered && graded;
   bool get checked => _checked ?? finished;
-  List<int> get mistakes => !graded
+  List<int> _wrong(Map<int, int> answers) => !graded
       ? const []
       : [
           for (final (i, q) in lesson.questions.indexed)
-            if (_picks[i] != null && _picks[i] != q.correct) i,
+            if (answers[i] != null && answers[i] != q.correct) i,
         ];
+  List<int> get mistakes => _wrong(_picks);
   int? get score => graded ? _picks.length - mistakes.length : null;
+  bool get retried => _retry != null;
+  List<int> get practiceMistakes => _wrong(_retry ?? _picks);
   List<int> get remainingMistakes =>
-      mistakes.where((i) => !_corrected.contains(i)).toList();
+      practiceMistakes.where((i) => !_corrected.contains(i)).toList();
+  Map<int, int> get lastPicks =>
+      Map.unmodifiable(_practice ?? _retry ?? _picks);
+  String? get attemptResult {
+    final answers = _practice ?? _retry;
+    if (answers == null) return null;
+    final correct = answers.length - _wrong(answers).length;
+    return '本次${_practice == null ? "重测" : "回练"}答对 $correct / ${answers.length}';
+  }
+
   String get result =>
       graded ? '首次答对 $score / ${lesson.questions.length} 题' : '';
   Map<String, Object> snapshot() => {
     if (_checked != null) 'checked': _checked!,
     if (lesson.exam) 'submitted': _submitted,
+    if (_retry case final retry?) 'retryPicks': _choices(retry),
+    if (_practice case final practice?) 'practicePicks': _choices(practice),
     if (_corrected.isNotEmpty) 'corrected': _corrected.toList(),
-    'picks': [for (var i = 0; i < lesson.questions.length; i++) _picks[i]],
+    'picks': _choices(_picks),
   };
+  List<int?> _choices(Map<int, int> answers) => [
+    for (var i = 0; i < lesson.questions.length; i++) answers[i],
+  ];
 
   // 标题和首次成绩独立成行，修改学习目标后仍按单次引用保护。
   String get nextLessonDraft => finished
@@ -455,6 +493,7 @@ class StudyBook extends ChangeNotifier {
   // 只跟踪主动操作过的当前题面，不含作答、正确选项或解析，也不写入存档。
   final ValueChanged<StudyQuestion?>? onQuestion;
   ({VoidCallback? open})? Function(int file, int page)? pageSource;
+  String Function(int file, int page)? pageLabel;
   // 原件释放只需刷新出处，不能改动或重存答题记录。
   void refreshPages() => notifyListeners();
 
@@ -488,15 +527,48 @@ class StudyBook extends ChangeNotifier {
     _changed();
   }
 
-  // 回练只补记已经改对的题号，首次成绩、复盘和追问仍使用首轮选择。
-  void markCorrections(int i, Map<int, int> answers) {
+  // 临时重测按界面隔离，题后正文只在当前轮次内允许手动展开。
+  final _retries = <Object>{};
+  Object? get activeRetry => _retries.lastOrNull;
+  void setRetryActive(Object token, bool active) {
+    if (active ? _retries.add(token) : _retries.remove(token)) {
+      notifyListeners();
+    }
+  }
+
+  // 逐题回练随答随存订正。重测和整卷只接收完整提交。
+  void recordAttempt(
+    int i,
+    Map<int, int> answers, {
+    required bool retry,
+    required bool complete,
+  }) {
     final chapter = chapters[i];
-    if (!chapter.finished) return;
-    final pending = chapter.remainingMistakes
-        .where((j) => answers[j] == chapter.lesson.questions[j].correct)
-        .toList();
-    if (pending.isEmpty) return;
-    chapter._corrected.addAll(pending);
+    if (!chapter.finished || answers.isEmpty) return;
+    if (!complete && (retry || chapter.lesson.exam)) return;
+    final questions = chapter.lesson.questions;
+    if (retry && answers.length != questions.length) return;
+    final wrong = retry ? null : chapter.practiceMistakes.toSet();
+    for (final MapEntry(key: j, value: pick) in answers.entries) {
+      if (j < 0 ||
+          j >= questions.length ||
+          pick < 0 ||
+          pick >= questions[j].answers.length ||
+          wrong != null && !wrong.contains(j)) {
+        return;
+      }
+    }
+    if (retry) {
+      chapter._retry = Map.of(answers);
+      chapter._practice = null;
+      chapter._corrected.clear();
+    } else {
+      // 半轮只保留订正集合，不沿用上一轮的成绩和明细。
+      chapter._practice = complete ? Map.of(answers) : null;
+      chapter._corrected
+        ..removeAll(answers.keys)
+        ..addAll(answers.keys.where((j) => answers[j] == questions[j].correct));
+    }
     _changed();
   }
 

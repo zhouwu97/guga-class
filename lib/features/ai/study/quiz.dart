@@ -142,7 +142,7 @@ class _StudyQuizState extends State<StudyQuiz> {
   final feedback = GlobalKey();
   final _stem = GlobalKey();
   final attempts = <int, int>{};
-  Map<int, int>? submittedPaper;
+  Object? retryToken;
   List<int> practice = const [];
   bool showOthers = false;
   bool finishedHere = false;
@@ -171,6 +171,12 @@ class _StudyQuizState extends State<StudyQuiz> {
 
   @override
   void dispose() {
+    if (retryToken case final token?) {
+      final book = widget.book;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        book.setRetryActive(token, false);
+      });
+    }
     if (widget.book.visibleQuestion == _visibleQuestion) {
       widget.book.visibleQuestion = null;
     }
@@ -209,6 +215,12 @@ class _StudyQuizState extends State<StudyQuiz> {
   }
 
   void show(_Mode target, [int at = 0]) {
+    if (target == _Mode.retry && mode != target) {
+      final token = retryToken = Object();
+      widget.book.setRetryActive(token, true);
+    } else if (target != _Mode.retry) {
+      endRetry();
+    }
     setState(() {
       if (mode != target &&
           (target == _Mode.retry || target == _Mode.mistakes)) {
@@ -223,6 +235,24 @@ class _StudyQuizState extends State<StudyQuiz> {
       mode == _Mode.result || answeringPaper ? null : questions[current],
     );
     reveal();
+  }
+
+  void endRetry() {
+    if (retryToken case final token?) {
+      retryToken = null;
+      widget.book.setRetryActive(token, false);
+    }
+  }
+
+  void recordAttempt() {
+    final complete = attempts.length == order.length;
+    widget.book.recordAttempt(
+      widget.index,
+      attempts,
+      retry: mode == _Mode.retry,
+      complete: complete,
+    );
+    if (complete) endRetry();
   }
 
   // 短题留住题干，长题优先露出判定。对话底栏会覆盖一部分滚动视口。
@@ -281,7 +311,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       finishedHere = chapter.finished;
     } else {
       attempts[current] = choice;
-      widget.book.markCorrections(widget.index, {current: choice});
+      recordAttempt();
     }
     setState(() {});
     reveal(afterChoice: true);
@@ -304,9 +334,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       widget.book.submit(widget.index);
       if (!chapter.finished) return;
     } else {
-      // 整卷没有逐题即时反馈。只在交卷后更新这次解析，放弃改选不能覆盖它。
-      submittedPaper = Map.of(attempts);
-      widget.book.markCorrections(widget.index, attempts);
+      recordAttempt();
     }
     show(_Mode.result);
   }
@@ -363,7 +391,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       context,
       actions: [
         '复习解析',
-        if (chapter.mistakes.isNotEmpty) '回练全部错题',
+        if (chapter.practiceMistakes.isNotEmpty) '回练全部错题',
         '重新测试',
         if (widget.draft != null) '用成绩追问',
       ],
@@ -373,7 +401,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       case '复习解析':
         show(_Mode.review);
       case '回练全部错题':
-        practiceQuestions(chapter.mistakes);
+        practiceQuestions(chapter.practiceMistakes);
       case '重新测试':
         show(_Mode.retry);
       case '用成绩追问':
@@ -388,7 +416,8 @@ class _StudyQuizState extends State<StudyQuiz> {
       _Mode.mistakes => '回练错题',
       _Mode.review => '复习解析',
       _Mode.retry => '重新测试',
-      _Mode.result => '答对 ${chapter.score} / ${questions.length}',
+      _Mode.result =>
+        '${chapter.retried ? "首次" : ""}答对 ${chapter.score} / ${questions.length}',
       _Mode.first => chapter.lesson.exam ? '整卷测试' : '练一练',
     };
     return Column(
@@ -621,7 +650,8 @@ class _StudyQuizState extends State<StudyQuiz> {
     if (q.file == null || q.page == null) return const [];
     final source = widget.book.pageSource?.call(q.file!, q.page!);
     if (source == null) return const [];
-    final label = '第 ${q.page} 页';
+    final label =
+        widget.book.pageLabel?.call(q.file!, q.page!) ?? '第 ${q.page} 页';
     return [
       const SizedBox(height: 12),
       Align(
@@ -912,10 +942,12 @@ class _StudyQuizState extends State<StudyQuiz> {
         ? '$focus还不稳，先补这个'
         : pending.isNotEmpty
         ? '第 ${pending.map((i) => i + 1).join("、")} 题需要复习'
-        : chapter.mistakes.isEmpty
+        : chapter.practiceMistakes.isEmpty
         ? '全部答对'
         : '错题已改对';
     return [
+      if (chapter.attemptResult case final result?)
+        Text(result, style: const TextStyle(fontSize: 16, height: 1.6)),
       Text(subtitle, style: muted),
       if (topics.isNotEmpty) ...[
         const SizedBox(height: 14),
@@ -966,7 +998,7 @@ class _StudyQuizState extends State<StudyQuiz> {
   }
 
   List<Widget> paperReview(IosColors ios) {
-    final marked = submittedPaper ?? chapter.picks;
+    final marked = chapter.lastPicks;
     // AI 主题里的 IosRow 使用主色画图标，普通页面则用 tint 作白色图标的底色。
     ThemeData markTheme(String tone) {
       final theme = Theme.of(context);

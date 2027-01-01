@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' show pow;
 import 'dart:typed_data';
 
+import 'package:markdown/markdown.dart' as md;
+
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart' show AiChange, parseAiReply;
 import '../workspaces/workspace.dart';
@@ -45,7 +47,7 @@ import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'study/course.dart'
-    show StudyCourse, StudyQuestion, exerciseBlocks, isStudyBlock;
+    show StudyCourse, StudyLesson, StudyQuestion, exerciseBlocks, isStudyBlock;
 import 'state_projection.dart';
 import 'memory/memory_model.dart' show MemoryItem;
 import 'turn_access.dart';
@@ -1430,9 +1432,16 @@ Future<Completion> runAgent(
             onOutput: (items, answer) {
               // Responses 可能把说明和思考摘要独立于正文重发。遇到被过滤的
               // 内容时仅沿用执行器组装的工具调用和结果，不复用整份原生快照。
+              final progress = answer.progressText ?? answer.publicReasoning;
+              if (aiBuiltinEnabled &&
+                  visualization &&
+                  answer.calls.isNotEmpty &&
+                  (_hasToolQuiz(answer.text) || _hasToolQuiz(progress))) {
+                return;
+              }
               if (!studyRepair &&
                   canRepeat(answer.text) &&
-                  canRepeat(answer.progressText ?? answer.publicReasoning)) {
+                  canRepeat(progress)) {
                 wire.remember(payload, items, answer);
               }
             },

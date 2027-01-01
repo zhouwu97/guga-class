@@ -545,7 +545,7 @@ class ChatDispatch {
       return compressed;
     }
 
-    List<AgentTool>? tools;
+    List<AgentTool>? remoteTools;
     Future<bool> respond(BeforeHistoryFit? beforeHistoryFit) async {
       final loaded = await _loadSources(currentPolicy);
       _check();
@@ -671,7 +671,9 @@ class ChatDispatch {
             (run.budget.elapsed - historyStart).inMicroseconds;
       }
       _check();
-      final extraTools = tools ??= [
+      // 自动压缩后 sources 已更换。重新登记手选页，并让读页工具绑定本次集合。
+      turn.sources.pdfDocuments = input.pdfDocuments;
+      final extraTools = [
         ...input.fileTools(
           turn.active,
           figures: run.visualization ? run.figures : null,
@@ -683,7 +685,7 @@ class ChatDispatch {
             !policy.incognito &&
             !input.contextual &&
             settings.webMode == WebSearchMode.auto)
-          ...await mcpTools(
+          ...(remoteTools ??= await mcpTools(
             approve: approveMcp,
             openWire: openMcpWire,
             active: turn.active,
@@ -692,7 +694,7 @@ class ChatDispatch {
             modelHost: Uri.parse(endpoint.url).origin,
             reservedTokens: settings.reservedTokens,
             protect: turn.research?.privacy.protectText,
-          ),
+          )),
       ];
       _check();
       final completion = answer = TurnAnswer(

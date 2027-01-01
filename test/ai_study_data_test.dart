@@ -78,6 +78,22 @@ void main() {
     expect(_question([..._core, max]).toRow(), [..._core, max]);
   });
 
+  test('练习卡回归 · 合法 JSON 第五项嵌套下一题不能被吞掉', () {
+    final nested = _source([
+      ..._core,
+      [
+        '回程走哪条路？',
+        ['红桥', '蓝桥'],
+        0,
+        '红桥是回程。',
+      ],
+    ]);
+    expect(StudyCourse.parse(nested), isNull);
+    expect(StudyCourse.repairTail(nested), isNull);
+    expect(StudyCourse.parse(_source([..._core, []])), isNull);
+    expect(_question([..._core, 42]).toRow(), _core);
+  });
+
   final invalid = {
     'hint': ['字' * 121, ' ', 99],
     'topic': [

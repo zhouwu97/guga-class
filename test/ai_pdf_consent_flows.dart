@@ -371,6 +371,50 @@ void _pdfConsentFlows() {
   String citing(int file, int page) =>
       _otherQuiz.replaceFirst('。"]]}', '。",{"file":$file,"page":$page}]]}');
 
+  for (final mapped in [true, false]) {
+    testWidgets('PDF 练习出处 · 多文件重开按文档序号显示，存在映射 $mapped', (t) async {
+      final chat = _SeedChat((term) {
+        final session = ChatSession(term)
+          ..title = '多文件练习'
+          ..messages = [
+            {
+              'role': 'user',
+              'content': '出题',
+              'hasAttachments': true,
+              'fileNames': ['同名.pdf', '同名.pdf'],
+            },
+            {
+              'role': 'assistant',
+              'content': citing(1, 2),
+              'uiLanguage': 'v2',
+              'studyPages': [
+                [1, 2],
+              ],
+              if (mapped)
+                'studyDocuments': [
+                  [1, 2],
+                ],
+            },
+          ];
+        return ChatSession.read(jsonDecode(jsonEncode(session.toJson())));
+      });
+      final f = _ChatFlow(t, [], chat: chat);
+      await f.start();
+      await t.tap(find.byTooltip('对话列表'));
+      await t.pumpAndSettle();
+      await f.tap('多文件练习');
+      const full = '文档 2 · 第 2 页';
+      const short = '第 2 页';
+      expect(find.textContaining(short), findsNothing);
+      await f.tap('水路');
+      expect(find.text(mapped ? full : short), findsOneWidget);
+      expect(find.text(mapped ? short : full), findsNothing);
+      expect(find.textContaining('看原页'), findsNothing);
+      expect(f.client.requests, isEmpty);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'PDF 练习出处 · 整份授权仅在本机回看，读档后只显示页码',
     (t) async {

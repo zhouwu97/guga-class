@@ -107,6 +107,7 @@ extension _StudyHost on _AssistantState {
     });
     if (book == null) return null;
     book.pageSource = (file, page) => _studyPage(message, i, file, page);
+    book.pageLabel = (file, page) => studyPageLabel(message, file, page);
     final previous = i > 0 ? session.messages[i - 1] : null;
     final fileNames =
         (previous?['fileNames'] as List?)?.whereType<String>().join('、') ?? '';

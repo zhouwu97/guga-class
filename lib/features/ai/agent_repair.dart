@@ -1,9 +1,15 @@
 part of 'agent.dart';
 
+bool _hasToolQuiz(String text) =>
+    (text.contains('```') || text.contains('~~~')) &&
+    replyBlocks(
+      text,
+    ).any((b) => b.language.replaceAll('_', '-') == 'guga-study');
+
 // 工具前的题块已留在展示前缀，只能在最终汇总时参与核对，不能跟随工具历史回传。
 void _omitToolExercises(Completion answer) {
   final filtered = _studyContext(answer.text, keepTrace: true);
-  if (filtered != answer.text) {
+  if (filtered != answer.text || _hasToolQuiz(answer.reasoning)) {
     answer.text = filtered;
     answer.reasoning = '';
   }
@@ -113,17 +119,7 @@ Future<String> _finishExercises(
     snapshot(delivery);
     run?.studyStep();
     update(Completion()..text = body);
-    try {
-      final checked = await _checkExercises(
-        body,
-        blocks,
-        request: request,
-        snapshot: snapshot,
-      );
-      snapshot(checked);
-    } on FormatException {
-      // 无法整批解析时保留最近一次安全副本，不能退回已经发现分歧的题。
-    }
+    await _checkExercises(body, blocks, request: request, snapshot: snapshot);
     run?.studyStep(completed: !delivery.checks.contains(false));
   }
   var shift = 0;

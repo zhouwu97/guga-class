@@ -43,6 +43,293 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  for (final exam in [false, true]) {
+    final course = StudyCourse('纸艺', [
+      StudyLesson(
+        title: '分组',
+        exam: exam,
+        questions: [
+          for (var i = 0; i < 3; i++)
+            StudyQuestion('题$i', ['甲$i', '乙$i'], 0, '解析$i', topic: '考点$i'),
+        ],
+      ),
+    ]);
+    Future<void> render(WidgetTester t, StudyBook book) async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StudyReader(
+                (book: book, origin: '对话', canAsk: false),
+                inline: true,
+                outline: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await _tap(t, find.byTooltip('成绩操作'));
+      await _tap(t, find.text('重新测试'));
+    }
+
+    Future<void> finish(WidgetTester t, List<String> choices) async {
+      for (final choice in choices) {
+        await _tap(t, find.text(choice));
+        if (!exam) {
+          await _tap(t, find.text(choice == choices.last ? '查看成绩' : '下一题'));
+        }
+      }
+      if (exam) await _tap(t, find.text('交卷查看成绩'));
+    }
+
+    testWidgets('半轮回练 · 三题改对两题退出，重开后首轮不变，整卷 $exam', (t) async {
+      Object? saved;
+      final book = StudyBook(course, onSave: (data) => saved = data);
+      for (var i = 0; i < 3; i++) {
+        book.choose(0, i, 1);
+      }
+      if (exam) book.submit(0);
+      final chapter = book.chapters.single;
+      final first = chapter.picks;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: StudyQuiz(book: book, index: 0)),
+          ),
+        ),
+      );
+      Future<void> practice() async {
+        await _tap(t, find.byTooltip('成绩操作'));
+        await _tap(t, find.text('回练全部错题'));
+      }
+
+      await practice();
+      await finish(t, ['乙0', '乙1', '乙2']);
+      expect(find.text('本次回练答对 0 / 3'), findsOneWidget);
+      final before = jsonEncode(saved);
+      await practice();
+      await _tap(t, find.text('甲0'));
+      final afterOne = jsonEncode(saved);
+      if (!exam) await _tap(t, find.text('下一题'));
+      await _tap(t, find.text('甲1'));
+      final afterTwo = jsonEncode(saved);
+      if (!exam) await _tap(t, find.byTooltip('选择题目'));
+      await _tap(t, find.text(exam ? '放弃本轮，返回成绩' : '返回成绩'));
+      final pending = exam ? [0, 1, 2] : [2];
+      expect(chapter.remainingMistakes, pending);
+      expect(find.text('要再练'), findsNWidgets(pending.length));
+      expect(chapter.score, 0);
+      expect(chapter.picks, first);
+      expect(jsonEncode(saved), afterTwo);
+      LessonProgress reopen(String data) =>
+          StudyBook(course, saved: jsonDecode(data)).chapters.single;
+      expect(reopen(afterOne).remainingMistakes, exam ? [0, 1, 2] : [1, 2]);
+      final restored = reopen(afterTwo);
+      expect(restored.remainingMistakes, pending);
+      expect(restored.score, 0);
+      expect(restored.picks, first);
+      if (exam) {
+        expect(afterTwo, before);
+        expect(restored.attemptResult, '本次回练答对 0 / 3');
+      } else {
+        expect(find.textContaining('本次回练答对'), findsNothing);
+        expect(restored.attemptResult, isNull);
+        expect(find.text('练考点2'), findsOneWidget);
+        // 再练全部错题时，未答到的第二题仍保持已订正。
+        await practice();
+        await _tap(t, find.text('乙0'));
+        expect(chapter.remainingMistakes, [0, 2]);
+        expect(reopen(jsonEncode(saved)).remainingMistakes, [0, 2]);
+      }
+    });
+
+    testWidgets('练习卡回归 · 首次和本次重测分别计分 $exam', (t) async {
+      final book = StudyBook(course);
+      for (var i = 0; i < 3; i++) {
+        book.choose(0, i, i == 0 ? 0 : 1);
+      }
+      if (exam) book.submit(0);
+      await render(t, book);
+      await finish(t, ['甲0', '甲1', '甲2']);
+      expect(find.text('首次答对 1 / 3'), findsOneWidget);
+      expect(find.text('本次重测答对 3 / 3'), findsOneWidget);
+      expect(find.text('全部答对'), findsOneWidget);
+      expect(book.chapters.single.picks, {0: 0, 1: 1, 2: 1});
+    });
+
+    testWidgets('练习卡回归 · 重测新增错题、放弃、重开和定向改对 $exam', (t) async {
+      Object? saved;
+      final book = StudyBook(course, onSave: (data) => saved = data);
+      for (var i = 0; i < 3; i++) {
+        book.choose(0, i, 0);
+      }
+      if (exam) book.submit(0);
+      await render(t, book);
+      await finish(t, ['乙0', '甲1', '甲2']);
+      final chapter = book.chapters.single;
+      expect(chapter.remainingMistakes, [0]);
+      if (exam) expect(find.text('第 1 题 · 选了 B，正确答案是 A'), findsOneWidget);
+      expect(find.text('考点0还不稳，先补这个'), findsOneWidget);
+      expect(find.text('要再练'), findsOneWidget);
+      expect(find.text('已掌握'), findsNWidgets(2));
+      expect(find.text('全部答对'), findsNothing);
+      expect(chapter.score, 3);
+      expect(chapter.mistakes, isEmpty);
+      final before = jsonEncode(saved);
+      await _tap(t, find.byTooltip('成绩操作'));
+      await _tap(t, find.text('重新测试'));
+      await _tap(t, find.text('甲0'));
+      if (!exam) await _tap(t, find.byTooltip('选择题目'));
+      await _tap(t, find.text(exam ? '放弃本轮，返回成绩' : '返回成绩'));
+      expect(jsonEncode(saved), before);
+      expect(chapter.remainingMistakes, [0]);
+      expect(find.text('本次重测答对 2 / 3'), findsOneWidget);
+      final restored = StudyBook(course, saved: jsonDecode(before));
+      expect(restored.chapters.single.remainingMistakes, [0]);
+      await _tap(t, find.text('练考点0'));
+      await finish(t, ['甲0']);
+      expect(find.text('本次回练答对 1 / 1'), findsOneWidget);
+      expect(find.text('错题已改对'), findsOneWidget);
+      expect(find.text('已掌握'), findsNWidgets(3));
+      final corrected = StudyBook(course, saved: saved).chapters.single;
+      expect(corrected.remainingMistakes, isEmpty);
+      expect(corrected.attemptResult, '本次回练答对 1 / 1');
+      expect(corrected.lastPicks, {0: 0});
+      await _tap(t, find.byTooltip('成绩操作'));
+      await _tap(t, find.text('重新测试'));
+      await finish(t, ['乙0', '乙1', '甲2']);
+      expect(chapter.remainingMistakes, [0, 1]);
+      expect(find.text('本次重测答对 1 / 3'), findsOneWidget);
+      expect(find.text('本次回练答对 1 / 1'), findsNothing);
+      await _tap(t, find.byTooltip('成绩操作'));
+      await _tap(t, find.text('回练全部错题'));
+      expect(find.text(exam ? '0 / 2' : '1 / 2'), findsOneWidget);
+    });
+  }
+
+  testWidgets('PDF 练习出处 · 320 大字保留看原页、读屏文字和授权边界', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 720);
+    addTearDown(t.view.reset);
+    final book = StudyBook(
+      const StudyCourse('练习', [
+        StudyLesson(
+          title: '路线',
+          questions: [
+            StudyQuestion('怎么走？', ['水路', '旱路'], 0, '走水路。', file: 1, page: 2),
+          ],
+        ),
+      ]),
+    );
+    var opened = 0;
+    book.pageSource = (file, page) => (
+      open: () {
+        opened++;
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: StudyReader((
+            book: book,
+            origin: '对话',
+            canAsk: false,
+          ), outline: () {}),
+        ),
+      ),
+    );
+    await _tap(t, find.text('水路'));
+    expect(find.text('看原页 · 第 2 页'), findsOneWidget);
+    book.pageLabel = (file, page) {
+      expect((file, page), (1, 2));
+      return '文档 2 · 第 2 页';
+    };
+    book.refreshPages();
+    await t.pumpAndSettle();
+    const label = '文档 2 · 第 2 页';
+    const button = '看原页 · $label';
+    await _tap(t, find.text(button));
+    expect(opened, 1);
+    expect(find.bySemanticsLabel(button), findsOneWidget);
+    expect(t.getRect(find.text(button)).right, lessThanOrEqualTo(320));
+    expect(t.takeException(), isNull);
+    book.pageSource = (file, page) => (open: null);
+    book.refreshPages();
+    await t.pumpAndSettle();
+    expect(find.bySemanticsLabel(label), findsOneWidget);
+    expect(find.textContaining('看原页'), findsNothing);
+    book.pageSource = (file, page) => null;
+    book.pageLabel = (file, page) => fail('未授权的出处不应生成标签');
+    book.refreshPages();
+    await t.pumpAndSettle();
+    expect(find.textContaining('第 2 页'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  test('练习卡回归 · 旧改错记录、非法重测与未交卷存档', () {
+    final course = StudyCourse.parse(_paper)!;
+    LessonProgress read(Map extra) => StudyBook(
+      course,
+      saved: [
+        {
+          'picks': [0, 0],
+          'submitted': true,
+          ...extra,
+        },
+      ],
+    ).chapters.single;
+    final old = read({
+      'corrected': [0, 1, -1, '1'],
+    });
+    expect(old.remainingMistakes, isEmpty);
+    expect(old.attemptResult, isNull);
+    expect(old.retried, isFalse);
+    for (final invalid in [
+      null,
+      false,
+      [0],
+      [0, null],
+      [0, '1'],
+      [0, -1],
+      [3, 0],
+    ]) {
+      final chapter = read({
+        'retryPicks': invalid,
+        'corrected': [0],
+      });
+      expect(chapter.attemptResult, isNull);
+      expect(chapter.remainingMistakes, [0]);
+      expect(chapter.picks, {0: 0, 1: 0});
+    }
+    for (final invalid in [
+      [1, null],
+      [null, 3],
+      [null, 0],
+      [null, null],
+    ]) {
+      final chapter = read({
+        'retryPicks': [1, 2],
+        'practicePicks': invalid,
+      });
+      expect(chapter.remainingMistakes, [1]);
+      expect(chapter.lastPicks, {0: 1, 1: 2});
+      expect(chapter.attemptResult, '本次重测答对 1 / 2');
+    }
+    final unfinished = read({
+      'submitted': false,
+      'retryPicks': [1, 2],
+    });
+    expect(unfinished.attemptResult, isNull);
+    expect(unfinished.remainingMistakes, isEmpty);
+    expect(unfinished.score, isNull);
+  });
+
   for (final width in [320.0, 390.0]) {
     for (final dark in [false, true]) {
       testWidgets('练习卡 · $width 大字 $dark，提示、公式、错因、选项折叠与朗读', (t) async {
@@ -437,6 +724,7 @@ void main() {
       await answer('正确项0');
       if (exam) expect(chapter.remainingMistakes, [0, 1, 2]);
       await answer('干扰项2', last: true);
+      expect(find.text('本次回练答对 1 / 2'), findsOneWidget);
       expect(chapter.remainingMistakes, [1, 2]);
       expect(primary(), '练单位换算');
       await tap('练单位换算');
@@ -1248,7 +1536,8 @@ void main() {
       await tap('泉组');
       concealed();
       await tap('交卷查看成绩');
-      expect(find.text('答对 1 / 2'), findsOneWidget);
+      expect(find.text('首次答对 1 / 2'), findsOneWidget);
+      expect(find.text('本次重测答对 2 / 2'), findsOneWidget);
       expect(book.chapters.single.mistakes, [1]);
       expect(t.takeException(), isNull);
     });
@@ -1351,7 +1640,8 @@ void main() {
       await tap('下一题');
       await tap('不一定');
       await tap('查看成绩');
-      expect(find.text('答对 1 / 2'), findsOneWidget);
+      expect(find.text('首次答对 1 / 2'), findsOneWidget);
+      expect(find.text('本次重测答对 2 / 2'), findsOneWidget);
       expect(book.chapters.first.mistakes, [0]);
       await tap('继续下一课');
       expect(find.text('上一课 · 1 个易错点'), findsOneWidget);

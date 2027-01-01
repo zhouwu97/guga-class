@@ -594,7 +594,8 @@ void _studyFlows() {
     await f.tap('冬青标记');
     await f.tap('蓝羽班');
     await f.tap('交卷查看成绩');
-    expect(find.text('答对 1 / 2'), findsOneWidget);
+    expect(find.text('首次答对 1 / 2'), findsOneWidget);
+    expect(find.text('本次重测答对 2 / 2'), findsOneWidget);
     await t.enterText(editor, '保留我的输入');
     await f.tap(action);
     expect(draft(), '保留我的输入');
@@ -1785,6 +1786,71 @@ void _studyCheckFlows() {
     expect(f.client.requests, hasLength(1));
   });
 
+  testWidgets('练习卡回归 · 重测收起题后正文，放弃、手动展开和交卷恢复', (t) async {
+    final f = await start(t);
+    final paper = _otherQuiz.replaceFirst('"title"', '"mode":"exam","title"');
+    await f.ask(0, '出一份整卷。');
+    await f.checked(0, '$paper\n$tail');
+    final summary = find.textContaining(tail, findRichText: true);
+    await f.tap(folded);
+    await f.tap('水路');
+    await f.tap('交卷查看成绩');
+    expect(summary, findsWidgets);
+    await f.scoreAction('重新测试');
+    expect(summary, findsNothing);
+    await f.tap('返回成绩');
+    expect(summary, findsWidgets);
+    await f.scoreAction('重新测试');
+    await f.tap(folded);
+    expect(summary, findsWidgets);
+    await f.tap('返回成绩');
+    await f.scoreAction('重新测试');
+    await f.tap('水路');
+    expect(summary, findsNothing);
+    await f.tap('交卷查看成绩');
+    expect(summary, findsWidgets);
+    await reopenTail(f);
+    expect(find.text('本次重测答对 1 / 1'), findsOneWidget);
+    expect(summary, findsWidgets);
+  });
+
+  testWidgets('练习卡回归 · 清单退出重测恢复总结，逐题答完同步对话', (t) async {
+    final f = await start(t);
+    await f.ask(0, '出一道题。');
+    await f.checked(0, '$_otherQuiz\n$tail');
+    await f.tap('水路');
+    await f.tap('查看成绩');
+    final summary = find.textContaining(tail, findRichText: true);
+    Future<void> back() async {
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    }
+
+    await f.tap('复习清单');
+    await f.tap('1. 雾屿邮路的颜色约定');
+    await f.scoreAction('重新测试');
+    await back();
+    await back();
+    expect(summary, findsWidgets);
+    expect(find.text('答对 1 / 1'), findsOneWidget);
+    await f.tap('复习清单');
+    await f.tap('1. 雾屿邮路的颜色约定');
+    await f.scoreAction('重新测试');
+    await f.tap('旱路');
+    await back();
+    await back();
+    expect(find.text('首次答对 1 / 1'), findsOneWidget);
+    expect(find.text('本次重测答对 0 / 1'), findsOneWidget);
+    expect(find.text('回练错题'), findsOneWidget);
+    await f.scoreAction('重新测试');
+    expect(find.text(folded), findsOneWidget);
+    await f.tap('水路');
+    expect(summary, findsWidgets);
+    await f.tap('查看成绩');
+    expect(find.text('本次重测答对 1 / 1'), findsOneWidget);
+    expect(find.text('回练错题'), findsNothing);
+  });
+
   testWidgets('题后正文 · 多课最后一课完成后自动展开', (t) async {
     final f = await start(t);
     await f.ask(0, '出一个两课的小测。');
@@ -1851,6 +1917,25 @@ void _studyCheckFlows() {
     expect(find.text(folded), findsOneWidget);
     expect(find.textContaining('不应提前出现的结论', findRichText: true), findsNothing);
     expect(f.chat!.saved!.messages.last['studyTailRemoved'], isNull);
+  });
+
+  testWidgets('练习卡回归 · 错嵌第二题走补发并核对两题', (t) async {
+    final f = await start(t);
+    const second = '["红封走旱路，应走哪里？",["河道","陆道"],1,"红封对应陆道。"]';
+    final nested = _otherQuiz.replaceFirst(']]}', ',$second]]}');
+    final fixed = _otherQuiz.replaceFirst(']]}', '],$second]}');
+    await f.ask(0, '出两题。');
+    await f.reply(0, nested);
+    await f.until(() => f.client.requests.length == 2);
+    expect(jsonEncode(f.client.requests.last.body), contains('练习未能通过解析'));
+    await f.reply(1, fixed);
+    await f.until(() => f.client.requests.length == 3);
+    expect(jsonEncode(f.client.requests.last.body), contains('红封走旱路'));
+    await f.complete(2, _studyResult([0, 1]));
+    expect(f.chat!.saved!.messages.last['content'], fixed);
+    await f.tap('水路');
+    await f.tap('下一题');
+    expect(find.text('陆道'), findsOneWidget);
   });
 
   testWidgets('核对练习 · 本机补齐末尾括号后，核对、显示和重开共用修复后的题卡', (t) async {

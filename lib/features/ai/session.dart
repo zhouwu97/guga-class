@@ -67,6 +67,53 @@ List<List<int>>? studyPageReferences(String text, Set<(int, int)> allowed) {
         ];
 }
 
+// 只接受与本条题目出处一一对应的编号，不能按旧档文件名猜测 file 的排列。
+List<List<int>>? _readStudyDocuments(
+  Object? raw,
+  List<List<int>> pages,
+  Data? question,
+) {
+  final names = question?['fileNames'];
+  if (raw is! List ||
+      question?['role'] != 'user' ||
+      names is! List ||
+      names.length < 2 ||
+      names.length > 10 ||
+      names.any((name) => name is! String)) {
+    return null;
+  }
+  final files = pages.map((p) => p.first).toSet();
+  if (raw.length != files.length) return null;
+  final seen = <int>{};
+  final result = <List<int>>[];
+  for (final pair in raw) {
+    if (pair case [final int file, final int document]
+        when files.remove(file) &&
+            file <= names.length &&
+            document >= 1 &&
+            document <= names.length &&
+            seen.add(document)) {
+      result.add([file, document]);
+    } else {
+      return null;
+    }
+  }
+  return result;
+}
+
+/// 仅为已核实的出处生成显示文字，不授予读取权限。
+String studyPageLabel(Data message, int file, int page) {
+  final documents = message['studyDocuments'];
+  if (documents is List) {
+    for (final pair in documents) {
+      if (pair case [final int id, final int document] when id == file) {
+        return '文档 $document · 第 $page 页';
+      }
+    }
+  }
+  return '第 $page 页';
+}
+
 int estimateTokens(String text) => (tokenWeight(text) + 3) ~/ 4;
 
 /// 以四分之一 token 为单位累加，完整序列只在最后向上取整。
@@ -114,6 +161,7 @@ class ChatSession {
       if (m is! Map) continue;
       final row = Data.from(m);
       final pages = row.remove('studyPages');
+      final documents = row.remove('studyDocuments');
       if (row['role'] == 'assistant' &&
           row['content'] is String &&
           pages is List) {
@@ -124,6 +172,10 @@ class ChatSession {
         if (refs.length == pages.length) {
           if (studyPageReferences(row['content'], refs) case final valid?) {
             row['studyPages'] = valid;
+            if (_readStudyDocuments(documents, valid, messages.lastOrNull)
+                case final mapping?) {
+              row['studyDocuments'] = mapping;
+            }
           }
         }
       }

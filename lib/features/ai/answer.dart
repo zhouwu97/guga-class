@@ -568,6 +568,7 @@ class StudyTail extends StatefulWidget {
 
 class _StudyTailState extends State<StudyTail> {
   bool opened = false;
+  Object? openedRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -575,7 +576,13 @@ class _StudyTailState extends State<StudyTail> {
     final book = widget.book;
     final collapsed = AiPressable(
       scale: .985,
-      onTap: () => setState(() => opened = true),
+      onTap: () => setState(() {
+        if (book?.activeRetry case final token?) {
+          openedRetry = token;
+        } else {
+          opened = true;
+        }
+      }),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 44),
         child: Row(
@@ -605,16 +612,19 @@ class _StudyTailState extends State<StudyTail> {
       ),
       child: Padding(
         padding: const EdgeInsets.only(top: 6),
-        child: opened
-            ? widget.child
-            : book == null
-            ? collapsed
+        child: book == null
+            ? (opened ? widget.child : collapsed)
             : ListenableBuilder(
                 listenable: book,
-                // 勾选课程完成和整卷答满都不能代替交卷。
-                builder: (_, _) => book.chapters.every((c) => c.finished)
-                    ? widget.child
-                    : collapsed,
+                builder: (_, _) {
+                  if (book.activeRetry case final token?) {
+                    return token == openedRetry ? widget.child : collapsed;
+                  }
+                  // 勾选课程完成和整卷答满都不能代替交卷。
+                  return opened || book.chapters.every((c) => c.finished)
+                      ? widget.child
+                      : collapsed;
+                },
               ),
       ),
     );
