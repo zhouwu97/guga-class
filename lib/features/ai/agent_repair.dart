@@ -46,9 +46,27 @@ Future<String> _finishExercises(
       answer.finished &&
       (answer.finishReason == null || answer.finishReason == 'stop') &&
       answer.calls.isEmpty;
-  if (finished && canRequest()) {
-    final invalid = _invalidExercises(body);
-    if (invalid.isNotEmpty) {
+  if (finished) {
+    var invalid = _invalidExercises(body);
+    final fixed = StringBuffer();
+    var offset = 0;
+    for (final block in invalid) {
+      if (block.incomplete) continue;
+      final source = StudyCourse.repairTail(block.source);
+      if (source == null) continue;
+      fixed
+        ..write(body.substring(offset, block.sourceStart))
+        ..write(source);
+      offset = block.sourceStart + block.source.length;
+    }
+    if (offset > 0) {
+      body = (fixed..write(body.substring(offset))).toString();
+      // 前一块的长度可能改变，剩余补发必须按修复后的正文定位。
+      invalid = _invalidExercises(body);
+    }
+    if (invalid.isNotEmpty && canRequest()) {
+      // 等待其余题块补发时停止，已修好的题也应按新正文交付。
+      if (offset > 0) update(Completion()..text = body);
       final replacement = await request([
         {
           'role': 'assistant',

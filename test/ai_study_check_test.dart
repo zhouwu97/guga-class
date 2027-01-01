@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
@@ -100,6 +101,156 @@ void main() {
 
   final one = _quiz(_one);
   final two = _quiz(_two);
+  const stem = r'读到 "}]}"、[ 和 \\" 时，白封走哪条路？';
+  final exam = _quiz({
+    'title': '送信整卷',
+    'mode': 'exam',
+    'questions': [
+      [
+        stem,
+        ..._old.skip(1),
+        {
+          'hint': '看符号 }、] 和 "。',
+          'topic': '标记',
+          'miss': ['漏了 [', '误读了 {', ''],
+        },
+      ],
+    ],
+  }).replaceFirst('"questions":', '\n  "questions" : ');
+  final missingArray = exam.replaceFirst('}]]}\n', '}]}\n');
+  final course = _quiz({
+    'title': '计时课程',
+    'lessons': [
+      {
+        'title': '日',
+        'questions': [_first],
+      },
+      {
+        'title': '时',
+        'questions': [_last],
+      },
+    ],
+  }).replaceFirst('guga-study', 'guga_study');
+  final missingObject = course.replaceFirst(']}\n```', ']\n```');
+  test('本机修复 · 只改末尾右括号，保留转义写法和换行缩进', () {
+    final source = jsonEncode(_one).replaceFirst('白', r'\u767d');
+    final indented = source.replaceFirst(']]}', ']\r\n  ]\t}\r\n');
+    expect(StudyCourse.repairTail(indented), isNull);
+    expect(
+      StudyCourse.repairTail(indented.replaceFirst(']\t}', '}\t]')),
+      indented,
+    );
+    expect(
+      StudyCourse.repairTail(indented.replaceFirst('}\r\n', '}}\r\n')),
+      indented,
+    );
+    for (final suffix in ['', ',{]}', ',']) {
+      expect(
+        StudyCourse.repairTail(source.replaceFirst(']]}', suffix)),
+        isNull,
+      );
+    }
+  });
+  for (final responses in [false, true]) {
+    final protocol = responses ? 'Responses' : 'Chat';
+    test('本机修复 · $protocol 整卷缺 ]、课程缺 }，不补发，核对与读档使用同一份题', () async {
+      expect(missingArray, isNot(exam));
+      expect(missingObject, isNot(course));
+      server
+        ..responses = responses
+        ..reply('先看题。\n$missingArray\n继续。\n$missingObject\n结尾。');
+      if (aiBuiltinEnabled) server.reply(_all);
+      final answer = await send();
+      final expected = '先看题。\n$exam\n继续。\n$course\n结尾。';
+      expect(answer.text, expected);
+      expect(
+        server.paths,
+        List.filled(
+          aiBuiltinEnabled ? 2 : 1,
+          responses ? '/v1/responses' : '/v1/chat/completions',
+        ),
+      );
+      expect(answer.studyCheck, aiBuiltinEnabled ? [true, true] : null);
+      if (aiBuiltinEnabled) {
+        final text = server.bodies.last['messages'].last['content'] as String;
+        final data = jsonDecode(text.split('\n').last);
+        expect(data['questions'], [
+          {'id': 0, 'question': stem, 'choices': _old[1]},
+          {'id': 1, 'question': _first[0], 'choices': _first[1]},
+          {'id': 2, 'question': _last[0], 'choices': _last[1]},
+        ]);
+      }
+      final chat = ChatSession('学期')..record('user', '出题');
+      final row = chat.record('assistant', answer.text);
+      if (answer.studyCheck != null) row['studyCheck'] = answer.studyCheck;
+      final saved = ChatSession.read(jsonDecode(jsonEncode(chat.toJson())));
+      expect(saved.messages.last['content'], expected);
+      expect(saved.messages.last['studyCheck'], answer.studyCheck);
+      final history = saved.outbound().last['content'] as String;
+      expect(history, contains('送信整卷'));
+      expect(history, contains('计时课程'));
+      expect(history, isNot(contains(_old.last as String)));
+    });
+
+    test('本机修复 · $protocol 只补发中间缺括号、内容截断、校验失败或围栏未闭合的块', () async {
+      final invalid = [
+        two.replaceFirst('],["一小时', ',["一小时'),
+        two.replaceFirst('],0,', '},0,'),
+        one.replaceFirst('"]]}', ']]}'),
+        one.replaceFirst('],2,', ']2,'),
+        missingArray.replaceFirst('],2,', '],9,'),
+        missingArray.substring(0, missingArray.lastIndexOf('\n```')),
+      ];
+      final good = one.replaceFirst('"title":', '"title" : ');
+      final draft = invalid.join('\n');
+      final replacement = List.filled(invalid.length, one).join('\n');
+      server
+        ..responses = responses
+        ..reply('$missingArray\n$good\n$draft')
+        ..reply(replacement);
+      if (aiBuiltinEnabled) {
+        server.reply(
+          jsonEncode([
+            for (var i = 0; i < invalid.length + 2; i++)
+              {
+                'id': i,
+                'answers': [2],
+              },
+          ]),
+        );
+      }
+      final answer = await send();
+      expect(server.bytes, hasLength(aiBuiltinEnabled ? 3 : 2));
+      final repair = server.bodies[1]['messages'] as List;
+      expect(repair[repair.length - 2]['content'], draft);
+      expect(answer.text, '$exam\n$good\n$replacement');
+    });
+  }
+
+  for (final truncated in [false, true]) {
+    test('本机修复 · 额度耗尽时仍能修复，截断响应不修 $truncated', () async {
+      server.replies.add((r) {
+        r.write(
+          server.encode({
+            'choices': [
+              {
+                'finish_reason': truncated ? 'length' : 'stop',
+                'message': {'content': missingArray},
+              },
+            ],
+          }),
+        );
+      });
+      final answer = await send(budget: AgentBudget(requestLimit: 1));
+      expect(server.bytes, hasLength(1));
+      expect(answer.text, truncated ? missingArray : exam);
+      expect(
+        answer.studyCheck,
+        aiBuiltinEnabled && !truncated ? [false] : null,
+      );
+    });
+  }
+
   test('普通正文、推演和代码示例都不请求核对', () async {
     final text = '这是讲解。\n```trace\n{}\n```\n````markdown\n$one\n````';
     server.reply(text);
@@ -149,6 +300,50 @@ void main() {
 
   for (final responses in [false, true]) {
     final protocol = responses ? 'Responses' : 'Chat';
+    test('$protocol 缺少或写错附加字段只影响对应字段，不触发补发或重出', () async {
+      final quiz = _quiz({
+        ..._two,
+        'questions': [
+          _first,
+          [
+            ..._last,
+            {
+              'hint': false,
+              'topic': '时间换算',
+              'miss': ['错因'],
+            },
+          ],
+        ],
+      });
+      server
+        ..responses = responses
+        ..reply(quiz)
+        ..reply('[{"id":0,"answers":[0]},{"id":1,"answers":[1]}]');
+      final answer = await send();
+      expect(server.bytes, hasLength(2));
+      final guide = server.bodies.first['messages'].first['content'] as String;
+      expect(guide, contains('每题必写${AgentContext.studyQuestionFormat}'));
+      expect(guide, contains('解析,{"hint":'));
+      expect(guide, contains('"topic":'));
+      expect(guide, contains('"miss":['));
+      expect(guide, contains('不编页码'));
+      expect(
+        guide,
+        contains(
+          '用户要互动推演或带着逐步预测时，数据齐全就直接输出含全部步骤的 ```trace 围栏，由卡片逐步提问和揭晓，不改成文字来回问。缺数据才先问。',
+        ),
+      );
+      expect(guide, contains('labels、edges均在每个case内'));
+      expect(payload(1)['questions'], hasLength(2));
+      expect(answer.studyCheck, [true]);
+      final lesson = exerciseBlocks(answer.text).single.course.lessons.single;
+      expect(lesson.questions.first.toRow(), _first);
+      expect(lesson.questions.last.toRow(), [
+        ..._last,
+        {'topic': '时间换算'},
+      ]);
+    });
+
     test('$protocol 代码题保留完整代码块，排除推演和题后答案', () async {
       const code = '```python\nvalues = [5, 8, 13]\nprint(values[1])\n```';
       const trace = '~~~trace\n{"title":"不要回传的推演"}\n~~~';
@@ -268,6 +463,23 @@ void main() {
         ...data,
         'questions': [_first, _new],
       });
+      final requests = server.bodies;
+      String instruction(int index) {
+        final messages = requests[index]['messages'] as List;
+        return messages[messages.length - 2]['content'] as String;
+      }
+
+      for (final index in [1, 3]) {
+        final solve = instruction(index);
+        expect(solve, contains('所考范围和通常理解'));
+        expect(solve, contains('题干给定语境中同样成立才算多解'));
+        expect(solve, contains('罕见义项、生僻约定或改变题意'));
+        expect(solve, contains('多解列全'));
+        expect(solve, contains('条件不足或无法判断返回 null'));
+        expect(solve, contains('计算与选项不符时以计算结果为准'));
+      }
+      expect(instruction(2), contains('每题必写 hint、topic、miss'));
+      expect(instruction(2), contains(AgentContext.studyQuestionFormat));
       final repair = utf8.decode(server.bytes[2]);
       expect(repair, contains(_old.first as String));
       expect(repair, isNot(contains(_first.first as String)));

@@ -1,9 +1,14 @@
-part of 'answer.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../ui.dart' show IosColors, showDockToast;
+import 'answer_format.dart' show codeBlockColors, codeSpan;
 
 /// 代码卡使用中性灰底，左上显示语言，右上提供复制，长代码可以展开。
 class CodeCard extends StatefulWidget {
-  const CodeCard(this.lang, this.body, {super.key});
+  const CodeCard(this.lang, this.body, {super.key, this.onCodeTap});
   final String lang, body;
+  final VoidCallback? onCodeTap;
   @override
   State<CodeCard> createState() => _CodeCardState();
 }
@@ -40,6 +45,8 @@ class _CodeCardState extends State<CodeCard> {
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
       child: SelectableText.rich(
         cached ??= codeSpan(source, widget.lang, ios.dark),
+        // 可选择文本会接管轻触，嵌在选项里时仍要能点代码作答。
+        onTap: widget.onCodeTap,
         style: TextStyle(
           fontFamily: 'monospace',
           fontSize: 13,

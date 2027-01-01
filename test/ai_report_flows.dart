@@ -59,8 +59,9 @@ void _reportTests() {
   }
 
   group('练习重出', () {
+    // 选项数组中途缺括号，不能用结尾修复替代补发。
     const bad =
-        '```guga-study\n{"title":"练习","questions":[["选出偶数",["一","二"],1,"二可以被二整除"]}\n```';
+        '```guga-study\n{"title":"练习","questions":[["选出偶数",["一","二",1,"二可以被二整除"]]}\n```';
     const good =
         '```guga-study\n{"title":"练习","questions":[["选出偶数",["一","二"],1,"二可以被二整除"]]}\n```';
     test('仅重出不合格的练习，前后正文、图和已通过的题目原样保留', () async {
@@ -96,17 +97,22 @@ void _reportTests() {
       }
     });
 
-    test('仅有完成帧的流也能恢复练习', () async {
-      final run = AgentRun('quiz')..start();
-      addTearDown(run.finish);
-      final client = _Client([
-        _reportResponse(bad),
-        _reportResponse(good),
-        if (aiBuiltinEnabled) _reportResponse(_studyResult([1])),
-      ]);
-      expect((await _reportRun(client, run)).text, good);
-      expect(client.requests, hasLength(aiBuiltinEnabled ? 3 : 2));
-    });
+    for (final local in [false, true]) {
+      test('仅有完成帧的流也能恢复练习，本机修复 $local', () async {
+        final run = AgentRun('quiz')..start();
+        addTearDown(run.finish);
+        final client = _Client([
+          _reportResponse(local ? good.replaceFirst(']]}', ']}') : bad),
+          if (!local) _reportResponse(good),
+          if (aiBuiltinEnabled) _reportResponse(_studyResult([1])),
+        ]);
+        expect((await _reportRun(client, run)).text, good);
+        expect(
+          client.requests,
+          hasLength((aiBuiltinEnabled ? 2 : 1) + (local ? 0 : 1)),
+        );
+      });
+    }
 
     test('合格练习和普通代码中的示例都不补发', () async {
       for (final text in [good, '````markdown\n$bad\n````']) {

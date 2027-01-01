@@ -16,6 +16,8 @@ import '../../ai_endpoint.dart' show aiBuiltinEnabled;
 import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import 'answer_code_card.dart';
+export 'answer_code_card.dart' show CodeCard;
 import 'answer_format.dart';
 import 'answer_table.dart';
 import 'glass.dart' show AiPressable;
@@ -39,7 +41,6 @@ import 'generative_ui/state.dart' show GugaUiStateRegistry;
 
 part 'answer_content.dart';
 part 'answer_html.dart';
-part 'answer_code_card.dart';
 
 Future<void> confirmAnswerLink(
   BuildContext context,
@@ -149,12 +150,7 @@ class Answer extends StatelessWidget {
       ),
       h3: body.copyWith(fontSize: 17, fontWeight: FontWeight.w700),
       strong: const TextStyle(fontWeight: FontWeight.w700),
-      code: TextStyle(
-        fontFamily: 'monospace',
-        fontSize: 14,
-        backgroundColor: ios.fill,
-        color: scheme.onSurface,
-      ),
+      code: inlineCodeStyle(context),
       blockquoteDecoration: BoxDecoration(
         border: Border(left: BorderSide(color: ios.separator, width: 3)),
       ),

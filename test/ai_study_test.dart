@@ -128,6 +128,182 @@ void main() {
     }
   }
 
+  for (final exam in [false, true]) {
+    testWidgets('练习代码 · 320 大字，题面、选项、判分与复习清单一致，整卷 $exam', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 720);
+      addTearDown(t.view.reset);
+      const literal = '**照录** [提示](https://example.invalid) ![图](x.png)';
+      const stemCode = r'final tag = r"$x$"; int read() => tag.length;';
+      const question = StudyQuestion(
+        r'哪句能显示 `read()` 的值 $1+2$？'
+            '\n```dart\n$stemCode\n```\n$literal',
+        [r'调用 `show($x$)`', '```dart\nshow(3);\n```'],
+        1,
+        '用 `print` 验证。```dart\nprint(read());\n```',
+      );
+      final book = StudyBook(
+        StudyCourse('代码阅读', [
+          StudyLesson(title: '读取', questions: const [question], exam: exam),
+          const StudyLesson(
+            title: '回顾',
+            questions: [
+              StudyQuestion('还有疑问吗？', ['有', '没有'], 0, '回看上题。'),
+            ],
+          ),
+        ]),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: exam ? ThemeData.dark() : ThemeData.light(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.35)),
+            child: child!,
+          ),
+          home: StudyOutline((book: book, origin: '对话生成', canAsk: false)),
+        ),
+      );
+      Future<void> tap(String label) => _tap(t, find.text(label));
+      void checkText({bool explained = false, bool options = true}) {
+        final cards = t.widgetList<CodeCard>(find.byType(CodeCard));
+        expect(cards.map((w) => (w.lang, w.body.trimRight())), [
+          ('dart', stemCode),
+          if (options) ('dart', 'show(3);'),
+          if (explained) ('dart', 'print(read());'),
+        ]);
+        expect(find.byType(Math), findsOneWidget);
+        expect(find.textContaining(literal), findsOneWidget);
+        final code = Answer.sheet(t.element(find.byType(CodeCard).first)).code!;
+        final inline = <String>[];
+        for (final w in t.widgetList<RichText>(find.byType(RichText))) {
+          w.text.visitChildren((span) {
+            if (span is TextSpan &&
+                span.style?.fontFamily == code.fontFamily &&
+                span.style?.backgroundColor == code.backgroundColor) {
+              inline.add(span.toPlainText());
+            }
+            return true;
+          });
+        }
+        expect(inline, contains('read()'));
+        if (options) expect(inline, contains(r'show($x$)'));
+        if (explained) expect(inline, contains('print'));
+        expect(find.bySemanticsLabel(RegExp('`')), findsNothing);
+        expect(t.takeException(), isNull);
+      }
+
+      await tap('1. 读取');
+      checkText();
+      Finder option(int i) =>
+          find.byKey(ValueKey(exam ? 'paper-0-$i' : 'study-option-$i'));
+      for (final (i, text) in [r'show($x$)', 'show(3);'].indexed) {
+        await t.ensureVisible(option(i));
+        await t.pumpAndSettle();
+        final label = t.getSemantics(option(i)).label;
+        expect(label, contains(text));
+        expect(label, isNot(contains('`')));
+      }
+      await _tap(t, option(0));
+      if (exam) {
+        await tap('交卷查看成绩');
+        await tap('第 1 题 · 选了 A，正确答案是 B');
+        checkText(explained: true);
+      } else {
+        checkText(explained: true);
+        await tap('查看成绩');
+      }
+      await _tap(t, find.byTooltip('成绩操作'));
+      await tap('复习解析');
+      checkText(explained: true);
+      await tap('返回成绩');
+      await tap('继续下一课');
+      await tap('上一课 · 1 个易错点');
+      checkText(explained: true, options: false);
+    });
+  }
+
+  testWidgets('练习代码 · 窄屏大字展开长选项不会误答，轻触代码可作答', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 730);
+    addTearDown(t.view.reset);
+    final lines = List.generate(15, (i) => 'print($i);').join('\n');
+    final source = jsonEncode({
+      'title': '输出',
+      'questions': [
+        [
+          '选出完整的循环展开结果。',
+          ['```python\n$lines\n```', 'print(0);'],
+          0,
+          '一共执行十五次。',
+        ],
+      ],
+    });
+    late StudyBook book;
+    await t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.35)),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: Answer(
+                '```guga-study\n$source\n```',
+                studyBuilder: (body, index) {
+                  book = StudyBook(StudyCourse.parse(body)!);
+                  return StudyQuiz(book: book, index: index);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _tap(t, find.byTooltip('复制代码'));
+    expect(book.chapters.single.picks, isEmpty);
+    await _tap(t, find.text('展开剩余 5 行'));
+    expect(find.text('收起代码'), findsOneWidget);
+    expect(book.chapters.single.picks, isEmpty);
+    await _tap(
+      t,
+      find.descendant(
+        of: find.byType(CodeCard),
+        matching: find.byType(SelectableText),
+      ),
+    );
+    expect(find.text('回答正确'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('练习代码 · 未闭合的行内标记和围栏按原文显示', (t) async {
+    const stem = '保留 `unfinished';
+    const option = '```dart\nprint(1);';
+    const explanation = '检查输出\n```text\n1';
+    final book = StudyBook(
+      const StudyCourse('原文', [
+        StudyLesson(
+          title: '标记',
+          questions: [
+            StudyQuestion(stem, [option, '无输出'], 1, explanation),
+          ],
+        ),
+      ]),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: StudyQuiz(book: book, index: 0)),
+        ),
+      ),
+    );
+    expect(find.text(stem), findsOneWidget);
+    expect(find.text(option), findsOneWidget);
+    await _tap(t, find.text('无输出'));
+    expect(find.text(explanation), findsOneWidget);
+    expect(find.byType(CodeCard), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   for (final canAsk in [false, true]) {
     testWidgets('整卷 · 初考和重测隐藏提示，回练和复习按权限提供提示 $canAsk', (t) async {
       const clue = '先数折痕。';

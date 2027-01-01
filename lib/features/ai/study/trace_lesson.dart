@@ -12,9 +12,9 @@ class TraceLesson {
   final List<TraceCase> cases;
 
   static const guide = r'''
-按用户规则和输入互动推演或分步预测，缺则问。通解用最终公式或代码回验样例，列中间值对照题面和推演，再验最小规模、边界，有误修正。分清可行与最优，说明证明局限。
-独立 ```trace 围栏仅JSON {title,kind,cases}，下标从0起，禁额外字段、脚本、外链。cases数组每组含name、initial、steps，可加与initial等长的labels。调参用顶层parameter，至少两组，name写参数值。initial和每步完整values用一维短文本数组。
-kind选array序列（0~24格，空帧[]，每组须有非空帧）、table表格（加cols，1~8列按行铺满≤64格）、graph图（labels区分≤10顶点，edges数组项[起点下标,终点下标,边标签]，有向加directed:true）。仅无labels的array可变长，其余同initial长。
+用户要互动推演或带着逐步预测时，数据齐全就直接输出含全部步骤的 ```trace 围栏，由卡片逐步提问和揭晓，不改成文字来回问。缺数据才先问。通解用最终公式或代码回验样例，列中间值对照题面和推演，再验最小规模、边界，有误修正。分清可行与最优，说明证明局限。
+独立 ```trace 围栏仅JSON {title,kind,cases}，下标从0起，禁额外字段、脚本、外链。cases数组每项含name、initial、steps，可加与initial等长的labels。调参用顶层parameter，至少两组，name写参数值。initial和每步完整values用一维短文本数组。
+kind选array序列（0~24格，空帧[]，每组须有非空帧）、table表格（加cols，1~8列按行铺满≤64格）、graph图（labels、edges均在每个case内，顶点名各异≤10个，边数组项[起点下标,终点下标,边标签]，有向加directed:true）。仅无labels的array可变长，其余同initial长。
 steps每步含values、解释why，可用active、links下标数组分别高亮格、边。预测在动作当步给ask及2~6个不同choices，先显示前帧（首步initial），揭晓才显示values、why。answer填验算后的正确下标，并列任选用下标数组。
 ''';
 

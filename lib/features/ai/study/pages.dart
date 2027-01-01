@@ -5,13 +5,13 @@ import 'package:flutter/services.dart';
 
 import '../../../ui.dart';
 import '../ai_theme.dart';
-import '../answer_format.dart' show FormulaText;
 import '../generative_ui/lang/lang_view.dart';
 import '../glass.dart';
 import '../memory/memory_filter.dart' show containsSensitiveMemory;
 import 'course.dart';
 import 'quiz.dart';
 import 'sample.dart';
+import 'text.dart';
 
 // 学习页沿用 AI 对话的纸面、标题胶囊与独立返回键。
 class _StudyPage extends StatelessWidget {
@@ -544,12 +544,22 @@ class _StudyReaderState extends State<StudyReader> {
             else
               IosDisclosure(
                 title: '上一课 · ${previous.mistakes.length} 个易错点',
-                child: FormulaText(
-                  [
-                    for (final m in previous.mistakes)
-                      '${previous.lesson.questions[m].question}\n${previous.lesson.questions[m].explanation}',
-                  ].join('\n\n'),
-                  style: const TextStyle(height: 1.55),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final m in previous.mistakes) ...[
+                      if (m != previous.mistakes.first)
+                        const SizedBox(height: 16),
+                      StudyText(
+                        previous.lesson.questions[m].question,
+                        style: const TextStyle(height: 1.55),
+                      ),
+                      StudyText(
+                        previous.lesson.questions[m].explanation,
+                        style: const TextStyle(height: 1.55),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             const SizedBox(height: 12),

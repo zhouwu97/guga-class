@@ -17,6 +17,7 @@ import 'package:highlight/languages/typescript.dart';
 import 'package:highlight/languages/sql.dart';
 import 'package:highlight/languages/json.dart';
 
+import '../../ios.dart' show IosColors;
 import 'answer_math.dart';
 import 'answer_table.dart';
 
@@ -244,18 +245,44 @@ Math? _answerFormula(
   return math;
 }
 
-// 题目里只排版公式，其余文本原样显示，不能把选项解析为链接或外部图片。
+TextStyle inlineCodeStyle(BuildContext context) => TextStyle(
+  fontFamily: 'monospace',
+  fontSize: 14,
+  backgroundColor: IosColors.of(context).fill,
+  color: Theme.of(context).colorScheme.onSurface,
+);
+
+// 练习只排版公式和代码，不把选项解析成链接或外部图片。
 class FormulaText extends StatelessWidget {
   const FormulaText(this.text, {super.key, required this.style});
   final String text;
   final TextStyle style;
-  static final _pattern = FormulaSyntax().pattern;
+  // 按开头的标记决定归属，代码内的美元符号不触发公式排版。
+  static final _pattern = RegExp(
+    '${FormulaSyntax().pattern.pattern}|'
+    r'(?<!`)`(?<code>[^`\r\n]+)`(?!`)',
+  );
+
+  static String spoken(String text) => !text.contains('`')
+      ? text
+      : text.replaceAllMapped(
+          _pattern,
+          (m) => (m as RegExpMatch).namedGroup('code') ?? m[0]!,
+        );
 
   @override
   Widget build(BuildContext context) {
     final spans = <InlineSpan>[];
     var start = 0;
     for (final m in _pattern.allMatches(text)) {
+      if (m.namedGroup('code') case final code?) {
+        if (m.start > start) {
+          spans.add(TextSpan(text: text.substring(start, m.start)));
+        }
+        spans.add(TextSpan(text: code, style: inlineCodeStyle(context)));
+        start = m.end;
+        continue;
+      }
       if (FormulaSyntax._literal(m)) continue;
       final source = (m[1] ?? m[2] ?? m[3] ?? m[4]!).trim();
       final math = _answerFormula(
@@ -284,7 +311,7 @@ class FormulaText extends StatelessWidget {
     return Text.rich(
       TextSpan(children: spans),
       style: style,
-      semanticsLabel: text,
+      semanticsLabel: spoken(text),
     );
   }
 }

@@ -1,16 +1,18 @@
 part of 'agent.dart';
 
 const _solveStudy = '''
-独立重做下一条资料里的每一道单选题，逐项检查全部条件。不要猜出题人的意图。
-只返回严格 JSON 数组，数量、顺序和 id 与资料一致。每项仅含 id、answers 和可选的 checks。
-answers 是所有成立的选项下标数组（从 0 起，不重复），无解返回空数组，多解列全，条件不足或无法判断返回 null。
-能计算时 checks 可给最多三项，每项仅含 expr 和 value。expr 使用 calculate 的受限数值表达式，value 是你算出的有限数值，可用十进制字符串保留显示精度。
+独立重做下一条资料中的单选题，按所考范围和通常理解逐项核对全部条件，不猜出题意图。仅在题干给定语境中同样成立才算多解，排除仅靠罕见义项、生僻约定或改变题意才能成立的选项。
+只返回与资料等量、同序、同 id 的严格 JSON 数组，每项仅含 id、answers 和可选的 checks。
+answers 是全部成立的选项下标数组（从 0 起，不重复）。无解返回 []，多解列全，条件不足或无法判断返回 null。计算与选项不符时以计算结果为准。
+能计算时 checks 最多三项，每项仅含 expr 和 value。expr 用 calculate 的受限数值表达式，value 填算出的有限数值，可用十进制字符串保留显示精度。
 不要输出围栏、其他正文或调用工具。''';
 
-const _rewriteStudy = '''
-下一条资料只列出有分歧的题。original 是原正确下标，answers 是独立重做得到的全部成立下标，checks 是可选算式，mismatch 表示算式与本机结果不符。
-按原学习要求和考点逐题重出，补全条件、核对选项，确保恰好一个选项成立，解析与答案相符。
-只返回严格 JSON 数组，数量、顺序和 id 与资料一致。每项仅含 id 和 question。question 是 [题干,2–6个不同选项数组,从0起的正确下标,解析]，可按 guga-study 协议为新题补第5项。不要输出围栏、其他正文或调用工具。''';
+const _rewriteStudy =
+    '''
+下一条资料只列分歧题。original 是原正确下标，answers 是重做所得全部成立下标，checks 是可选算式，mismatch 表示本机验算不符。
+按原要求和考点逐题重出，补全条件、核对选项，确保唯一解且解析与下标相符。
+只返回与资料等量、同序、同 id 的严格 JSON 数组，每项仅含 id 和 question。每题必写 hint、topic、miss。question 格式为 ${AgentContext.studyQuestionFormat}
+不要输出围栏、其他正文或调用工具。''';
 
 List<Data> _studyRequest(
   List<StudyQuestion> questions,

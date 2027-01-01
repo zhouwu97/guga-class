@@ -1853,6 +1853,35 @@ void _studyCheckFlows() {
     expect(f.chat!.saved!.messages.last['studyTailRemoved'], isNull);
   });
 
+  testWidgets('核对练习 · 本机补齐末尾括号后，核对、显示和重开共用修复后的题卡', (t) async {
+    final f = await start(t);
+    final quiz = _otherQuiz.replaceFirst(']]}', ',{"hint":"留意封面颜色。"}]]}');
+    final draft = quiz.replaceFirst('}]]}', '}]}');
+    await f.ask(0, '出一题。');
+    await f.reply(0, '$intro\n$draft\n$tail');
+    await f.until(() => f.client.requests.length == 2);
+    hidden(t);
+    final rows = f.client.requests.last.body['messages'] as List;
+    final check = rows.last['content'] as String;
+    expect(check, contains('练习核对资料'));
+    expect(check, contains(stem));
+    expect(check, isNot(contains('留意封面颜色')));
+    await f.complete(1, _studyResult([0]));
+    final saved = f.chat!.saved!.messages.last;
+    expect(saved['content'], '$intro\n$quiz\n$tail');
+    expect(saved['studyCheck'], [true]);
+    expect(find.text('水路'), findsOneWidget);
+    expect(find.text(folded), findsOneWidget);
+    await reopenTail(f);
+    expect(find.text(notice), findsNothing);
+    await f.tap('看提示');
+    expect(find.text('留意封面颜色。'), findsOneWidget);
+    await f.tap('水路');
+    expect(find.text('回答正确'), findsOneWidget);
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    expect(f.client.requests, hasLength(2));
+  });
+
   testWidgets('核对练习 · 讲解先显示，原题和重出题在核对期间逐帧隐藏，过程只记录一步', (t) async {
     final f = await start(t);
     await f.ask(0, '出一题。');
@@ -2093,6 +2122,24 @@ void _studyCheckFlows() {
       );
       expect(t.takeException(), isNull);
     }
+    expect(f.client.requests, hasLength(2));
+  });
+
+  testWidgets('核对练习 · 等待另一组补发时停止，保留已在本机修好的题', (t) async {
+    final f = await start(t);
+    final draft = _otherQuiz.replaceFirst(']]}', ']}');
+    await f.ask(0, '出两组题。');
+    await f.reply(0, '$intro\n$draft\n```guga-study\n{}\n```');
+    await f.until(() => f.client.requests.length == 2);
+    hidden(t);
+    await t.tap(find.byTooltip('停止'));
+    await f.flush();
+    await f.reply(1, _narrativeCourse);
+    final saved = f.chat!.saved!.messages.last;
+    expect(saved['content'], contains(_otherQuiz));
+    expect(saved['studyCheck'], [false]);
+    expect(find.text('水路'), findsOneWidget);
+    expect(find.text(notice), findsOneWidget);
     expect(f.client.requests, hasLength(2));
   });
 

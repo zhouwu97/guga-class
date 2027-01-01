@@ -4,10 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../../../ui.dart';
-import '../answer_format.dart' show FormulaText;
 import '../generative_ui/renderer.dart' show gugaTextColor;
 import '../glass.dart';
 import 'course.dart';
+import 'text.dart';
 
 /// 窄屏或大字模式下整行放置操作，避免胶囊里的标签换行。
 class StudyActions extends StatelessWidget {
@@ -461,7 +461,7 @@ class _StudyQuizState extends State<StudyQuiz> {
     final shown = visible.toSet();
     final hidden = [
       for (var i = 0; i < last; i++)
-        if (!shown.contains(i)) '${i + 1}. ${questions[i].question}',
+        if (!shown.contains(i)) i,
     ];
     if (hidden.isEmpty) return const [];
     return [
@@ -471,9 +471,21 @@ class _StudyQuizState extends State<StudyQuiz> {
         child: IosDisclosure(
           title: '查看前题题干',
           expandedTitle: '收起前题题干',
-          child: FormulaText(
-            hidden.join('\n\n'),
-            style: TextStyle(color: ios.secondary, fontSize: 15, height: 1.6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 20,
+            children: [
+              for (final i in hidden)
+                StudyText(
+                  questions[i].question,
+                  prefix: '${i + 1}. ',
+                  style: TextStyle(
+                    color: ios.secondary,
+                    fontSize: 15,
+                    height: 1.6,
+                  ),
+                ),
+            ],
           ),
         ),
       ),
@@ -496,8 +508,9 @@ class _StudyQuizState extends State<StudyQuiz> {
         Semantics(
           key: paperItems.putIfAbsent(i, GlobalKey.new),
           header: true,
-          child: FormulaText(
-            '${i + 1}. ${questions[i].question}',
+          child: StudyText(
+            questions[i].question,
+            prefix: '${i + 1}. ',
             style: const TextStyle(
               fontSize: 17,
               height: 1.5,
@@ -596,7 +609,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       ),
       if (text != null && visible) ...[
         const SizedBox(height: 12),
-        FormulaText(
+        StudyText(
           text,
           style: TextStyle(fontSize: 15, height: 1.6, color: ios.secondary),
         ),
@@ -669,7 +682,7 @@ class _StudyQuizState extends State<StudyQuiz> {
         key: _stem,
         liveRegion: true,
         header: true,
-        child: FormulaText(
+        child: StudyText(
           q.question,
           style: const TextStyle(
             fontSize: 17,
@@ -719,7 +732,7 @@ class _StudyQuizState extends State<StudyQuiz> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             verdict(q, pick),
-            FormulaText(
+            StudyText(
               q.explanation,
               style: const TextStyle(fontSize: 16, height: 1.65),
             ),
@@ -818,7 +831,7 @@ class _StudyQuizState extends State<StudyQuiz> {
       onTap: action,
       excludeSemantics: true,
       label:
-          '${letter(i)}，$value${paperIndex != null
+          '${letter(i)}，${StudyText.spoken(value)}${paperIndex != null
               ? ""
               : right
               ? "，正确答案"
@@ -852,8 +865,9 @@ class _StudyQuizState extends State<StudyQuiz> {
               ),
               const SizedBox(width: 14),
               Expanded(
-                child: FormulaText(
+                child: StudyText(
                   value,
+                  onCodeTap: action,
                   style: const TextStyle(fontSize: 16, height: 1.5),
                 ),
               ),
@@ -984,14 +998,20 @@ class _StudyQuizState extends State<StudyQuiz> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  FormulaText(
+                  StudyText(
                     q.question,
                     style: const TextStyle(fontSize: 16, height: 1.6),
                   ),
                   if (pick != q.correct && q.miss != null) verdict(q, pick),
-                  FormulaText(
-                    '${pick == q.correct ? "" : "你选了${q.answers[pick]}。\n"}'
-                    '正确答案是${q.answers[q.correct]}。\n${q.explanation}',
+                  for (final index in [if (pick != q.correct) pick, q.correct])
+                    StudyText(
+                      q.answers[index],
+                      prefix: index == q.correct ? '正确答案是' : '你选了',
+                      suffix: '。',
+                      style: const TextStyle(fontSize: 16, height: 1.6),
+                    ),
+                  StudyText(
+                    q.explanation,
                     style: const TextStyle(fontSize: 16, height: 1.6),
                   ),
                   ...sourceLink(q),

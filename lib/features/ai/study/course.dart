@@ -57,8 +57,12 @@ class StudyCourse {
   final String title;
   final List<StudyLesson> lessons;
 
-  static StudyCourse? parse(String source) {
-    if (source.length > 64000) return null;
+  static const _maxLength = 64000;
+
+  static StudyCourse? parse(String source) => _parse(source);
+
+  static StudyCourse? _parse(String source, {bool repaired = false}) {
+    if (source.length > _maxLength) return null;
     try {
       final data = jsonDecode(source);
       if (data is! Map) return null;
@@ -69,6 +73,14 @@ class StudyCourse {
       final lessons = [
         for (final row in rows) StudyLesson.parse(row, exam: exam),
       ];
+      if (repaired) {
+        // 两题之间少了 ] 时，下一题会被当成可忽略的第五项，不能接受这种修复。
+        for (final row in rows) {
+          for (final question in row['questions'] as List) {
+            if (question case [_, _, _, _, List _]) return null;
+          }
+        }
+      }
       if (lessons.map((l) => l.title).toSet().length != lessons.length ||
           lessons.expand((l) => l.questions).length > 60) {
         return null;
@@ -77,6 +89,64 @@ class StudyCourse {
     } on FormatException {
       return null;
     }
+  }
+
+  // 只在已完成回答的闭合围栏内尝试。读档和历史投影仍按原文严格解析。
+  static String? repairTail(String source) {
+    if (source.length > _maxLength) return null;
+    try {
+      jsonDecode(source);
+      return null;
+    } on FormatException {
+      // 语法正确但题目不合格时，不能靠改括号改变数据结构。
+    }
+
+    bool closing(String c) => c == ']' || c == '}';
+    bool space(String c) => c == ' ' || c == '\n' || c == '\r' || c == '\t';
+
+    // 至少已有一个右括号，不能替刚写到值或新开容器的残稿收尾。
+    final end = source.trimRight().length;
+    if (end == 0 || !closing(source[end - 1])) return null;
+    final stack = <String>[];
+    var quoted = false;
+    var i = 0;
+    for (; i < end; i++) {
+      final c = source[i];
+      if (quoted && c == r'\') {
+        i++;
+      } else if (c == '"') {
+        quoted = !quoted;
+      } else if (!quoted) {
+        if (c == '[' || c == '{') {
+          stack.add(c == '[' ? ']' : '}');
+        } else if (closing(c)) {
+          if (stack.isEmpty || c != stack.last) break;
+          stack.removeLast();
+        }
+      }
+    }
+    if (quoted) return null;
+    final prefix = source.substring(0, i);
+    final value = prefix.trimRight();
+    if (value.endsWith('[') || value.endsWith('{')) return null;
+
+    // 从首个错位处起只允许右括号和 JSON 空白。保留缩进、围栏前换行及所有值的写法。
+    final out = StringBuffer(prefix);
+    for (; i < end; i++) {
+      final c = source[i];
+      if (space(c)) {
+        out.write(c);
+      } else if (closing(c)) {
+        if (stack.isNotEmpty) out.write(stack.removeLast());
+      } else {
+        return null;
+      }
+    }
+    out
+      ..writeAll(stack.reversed)
+      ..write(source.substring(end));
+    final fixed = out.toString();
+    return _parse(fixed, repaired: true) == null ? null : fixed;
   }
 }
 
