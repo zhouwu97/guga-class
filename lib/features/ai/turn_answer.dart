@@ -509,8 +509,7 @@ class TurnAnswer {
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
       if (turn.reply.disclosure case final note?) 'applicationNote': note,
-      if (turn.reply.studyCheckFor(content) case final checks?)
-        'studyCheck': checks,
+      ...turn.reply.studyFieldsFor(content),
       if (content.trim().isEmpty &&
           proposed.isEmpty &&
           _savedCount == 0 &&

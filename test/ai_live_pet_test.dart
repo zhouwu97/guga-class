@@ -8,6 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart' show aiBuiltinEnabled;
+import 'package:guga_schedule/features/ai/agent_reply.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/completion.dart' show Completion;
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
@@ -883,6 +886,39 @@ void main() {
     run(2);
     expect(pet.actor.m.live.values.every((v) => v.isFinite), isTrue);
   });
+
+  if (aiBuiltinEnabled) {
+    test('题后正文 · 立绘小气泡和工具后的新段不提前说出答案，点开对话仍有全文', () {
+      const intro = '先看封印的颜色。';
+      const quiz =
+          '~~~guga_study\n{"title":"路线","questions":[["走哪边？",["左","右"],0,"蓝封向左。"]]}\n~~~';
+      const tail = '正确答案在左边。';
+      final run = AgentRun('companion')..start();
+      final reply = AgentReply(run: run, active: () => true, publish: (_) {})
+        ..companion = true
+        ..configure(question: '出一题');
+      addTearDown(run.finish);
+      addTearDown(reply.close);
+      final answer = Completion()..text = '$intro\n$quiz\n$tail';
+      reply.update(answer);
+      expect(reply.saying, contains(intro));
+      expect(reply.saying, isNot(contains(tail)));
+      expect(reply.visible, contains(tail));
+      answer.calls[0] = {'id': 'tool'};
+      reply.nextRound(answer);
+      reply.update(Completion()..text = tail);
+      expect(reply.saying, isNot(contains(tail)));
+      expect(Spoken.startIn(answer.text, tail), 0);
+      final said = Spoken.of(answer.text);
+      expect(said.words, intro);
+      expect(said.detail, contains(quiz));
+      expect(said.detail, isNot(contains(tail)));
+      expect(Spoken.fits(said.detail), isFalse);
+      expect(Spoken.titleOf(said.detail), isNot(contains(tail)));
+      const code = '~~~dart\n```guga-study\n~~~\n$tail';
+      expect(Spoken.of(code).detail, contains(tail));
+    });
+  }
 
   test('第一段是她说的话，后面是卡片正文', () {
     final chat = Spoken.of('在呢，**今天**过得怎么样？');

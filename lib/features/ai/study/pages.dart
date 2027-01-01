@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../../ui.dart';
 import '../ai_theme.dart';
+import '../answer_format.dart' show FormulaText;
 import '../generative_ui/lang/lang_view.dart';
 import '../glass.dart';
 import '../memory/memory_filter.dart' show containsSensitiveMemory;
@@ -543,7 +544,7 @@ class _StudyReaderState extends State<StudyReader> {
             else
               IosDisclosure(
                 title: '上一课 · ${previous.mistakes.length} 个易错点',
-                child: Text(
+                child: FormulaText(
                   [
                     for (final m in previous.mistakes)
                       '${previous.lesson.questions[m].question}\n${previous.lesson.questions[m].explanation}',
@@ -653,11 +654,13 @@ class _StudyReaderState extends State<StudyReader> {
             book: book,
             index: index,
             inline: widget.inline,
-            next: advance,
-            continueLesson: last && canQuote ? widget.continueLesson : null,
+            next: !last
+                ? advance
+                : canQuote
+                ? widget.continueLesson
+                : null,
             draft: widget.draft,
             bottomInset: widget.bottomInset,
-            nextLabel: last ? '查看课程复盘' : '带成绩进入第 ${index + 2} 课',
           ),
         ],
       ),

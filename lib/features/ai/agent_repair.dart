@@ -70,16 +70,23 @@ Future<String> _finishExercises(
   if (!aiBuiltinEnabled) return body;
   final blocks = exerciseBlocks(body).toList();
   if (blocks.isEmpty) return body;
+  // 末题块失效时，交付文本只剩提示语，不能让前一组练习把组间讲解一并折叠。
+  final invalidLast = replyBlocks(
+    body.substring(blocks.last.block.end),
+  ).any((b) => b.language.replaceAll('_', '-') == 'guga-study');
+  run?.studyTailRemoved = invalidLast;
   _Delivery delivery = (
     text: body,
     checks: List<bool>.filled(blocks.length, false),
     lengths: const {},
+    removedLast: false,
   );
   void snapshot(_Delivery safe) {
     if (delivery.text == body && safe.text != body) {
       run?.discardStudyReasoning();
     }
     delivery = safe;
+    run?.studyTailRemoved = invalidLast || safe.removedLast;
     run?.studySnapshot = (text: safe.text, checks: safe.checks);
   }
 

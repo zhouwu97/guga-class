@@ -51,6 +51,50 @@ extension _StudyHost on _AssistantState {
       message['libraryRefs'] == null &&
       message['inheritedLibraryRefs'] == null;
 
+  ({VoidCallback? open})? _studyPage(Data message, int i, int file, int page) {
+    final pages = message['studyPages'];
+    if (pages is! List ||
+        !pages.any((p) => p is List && listEquals(p, [file, page]))) {
+      return null;
+    }
+    // 预览按钮只持有消息身份，点按和渲染后再取当前授权。历史题卡不能借用新附件的同号页。
+    SelectedDocument? current() {
+      final lesson = _lastPdfLesson;
+      final root = lesson?.source.target;
+      if (lesson == null ||
+          root == null ||
+          file != 1 ||
+          page < 1 ||
+          page > lesson.document.length ||
+          !_messageCanAct(message, i) ||
+          incognito ||
+          lesson.epoch != _memoryEpoch ||
+          !identical(lesson.chat.target, session) ||
+          !identical(lesson.recipient.target, profiles) ||
+          endpoint == null ||
+          session.provider != normalizeApiOrigin(endpoint!.url)) {
+        return null;
+      }
+      final start = session.messages.indexWhere(
+        (m) => identical(m, root),
+        session.accessFrom,
+      );
+      final end = session.messages.indexWhere(
+        (m) => identical(m, lesson.answer.target),
+        i,
+      );
+      if (start < 0 || start >= i || end < i) return null;
+      return lesson.document;
+    }
+
+    if (current() == null) return (open: null);
+    return (
+      open: () {
+        if (mounted) unawaited(previewPdfSource(context, page, current));
+      },
+    );
+  }
+
   StudyItem? _studyItem(int i, String source, int index) {
     final message = session.messages[i];
     if (!_canStudy(message, interruptedQuiz: true)) return null;
@@ -62,6 +106,7 @@ extension _StudyHost on _AssistantState {
       }
     });
     if (book == null) return null;
+    book.pageSource = (file, page) => _studyPage(message, i, file, page);
     final previous = i > 0 ? session.messages[i - 1] : null;
     final fileNames =
         (previous?['fileNames'] as List?)?.whereType<String>().join('、') ?? '';

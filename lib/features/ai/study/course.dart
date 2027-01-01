@@ -6,6 +6,7 @@ import '../generative_ui/lang/reply_blocks.dart';
 import 'trace_lesson.dart';
 
 const studyChecking = '正在核对练习…';
+const studyPreview = '```guga-study\n```';
 
 bool isStudyBlock(ReplyBlock block) =>
     const {'guga-study', 'guga_study', 'trace'}.contains(block.language);
@@ -175,26 +176,90 @@ class StudyQuestion {
     this.question,
     this.answers,
     this.correct,
-    this.explanation,
-  );
+    this.explanation, {
+    this.hint,
+    this.topic,
+    this.miss,
+    this.file,
+    this.page,
+  });
   final String question, explanation;
+  final String? hint, topic;
+  final List<String>? miss;
+  final int? file, page;
+  // 追问只引用题面，提示和错因同样可能透露答案。
   String get prompt => jsonEncode({'question': question, 'choices': answers});
   final List<String> answers;
   final int correct;
 
+  // 重出题只带自己的附加字段，不能沿用旧选项对应的错因或出处。
+  List<Object> toRow() {
+    final details = {
+      'hint': ?hint,
+      'topic': ?topic,
+      'miss': ?miss,
+      'file': ?file,
+      'page': ?page,
+    };
+    return [
+      question,
+      answers,
+      correct,
+      explanation,
+      if (details.isNotEmpty) details,
+    ];
+  }
+
+  static String? _optional(Object? value, int limit) {
+    if (value is! String || value.runes.length > limit) return null;
+    final text = value.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  static int? _number(Object? value, int max) =>
+      value is int && value > 0 && value <= max ? value : null;
+
+  static List<String>? _mistakes(Object? value, int count, int correct) {
+    if (value is! List || value.length != count || value[correct] != '') {
+      return null;
+    }
+    final result = <String>[];
+    for (final (i, reason) in value.indexed) {
+      final text = i == correct ? '' : _optional(reason, 30);
+      if (text == null) return null;
+      result.add(text);
+    }
+    return result;
+  }
+
   static StudyQuestion parse(Object? row) {
-    if (row case [String question, List choices, int answer, String explanation]
-        when choices.length >= 2 &&
+    if (row
+        case [
+          String question,
+          List choices,
+          int answer,
+          String explanation,
+          ...final rest,
+        ]
+        when rest.length <= 1 &&
+            choices.length >= 2 &&
             choices.length <= 6 &&
             answer >= 0 &&
             answer < choices.length) {
       final options = choices.map((e) => _text(e, 500)).toList();
       if (options.toSet().length == options.length) {
+        final extra = rest.singleOrNull;
+        final details = extra is Map ? extra : const {};
         return StudyQuestion(
           _text(question, 800),
           options,
           answer,
           _text(explanation, 1000),
+          hint: _optional(details['hint'], 120),
+          topic: _optional(details['topic'], 16),
+          miss: _mistakes(details['miss'], options.length, answer),
+          file: _number(details['file'], 10),
+          page: _number(details['page'], 200),
         );
       }
     }
@@ -216,12 +281,19 @@ class LessonProgress {
     }
     // 曾经答满、手动勾选完成，都不能代替交卷。
     _submitted = saved['submitted'] == true && allAnswered;
+    if (finished && saved['corrected'] is List) {
+      final wrong = mistakes.toSet();
+      _corrected.addAll(
+        (saved['corrected'] as List).whereType<int>().where(wrong.contains),
+      );
+    }
   }
 
   final StudyLesson lesson;
   bool? _checked;
   bool _submitted = false;
   final _picks = <int, int>{};
+  final _corrected = <int>{};
   Map<int, int> get picks => Map.unmodifiable(_picks);
   bool get allAnswered => _picks.length == lesson.questions.length;
   bool get graded => !lesson.exam || _submitted;
@@ -234,11 +306,14 @@ class LessonProgress {
             if (_picks[i] != null && _picks[i] != q.correct) i,
         ];
   int? get score => graded ? _picks.length - mistakes.length : null;
+  List<int> get remainingMistakes =>
+      mistakes.where((i) => !_corrected.contains(i)).toList();
   String get result =>
       graded ? '首次答对 $score / ${lesson.questions.length} 题' : '';
   Map<String, Object> snapshot() => {
     if (_checked != null) 'checked': _checked!,
     if (lesson.exam) 'submitted': _submitted,
+    if (_corrected.isNotEmpty) 'corrected': _corrected.toList(),
     'picks': [for (var i = 0; i < lesson.questions.length; i++) _picks[i]],
   };
 
@@ -309,6 +384,10 @@ class StudyBook extends ChangeNotifier {
   final ValueChanged<List<Map<String, Object>>>? onSave;
   // 只跟踪主动操作过的当前题面，不含作答、正确选项或解析，也不写入存档。
   final ValueChanged<StudyQuestion?>? onQuestion;
+  ({VoidCallback? open})? Function(int file, int page)? pageSource;
+  // 原件释放只需刷新出处，不能改动或重存答题记录。
+  void refreshPages() => notifyListeners();
+
   // 只有内嵌题卡注册此回调，发送时按实际视口读取，不持久化。
   StudyQuestion? Function()? visibleQuestion;
   int get completed => chapters.where((c) => c.checked).length;
@@ -336,6 +415,18 @@ class StudyBook extends ChangeNotifier {
     final chapter = chapters[i];
     if (chapter.graded || !chapter.allAnswered) return;
     chapter._submitted = true;
+    _changed();
+  }
+
+  // 回练只补记已经改对的题号，首次成绩、复盘和追问仍使用首轮选择。
+  void markCorrections(int i, Map<int, int> answers) {
+    final chapter = chapters[i];
+    if (!chapter.finished) return;
+    final pending = chapter.remainingMistakes
+        .where((j) => answers[j] == chapter.lesson.questions[j].correct)
+        .toList();
+    if (pending.isEmpty) return;
+    chapter._corrected.addAll(pending);
     _changed();
   }
 

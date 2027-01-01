@@ -7,6 +7,7 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_context.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/answer_sources.dart';
 import 'package:guga_schedule/features/ai/message_time.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -46,6 +47,21 @@ TurnInput _prepare(List<ChatAttachment> files) => TurnInput.prepare(
 )!;
 
 void main() {
+  test('空白文字页只保留笔记位置，直发和分批都不能把它当作练习出处', () {
+    final doc =
+        _file('讲义.pdf', '页', ['有正文', '', '  ', '末页']).content
+            as SelectedDocument;
+    final reading = PdfReading([doc]);
+    final batches = reading.batches(
+      capacity: 16000,
+      maxBatches: 3,
+      question: '读讲义',
+    );
+    expect(batches.expand((b) => b.pages), hasLength(4));
+    expect(batches.expand((b) => b.sourcePages), [(1, 1), (1, 4)]);
+    expect(reading.sourcePages(images: false), [(1, 1), (1, 4)]);
+  });
+
   for (final pictureFirst in [true, false]) {
     test('混传短页和整份图文，批次同时为图片与每段输出留空间 $pictureFirst', () {
       final page = (_file('图文.pdf', '页', ['图题']).content as SelectedDocument)
@@ -216,6 +232,7 @@ void main() {
       int window = 32000,
       bool responses = false,
       AgentBudget? budget,
+      AnswerSources? sources,
       bool Function()? current,
       String? previous,
     }) {
@@ -254,7 +271,8 @@ void main() {
         pdfReading: input.pdfReading,
         pdfReference: input.pdfReference,
         previousPdfQuestion: previous,
-        extraTools: input.fileTools(() => true),
+        answerSources: sources,
+        extraTools: input.fileTools(() => true, pdfPages: sources?.pdfPages),
       );
     }
 
@@ -609,7 +627,8 @@ void main() {
           notes('read-$i');
         }
         model.reply('ok');
-        final result = await send(responses: native);
+        final sources = AnswerSources();
+        final result = await send(responses: native, sources: sources);
         expect(result.text, 'ok');
         final packets = model.bodies;
         expect(packets, hasLength(7));
@@ -632,6 +651,7 @@ void main() {
         }
         final ids = List.generate(47, (i) => i + 1);
         expect(received, ids);
+        expect(sources.pdfPages, {for (final page in ids) (1, page)});
         expect(rendered, ids);
         final finalPrompt = jsonEncode(packets.last['messages']);
         expect(finalPrompt, isNot(contains('第一周周一是 2025-01-06')));
@@ -848,7 +868,8 @@ void main() {
         notes('批$i');
       }
       model.reply('根据其他页');
-      final result = await send();
+      final sources = AnswerSources();
+      final result = await send(sources: sources);
       expect(result.text, contains('文件 1 第 11 页'));
       expect(result.text, contains('根据其他页'));
       expect(model.bytes.length, 7);
@@ -868,6 +889,7 @@ void main() {
         }
       }
       expect(delivered, ids.where((i) => i != 11));
+      expect(sources.pdfPages, {for (final page in delivered) (1, page)});
     }, skip: !fullEdition);
 
     test('服务端纠正窗口后改为分批，原始消息不重复，原有预留不重置', () async {

@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
 export 'live2d/faces.dart' show PetFace;
+import '../../edition.dart' show fullEdition;
 import 'components/card_model.dart' show GugaCardType;
+import 'generative_ui/lang/reply_blocks.dart';
 import 'live2d/faces.dart';
 
 /// 立绘小咕嘎开着时的说话方式。只决定怎么开口，查询、变更和图解的规则不变。
@@ -43,7 +45,18 @@ class Spoken {
   );
   static final _stop = RegExp(r'[。！？!?…]+[」』”"）)]*|\.(?=\s|$)|\n');
 
+  // 小气泡没有作答状态，题后的内容只能在点开的完整对话中按进度展开。
+  static ReplyBlock? firstQuiz(String text) {
+    if (!fullEdition || !text.contains('```') && !text.contains('~~~')) {
+      return null;
+    }
+    return replyBlocks(
+      text,
+    ).where((b) => b.language.replaceAll('_', '-') == 'guga-study').firstOrNull;
+  }
+
   static Spoken of(String text) {
+    if (firstQuiz(text) case final block?) text = text.substring(0, block.end);
     final lines = text.trim().split('\n');
     var end = 0;
     while (end < lines.length &&
@@ -79,6 +92,7 @@ class Spoken {
 
   /// 最后一轮说的话在整条回答里从哪开始。先查再答时，前面几轮的话已经说过了。
   static int startIn(String content, String lastRound) {
+    if (firstQuiz(content) != null) return 0;
     final first = lastRound.trim().split('\n').first.trim();
     return first.isEmpty ? 0 : math.max(0, content.lastIndexOf(first));
   }
@@ -116,6 +130,7 @@ class Spoken {
     return lines.length <= 6 &&
         detail.runes.length <= 180 &&
         !detail.contains('```') &&
+        firstQuiz(detail) == null &&
         !detail.contains(r'$$') &&
         !lines.any((l) => l.trimLeft().startsWith('|'));
   }

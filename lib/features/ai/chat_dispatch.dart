@@ -675,6 +675,7 @@ class ChatDispatch {
         ...input.fileTools(
           turn.active,
           figures: run.visualization ? run.figures : null,
+          pdfPages: turn.sources.pdfPages,
         ),
         if (!decision.noTools &&
             !input.selected.any((skill) => skill.external) &&

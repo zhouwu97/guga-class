@@ -12,6 +12,17 @@ class StudyShelf {
 
   final _active = Expando<String>();
 
+  void refreshPages(Iterable<Map<String, dynamic>> messages) {
+    for (final message in messages) {
+      if (message['studyPages'] == null) continue;
+      final books = _books[message];
+      if (books == null) continue;
+      for (final item in books.values) {
+        item.book.refreshPages();
+      }
+    }
+  }
+
   String? activeQuestion(Map<String, dynamic> message) {
     final selected = _active[message];
     if (selected != null) return selected;

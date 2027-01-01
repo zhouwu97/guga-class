@@ -368,6 +368,141 @@ void _pdfConsentFlows() {
     return f;
   }
 
+  String citing(int file, int page) =>
+      _otherQuiz.replaceFirst('。"]]}', '。",{"file":$file,"page":$page}]]}');
+
+  testWidgets(
+    'PDF 练习出处 · 整份授权仅在本机回看，读档后只显示页码',
+    (t) async {
+      final f = await lesson(t, quiz: citing(1, 2));
+      final chat = f.chat!;
+      final archive = ChatSession.read(
+        jsonDecode(jsonEncode(chat.saved!.toJson())),
+      );
+      expect(archive.messages.last['studyPages'], [
+        [1, 2],
+      ]);
+      expect(find.text('看原页 · 第 2 页'), findsNothing);
+      await f.tap('水路');
+      expect(find.text('看原页 · 第 2 页'), findsOneWidget);
+      final rendered = <int>[];
+      final jpeg = File('assets/branding/app-icon.jpg').readAsBytesSync();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('guga/pdf_preview'),
+        (call) async {
+          rendered.addAll((call.arguments['pages'] as List).cast<int>());
+          return [jpeg];
+        },
+      );
+      await f.tap('看原页 · 第 2 页');
+      await f.until(() => find.byType(InteractiveViewer).evaluate().isNotEmpty);
+      expect(rendered, [2]);
+      expect(find.text('第 2 页'), findsOneWidget);
+      expect(f.client.requests, hasLength(1));
+      expect(f.client.studyChecks, hasLength(1));
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text('看原页 · 第 2 页'), findsOneWidget);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        t.binding.handleAppLifecycleStateChanged(state);
+      }
+      await t.pumpAndSettle();
+      expect(find.text('看原页 · 第 2 页'), findsNothing);
+      expect(find.text('第 2 页'), findsOneWidget);
+      chat.initial = archive..title = '出处回放';
+      await t.pumpWidget(const SizedBox.shrink());
+      await f.mount();
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('对话列表'));
+      await t.pumpAndSettle();
+      await f.tap('出处回放');
+      await f.tap('水路');
+      expect(find.text('第 2 页'), findsOneWidget);
+      expect(find.text('看原页 · 第 2 页'), findsNothing);
+      expect(rendered, [2]);
+      expect(f.client.requests, hasLength(1));
+      expect(jsonEncode(archive.toJson()), isNot(contains('data:image/')));
+      expect(t.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'PDF 练习出处 · 切走释放原件后再作答只显示页码',
+    (t) async {
+      final f = await lesson(t, quiz: citing(1, 2));
+      await f.mount(active: false);
+      await f.mount();
+      await t.pumpAndSettle();
+      await f.tap('水路');
+      expect(find.text('看原页 · 第 2 页'), findsNothing);
+      expect(find.text('第 2 页'), findsOneWidget);
+      expect(f.client.requests, hasLength(1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  for (final (file, page) in [(1, 3), (2, 1)]) {
+    testWidgets(
+      'PDF 练习出处 · 伪造文件 $file 或页码 $page 不显示，即使模型在题块中自报授权',
+      (t) async {
+        final quiz = citing(
+          file,
+          page,
+        ).replaceFirst('{', '{"studyPages":[[$file,$page]],');
+        final f = await lesson(t, quiz: quiz);
+        expect(f.chat!.saved!.messages.last['studyPages'], isNull);
+        await f.tap('水路');
+        expect(find.text('看原页 · 第 $page 页'), findsNothing);
+        expect(find.text('第 $page 页'), findsNothing);
+        expect(f.client.requests, hasLength(1));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  for (final page in [1, 2]) {
+    testWidgets('PDF 练习出处 · 按需仅读取第二页，引用第 $page 页按实际读取范围显示', (t) async {
+      final f = await open(t);
+      await f.tap('按需读取');
+      await f.until(() => f.client.requests.isNotEmpty);
+      await f.query(0, 'read_file', {'file': 1, 'part': 2});
+      await f.checked(1, citing(1, page));
+      await f.tap('水路');
+      expect(find.text('第 $page 页'), page == 2 ? findsOneWidget : findsNothing);
+      expect(find.textContaining('看原页'), findsNothing);
+      expect(f.client.requests, hasLength(2));
+    }, variant: ios);
+  }
+
+  testWidgets(
+    'PDF 练习出处 · 追问重新按本轮读页核实，不继承原回答发送过的整份材料',
+    (t) async {
+      final f = await lesson(t);
+      await f.ask(1, '再考我一道。');
+      await f.query(1, 'read_file', {'file': 1, 'part': 2});
+      await f.checked(2, citing(1, 1).replaceAll('蓝封', '绿封'));
+      expect(f.chat!.saved!.messages.last['studyPages'], isNull);
+      await f.tap('水路');
+      expect(find.text('看原页 · 第 1 页'), findsNothing);
+      expect(find.text('第 1 页'), findsNothing);
+      await f.ask(3, '用刚才的例子再出一道题。');
+      await f.query(3, 'read_file', {'file': 1, 'part': 2});
+      await f.checked(4, citing(1, 2).replaceAll('蓝封', '黄封'));
+      await f.tap('水路');
+      expect(find.text('看原页 · 第 2 页'), findsOneWidget);
+      expect(f.client.requests, hasLength(5));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets(
     'PDF 讲解追问 · 不再弹窗，立即接续可见正文且不夹带原件和未操作的题目',
     (t) async {
@@ -468,7 +603,7 @@ void _pdfConsentFlows() {
     'PDF 讲解追问 · 最近问答优先，前一轮可见的练习只作为背景',
     (t) async {
       final f = await lesson(t);
-      await t.ensureVisible(find.text('引用原题要提示'));
+      await t.ensureVisible(find.text('问提示'));
       await f.flush();
       List messages() => f.client.requests.last.body['messages'] as List;
       String payload() =>
@@ -532,7 +667,7 @@ void _pdfConsentFlows() {
     'PDF 讲解追问 · 最近回应无法摘录时保留已展示题面与手输要求',
     (t) async {
       final f = await lesson(t);
-      await t.ensureVisible(find.text('引用原题要提示'));
+      await t.ensureVisible(find.text('问提示'));
       await f.flush();
       const question = '这条线路还有别的走法吗？';
       await f.ask(1, question);
@@ -598,10 +733,10 @@ void _pdfConsentFlows() {
         final f = await lesson(t, quiz: quiz, answers: [0, 1]);
         await t.ensureVisible(find.textContaining('蓝封选哪条').last);
         await f.flush();
-        await t.ensureVisible(find.text('引用原题要提示'));
+        await t.ensureVisible(find.text('问提示'));
         await f.flush();
         if (button) {
-          await f.tap('引用原题要提示');
+          await f.tap('问提示');
           expect(f.client.requests, hasLength(1));
           await t.tap(find.byTooltip('发送'));
           await f.until(() => f.client.requests.length == 2);
@@ -657,7 +792,7 @@ void _pdfConsentFlows() {
       final f = await lesson(t, quiz: '$_otherQuiz\n\n$other', answers: [0, 0]);
       t.view.physicalSize = const Size(393, 1800);
       await f.flush();
-      await t.ensureVisible(find.text('引用原题要提示').last);
+      await t.ensureVisible(find.text('问提示').last);
       await f.flush();
       final a = find.textContaining('蓝封选哪条').hitTestable();
       final b = find.textContaining('紫封选哪条').hitTestable();
@@ -688,7 +823,7 @@ void _pdfConsentFlows() {
       'PDF 讲解追问 · 键盘挤出题干后$change 不复用先前题面',
       (t) async {
         final f = await lesson(t);
-        await t.ensureVisible(find.text('引用原题要提示'));
+        await t.ensureVisible(find.text('问提示'));
         await f.flush();
         await beginHint(f);
         if (change == '离开页面') {
@@ -801,7 +936,7 @@ void _pdfConsentFlows() {
     'PDF 讲解追问 · 先问提示再回到原卡答错换题，能继续问新题并回看原页',
     (t) async {
       final f = await lesson(t);
-      await t.ensureVisible(find.text('引用原题要提示'));
+      await t.ensureVisible(find.text('问提示'));
       await f.flush();
       await f.ask(1, '一点提示。');
       await f.complete(1, '先看图中的颜色。');

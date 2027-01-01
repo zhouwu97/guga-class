@@ -654,23 +654,34 @@ class TurnInput {
     );
   }
 
-  List<AgentTool> fileTools(bool Function() active, {FigureData? figures}) =>
-      decision.noTools
-      ? const []
-      : selectedFileTools(
-          [
-            if (pdfReference case final reference?) reference.document,
-            for (final f in attachments)
-              if (f.textDocument case final d?) d.textOnly,
-          ],
-          active,
-          names: [
-            for (final f in attachments)
-              if (f.textDocument != null) f.name,
-          ],
-          figures: figures,
-          requestPdfPage: pdfReference?.request,
-        );
+  List<AgentTool> fileTools(
+    bool Function() active, {
+    FigureData? figures,
+    Set<(int, int)>? pdfPages,
+  }) {
+    if (decision.noTools) return const [];
+    // 仅手选页图随首包直接发送。没有 file 编号的纯图片不能冒用 document 编号。
+    for (final (i, f) in _files.indexed) {
+      for (final page in f.doc.pageImages.keys) {
+        pdfPages?.add((i + 1, page));
+      }
+    }
+    return selectedFileTools(
+      [
+        if (pdfReference case final reference?) reference.document,
+        for (final f in attachments)
+          if (f.textDocument case final d?) d.textOnly,
+      ],
+      active,
+      names: [
+        for (final f in attachments)
+          if (f.textDocument != null) f.name,
+      ],
+      figures: figures,
+      requestPdfPage: pdfReference?.request,
+      pdfPages: pdfPages,
+    );
+  }
 
   Object get content => requestContent(visualization: true);
 

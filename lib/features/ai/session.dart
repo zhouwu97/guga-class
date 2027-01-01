@@ -19,7 +19,7 @@ import 'message_time.dart';
 import 'plain_reply.dart';
 import 'reasoning_replay.dart';
 import 'responses_replay.dart';
-import 'study/course.dart' show readStudyCheck, studyHistory;
+import 'study/course.dart' show exerciseBlocks, readStudyCheck, studyHistory;
 import 'study/topic.dart' show studyContextStart;
 import 'tool_history.dart';
 import 'tools.dart' show toolNames;
@@ -46,6 +46,26 @@ enum _HistoryAccess {
 
 const pendingOperationStatus = '待确认';
 const unavailableAnswer = '〔这条回答依据的资料已删除或不再可用，内容未提供。需要时请用户重新说明〕';
+
+// 只存本轮实际使用且仍被最终题目引用的编号。读档只恢复页码文字，不恢复文件能力。
+List<List<int>>? studyPageReferences(String text, Set<(int, int)> allowed) {
+  if (allowed.isEmpty) return null;
+  final used = <(int, int)>{};
+  for (final block in exerciseBlocks(text)) {
+    for (final lesson in block.course.lessons) {
+      for (final q in lesson.questions) {
+        if ((q.file, q.page) case (final int file, final int page)) {
+          if (allowed.contains((file, page))) used.add((file, page));
+        }
+      }
+    }
+  }
+  return used.isEmpty
+      ? null
+      : [
+          for (final (file, page) in used) [file, page],
+        ];
+}
 
 int estimateTokens(String text) => (tokenWeight(text) + 3) ~/ 4;
 
@@ -93,12 +113,28 @@ class ChatSession {
     for (final m in rows) {
       if (m is! Map) continue;
       final row = Data.from(m);
+      final pages = row.remove('studyPages');
+      if (row['role'] == 'assistant' &&
+          row['content'] is String &&
+          pages is List) {
+        final refs = {
+          for (final pair in pages)
+            if (pair case [final int file, final int page]) (file, page),
+        };
+        if (refs.length == pages.length) {
+          if (studyPageReferences(row['content'], refs) case final valid?) {
+            row['studyPages'] = valid;
+          }
+        }
+      }
       final check = row.remove('studyCheck');
+      final removedLast = row.remove('studyTailRemoved');
       if (check != null &&
           row['role'] == 'assistant' &&
           row['content'] is String) {
         if (readStudyCheck(row['content'], check) case final valid?) {
           row['studyCheck'] = valid;
+          if (removedLast == true) row['studyTailRemoved'] = true;
         }
       }
       // 旧版不认识继承来源。只在读回完整登记时解除落盘的兼容限制。

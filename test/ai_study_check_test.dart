@@ -290,6 +290,97 @@ void main() {
         );
       }
     });
+
+    test('$protocol 重做仅给题面，重出与撤题后各题只保留自己的附加字段', () async {
+      const retained = [
+        ..._first,
+        {
+          'hint': '保留的提示',
+          'topic': '保留的考点',
+          'miss': ['', '保留的错因'],
+          'file': 1,
+          'page': 2,
+        },
+      ];
+      const outdated = [
+        ..._old,
+        {
+          'hint': '原题提示',
+          'topic': '原题考点',
+          'miss': ['原题错因甲', '原题错因乙', ''],
+          'file': 1,
+          'page': 8,
+        },
+      ];
+      const replacement = [
+        ..._new,
+        {
+          'hint': '重出提示',
+          'topic': '重出考点',
+          'miss': ['重出错因', ''],
+          'file': 2,
+          'page': 15,
+        },
+      ];
+      const removed = [
+        '删除题干',
+        ['东', '西'],
+        0,
+        '解析',
+        {
+          'hint': '撤题提示',
+          'topic': '撤题考点',
+          'miss': ['', '撤题错因'],
+        },
+      ];
+      server
+        ..responses = responses
+        ..reply(
+          _quiz({
+            'title': '练习',
+            'questions': [retained, outdated, _last],
+          }),
+        )
+        ..reply(
+          '[{"id":0,"answers":[0]},{"id":1,"answers":[]},{"id":2,"answers":null}]',
+        )
+        ..reply(
+          jsonEncode([
+            {'id': 0, 'question': replacement},
+            {'id': 1, 'question': removed},
+          ]),
+        )
+        ..reply('[{"id":0,"answers":[1]},{"id":1,"answers":[1]}]');
+      final answer = await send();
+      expect(answer.studyCheck, [true]);
+      expect(_delivered(answer.text)['questions'], [retained, replacement]);
+      final first = utf8.decode(server.bytes.first);
+      for (final name in ['hint', 'miss', 'topic', 'file', 'page']) {
+        expect(first, contains(name));
+      }
+      for (final (index, items) in [
+        (1, [retained, outdated, _last]),
+        (3, [replacement, removed]),
+      ]) {
+        expect(payload(index), {
+          'questions': [
+            for (final (i, row) in items.indexed)
+              {'id': i, 'question': row[0], 'choices': row[1]},
+          ],
+        });
+        final wire = utf8.decode(server.bytes[index]);
+        for (final row in [retained, outdated, replacement, removed]) {
+          final details = row.last as Map;
+          for (final text in [
+            details['hint'],
+            details['topic'],
+            ...details['miss'] as List,
+          ]) {
+            if (text != '') expect(wire, isNot(contains(text)));
+          }
+        }
+      }
+    });
   }
 
   for (final language in ['', 'json']) {

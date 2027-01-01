@@ -55,6 +55,8 @@ extension _MessageView on _AssistantState {
             temporary: incognito,
             images: stopped.figureImages,
             stopped: true,
+            studyTailRemoved:
+                session.messages.lastOrNull?['studyTailRemoved'] == true,
             studyBuilder:
                 aiBuiltinEnabled &&
                     _replacesStopped(stopped) &&
@@ -271,6 +273,7 @@ extension _MessageView on _AssistantState {
                   : withoutPayload(text),
               uiLanguage: language,
               visualization: m['visualization'] != false,
+              studyTailRemoved: m['studyTailRemoved'] == true,
               studyBuilder: aiBuiltinEnabled
                   ? (body, index) => _studyReader(i, body, index)
                   : null,

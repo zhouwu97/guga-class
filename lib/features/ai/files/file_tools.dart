@@ -15,6 +15,7 @@ List<AgentTool> selectedFileTools(
   List<String> names = const [],
   FigureData? figures,
   Future<bool> Function(int, bool Function())? requestPdfPage,
+  Set<(int, int)>? pdfPages,
 }) {
   if (documents.isEmpty) return const [];
   final docs = List<SelectedDocument>.unmodifiable(documents);
@@ -60,8 +61,18 @@ List<AgentTool> selectedFileTools(
           }
         }
         try {
-          final value = await execute(docs[file - 1], args);
+          final doc = docs[file - 1];
+          final value = await execute(doc, args);
           if (!active()) return toolError(cancelled);
+          // 目录、空白页和单纯申请页图都不算已读。页图在实际随请求送达时另记。
+          if (pdfPages != null && doc.unit == '页') {
+            for (final item in value['items'] ?? value['matches'] ?? const []) {
+              final text = item['text'] ?? item['excerpt'];
+              if (text is String && text.trim().isNotEmpty) {
+                pdfPages.add((file, item['source'] as int));
+              }
+            }
+          }
           return jsonEncode({'file': file, ...value});
         } on DocumentException catch (e) {
           return toolError(e.message);

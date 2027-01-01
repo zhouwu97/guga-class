@@ -77,6 +77,18 @@ class PdfReading {
       .fold(0, (n, d) => n + d.length);
   int get _characters => _files.values.fold(0, (n, d) => n + d.characters);
 
+  Iterable<(int, int)> sourcePages({required bool images}) sync* {
+    for (final entry in _files.entries) {
+      final doc = entry.value;
+      for (var i = 0; i < doc.length; i++) {
+        if ((images && doc.pageReader != null) ||
+            doc[i].text.trim().isNotEmpty) {
+          yield (entry.key, doc[i].source);
+        }
+      }
+    }
+  }
+
   Iterable<PdfPicture> get pictures sync* {
     for (final entry in _files.entries) {
       final doc = entry.value;
@@ -202,6 +214,7 @@ class PdfReading {
         if (total > limit * maxBatches) throw tooLong;
         parts.add((
           json: value,
+          hasText: text.substring(start, best).trim().isNotEmpty,
           cost: cost,
           file: file,
           document: row['document'] as int?,
@@ -294,6 +307,7 @@ typedef PdfPicture = ({
 
 typedef _Part = ({
   String json,
+  bool hasText,
   int cost,
   int file,
   int? document,
@@ -312,6 +326,13 @@ class PdfBatch {
   late final pages = [
     for (final p in _parts) [p.file, p.page],
   ];
+  // 空页仍需占一个笔记槽位，但没有传过文字或页图的页不能作为练习出处。
+  Iterable<(int, int)> get sourcePages sync* {
+    for (final part in _parts) {
+      if (part.hasText || part.picture != null) yield (part.file, part.page);
+    }
+  }
+
   late final _pictures = [
     for (final p in _parts)
       if (p.picture case final pic?) pic,

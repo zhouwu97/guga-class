@@ -267,7 +267,12 @@ extension _SessionLifecycle on _AssistantState {
       _periodicReviewer?.cancel();
     }
     _memoryEpoch++;
-    _lastPdfLesson = null;
+    if (_lastPdfLesson != null) {
+      _lastPdfLesson = null;
+      // 暂停可能没有活跃请求触发重建，清单里的解析页也须撤下入口。避开标签切换的构建期。
+      final messages = session.messages;
+      scheduleMicrotask(() => _studyShelf.refreshPages(messages));
+    }
     _queue.pause();
     _abortTurn(
       cancelBudget: cancelBudget,

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../../../ui.dart';
+import '../answer_format.dart' show FormulaText;
 import '../generative_ui/renderer.dart' show gugaTextColor;
 import '../glass.dart';
 import 'course.dart';
@@ -44,10 +45,12 @@ class StudyButton extends StatelessWidget {
     super.key,
     this.primary = false,
     this.muted = false,
+    this.color,
   });
   final String label;
   final VoidCallback? action;
   final bool primary, muted;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -85,7 +88,7 @@ class StudyButton extends StatelessWidget {
                   ? IosColors.of(context).secondary
                   : primary
                   ? (IosColors.of(context).dark ? Colors.black : Colors.white)
-                  : scheme.onSurface,
+                  : color ?? scheme.onSurface,
             ),
           ),
         ),
@@ -115,9 +118,7 @@ class StudyQuiz extends StatefulWidget {
   StudyQuiz({
     required this.book,
     required this.index,
-    required this.next,
-    required this.nextLabel,
-    this.continueLesson,
+    this.next,
     this.draft,
     this.inline = false,
     this.bottomInset = 0,
@@ -126,9 +127,7 @@ class StudyQuiz extends StatefulWidget {
   final bool inline;
   final int index;
   final double bottomInset;
-  final VoidCallback next;
-  final VoidCallback? continueLesson;
-  final String nextLabel;
+  final VoidCallback? next;
   final ValueChanged<String>? draft;
 
   @override
@@ -143,7 +142,11 @@ class _StudyQuizState extends State<StudyQuiz> {
   final feedback = GlobalKey();
   final _stem = GlobalKey();
   final attempts = <int, int>{};
-  String? lastResult;
+  Map<int, int>? submittedPaper;
+  List<int> practice = const [];
+  bool showOthers = false;
+  bool finishedHere = false;
+  final hints = <int>{};
   final paperItems = <int, GlobalKey>{};
 
   bool get review => mode == _Mode.review;
@@ -152,13 +155,9 @@ class _StudyQuizState extends State<StudyQuiz> {
   Map<int, int> get answers =>
       mode == _Mode.first || review ? chapter.picks : attempts;
   List<int> get order => mode == _Mode.mistakes
-      ? chapter.mistakes
+      ? practice
       : List.generate(questions.length, (i) => i);
   int get current => order[position];
-  int get correct =>
-      answers.entries.where((e) => questions[e.key].correct == e.value).length;
-  String get attemptResult =>
-      '本次${mode == _Mode.mistakes ? "回练" : "重测"}答对 $correct / ${order.length} 题';
 
   @override
   void initState() {
@@ -181,7 +180,6 @@ class _StudyQuizState extends State<StudyQuiz> {
   // 列表会预建下方题卡。仅在追问时核对当前题干是否实际处于可见区域。
   StudyQuestion? _visibleQuestion() {
     if (!mounted ||
-        !expanded ||
         mode == _Mode.result ||
         answeringPaper ||
         widget.draft == null ||
@@ -201,18 +199,15 @@ class _StudyQuizState extends State<StudyQuiz> {
     return questions[current];
   }
 
-  // 离开对话去清单答题后，内联视图也应直接显示成绩。
+  // 清单里完成的题要同步成绩。在这里答完再打开原页，回来仍应看到这道题的解析。
   @override
   void didUpdateWidget(StudyQuiz oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (mode == _Mode.first &&
-        chapter.finished &&
-        (chapter.lesson.exam || ModalRoute.of(context)?.isCurrent == false)) {
+    if (mode == _Mode.first && chapter.finished && !finishedHere) {
       mode = _Mode.result;
     }
   }
 
-  bool expanded = true;
   void show(_Mode target, [int at = 0]) {
     setState(() {
       if (mode != target &&
@@ -221,7 +216,8 @@ class _StudyQuizState extends State<StudyQuiz> {
       }
       mode = target;
       position = at;
-      expanded = true;
+      showOthers = false;
+      hints.clear();
     });
     widget.book.onQuestion?.call(
       mode == _Mode.result || answeringPaper ? null : questions[current],
@@ -282,9 +278,10 @@ class _StudyQuizState extends State<StudyQuiz> {
     widget.book.onQuestion?.call(questions[current]);
     if (mode == _Mode.first) {
       widget.book.choose(widget.index, current, choice);
+      finishedHere = chapter.finished;
     } else {
       attempts[current] = choice;
-      if (attempts.length == order.length) lastResult = attemptResult;
+      widget.book.markCorrections(widget.index, {current: choice});
     }
     setState(() {});
     reveal(afterChoice: true);
@@ -307,13 +304,16 @@ class _StudyQuizState extends State<StudyQuiz> {
       widget.book.submit(widget.index);
       if (!chapter.finished) return;
     } else {
-      lastResult = attemptResult;
+      // 整卷没有逐题即时反馈。只在交卷后更新这次解析，放弃改选不能覆盖它。
+      submittedPaper = Map.of(attempts);
+      widget.book.markCorrections(widget.index, attempts);
     }
     show(_Mode.result);
   }
 
   void next() {
     if (review) {
+      if (position + 1 == order.length) return show(_Mode.result);
       show(mode, position + 1);
     } else if (answers.length == order.length) {
       show(_Mode.result);
@@ -341,14 +341,44 @@ class _StudyQuizState extends State<StudyQuiz> {
     final name = await showIosActions(
       context,
       title: '选择题目',
-      actions: labels,
+      actions: [...labels, if (mode != _Mode.first && !answeringPaper) '返回成绩'],
       // 整卷没有唯一当前题，菜单里的对勾也容易让人误以为已经判分。
       selected: answeringPaper ? null : labels[position],
     );
     if (!mounted || name == null) return;
+    if (name == '返回成绩') return show(_Mode.result);
     final at = labels.indexOf(name);
     if (!answeringPaper) return show(mode, at);
     reveal(paperIndex: order[at]);
+  }
+
+  void practiceQuestions(List<int> indices) {
+    // 改对后待练集合会缩小，本轮顺序在进入时固定。
+    practice = indices;
+    show(_Mode.mistakes);
+  }
+
+  Future<void> resultMenu() async {
+    final action = await showIosActions(
+      context,
+      actions: [
+        '复习解析',
+        if (chapter.mistakes.isNotEmpty) '回练全部错题',
+        '重新测试',
+        if (widget.draft != null) '用成绩追问',
+      ],
+    );
+    if (!mounted || mode != _Mode.result) return;
+    switch (action) {
+      case '复习解析':
+        show(_Mode.review);
+      case '回练全部错题':
+        practiceQuestions(chapter.mistakes);
+      case '重新测试':
+        show(_Mode.retry);
+      case '用成绩追问':
+        widget.draft?.call(chapter.followUp(widget.book.course.title));
+    }
   }
 
   @override
@@ -358,7 +388,8 @@ class _StudyQuizState extends State<StudyQuiz> {
       _Mode.mistakes => '回练错题',
       _Mode.review => '复习解析',
       _Mode.retry => '重新测试',
-      _ => chapter.lesson.exam ? '整卷测试' : '随堂测试',
+      _Mode.result => '答对 ${chapter.score} / ${questions.length}',
+      _Mode.first => chapter.lesson.exam ? '整卷测试' : '练一练',
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -368,6 +399,7 @@ class _StudyQuizState extends State<StudyQuiz> {
             Expanded(
               child: Semantics(
                 header: true,
+                liveRegion: mode == _Mode.result,
                 child: Text(
                   label,
                   style: const TextStyle(
@@ -378,23 +410,39 @@ class _StudyQuizState extends State<StudyQuiz> {
                 ),
               ),
             ),
-            if (mode != _Mode.result)
+            if (mode == _Mode.result)
+              AiPressable(
+                tooltip: '成绩操作',
+                onTap: resultMenu,
+                child: SizedBox.square(
+                  dimension: 44,
+                  child: Icon(Icons.more_horiz_rounded, color: ios.secondary),
+                ),
+              )
+            else
               AiPressable(
                 tooltip: '选择题目',
                 onTap: selectQuestion,
-                child: SizedBox.square(
-                  dimension: 44,
-                  child: Center(
-                    child: AiIcon(
-                      AiIcons.taskList,
-                      color: Theme.of(context).colorScheme.onSurface,
-                    ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Row(
+                    children: [
+                      Text(
+                        '${answeringPaper ? answers.length : position + 1} / ${order.length}',
+                        style: TextStyle(fontSize: 15, color: ios.secondary),
+                      ),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        color: ios.secondary,
+                        size: 20,
+                      ),
+                    ],
                   ),
                 ),
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        if (mode != _Mode.result) const SizedBox(height: 4),
         if (mode == _Mode.result)
           ...result(ios)
         else if (answeringPaper)
@@ -423,7 +471,7 @@ class _StudyQuizState extends State<StudyQuiz> {
         child: IosDisclosure(
           title: '查看前题题干',
           expandedTitle: '收起前题题干',
-          child: Text(
+          child: FormulaText(
             hidden.join('\n\n'),
             style: TextStyle(color: ios.secondary, fontSize: 15, height: 1.6),
           ),
@@ -440,23 +488,15 @@ class _StudyQuizState extends State<StudyQuiz> {
     final complete = missing == null;
     final muted = TextStyle(fontSize: 14, height: 1.5, color: ios.secondary);
     return [
-      Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        spacing: 12,
-        children: [
-          Text('已答 ${picks.length} / $count 题', style: muted),
-          Text('交卷前可改选', style: muted),
-        ],
-      ),
-      const SizedBox(height: 10),
       StudyMeter(picks.length, count, '作答进度'),
       if (mode == _Mode.mistakes) ...previousPrompts(ios, indices),
       for (final i in indices) ...[
-        const SizedBox(height: 22),
+        // 直达首题时列表已到顶，仍要给悬浮导航留出空间。
+        SizedBox(height: i == indices.first ? 30 : 22),
         Semantics(
           key: paperItems.putIfAbsent(i, GlobalKey.new),
           header: true,
-          child: Text(
+          child: FormulaText(
             '${i + 1}. ${questions[i].question}',
             style: const TextStyle(
               fontSize: 17,
@@ -470,6 +510,8 @@ class _StudyQuizState extends State<StudyQuiz> {
           const SizedBox(height: 10),
           option(ios, value, j, picks[i], null, paperIndex: i),
         ],
+        // 错题回练沿用整卷布局，只有这时可以在交卷前看提示。
+        if (mode == _Mode.mistakes) ...hint(ios, i),
       ],
       const SizedBox(height: 22),
       if (missing != null) ...[
@@ -518,25 +560,108 @@ class _StudyQuizState extends State<StudyQuiz> {
     ];
   }
 
+  List<Widget> hint(IosColors ios, int index) {
+    final q = questions[index];
+    final text = q.hint;
+    final draft = widget.draft;
+    if (text == null && draft == null) return const [];
+    final visible = hints.contains(index);
+    return [
+      const SizedBox(height: 14),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: StudyButton(
+          text == null
+              ? '问提示'
+              : visible
+              ? '收起提示'
+              : '看提示',
+          () {
+            widget.book.onQuestion?.call(q);
+            if (text == null) {
+              draft!(
+                chapter.quote(widget.book.course.title, index, hint: true),
+              );
+            } else {
+              setState(() {
+                if (visible) {
+                  hints.remove(index);
+                } else {
+                  hints.add(index);
+                }
+              });
+            }
+          },
+        ),
+      ),
+      if (text != null && visible) ...[
+        const SizedBox(height: 12),
+        FormulaText(
+          text,
+          style: TextStyle(fontSize: 15, height: 1.6, color: ios.secondary),
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> sourceLink(StudyQuestion q) {
+    if (q.file == null || q.page == null) return const [];
+    final source = widget.book.pageSource?.call(q.file!, q.page!);
+    if (source == null) return const [];
+    final label = '第 ${q.page} 页';
+    return [
+      const SizedBox(height: 12),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: source.open == null
+            ? Text(
+                label,
+                style: TextStyle(
+                  color: IosColors.of(context).secondary,
+                  fontSize: 15,
+                ),
+              )
+            : StudyButton(
+                '看原页 · $label',
+                source.open,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+      ),
+    ];
+  }
+
+  Widget verdict(StudyQuestion q, int pick) {
+    final ok = pick == q.correct;
+    final answer = '正确答案是 ${letter(q.correct)}';
+    final miss = q.miss?[pick];
+    return Semantics(
+      liveRegion: true,
+      excludeSemantics: true,
+      label:
+          '${ok ? "回答正确" : "回答有误"}，$answer${!ok && miss != null ? "，$miss" : ""}',
+      child: Text(
+        ok ? '回答正确' : miss ?? '回答有误，$answer',
+        style: const TextStyle(
+          fontSize: 16,
+          height: 1.6,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
   List<Widget> question(IosColors ios) {
     final q = questions[current];
     final pick = answers[current];
     final n = review ? position + 1 : answers.length;
     final count = order.length;
     final complete = !review && n == count;
-    final ok = pick == q.correct;
-    final muted = TextStyle(fontSize: 14, height: 1.5, color: ios.secondary);
+    final others = q.answers.length - (pick == q.correct ? 1 : 2);
+    final visible = [
+      for (var i = 0; i < q.answers.length; i++)
+        if (pick == null || showOthers || i == pick || i == q.correct) i,
+    ];
     return [
-      Wrap(
-        spacing: 10,
-        runSpacing: 4,
-        alignment: WrapAlignment.spaceBetween,
-        children: [
-          Text('${review ? "复习" : "已答"} $n / $count 题', style: muted),
-          Text(review ? '首次答对 $correct 题' : '答对 $correct 题', style: muted),
-        ],
-      ),
-      const SizedBox(height: 10),
       StudyMeter(n, count, review ? '复习进度' : '作答进度'),
       if (mode == _Mode.mistakes || review) ...previousPrompts(ios, [current]),
       const SizedBox(height: 20),
@@ -544,8 +669,8 @@ class _StudyQuizState extends State<StudyQuiz> {
         key: _stem,
         liveRegion: true,
         header: true,
-        child: Text(
-          '${current + 1}. ${q.question}',
+        child: FormulaText(
+          q.question,
           style: const TextStyle(
             fontSize: 17,
             height: 1.6,
@@ -554,104 +679,113 @@ class _StudyQuizState extends State<StudyQuiz> {
         ),
       ),
       const SizedBox(height: 16),
-      for (final (i, value) in q.answers.indexed) ...[
-        if (i > 0) const SizedBox(height: 10),
-        option(ios, value, i, pick, q.correct),
+      for (final i in visible) ...[
+        if (i != visible.first) const SizedBox(height: 10),
+        option(ios, q.answers[i], i, pick, q.correct),
       ],
-      if (widget.draft case final draft? when pick == null) ...[
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: StudyButton('引用原题要提示', () {
-            widget.book.onQuestion?.call(q);
-            draft(chapter.quote(widget.book.course.title, current, hint: true));
-          }),
-        ),
-      ],
+      if (pick == null || review && chapter.lesson.exam) ...hint(ios, current),
       if (pick != null) ...[
-        const SizedBox(height: 16),
+        if (others > 0)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: AiPressable(
+              onTap: () => setState(() => showOthers = !showOthers),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        showOthers ? '收起其余选项' : '其余 $others 个选项',
+                        style: TextStyle(fontSize: 15, color: ios.secondary),
+                      ),
+                    ),
+                    Icon(
+                      showOthers
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: ios.secondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        SizedBox(height: others > 0 ? 6 : 16),
         Column(
           key: feedback,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Wrap(
-              spacing: 10,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: [
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    ok
-                        ? (review ? '首次答对' : '回答正确')
-                        : '${review ? "首次答错" : "回答有误"}，正确答案是 ${letter(q.correct)}',
-                    style: TextStyle(
-                      fontSize: 15,
-                      height: 1.5,
-                      fontWeight: FontWeight.w600,
-                      color: gugaTextColor(
-                        ok ? 'green' : 'red',
-                        dark: ios.dark,
-                      ),
-                    ),
-                  ),
-                ),
-                StudyButton(expanded ? '收起解析' : '展开解析', () {
-                  setState(() => expanded = !expanded);
-                  if (expanded) reveal(afterChoice: true);
-                }),
-              ],
+            verdict(q, pick),
+            FormulaText(
+              q.explanation,
+              style: const TextStyle(fontSize: 16, height: 1.65),
             ),
-            if (expanded) ...[
-              const SizedBox(height: 10),
-              Text(
-                q.explanation,
-                style: const TextStyle(fontSize: 16, height: 1.65),
-              ),
-              if (!ok) ...similarPractice(current),
-            ],
-            if (widget.draft != null || !review || position + 1 < count)
-              Padding(
-                padding: const EdgeInsets.only(top: 18),
-                child: actions(complete, !review || position + 1 < count),
-              ),
+            ...sourceLink(q),
+            const SizedBox(height: 18),
+            actions(complete),
+            if (pick != q.correct) ...similarPractice(current),
           ],
         ),
-      ],
-      if (review || (mode != _Mode.first && !complete)) ...[
-        const SizedBox(height: 12),
-        StudyButton('返回成绩', () => show(_Mode.result)),
       ],
     ];
   }
 
   List<Widget> similarPractice(int index) => [
     if (widget.draft case final draft?) ...[
-      const SizedBox(height: 10),
-      StudyButton('换一道类似题', () {
-        widget.book.onQuestion?.call(questions[index]);
-        final text = chapter.similar(index);
-        if (text.isNotEmpty) draft(text);
-      }),
+      const SizedBox(height: 20),
+      Divider(height: 1, thickness: .6, color: IosColors.of(context).separator),
+      AiPressable(
+        onTap: () {
+          widget.book.onQuestion?.call(questions[index]);
+          final text = chapter.similar(index);
+          if (text.isNotEmpty) draft(text);
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '换一道类似题',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: IosColors.of(context).secondary,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 15,
+                color: IosColors.of(context).secondary,
+              ),
+            ],
+          ),
+        ),
+      ),
     ],
   ];
 
-  Widget actions(bool complete, bool canAdvance) {
+  Widget actions(bool complete) {
     final nextButton = StudyButton(
-      complete ? '查看成绩' : '下一题',
+      review && position + 1 == order.length
+          ? '返回成绩'
+          : complete
+          ? '查看成绩'
+          : '下一题',
       next,
       primary: true,
     );
     final draft = widget.draft;
     if (draft == null) return nextButton;
     final ask = StudyButton(
-      '引用原题追问',
+      '问这道题',
       () =>
           draft(chapter.quote(widget.book.course.title, current, hint: false)),
-      muted: true,
     );
-    return canAdvance ? StudyActions(ask, nextButton) : ask;
+    return StudyActions(ask, nextButton);
   }
 
   Widget option(
@@ -718,7 +852,7 @@ class _StudyQuizState extends State<StudyQuiz> {
               ),
               const SizedBox(width: 14),
               Expanded(
-                child: Text(
+                child: FormulaText(
                   value,
                   style: const TextStyle(fontSize: 16, height: 1.5),
                 ),
@@ -743,9 +877,82 @@ class _StudyQuizState extends State<StudyQuiz> {
   }
 
   List<Widget> result(IosColors ios) {
-    final mistakes = chapter.mistakes;
-    final marked = attempts.isEmpty ? chapter.picks : attempts;
-    final continueLesson = chapter.finished ? widget.continueLesson : null;
+    final pending = chapter.remainingMistakes;
+    final topics = <String, List<int>>{};
+    for (final (i, q) in questions.indexed) {
+      if (q.topic case final topic?) {
+        final list = topics.putIfAbsent(topic, () => []);
+        if (pending.contains(i)) list.add(i);
+      }
+    }
+    final ordered = [
+      ...topics.entries.where((e) => e.value.isNotEmpty),
+      ...topics.entries.where((e) => e.value.isEmpty),
+    ];
+    final focus = ordered.firstOrNull?.value.isNotEmpty == true
+        ? ordered.first.key
+        : null;
+    final next = widget.next;
+    final muted = TextStyle(fontSize: 15, color: ios.secondary, height: 1.5);
+    final subtitle = focus != null
+        ? '$focus还不稳，先补这个'
+        : pending.isNotEmpty
+        ? '第 ${pending.map((i) => i + 1).join("、")} 题需要复习'
+        : chapter.mistakes.isEmpty
+        ? '全部答对'
+        : '错题已改对';
+    return [
+      Text(subtitle, style: muted),
+      if (topics.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        for (final entry in ordered) ...[
+          Divider(height: 1, thickness: .6, color: ios.separator),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    entry.key,
+                    style: const TextStyle(fontSize: 16, height: 1.6),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  entry.value.isEmpty ? '已掌握' : '要再练',
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.6,
+                    color: gugaTextColor(
+                      entry.value.isEmpty ? 'green' : 'red',
+                      dark: ios.dark,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        Divider(height: 1, thickness: .6, color: ios.separator),
+      ],
+      if (chapter.lesson.exam) ...paperReview(ios),
+      if (pending.isNotEmpty) ...[
+        const SizedBox(height: 20),
+        StudyButton(
+          focus == null ? '回练错题' : '练$focus',
+          () => practiceQuestions(focus == null ? pending : topics[focus]!),
+          primary: true,
+        ),
+      ],
+      if (next != null) ...[
+        SizedBox(height: pending.isEmpty ? 20 : 10),
+        StudyButton('继续下一课', next, primary: pending.isEmpty),
+      ],
+    ];
+  }
+
+  List<Widget> paperReview(IosColors ios) {
+    final marked = submittedPaper ?? chapter.picks;
     // AI 主题里的 IosRow 使用主色画图标，普通页面则用 tint 作白色图标的底色。
     ThemeData markTheme(String tone) {
       final theme = Theme.of(context);
@@ -759,90 +966,40 @@ class _StudyQuizState extends State<StudyQuiz> {
     late final right = markTheme('green'), wrong = markTheme('red');
     return [
       const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              chapter.result,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                height: 1.5,
+      for (final (i, q) in questions.indexed)
+        if (marked[i] case final pick?)
+          Theme(
+            data: pick == q.correct ? right : wrong,
+            child: IosDisclosure(
+              icon: pick == q.correct
+                  ? Icons.check_rounded
+                  : Icons.close_rounded,
+              tint: gugaTextColor(
+                pick == q.correct ? 'green' : 'red',
+                dark: false,
+              ),
+              title: pick == q.correct
+                  ? '第 ${i + 1} 题 · ${letter(pick)} 正确'
+                  : '第 ${i + 1} 题 · 选了 ${letter(pick)}，正确答案是 ${letter(q.correct)}',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FormulaText(
+                    q.question,
+                    style: const TextStyle(fontSize: 16, height: 1.6),
+                  ),
+                  if (pick != q.correct && q.miss != null) verdict(q, pick),
+                  FormulaText(
+                    '${pick == q.correct ? "" : "你选了${q.answers[pick]}。\n"}'
+                    '正确答案是${q.answers[q.correct]}。\n${q.explanation}',
+                    style: const TextStyle(fontSize: 16, height: 1.6),
+                  ),
+                  ...sourceLink(q),
+                  if (pick != q.correct) ...similarPractice(i),
+                ],
               ),
             ),
           ),
-          if (continueLesson != null)
-            StudyButton(widget.nextLabel, widget.next),
-        ],
-      ),
-      if (lastResult != null)
-        Text(lastResult!, style: const TextStyle(fontSize: 16, height: 1.6)),
-      const SizedBox(height: 8),
-      if (chapter.lesson.exam) ...[
-        for (final (i, q) in questions.indexed)
-          if (marked[i] case final pick?)
-            Theme(
-              data: pick == q.correct ? right : wrong,
-              child: IosDisclosure(
-                icon: pick == q.correct
-                    ? Icons.check_rounded
-                    : Icons.close_rounded,
-                tint: gugaTextColor(
-                  pick == q.correct ? 'green' : 'red',
-                  dark: false,
-                ),
-                title: pick == q.correct
-                    ? '第 ${i + 1} 题 · ${letter(pick)} 正确'
-                    : '第 ${i + 1} 题 · 选了 ${letter(pick)}，正确答案是 ${letter(q.correct)}',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '${q.question}\n'
-                      '${pick == q.correct ? "" : "你选了${q.answers[pick]}。\n"}'
-                      '正确答案是${q.answers[q.correct]}。\n${q.explanation}',
-                      style: const TextStyle(fontSize: 16, height: 1.6),
-                    ),
-                    if (pick != q.correct) ...similarPractice(i),
-                  ],
-                ),
-              ),
-            ),
-      ] else
-        Text(
-          mistakes.isEmpty
-              ? '全部答对'
-              : '第 ${mistakes.map((i) => i + 1).join("、")} 题需要复习',
-          style: TextStyle(fontSize: 15, color: ios.secondary, height: 1.5),
-        ),
-      const SizedBox(height: 18),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          if (mistakes.isNotEmpty)
-            StudyButton('回练错题', () => show(_Mode.mistakes)),
-          StudyButton('复习解析', () => show(_Mode.review)),
-          StudyButton('重新测试', () => show(_Mode.retry)),
-        ],
-      ),
-      const SizedBox(height: 18),
-      StudyButton(
-        continueLesson == null ? widget.nextLabel : '带成绩继续下一课',
-        continueLesson ?? widget.next,
-        primary: true,
-      ),
-      if (widget.draft case final draft?) ...[
-        const SizedBox(height: 10),
-        StudyButton(
-          '用成绩和题干起草追问',
-          () => draft(chapter.followUp(widget.book.course.title)),
-        ),
-      ],
     ];
   }
 }

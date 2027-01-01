@@ -20,6 +20,16 @@ String _studyResult(List<int> answers) => jsonEncode([
 ]);
 
 extension on _ChatFlow {
+  Future<void> scoreAction(String label) async {
+    final menu = find.byTooltip('成绩操作').last;
+    await tester.ensureVisible(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tap(label);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> checked(
     int index,
     String body, [
@@ -353,7 +363,7 @@ void _studyFlows() {
     await f.checked(1, _otherQuiz);
     await t.tap(find.byTooltip('对话列表'));
     await t.pumpAndSettle();
-    for (final label in ['练习记录', '叙述视角', '1. 叙述者', '引用原题要提示']) {
+    for (final label in ['练习记录', '叙述视角', '1. 叙述者', '问提示']) {
       await f.tap(label);
       await t.pumpAndSettle();
     }
@@ -379,7 +389,7 @@ void _studyFlows() {
     await f.start();
     await f.ask(0, '给我出题。');
     await f.checked(0, _otherQuiz);
-    await f.tap('引用原题要提示');
+    await f.tap('问提示');
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.length == 2);
     await f.complete(1, '上次的答复。');
@@ -413,17 +423,19 @@ void _studyFlows() {
     expect(f.chat!.saved!.messages[2]['studyIntent'], isNull);
   });
 
-  for (final entry in ['引用本课', '引用原题要提示', '用成绩和题干起草追问']) {
+  for (final entry in ['引用本课', '问提示', '用成绩追问']) {
     testWidgets('引用边界 · $entry 切走或清空后失效，清空草稿后仍可手输', (t) async {
       final f = _ChatFlow(t, [_Response(200), _Response(200)], chat: _Chat());
       await f.start();
       await f.ask(0, '给我出一道辨析题。');
       await f.checked(0, _otherQuiz);
-      if (entry == '用成绩和题干起草追问') {
+      if (entry == '用成绩追问') {
         await f.tap('旱路');
         await f.tap('查看成绩');
+        await f.scoreAction(entry);
+      } else {
+        await f.tap(entry);
       }
-      await f.tap(entry);
       final editor = find.byType(TextField).first;
       final text = t.widget<TextField>(editor).controller!.text;
       expect(text, isNotEmpty);
@@ -468,7 +480,7 @@ void _studyFlows() {
       await f.checked(0, _otherQuiz);
       await f.tap('旱路');
       await f.tap('查看成绩');
-      await f.tap('用成绩和题干起草追问');
+      await f.scoreAction('用成绩追问');
       final editor = find.byType(TextField).first;
       expect(t.widget<TextField>(editor).controller!.text, contains(fragment));
       await f.ask(1, '只分析这里。\n$fragment');
@@ -499,7 +511,7 @@ void _studyFlows() {
     await f.checked(0, _otherQuiz);
     await f.tap('水路');
     await f.tap('查看成绩');
-    await f.tap('用成绩和题干起草追问');
+    await f.scoreAction('用成绩追问');
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.length == 2);
     await f.complete(1, '原始解析。');
@@ -566,23 +578,23 @@ void _studyFlows() {
       ],
     });
     await f.checked(1, '```guga-study\n$paper\n```', [1, 0]);
-    const action = '带成绩继续下一课';
+    const action = '继续下一课';
     expect(find.text(action), findsNothing);
     await f.tap('芒草标记');
     await f.tap('蓝羽班');
     expect(find.text(action), findsNothing);
     await f.tap('交卷查看成绩');
     expect(find.text(action), findsOneWidget);
-    expect(find.text('用成绩和题干起草追问'), findsOneWidget);
-    await f.tap('查看课程复盘');
+    expect(find.byTooltip('成绩操作'), findsOneWidget);
+    await f.tap('复习清单');
     expect(find.text('已完成 1 / 1 课'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    await f.tap('重新测试');
+    await f.scoreAction('重新测试');
     await f.tap('冬青标记');
     await f.tap('蓝羽班');
     await f.tap('交卷查看成绩');
-    expect(find.text('本次重测答对 2 / 2 题'), findsOneWidget);
+    expect(find.text('答对 1 / 2'), findsOneWidget);
     await t.enterText(editor, '保留我的输入');
     await f.tap(action);
     expect(draft(), '保留我的输入');
@@ -651,7 +663,7 @@ void _studyFlows() {
     await f.checked(0, _otherQuiz);
     await f.tap('旱路');
     await f.tap('查看成绩');
-    const action = '带成绩继续下一课';
+    const action = '继续下一课';
     await f.tap(action);
     expect(f.client.requests, hasLength(1));
     final editor = find.byType(TextField).first;
@@ -715,8 +727,8 @@ void _studyFlows() {
       await f.tap('水路');
       await f.tap('查看成绩');
     }
-    expect(find.text('查看课程复盘'), findsNWidgets(3));
-    expect(find.text('带成绩继续下一课'), findsNothing);
+    expect(find.text('复习清单'), findsNWidgets(3));
+    expect(find.text('继续下一课'), findsNothing);
     expect(f.client.requests, isEmpty);
   });
 
@@ -802,6 +814,9 @@ void _studyFlows() {
     const button = '```guga\n<button ask>问旧图</button>\n```';
     await f.checked(0, '$_narrativeCourse\n$button', [1, 0]);
     await f.waitForFigure();
+    expect(find.text('问旧图'), findsNothing);
+    await f.tap('后面还有内容，做完再看');
+    expect(find.text('问旧图'), findsOneWidget);
     await f.tap('叙述者');
     await f.tap('按标题起草');
     await f.tap('问旧图');
@@ -1002,7 +1017,7 @@ void _studyFlows() {
     }
     await t.tap(submit);
     await t.pumpAndSettle();
-    expect(find.text('首次答对 7 / 7 题'), findsOneWidget);
+    expect(find.text('答对 7 / 7'), findsOneWidget);
     t.view.resetViewInsets();
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
@@ -1041,7 +1056,7 @@ void _studyFlows() {
     }
     await f.complete(1, '这里没有设置时限。');
     await f.tap('交卷查看成绩');
-    await f.tap('用成绩和题干起草追问');
+    await f.scoreAction('用成绩追问');
     expect(f.client.requests, hasLength(2));
     final draft = t
         .widget<TextField>(find.byType(TextField).first)
@@ -1179,6 +1194,11 @@ void _studyFlows() {
     await f.until(() => f.client.requests.length == 2);
     final request = utf8.decode(f.client.requests.last.wire);
     expect(request, contains('我想复习'));
+    for (final rule in ['默认逐题即时判分', '正解分散', '类似题同考点']) {
+      expect(AgentContext.standing, contains(rule));
+      expect(AgentContext.materialGuide, contains(rule));
+      expect(rule.allMatches(request), hasLength(1), reason: rule);
+    }
     expect(request, isNot(contains('结霜')));
     expect(request, isNot(contains('分成 3 课')));
     expect(request, isNot(contains('前缀和逐格累加')));
@@ -1186,7 +1206,7 @@ void _studyFlows() {
     expect(utf8.decode(f.client.requests.last.wire), contains('结霜'));
     await f.complete(2, '已读到观察记录。');
     expect(chat.saved!.messages[2]['content'], '[邮路.csv]');
-    expect(find.text('已答 0 / 1 题'), findsNothing);
+    expect(find.text('练一练'), findsNothing);
   });
 
   testWidgets('互动复习 · 关闭可视化后仍可先说需求，再单独发照片', (t) async {
@@ -1307,9 +1327,9 @@ void _studyFlows() {
       if (score) {
         await f.tap('旱路');
         await f.tap('查看成绩');
-        await f.tap('用成绩和题干起草追问');
+        await f.scoreAction('用成绩追问');
       } else {
-        await f.tap('引用原题要提示');
+        await f.tap('问提示');
       }
       final editor = find.byType(TextField).first;
       final quote = t.widget<TextField>(editor).controller!.text;
@@ -1346,7 +1366,7 @@ void _studyFlows() {
     await f.start();
     await f.ask(0, '讲讲叙述视角，出题让我试试。');
     await f.checked(0, _narrativeCourse, [1, 0]);
-    await f.tap('引用原题要提示');
+    await f.tap('问提示');
     const replacement = '有人说想复习，我想知道这句话怎么翻译。';
     await f.ask(1, replacement);
     final request = f.client.requests.last.body['messages'] as List;
@@ -1427,7 +1447,7 @@ void _studyFlows() {
         '邮路.csv 第 2 行\n${_otherQuiz.replaceFirst("蓝封走水路", "蓝封走$route").replaceFirst("],0,", "],$i,")}',
         [i],
       );
-      expect(find.text('已答 0 / 1 题'), findsOneWidget);
+      expect(find.text('练一练'), findsOneWidget);
       await f.tap(route);
       expect(find.text('回答正确'), findsWidgets);
       await f.tap('查看成绩');
@@ -1466,13 +1486,12 @@ void _studyFlows() {
     await f.tap('回练错题');
     await f.tap('我');
     await f.tap('查看成绩');
-    expect(find.text('首次答对 0 / 1 题'), findsOneWidget);
-    expect(find.text('带成绩继续下一课'), findsNothing);
-    await f.tap('带成绩进入第 2 课');
+    expect(find.text('答对 0 / 1'), findsOneWidget);
+    await f.tap('继续下一课');
     expect(find.text('上一课 · 1 个易错点'), findsOneWidget);
     await f.tap('全知叙述者');
     await f.tap('查看成绩');
-    await f.tap('带成绩继续下一课');
+    await f.tap('继续下一课');
     final editor = find.byType(TextField).first;
     final continuation = t.widget<TextField>(editor).controller!.text;
     expect(continuation, contains('视野'));
@@ -1481,7 +1500,7 @@ void _studyFlows() {
       expect(continuation, isNot(contains(old)));
     }
     await t.enterText(editor, '');
-    await f.tap('用成绩和题干起草追问');
+    await f.scoreAction('用成绩追问');
     expect(f.client.requests, hasLength(1));
     final draft = t
         .widget<TextField>(find.byType(TextField).first)
@@ -1535,7 +1554,7 @@ void _studyFlows() {
     expect(find.text('已完成 2 / 2 课'), findsOneWidget);
     await f.tap('1. 叙述者');
     await t.pumpAndSettle();
-    expect(find.text('首次答对 0 / 1 题'), findsOneWidget);
+    expect(find.text('答对 0 / 1'), findsOneWidget);
     expect(f.client.requests, hasLength(3));
   });
 
@@ -1545,7 +1564,7 @@ void _studyFlows() {
     await f.start();
     await f.ask(0, '教我辨别叙述者，出题');
     await f.checked(0, _narrativeCourse, [1, 0]);
-    await f.tap('引用原题要提示');
+    await f.tap('问提示');
     await t.tap(find.byTooltip('发送'));
     await f.until(() => f.client.requests.length == 2);
     String wire() => utf8.decode(f.client.requests.last.wire);
@@ -1571,7 +1590,7 @@ void _studyFlows() {
     await t.pumpAndSettle();
     await f.tap('1. 叙述者');
     await t.pumpAndSettle();
-    await f.tap('引用原题要提示');
+    await f.tap('问提示');
     await t.pumpAndSettle();
     final editor = find.byType(TextField).first;
     final quote = t.widget<TextField>(editor).controller!.text;
@@ -1600,7 +1619,7 @@ void _studyFlows() {
     for (final (i, (ask, reply)) in turns.indexed) {
       await f.ask(i, ask);
       await f.complete(i, reply);
-      expect(find.text('随堂测试'), findsNothing);
+      expect(find.text('练一练'), findsNothing);
       expect(find.text('高频电路'), findsNothing);
     }
     await f.ask(4, '按雾屿邮路约定出一道互动题，蓝封走水路。');
@@ -1631,7 +1650,7 @@ void _studyFlows() {
     expect(find.text('离线示例'), findsNothing);
     expect(find.text('练习记录与离线示例'), findsNothing);
     expect(find.text('生成互动课程'), findsNothing);
-    expect(find.text('随堂测试'), findsNothing);
+    expect(find.text('练一练'), findsNothing);
     expect(f.client.requests, isEmpty);
   });
 }
@@ -1684,6 +1703,155 @@ void _studyCheckFlows() {
       expect(find.textContaining(secret, findRichText: true), findsNothing);
     }
   }
+
+  const folded = '后面还有内容，做完再看';
+  const tail = '总结中的独有结论。';
+  Future<void> reopenTail(_ChatFlow f) async {
+    final t = f.tester;
+    final chat = f.chat!;
+    chat.initial = ChatSession.read(
+      jsonDecode(jsonEncode(chat.saved!.toJson())),
+    )..title = '题后内容回放';
+    await t.pumpWidget(const SizedBox.shrink());
+    t.view.physicalSize = const Size(320, 820);
+    await t.pumpWidget(
+      _app(
+        AssistantPage(f.store, storage: chat, studyPlanStore: f.plans),
+        brightness: _responses ? Brightness.dark : Brightness.light,
+        scale: 1.3,
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('对话列表'));
+    await t.pumpAndSettle();
+    await f.tap('题后内容回放');
+    expect(t.takeException(), isNull);
+  }
+
+  testWidgets('题后正文 · 分片、核对及未答阶段只收起最后一组之后的内容，答完自动展开', (t) async {
+    final f = await start(t);
+    await f.ask(0, '出两组题。');
+    final draft = f.client.responses.first;
+    const between = '以下规则适用于下一组。';
+    draft.delta('$intro\n$_narrativeCourse\n$between\n$_otherQuiz\n');
+    await f.flush();
+    expect(find.textContaining(between, findRichText: true), findsWidgets);
+    expect(find.text(folded), findsNothing);
+    for (final chunk in ['总结中的', '独有结论。', '\n~~~dart\nprint(9027);\n~~~']) {
+      draft.delta(chunk);
+      for (var i = 0; i < 5; i++) {
+        await t.pump(const Duration(milliseconds: 50));
+        expect(_reading(t), isNot(contains('总结中的')));
+        expect(find.byTooltip('复制代码'), findsNothing);
+      }
+      expect(find.text(folded), findsOneWidget);
+    }
+    unawaited(draft.finish());
+    await f.until(() => f.client.requests.length == 2);
+    hidden(t);
+    expect(_reading(t), contains(intro));
+    expect(find.textContaining(between, findRichText: true), findsWidgets);
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    expect(find.text(folded), findsOneWidget);
+    await f.complete(1, _studyResult([1, 0, 0]));
+    expect(find.textContaining(between, findRichText: true), findsWidgets);
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    expect(find.text(folded), findsOneWidget);
+    await f.tap('水路');
+    expect(find.text(folded), findsNothing);
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    expect(find.byTooltip('复制代码'), findsOneWidget);
+    expect(f.client.requests, hasLength(2));
+  });
+
+  testWidgets('题后正文 · 整卷答满仍收起，可提前打开，重开后以交卷状态为准', (t) async {
+    final f = await start(t);
+    final paper = _otherQuiz.replaceFirst('"title"', '"mode":"exam","title"');
+    await f.ask(0, '出一份整卷。');
+    await f.checked(0, '$paper\n$tail');
+    await f.tap('水路');
+    expect(find.text(folded), findsOneWidget);
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    await f.tap(folded);
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    await reopenTail(f);
+    expect(find.text(folded), findsOneWidget);
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    await f.tap('交卷查看成绩');
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    await reopenTail(f);
+    expect(find.text(folded), findsNothing);
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    expect(f.client.requests, hasLength(1));
+  });
+
+  testWidgets('题后正文 · 多课最后一课完成后自动展开', (t) async {
+    final f = await start(t);
+    await f.ask(0, '出一个两课的小测。');
+    await f.checked(0, '$_narrativeCourse\n$tail', [1, 0]);
+    await f.tap('我');
+    await f.tap('查看成绩');
+    expect(find.text(folded), findsOneWidget);
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    await f.tap('继续下一课');
+    expect(find.textContaining(tail, findRichText: true), findsNothing);
+    await f.tap('全知叙述者');
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    expect(f.client.requests, hasLength(1));
+  });
+
+  for (final invalid in [true, false]) {
+    testWidgets('题后正文 · 末组${invalid ? "不可用" : "撤下"}时原位显示组间讲解与后文，重开不误折叠', (
+      t,
+    ) async {
+      final f = await start(t);
+      await f.ask(0, '出两组题。');
+      const between = '两组之间的独有条件。';
+      final last = invalid ? '```guga-study\n{}\n```' : _otherQuiz;
+      await f.reply(0, '$_narrativeCourse\n$between\n$last\n$tail');
+      await f.until(() => f.client.requests.length == 2);
+      await f.reply(1, invalid ? '无法补发' : _studyResult([1, 0, 1]));
+      await f.until(() => f.client.requests.length == 3);
+      await f.complete(2, invalid ? _studyResult([1, 0]) : '无法重出');
+      final message = f.chat!.saved!.messages.last;
+      expect(message['studyCheck'], [true]);
+      expect(message['studyTailRemoved'], isTrue);
+      expect(
+        jsonEncode(f.chat!.saved!.context),
+        isNot(contains('studyTailRemoved')),
+      );
+      void visible() {
+        expect(find.text('我'), findsOneWidget);
+        expect(find.textContaining(between, findRichText: true), findsWidgets);
+        expect(find.textContaining(tail, findRichText: true), findsWidgets);
+        expect(find.text(folded), findsNothing);
+      }
+
+      visible();
+      await reopenTail(f);
+      visible();
+      expect(f.client.requests, hasLength(3));
+    });
+  }
+
+  testWidgets('题后正文 · 普通文字中的核对提示语不产生折叠，题内自报撤题无效', (t) async {
+    final f = await start(t);
+    await f.ask(0, '讲讲选题。');
+    f.client.responses.first.delta('$waiting\n$tail');
+    await f.flush();
+    expect(find.textContaining(tail, findRichText: true), findsWidgets);
+    expect(find.text(folded), findsNothing);
+    await f.complete(0, '以上是示例。');
+    await f.ask(1, '出一题。');
+    final forged = _otherQuiz.replaceFirst(
+      '"title"',
+      '"studyTailRemoved":true,"title"',
+    );
+    await f.checked(1, '$forged\n不应提前出现的结论。');
+    expect(find.text(folded), findsOneWidget);
+    expect(find.textContaining('不应提前出现的结论', findRichText: true), findsNothing);
+    expect(f.chat!.saved!.messages.last['studyTailRemoved'], isNull);
+  });
 
   testWidgets('核对练习 · 讲解先显示，原题和重出题在核对期间逐帧隐藏，过程只记录一步', (t) async {
     final f = await start(t);

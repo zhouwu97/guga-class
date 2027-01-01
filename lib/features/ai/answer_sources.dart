@@ -8,6 +8,8 @@ import 'web_history.dart';
 
 /// 按实际发出的消息登记本轮依赖。
 class AnswerSources {
+  // 页码只按本轮附件目录解释，不能从模型引用、上一轮材料或工具入参恢复。
+  final pdfPages = <(int, int)>{};
   final history = Map<Data, Data>.identity();
   // 仅当题干随本次投影发出，才给原回答追加提问时的记忆依据。
   final questionSources = Map<Data, QuestionSource>.identity();
@@ -409,6 +411,8 @@ class AnswerSources {
     }
     final exposed = sourceRevisions(_exposed);
     return {
+      if (studyPageReferences(body, pdfPages) case final pages?)
+        'studyPages': pages,
       if (web.isNotEmpty) 'inheritedWebSources': web.values.toList(),
       'exposedMemories': exposed,
       if (_questionMemories != null && exposed.isNotEmpty)

@@ -18,8 +18,10 @@ import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
 import 'answer_table.dart';
+import 'glass.dart' show AiPressable;
 import 'study/course.dart'
-    show hasStudyBlock, isStudyBlock, studyChecking, traceSummary;
+    show StudyBook, hasStudyBlock, isStudyBlock, studyChecking, traceSummary;
+import 'study/pages.dart' show StudyReader;
 import 'search_view.dart';
 import 'web_search.dart';
 import 'components/availability_binding.dart';
@@ -76,6 +78,7 @@ class Answer extends StatelessWidget {
     this.temporary = false,
     this.cardBuilder,
     this.studyBuilder,
+    this.studyTailRemoved = false,
     this.traceBuilder,
     this.uiBuilder,
     this.uiLanguage = storedJsonLanguage,
@@ -115,6 +118,7 @@ class Answer extends StatelessWidget {
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
   final Widget Function(String body, int index)? studyBuilder;
+  final bool studyTailRemoved;
   final Widget Function(String body, int index)? traceBuilder;
   final Widget Function(
     String body,
@@ -297,6 +301,8 @@ class Answer extends StatelessWidget {
     }
 
     var uiBlockIndex = 0, studyIndex = 0, traceIndex = 0;
+    int? afterStudy;
+    StudyBook? tailBook;
     void code(String lang, String body, {bool blockStreaming = false}) {
       if (lang == 'trace') {
         children.add(
@@ -311,16 +317,19 @@ class Answer extends StatelessWidget {
         return;
       }
       if (lang == 'guga-study' || lang == 'guga_study') {
-        children.add(
-          !visualization
-              ? const Text('可视化已关闭，请参考文字说明。')
-              : streaming
-              ? const Text(studyChecking)
-              : blockStreaming
-              ? const Text('练习未生成完整，请重试。')
-              : studyBuilder?.call(body, studyIndex++) ??
-                    const Text('互动复习暂不可用'),
-        );
+        final reader = !visualization
+            ? const Text('可视化已关闭，请参考文字说明。')
+            : streaming
+            ? const Text(studyChecking)
+            : blockStreaming
+            ? const Text('练习未生成完整，请重试。')
+            : studyBuilder?.call(body, studyIndex++) ?? const Text('互动复习暂不可用');
+        children.add(reader);
+        if (aiBuiltinEnabled && visualization && !studyTailRemoved) {
+          // 只认最后一个题块。失效的末块不能把前一组题和它之间的讲解也收进去。
+          tailBook = reader is StudyReader ? reader.item.book : null;
+          afterStudy = streaming || tailBook != null ? children.length : null;
+        }
         return;
       }
       if (!visualization &&
@@ -515,6 +524,29 @@ class Answer extends StatelessWidget {
         markdown(tail, start);
       }
     }
+    Widget stack(Iterable<Widget> items) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, c) in items.indexed) ...[
+          if (i > 0) SizedBox(height: c is SourceDisclosure ? 6 : 16),
+          c,
+        ],
+      ],
+    );
+
+    if (afterStudy case final cut? when cut < children.length) {
+      final tail = children.sublist(cut);
+      children.removeRange(cut, children.length);
+      children.add(
+        StudyTail(
+          key: tailBook == null
+              ? ValueKey((figureControls?.scope, cut))
+              : ValueKey(tailBook),
+          book: tailBook,
+          child: stack(tail),
+        ),
+      );
+    }
     if (card != null) {
       if (questionAt == 0) {
         children.insert(0, card!);
@@ -525,14 +557,70 @@ class Answer extends StatelessWidget {
     if (droppedDeclarations && !streaming && children.isEmpty) {
       children.add(const Text(missingFigureContent));
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final (i, c) in children.indexed) ...[
-          if (i > 0) SizedBox(height: c is SourceDisclosure ? 6 : 16),
-          c,
-        ],
-      ],
+    return stack(children);
+  }
+}
+
+class StudyTail extends StatefulWidget {
+  const StudyTail({super.key, required this.book, required this.child});
+  final StudyBook? book;
+  final Widget child;
+
+  @override
+  State<StudyTail> createState() => _StudyTailState();
+}
+
+class _StudyTailState extends State<StudyTail> {
+  bool opened = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final book = widget.book;
+    final collapsed = AiPressable(
+      scale: .985,
+      onTap: () => setState(() => opened = true),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '后面还有内容，做完再看',
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: ios.secondary,
+                ),
+              ),
+            ),
+            Icon(
+              Icons.arrow_forward_ios_rounded,
+              size: 15,
+              color: ios.secondary,
+            ),
+          ],
+        ),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: ios.separator, width: .6)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: opened
+            ? widget.child
+            : book == null
+            ? collapsed
+            : ListenableBuilder(
+                listenable: book,
+                // 勾选课程完成和整卷答满都不能代替交卷。
+                builder: (_, _) => book.chapters.every((c) => c.finished)
+                    ? widget.child
+                    : collapsed,
+              ),
+      ),
     );
   }
 }

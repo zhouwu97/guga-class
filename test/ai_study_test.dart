@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart' show Math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_settings.dart' show AiProfiles;
 import 'package:guga_schedule/ui.dart' show IosDisclosure;
@@ -42,6 +43,259 @@ Future<void> _tap(WidgetTester t, Finder f) async {
 }
 
 void main() {
+  for (final width in [320.0, 390.0]) {
+    for (final dark in [false, true]) {
+      testWidgets('练习卡 · $width 大字 $dark，提示、公式、错因、选项折叠与朗读', (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = Size(width, 720);
+        addTearDown(t.view.reset);
+        const q = StudyQuestion(
+          r'图中边长为 $x^2$ 的正方形面积是多少？',
+          [r'$x^3$', r'$x^4$', r'$x^2$', r'$\frac{1}{x}$'],
+          1,
+          r'将边长相乘，得到 \(x^2 \times x^2 = x^4\)。',
+          hint: r'想想乘积 $a^m a^n$ 的指数怎样变化。',
+          miss: ['指数不是加一', '', '只算了一条边', '这是倒数'],
+          topic: '同底数幂相乘',
+        );
+        const invalid = r'保留无法解析的式子 $\frac{1}{$';
+        const broken = StudyQuestion(
+          invalid,
+          ['是', '否'],
+          0,
+          invalid,
+          hint: invalid,
+        );
+        final book = StudyBook(
+          const StudyCourse('练习', [
+            StudyLesson(title: '公式', questions: [q, broken]),
+          ]),
+        );
+        final drafts = <String>[];
+        await t.pumpWidget(
+          MaterialApp(
+            theme: dark ? ThemeData.dark() : ThemeData.light(),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.3)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: StudyQuiz(book: book, index: 0, draft: drafts.add),
+              ),
+            ),
+          ),
+        );
+        Future<void> tap(String label) => _tap(t, find.text(label));
+        expect(find.text('练一练'), findsOneWidget);
+        expect(find.text('1 / 2'), findsOneWidget);
+        expect(find.textContaining('已答'), findsNothing);
+        expect(find.byType(Math), findsNWidgets(5));
+        await tap('看提示');
+        expect(find.byType(Math), findsNWidgets(6));
+        await tap('收起提示');
+        expect(find.byType(Math), findsNWidgets(5));
+        expect(drafts, isEmpty);
+        await _tap(t, find.byKey(const ValueKey('study-option-2')));
+        expect(find.byType(Math), findsNWidgets(4));
+        expect(find.byKey(const ValueKey('study-option-0')), findsNothing);
+        expect(find.text('只算了一条边'), findsOneWidget);
+        expect(find.bySemanticsLabel('回答有误，正确答案是 B，只算了一条边'), findsOneWidget);
+        await tap('其余 2 个选项');
+        expect(find.byType(Math), findsNWidgets(6));
+        await tap('收起其余选项');
+        await tap('问这道题');
+        expect(drafts.single, contains('正方形面积'));
+        expect(drafts.single, isNot(contains('只算了一条边')));
+        expect(drafts.single, isNot(contains('想想乘积')));
+        expect(find.text('换一道类似题'), findsOneWidget);
+        await tap('下一题');
+        expect(find.text(invalid), findsOneWidget);
+        await tap('看提示');
+        expect(find.text(invalid), findsNWidgets(2));
+        await tap('是');
+        expect(find.text(invalid), findsNWidgets(2));
+        expect(find.text('回答正确'), findsOneWidget);
+        expect(find.bySemanticsLabel('回答正确，正确答案是 A'), findsOneWidget);
+        expect(find.text('否'), findsNothing);
+        expect(find.text('其余 1 个选项'), findsOneWidget);
+        expect(find.text('换一道类似题'), findsNothing);
+        expect(t.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final canAsk in [false, true]) {
+    testWidgets('整卷 · 初考和重测隐藏提示，回练和复习按权限提供提示 $canAsk', (t) async {
+      const clue = '先数折痕。';
+      final source = _paper.replaceFirst(
+        '"两道折痕对应泉组。"]',
+        '"两道折痕对应泉组。",{"hint":"$clue"}]',
+      );
+      final book = StudyBook(StudyCourse.parse(source)!);
+      final drafts = <String>[];
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StudyQuiz(
+                book: book,
+                index: 0,
+                draft: canAsk ? drafts.add : null,
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String label) => _tap(t, find.text(label));
+      void hidden() {
+        for (final label in ['看提示', '问提示', '收起提示', clue]) {
+          expect(find.text(label), findsNothing);
+        }
+      }
+
+      Future<void> checkDraft() async {
+        expect(find.text('问提示'), canAsk ? findsOneWidget : findsNothing);
+        if (!canAsk) return;
+        await tap('问提示');
+        final draft = drafts.removeLast();
+        expect(draft, contains('不要泄露答案'));
+        expect(draft, contains('标有星点的纸片放哪组？'));
+        expect(draft, isNot(contains('星点标记对应松组')));
+      }
+
+      hidden();
+      await tap('棠组');
+      await tap('雪组');
+      hidden();
+      await tap('交卷查看成绩');
+      await tap('回练错题');
+      await tap('看提示');
+      expect(find.text(clue), findsOneWidget);
+      expect(drafts, isEmpty);
+      await checkDraft();
+      expect(find.textContaining('正确答案'), findsNothing);
+      await tap('返回成绩');
+      await _tap(t, find.byTooltip('成绩操作'));
+      await tap('复习解析');
+      await tap('看提示');
+      expect(find.text(clue), findsOneWidget);
+      await tap('下一题');
+      expect(find.text(clue), findsNothing);
+      await checkDraft();
+      await tap('返回成绩');
+      await _tap(t, find.byTooltip('成绩操作'));
+      await tap('重新测试');
+      hidden();
+      await tap('泉组');
+      await tap('松组');
+      hidden();
+      expect(drafts, isEmpty);
+    });
+  }
+
+  for (final exam in [false, true]) {
+    testWidgets('考点回练 · 定向改错、全部错题、重开与首轮成绩隔离 $exam', (t) async {
+      final course = StudyCourse('电路', [
+        StudyLesson(
+          title: '章节',
+          exam: exam,
+          questions: [
+            for (final (i, topic) in ['单位换算', '电流', '单位换算', '功率'].indexed)
+              StudyQuestion(
+                '题目$i',
+                ['正确项$i', '干扰项$i'],
+                0,
+                '解析$i',
+                topic: topic,
+              ),
+          ],
+        ),
+      ]);
+      Object? saved;
+      final book = StudyBook(course, onSave: (data) => saved = data);
+      for (var i = 0; i < 4; i++) {
+        book.choose(0, i, i == 3 ? 0 : 1);
+      }
+      if (exam) book.submit(0);
+      final chapter = book.chapters.single;
+      final first = chapter.picks;
+      var advanced = false;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: StudyQuiz(
+                book: book,
+                index: 0,
+                next: () => advanced = true,
+                draft: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String s) => _tap(t, find.text(s));
+      Future<void> answer(String s, {bool last = false}) async {
+        await tap(s);
+        if (!exam) await tap(last ? '查看成绩' : '下一题');
+        if (exam && last) await tap('交卷查看成绩');
+      }
+
+      String primary() => t
+          .widgetList<StudyButton>(find.byType(StudyButton))
+          .singleWhere((b) => b.primary)
+          .label;
+      expect(find.text('答对 1 / 4'), findsOneWidget);
+      expect(find.text('单位换算还不稳，先补这个'), findsOneWidget);
+      expect(find.text('单位换算'), findsOneWidget);
+      expect(find.text('要再练'), findsNWidgets(2));
+      expect(find.text('已掌握'), findsOneWidget);
+      expect(primary(), '练单位换算');
+      expect(find.text('复习解析'), findsNothing);
+      await tap('练单位换算');
+      expect(find.text('干扰项1'), findsNothing);
+      await answer('正确项0');
+      if (exam) expect(chapter.remainingMistakes, [0, 1, 2]);
+      await answer('干扰项2', last: true);
+      expect(chapter.remainingMistakes, [1, 2]);
+      expect(primary(), '练单位换算');
+      await tap('练单位换算');
+      expect(find.text('干扰项0'), findsNothing);
+      await answer('正确项2', last: true);
+      expect(find.text('电流还不稳，先补这个'), findsOneWidget);
+      expect(find.text('已掌握'), findsNWidgets(2));
+      expect(primary(), '练电流');
+      await tap('练电流');
+      await answer('正确项1', last: true);
+      expect(primary(), '继续下一课');
+      expect(find.text('已掌握'), findsNWidgets(3));
+      expect(find.text('答对 1 / 4'), findsOneWidget);
+      expect(chapter.picks, first);
+      expect(chapter.score, 1);
+      expect(chapter.mistakes, [0, 1, 2]);
+      expect(chapter.remainingMistakes, isEmpty);
+      final reopened = StudyBook(course, saved: saved).chapters.single;
+      expect(reopened.remainingMistakes, isEmpty);
+      expect(reopened.score, 1);
+      expect(StudyBook(course).chapters.single.picks, isEmpty);
+      await tap('继续下一课');
+      expect(advanced, isTrue);
+      await _tap(t, find.byTooltip('成绩操作'));
+      for (final name in ['复习解析', '回练全部错题', '重新测试', '用成绩追问']) {
+        expect(find.text(name), findsOneWidget);
+      }
+      await tap('回练全部错题');
+      expect(find.text('正确项0'), findsOneWidget);
+      expect(find.text('正确项3'), findsNothing);
+      expect(find.text(exam ? '0 / 3' : '1 / 3'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   for (final exam in [false, true]) {
     testWidgets('错题反馈 · 仅在判分后对已答错题起草同类题，不带所选项、答案或解析 $exam', (t) async {
       t.view.devicePixelRatio = 1;
@@ -65,7 +319,6 @@ void main() {
                   book: book,
                   index: 0,
                   next: () {},
-                  nextLabel: '结束',
                   draft: allow ? drafts.add : null,
                 ),
               ),
@@ -80,7 +333,7 @@ void main() {
       await show(true);
       expect(find.text(similar), findsNothing);
       if (!exam) {
-        await tap('引用原题要提示');
+        await tap('问提示');
         final hint = drafts.removeLast();
         expect(hint, contains('不要泄露答案'));
         expect(hint, isNot(contains('两道折痕对应泉组')));
@@ -548,12 +801,7 @@ void main() {
             children: [
               SingleChildScrollView(
                 controller: scroll,
-                child: StudyQuiz(
-                  book: book,
-                  index: 0,
-                  next: () {},
-                  nextLabel: '下一课',
-                ),
+                child: StudyQuiz(book: book, index: 0, next: () {}),
               ),
               const Positioned(
                 top: 0,
@@ -596,7 +844,7 @@ void main() {
     await fill(2, 7);
     await fill(1, 11);
     await _tap(t, find.text('交卷查看成绩'));
-    expect(find.text('本次回练答对 3 / 3 题'), findsOneWidget);
+    expect(find.text('错题已改对'), findsOneWidget);
     expect(book.chapters.single.score, 9);
     expect(t.takeException(), isNull);
   });
@@ -649,7 +897,7 @@ void main() {
         await t.pumpAndSettle();
       }
 
-      const label = '带成绩继续下一课';
+      const label = '继续下一课';
       await show();
       Color mark(IconData icon) {
         final glyph = find.descendant(
@@ -678,14 +926,15 @@ void main() {
             .where((b) => b.primary)
             .single
             .label,
-        label,
+        '回练错题',
       );
-      await _tap(t, find.text('查看课程复盘'));
+      await _tap(t, find.text('复习清单'));
       expect(reviewed, 1);
       await _tap(t, find.text(label));
       expect(next, 1);
       expect(drafts, isEmpty);
-      await _tap(t, find.text('用成绩和题干起草追问'));
+      await _tap(t, find.byTooltip('成绩操作'));
+      await _tap(t, find.text('用成绩追问'));
       expect(drafts.single, contains('标有星点的纸片放哪组'));
       for (final scenario in [
         () => show(canAsk: false),
@@ -696,7 +945,7 @@ void main() {
       ]) {
         await scenario();
         expect(find.text(label), findsNothing);
-        expect(find.text('查看课程复盘'), findsOneWidget);
+        expect(find.text('复习清单'), findsOneWidget);
       }
       expect(t.takeException(), isNull);
     });
@@ -767,9 +1016,9 @@ void main() {
       await tap('1. 纸艺分组');
       concealed();
       await tap('交卷查看成绩');
-      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
-      expect(find.text('带成绩继续下一课'), findsNothing);
-      expect(find.text('查看课程复盘'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
+      expect(find.text('继续下一课'), findsNothing);
+      expect(find.byTooltip('成绩操作'), findsOneWidget);
       final details = t.widgetList<IosDisclosure>(find.byType(IosDisclosure));
       expect(details.map((d) => d.icon), [
         Icons.check_rounded,
@@ -784,9 +1033,10 @@ void main() {
       reopened.choose(0, 1, 0);
       expect(reopened.chapters.single.mistakes, [1]);
       expect(reopened.outline(), contains('星点标记'));
+      await _tap(t, find.byTooltip('成绩操作'));
       await tap('复习解析');
       await tap('下一题');
-      expect(find.text('首次答错，正确答案是 A'), findsOneWidget);
+      expect(find.text('回答有误，正确答案是 A'), findsOneWidget);
       expect(find.text('星点标记对应松组。'), findsOneWidget);
       await tap('返回成绩');
       await tap('回练错题');
@@ -801,25 +1051,28 @@ void main() {
       await tap('收起前题题干');
       expect(previous, findsNothing);
       await tap('返回成绩');
-      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
       await tap('回练错题');
       await tap('雪组');
       await tap('放弃本轮，返回成绩');
-      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
+      expect(find.text('第 2 题 · 选了 C，正确答案是 A'), findsOneWidget);
       await tap('回练错题');
-      expect(find.text('已答 0 / 1 题'), findsOneWidget);
+      expect(find.text('0 / 1'), findsOneWidget);
       expect(previous, findsNothing);
       await tap('松组');
       concealed();
       await tap('交卷查看成绩');
-      expect(find.text('本次回练答对 1 / 1 题'), findsOneWidget);
+      expect(find.text('错题已改对'), findsOneWidget);
+      expect(find.text('第 2 题 · A 正确'), findsOneWidget);
+      await _tap(t, find.byTooltip('成绩操作'));
       await tap('重新测试');
       await tap('云组');
       await tap('松组');
       await tap('泉组');
       concealed();
       await tap('交卷查看成绩');
-      expect(find.text('本次重测答对 2 / 2 题'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
       expect(book.chapters.single.mistakes, [1]);
       expect(t.takeException(), isNull);
     });
@@ -901,32 +1154,35 @@ void main() {
       expect(find.text('叙述者用我自称。'), findsNothing);
       await tap('他看见了');
       expect(find.text('回答有误，正确答案是 B'), findsOneWidget);
-      await tap('收起解析');
-      expect(find.text('叙述者用我自称。'), findsNothing);
-      await tap('展开解析');
+      expect(find.text('叙述者用我自称。'), findsOneWidget);
+      expect(find.text('收起解析'), findsNothing);
       await tap('下一题');
       await tap('不一定');
       await tap('查看成绩');
-      expect(find.text('首次答对 1 / 2 题'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
       await tap('回练错题');
       await tap('我看见了');
       await tap('查看成绩');
-      expect(find.text('本次回练答对 1 / 1 题'), findsOneWidget);
+      expect(find.text('错题已改对'), findsOneWidget);
+      await _tap(t, find.byTooltip('成绩操作'));
       await tap('复习解析');
-      expect(find.text('首次答错，正确答案是 B'), findsOneWidget);
+      expect(find.text('回答有误，正确答案是 B'), findsOneWidget);
+      await _tap(t, find.byTooltip('选择题目'));
       await tap('返回成绩');
+      await _tap(t, find.byTooltip('成绩操作'));
       await tap('重新测试');
       await tap('我看见了');
       await tap('下一题');
       await tap('不一定');
       await tap('查看成绩');
-      expect(find.text('本次重测答对 2 / 2 题'), findsOneWidget);
+      expect(find.text('答对 1 / 2'), findsOneWidget);
       expect(book.chapters.first.mistakes, [0]);
-      await tap('带成绩进入第 2 课');
+      await tap('继续下一课');
       expect(find.text('上一课 · 1 个易错点'), findsOneWidget);
       await tap('可以');
       await tap('查看成绩');
-      await tap('查看课程复盘');
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
       expect(find.text('已完成 2 / 2 课'), findsOneWidget);
       expect(t.takeException(), isNull);
     });
@@ -947,12 +1203,7 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
-            child: StudyQuiz(
-              book: book,
-              index: 0,
-              next: () {},
-              nextLabel: '完成',
-            ),
+            child: StudyQuiz(book: book, index: 0, next: () {}),
           ),
         ),
       ),

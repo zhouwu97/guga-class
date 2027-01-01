@@ -7,7 +7,7 @@ import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'plain_reply.dart';
 import 'reply_protocol.dart';
-import 'study/course.dart' show readStudyCheck, uncheckedStudy;
+import 'study/course.dart' show readStudyCheck, studyChecking, uncheckedStudy;
 import 'turn_access.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
@@ -75,7 +75,8 @@ class AgentReply {
   String get saying {
     if (historyCurrent?.call() == false) return '';
     final tail = _tail;
-    final text = _joined || tail.trim().isEmpty ? _round : tail;
+    final text =
+        _spokenQuiz ?? (_joined || tail.trim().isEmpty ? _round : tail);
     // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
     final head = text.length > 1500 ? text.substring(0, 1500) : text;
     if (head == _saidOf) return _said;
@@ -87,11 +88,16 @@ class AgentReply {
         allowCards: false,
       ).trim();
     }
-    final body = _protocol?.present(head, streaming: true) ?? head;
+    final quiz = Spoken.firstQuiz(head);
+    final preview = quiz == null
+        ? head
+        : '${head.substring(0, quiz.start)}$studyChecking';
+    final body = _protocol?.present(preview, streaming: true) ?? preview;
     return _said = body.trim();
   }
 
   String? _saidOf;
+  String? _spokenQuiz;
   String _said = '';
   bool _joined = false;
 
@@ -184,10 +190,15 @@ class AgentReply {
     );
   }
 
-  List<bool>? studyCheckFor(String text) {
-    if (!aiBuiltinEnabled || !run.visualization) return null;
+  Map<String, Object> studyFieldsFor(String text) {
+    if (!aiBuiltinEnabled || !run.visualization) return const {};
     final record = run.studySnapshot?.checks ?? _partial?.studyCheck;
-    return readStudyCheck(text, record) ?? uncheckedStudy(text);
+    final checks = readStudyCheck(text, record) ?? uncheckedStudy(text);
+    if (checks == null) return const {};
+    return {
+      'studyCheck': checks,
+      if (run.studyTailRemoved) 'studyTailRemoved': true,
+    };
   }
 
   // 工具前已经显示过的练习也要与末段一起核对，不能在交付时再拼回原题。
@@ -242,6 +253,7 @@ class AgentReply {
             text,
             streaming: true,
             snapshot: snapshot,
+            preserveStudyBoundary: aiBuiltinEnabled,
             onPatch: onPatch,
           ) ??
           text,
@@ -289,6 +301,12 @@ class AgentReply {
       run.visualization ? prose : plainReply(prose, streaming: true),
     );
     _prefix = _join(part);
+    // 工具后的新一段也可能直接写出上一段题目的答案。
+    if (companion && _spokenQuiz == null) {
+      if (Spoken.firstQuiz(part) case final quiz?) {
+        _spokenQuiz = '${part.substring(0, quiz.start)}$studyChecking';
+      }
+    }
     if (part.isNotEmpty) _round = part;
     _partial = null;
     refresh();
@@ -300,6 +318,7 @@ class AgentReply {
     if (answer.studyCheck != null) _partial = answer;
     final previous = _studyPrefix.isEmpty ? _prefix : _studyPrefix;
     _studyPrefix = '';
+    _spokenQuiz = null;
     final part = _shown(answer.text, streaming: false);
     if (part.trim().isNotEmpty) _round = _live(part).trim();
     _joined = true;

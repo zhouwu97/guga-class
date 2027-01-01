@@ -17,7 +17,7 @@ import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
 import 'plain_reply.dart';
 import 'process_step.dart';
-import 'study/course.dart' show studyChecking;
+import 'study/course.dart' show studyPreview;
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
@@ -267,6 +267,7 @@ class AgentRun {
   bool mainPending = false, blockedByLimit = false;
   // 停止时只能取已排除分歧的副本。临时请求、验算结果和重出指令不进事件流。
   ({String text, List<bool> checks})? studySnapshot;
+  bool studyTailRemoved = false;
 
   void studyStep({bool? completed}) {
     if (state.ended) return;
@@ -293,14 +294,14 @@ class AgentRun {
     state._process.removeWhere((step) => step.thought);
   }
 
-  // 工具位置按流式占位文字计数。交付时依次换回实际长度，包括整组撤下后的提示。
+  // 工具位置按流式空围栏计数。交付时依次换回实际长度，包括整组撤下后的提示。
   void alignStudySteps(int start, int length) {
     for (final (i, step) in state._toolSteps.indexed) {
       final at = step['at'] as int;
-      if (at >= start + studyChecking.length) {
+      if (at >= start + studyPreview.length) {
         state._toolSteps[i] = {
           ...step,
-          'at': at + length - studyChecking.length,
+          'at': at + length - studyPreview.length,
         };
       }
     }

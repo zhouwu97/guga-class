@@ -210,6 +210,85 @@ class _BodyTextTree extends ast.SyntaxTree {
   }
 }
 
+Math? _answerFormula(
+  BuildContext context,
+  String source,
+  bool display,
+  String fallback,
+) {
+  if ('{'.allMatches(source).length > 48 ||
+      RegExp(
+        r'\\(?:def|gdef|newcommand|includegraphics|href|rule|kern|hspace|raisebox)',
+      ).hasMatch(source)) {
+    return null;
+  }
+  var math = Math.tex(
+    source,
+    mathStyle: display ? MathStyle.display : MathStyle.text,
+    settings: answerMathSettings,
+    textStyle: TextStyle(
+      fontSize: display ? 19 : 16,
+      color: Theme.of(context).colorScheme.onSurface,
+    ),
+    onErrorFallback: (_) => Text(fallback),
+  );
+  if (math.ast case final tree? when source.codeUnits.any((c) => c > 127)) {
+    math = Math(
+      ast: _BodyTextTree(tree),
+      mathStyle: math.mathStyle,
+      textStyle: math.textStyle,
+      onErrorFallback: math.onErrorFallback,
+    );
+  }
+
+  return math;
+}
+
+// 题目里只排版公式，其余文本原样显示，不能把选项解析为链接或外部图片。
+class FormulaText extends StatelessWidget {
+  const FormulaText(this.text, {super.key, required this.style});
+  final String text;
+  final TextStyle style;
+  static final _pattern = FormulaSyntax().pattern;
+
+  @override
+  Widget build(BuildContext context) {
+    final spans = <InlineSpan>[];
+    var start = 0;
+    for (final m in _pattern.allMatches(text)) {
+      if (FormulaSyntax._literal(m)) continue;
+      final source = (m[1] ?? m[2] ?? m[3] ?? m[4]!).trim();
+      final math = _answerFormula(
+        context,
+        source,
+        m[1] != null || m[2] != null,
+        m[0]!,
+      );
+      if (math == null || math.ast == null) continue;
+      if (m.start > start) {
+        spans.add(TextSpan(text: text.substring(start, m.start)));
+      }
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: math,
+          ),
+        ),
+      );
+      start = m.end;
+    }
+    if (start == 0) return Text(text, style: style);
+    if (start < text.length) spans.add(TextSpan(text: text.substring(start)));
+    return Text.rich(
+      TextSpan(children: spans),
+      style: style,
+      semanticsLabel: text,
+    );
+  }
+}
+
 class FormulaBuilder extends MarkdownElementBuilder {
   @override
   Widget visitElementAfterWithContext(
@@ -220,12 +299,8 @@ class FormulaBuilder extends MarkdownElementBuilder {
   ) {
     final source = element.textContent;
     final display = element.attributes.containsKey('display');
-    if ('{'.allMatches(source).length > 48 ||
-        RegExp(
-          r'\\(?:def|gdef|newcommand|includegraphics|href|rule|kern|hspace|raisebox)',
-        ).hasMatch(source)) {
-      return Text(source);
-    }
+    final math = _answerFormula(context, source, display, source);
+    if (math == null) return Text(source);
     final plainText = source.replaceAllMapped(
       RegExp(r'\\text\{([^{}]+)\}'),
       (m) => m[1]!,
@@ -235,24 +310,6 @@ class FormulaBuilder extends MarkdownElementBuilder {
         plainText != source &&
         !RegExp(r'[\\{}^_]').hasMatch(plainText) &&
         RegExp(r'[\u3400-\u9fff]').hasMatch(plainText);
-    var math = Math.tex(
-      source,
-      mathStyle: display ? MathStyle.display : MathStyle.text,
-      settings: answerMathSettings,
-      textStyle: TextStyle(
-        fontSize: display ? 19 : 16,
-        color: Theme.of(context).colorScheme.onSurface,
-      ),
-      onErrorFallback: (_) => Text(source),
-    );
-    if (math.ast case final tree? when source.codeUnits.any((c) => c > 127)) {
-      math = Math(
-        ast: _BodyTextTree(tree),
-        mathStyle: math.mathStyle,
-        textStyle: math.textStyle,
-        onErrorFallback: math.onErrorFallback,
-      );
-    }
     final scroll = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: math,

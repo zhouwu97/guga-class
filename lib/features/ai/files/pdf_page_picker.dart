@@ -11,6 +11,79 @@ import '../glass.dart' show AiPressable;
 import 'document.dart';
 import 'pdf_preview.dart';
 
+// 不进入全局图片缓存，页面退出时由调用者立即释放。
+Future<ui.Image> _decodePage(Uint8List jpeg) async {
+  final codec = await ui.instantiateImageCodec(jpeg);
+  try {
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
+}
+
+/// 只回看授权范围内的一页，不能从预览进入选页器或重新授权文件。
+Future<void> previewPdfSource(
+  BuildContext context,
+  int page,
+  SelectedDocument? Function() current,
+) async {
+  if (current() == null) return;
+  ui.Image? image;
+  var closed = false;
+  Future<void> load() async {
+    try {
+      final bytes = await current()?.pageReader?.call(page);
+      if (closed || bytes == null || current() == null) return;
+      final frame = await _decodePage(bytes);
+      if (closed || current() == null) {
+        frame.dispose();
+        return;
+      }
+      image = frame;
+    } catch (_) {
+      // 渲染失败只提示用户，不显示可能带有材料内容的系统错误。
+    }
+  }
+
+  final loading = load();
+  final route = aiRoute<void>(
+    context,
+    (_) => IosGroupedPage(
+      title: '第 $page 页',
+      body: FutureBuilder<void>(
+        future: loading,
+        builder: (_, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CupertinoActivityIndicator());
+          }
+          if (image == null || current() == null) {
+            return const Center(child: Text('页图预览失败'));
+          }
+          return InteractiveViewer(
+            maxScale: 6,
+            child: SizedBox.expand(
+              child: RawImage(image: image, fit: BoxFit.contain),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+  final watch = Timer.periodic(const Duration(milliseconds: 200), (_) {
+    if (route.isActive && current() == null) {
+      route.navigator?.removeRoute(route);
+    }
+  });
+  try {
+    await Navigator.of(context).push(route);
+    await route.completed;
+  } finally {
+    closed = true;
+    watch.cancel();
+    image?.dispose();
+  }
+}
+
 /// 从草稿调整范围。取消时保留原选择，页码始终按原件第 1 页起算。
 Future<PdfPageSelection?> pickPdfPages(
   BuildContext context, {
@@ -125,12 +198,7 @@ class _PickerState extends State<_Picker> {
         // RawImage 只在当前画面持有已解码页，不把 PDF 内容放入全局图片缓存。
         for (final jpeg in bytes ?? const <Uint8List>[]) {
           if (!_active || ticket != _request) break;
-          final codec = await ui.instantiateImageCodec(jpeg);
-          try {
-            frames.add((await codec.getNextFrame()).image);
-          } finally {
-            codec.dispose();
-          }
+          frames.add(await _decodePage(jpeg));
         }
       } catch (_) {
         bytes = null;

@@ -1,5 +1,22 @@
 part of 'agent.dart';
 
+// 服务端拒收后可能缩窗或改用分批，不能按最初准备的范围登记题目出处。
+void _recordPdfPages(
+  AnswerSources? sources,
+  _PdfRequests? pdf,
+  _PdfReview? review,
+) {
+  if (sources == null) return;
+  if (pdf != null) {
+    sources.pdfPages
+      ..addAll(pdf.directPages)
+      ..addAll(pdf.batchPages);
+  }
+  if (review != null) {
+    sources.pdfPages.addAll(review.attached.map((page) => (1, page)));
+  }
+}
+
 /// 追问的原页图是可选参考。先保留本轮问题、已取的正文和回答空间，再按需回看。
 class _PdfReview {
   _PdfReview(this.reference, this.original);
@@ -7,6 +24,7 @@ class _PdfReview {
   final Data original;
   final _cache = <int, ({Data part, int bytes})>{};
   final _unreadable = <int>{};
+  List<int> attached = const [];
   int imageBytes = 0;
   String? rejected;
 
@@ -20,6 +38,7 @@ class _PdfReview {
     required void Function() check,
   }) async {
     imageBytes = 0;
+    attached = const [];
     final selected = <int>[];
     final omitted = <String, List<int>>{};
     void omit(int page, String reason) => (omitted[reason] ??= []).add(page);
@@ -92,7 +111,10 @@ class _PdfReview {
       ]);
       final withPages = context.size(schemas, limit);
       final reason = shortage(withPages);
-      if (reason == null) return withPages;
+      if (reason == null) {
+        attached = pages;
+        return withPages;
+      }
       if (selected.isEmpty) {
         context.prompt[index] = original;
         return size;
@@ -113,6 +135,8 @@ class _PdfRequests {
   static const requestBytes = 32 << 20;
   final _loaded = <(int, int), Uint8List?>{};
   List<Data>? _records;
+  Iterable<(int, int)> directPages = const [];
+  final batchPages = <(int, int)>{};
   String? notice;
   bool _batchOnly = false;
   int? _preparedAt;
@@ -143,6 +167,7 @@ class _PdfRequests {
     required void Function(String) stage,
   }) async {
     if (_preparedAt == capacity) return;
+    directPages = const [];
     void check() {
       limits.check();
       if (!active()) {
@@ -205,6 +230,7 @@ class _PdfRequests {
               PdfBatch.imagePart(base64Encode(_loaded[(p.file, p.page)]!)),
           ];
           context.prompt[index] = _append(current, mapping + direct, images);
+          directPages = reading.sourcePages(images: true);
           _preparedAt = capacity;
           return;
         }
@@ -285,6 +311,7 @@ class _PdfRequests {
             adapter: adapter,
             run: run,
             messages: part.messages,
+            pages: batch.sourcePages,
             input: batch.estimated,
             output: output,
             limits: limits,
@@ -309,6 +336,7 @@ class _PdfRequests {
     final records = _records!;
     // 适配器实际缩窗或过长的笔记也不能被当成完整资料。只保留能完整放入的记录。
     bool place(int end, {bool includeText = false}) {
+      directPages = includeText ? reading.sourcePages(images: false) : const [];
       final kept = [
         ...records.take(end),
         for (final row in records.skip(end)) {...row}..remove('note'),
@@ -377,6 +405,7 @@ class _PdfRequests {
     required ModelAdapter adapter,
     required AgentRun? run,
     required List<Data> messages,
+    required Iterable<(int, int)> pages,
     required AgentBudget limits,
     required int input,
     required int output,
@@ -433,6 +462,8 @@ class _PdfRequests {
               _ => skip,
             };
           }
+          // 分批可能漏页、跳批或被拒收，不能把整个目录当作已发送清单。
+          batchPages.addAll(pages);
           exchange.startBody();
           Completion? partial;
           final Completion note;

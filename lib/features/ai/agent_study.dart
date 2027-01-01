@@ -10,7 +10,7 @@ answers 是所有成立的选项下标数组（从 0 起，不重复），无解
 const _rewriteStudy = '''
 下一条资料只列出有分歧的题。original 是原正确下标，answers 是独立重做得到的全部成立下标，checks 是可选算式，mismatch 表示算式与本机结果不符。
 按原学习要求和考点逐题重出，补全条件、核对选项，确保恰好一个选项成立，解析与答案相符。
-只返回严格 JSON 数组，数量、顺序和 id 与资料一致。每项仅含 id 和 question。question 是 [题干,2–6个不同选项数组,从0起的正确下标,解析]。不要输出围栏、其他正文或调用工具。''';
+只返回严格 JSON 数组，数量、顺序和 id 与资料一致。每项仅含 id 和 question。question 是 [题干,2–6个不同选项数组,从0起的正确下标,解析]，可按 guga-study 协议为新题补第5项。不要输出围栏、其他正文或调用工具。''';
 
 List<Data> _studyRequest(
   List<StudyQuestion> questions,
@@ -193,6 +193,7 @@ typedef _Delivery = ({
   String text,
   List<bool> checks,
   Map<ReplyBlock, int> lengths,
+  bool removedLast,
 });
 
 Future<_Delivery> _checkExercises(
@@ -226,6 +227,7 @@ Future<_Delivery> _checkExercises(
       text: body,
       checks: List<bool>.filled(blocks.length, true),
       lengths: const <ReplyBlock, int>{},
+      removedLast: false,
     );
   }
   final old = disputes.keys.toList();
@@ -258,6 +260,7 @@ _Delivery _rebuildStudy(
   final out = StringBuffer();
   final checks = <bool>[];
   final lengths = <ReplyBlock, int>{};
+  var removedLast = false;
   for (final (:block, :course) in blocks) {
     if (!course.lessons.expand((l) => l.questions).any(removed.contains)) {
       checks.add(true);
@@ -285,12 +288,7 @@ _Delivery _rebuildStudy(
             final next = replacements[q];
             if (next == null) continue;
             if (stems.add(next.question)) {
-              keep.add([
-                next.question,
-                next.answers,
-                next.correct,
-                next.explanation,
-              ]);
+              keep.add(next.toRow());
               unchecked |= !verified;
             }
           }
@@ -309,6 +307,7 @@ _Delivery _rebuildStudy(
     final source = rebuild(replacements.isNotEmpty);
     final before = out.length;
     if (source == null) {
+      if (block == blocks.last.block) removedLast = true;
       out.write('这组练习没有通过核对，可以请助手重新出题。');
     } else {
       checks.add(!unchecked);
@@ -326,5 +325,6 @@ _Delivery _rebuildStudy(
     text: (out..write(body.substring(start))).toString(),
     checks: checks,
     lengths: lengths,
+    removedLast: removedLast,
   );
 }
